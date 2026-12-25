@@ -2225,6 +2225,36 @@ fn item_xml_text_errors_and_warnings() {
     let ok = item_from_xml_text("<perk_buff perk_id=\"p2\" buff_id=\"b2\"/>", &join).unwrap();
     assert_eq!(ok.item.id, "p2+b2");
 
+    // PerkCompanion: identity perk_id+forward_perk_id (not
+    // companion_type_id), both parts required, and a manual
+    // fragment of two rows yields two distinct ids.
+    let mut items = Vec::new();
+    read_items_from_xml(
+        br#"<database><perk_companions version="1"><perk_companion companion_type_id="0" forward_perk_id="f1" perk_id="p1"/></perk_companions></database>"#,
+        "galahad_perks.pak:Libs/Tables/rpg/perk_companion__galahad_perks.xml",
+        &mut items,
+    );
+    let companion = items
+        .into_iter()
+        .next()
+        .expect("perk_companion row loads as an item");
+    assert_eq!(companion.entry.class, "PerkCompanion");
+    assert_eq!(companion.id, "p1+f1");
+    let err = item_from_xml_text(
+        "<perk_companion companion_type_id=\"0\" perk_id=\"p1\"/>",
+        &companion,
+    )
+    .unwrap_err();
+    assert!(err.0.contains("forward_perk_id"), "{err}");
+    let rows = items_from_xml_text(
+        "<perk_companion companion_type_id=\"0\" forward_perk_id=\"f1\" perk_id=\"p1\"/>\n\
+         <perk_companion companion_type_id=\"0\" forward_perk_id=\"f2\" perk_id=\"p2\"/>",
+        &companion,
+    )
+    .unwrap();
+    let ids: Vec<&str> = rows.items.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["p1+f1", "p2+f2"]);
+
     // Comments / root text: parsed, but warned — not silent.
     let parsed =
         item_from_xml_text("<!-- note --><perk perk_id=\"p9\">loose text</perk>", &perk).unwrap();

@@ -83,6 +83,7 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
         "perk_id"
             | "first_perk_id"
             | "second_perk_id"
+            | "forward_perk_id"
             | "buff_id"
             | "item_id"
             | "parent_id"

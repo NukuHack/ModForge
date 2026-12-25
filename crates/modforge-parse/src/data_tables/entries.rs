@@ -67,6 +67,13 @@ pub static ENTRIES: &[ItemEntry] = &[
         false),
     ItemEntry::new("PerkBuff", "perk_id+buff_id", "perk_buff", "perk_buff", "perk_buffs", "1",
         true, false),
+    // Identity is the two perk UUIDs, not companion_type_id
+    // (0 Horse / 1 Dog): keying on the type made every mod's
+    // rows "duplicate id 0" in merge. The schema PK is
+    // perk_id alone, but one perk forwarding to both a horse
+    // and a dog perk is two rows, like perk_recipe's override.
+    ItemEntry::new("PerkCompanion", "perk_id+forward_perk_id", "perk_companion",
+        "perk_companion", "perk_companions", "1", true, false),
     ItemEntry::new("Perk", "perk_id", "perk", "perk", "perks", "1", true, false),
     ItemEntry::new("Buff", "buff_id", "buff", "buff", "buffs", "1", true, false),
     ItemEntry::new("ItemTag", "item_tag_name", "item_tag", "item_tag", "item_tags", "1", false,

@@ -79,6 +79,30 @@ fn duplicate_reference_targets_count_once() {
 }
 
 #[test]
+fn perk_companion_references_both_perks() {
+    // perk_id and forward_perk_id both point at Perk rows;
+    // companion_type_id (0 Horse / 1 Dog) is an enum, not a
+    // row reference.
+    const FORWARD: &str = "383f8565-6e98-421b-825a-acf130d763b3";
+    let companion = item(
+        "PerkCompanion",
+        &format!("{PERK}+{FORWARD}"),
+        &[
+            ("companion_type_id", "0"),
+            ("forward_perk_id", FORWARD),
+            ("perk_id", PERK),
+        ],
+    );
+    assert_eq!(referenced_ids_owned(&companion), [FORWARD, PERK]);
+    let pool = vec![
+        item("Perk", PERK, &[("perk_id", PERK)]),
+        item("Perk", FORWARD, &[("perk_id", FORWARD)]),
+        companion,
+    ];
+    assert_eq!(bundle(&pool[2], &pool).len(), 3);
+}
+
+#[test]
 fn bundle_from_any_member() {
     let pool = pool();
     for start in &pool[..3] {

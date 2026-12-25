@@ -1240,6 +1240,15 @@ fn foreign_table_rows_are_an_error() {
                 b"<database><perks version=\"1\"><perk perk_id=\"p3\"/></perks></database>"
                     .to_vec(),
             ),
+            // Registered composite row in its own group/file:
+            // not foreign.
+            (
+                "Libs/Tables/rpg/perk_companion__all_perks.xml".into(),
+                b"<database><perk_companions version=\"1\">\
+                  <perk_companion companion_type_id=\"0\" forward_perk_id=\"f1\" perk_id=\"p1\"/>\
+                  </perk_companions></database>"
+                    .to_vec(),
+            ),
             // Legitimately mixed table: item classes share
             // ItemClasses/item. Generic unknown rows unjudged.
             (

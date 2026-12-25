@@ -106,6 +106,88 @@ fn duplicate_uuid_different_paths_keep_both_or_one() {
     assert_eq!(p.stats.items, 1);
 }
 
+fn companion_mod(id: &str, rows: &str) -> ModData {
+    let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+    let xml =
+        format!("<database><perk_companions version=\"1\">{rows}</perk_companions></database>");
+    crate::services::read_items_from_xml(
+        xml.as_bytes(),
+        &format!("{id}.pak:Libs/Tables/rpg/perk_companion__{id}.xml"),
+        &mut m.items,
+    );
+    m
+}
+
+#[test]
+fn perk_companion_identity_is_the_two_perk_ids() {
+    // nukuhack: three mods' perk_companion patch tables all
+    // collided as "duplicate id 0" (generic identity keyed on
+    // companion_type_id). Identity is perk_id+forward_perk_id,
+    // so distinct pairs auto-merge with no conflict — even
+    // one perk forwarding to a horse perk and a dog perk.
+    let a = companion_mod(
+        "galahad_perks",
+        "<perk_companion companion_type_id=\"0\" \
+         forward_perk_id=\"383f8565-6e98-421b-825a-acf130d763b3\" \
+         perk_id=\"351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b\" />",
+    );
+    let b = companion_mod(
+        "newperksrainbow",
+        "<perk_companion companion_type_id=\"1\" \
+         forward_perk_id=\"b014a20b-235c-604c-42cb-ae3326c25c03\" \
+         perk_id=\"351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b\" />",
+    );
+    let c = companion_mod(
+        "riders_on_the_storm",
+        "<perk_companion companion_type_id=\"0\" \
+         forward_perk_id=\"11111111-1111-4111-8111-111111111111\" \
+         perk_id=\"22222222-2222-4222-8222-222222222222\" />",
+    );
+    for m in [&a, &b, &c] {
+        assert_eq!(m.items.len(), 1);
+        assert_eq!(m.items[0].entry.class, "PerkCompanion");
+    }
+    assert_eq!(
+        a.items[0].id,
+        "351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b+383f8565-6e98-421b-825a-acf130d763b3"
+    );
+    let mods = [&a, &b, &c];
+    let p = plan(&mods, "");
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts.len());
+    assert_eq!(p.stats.duplicate_ids, 0);
+    let out = build(&mods, "", &HashMap::new(), &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 3, "all three rows ship");
+
+    // Same pair, identical row: dedupes silently.
+    let same = companion_mod(
+        "other",
+        "<perk_companion companion_type_id=\"0\" \
+         forward_perk_id=\"383f8565-6e98-421b-825a-acf130d763b3\" \
+         perk_id=\"351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b\" />",
+    );
+    let p = plan(&[&a, &same], "");
+    assert!(p.conflicts.is_empty());
+    assert_eq!(p.stats.items, 1);
+
+    // Same pair, different companion_type: companion_type_id
+    // is not part of identity, so this is a real duplicate-id
+    // conflict the user resolves (keep both ships both).
+    let dog = companion_mod(
+        "dog",
+        "<perk_companion companion_type_id=\"1\" \
+         forward_perk_id=\"383f8565-6e98-421b-825a-acf130d763b3\" \
+         perk_id=\"351a5c82-a17a-4df8-9bcf-9be9f1b2ce6b\" />",
+    );
+    let mods = [&a, &dog];
+    let p = plan(&mods, "");
+    assert_eq!(p.conflicts.len(), 1);
+    assert_eq!(p.conflicts[0].kind(), ConflictKind::DuplicateId);
+    let mut ch = HashMap::new();
+    ch.insert(p.conflicts[0].key.clone(), Choice::KeepBoth);
+    let out = build(&mods, "", &ch, &meta()).unwrap();
+    assert_eq!(out.data.items.len(), 2, "keep both ships both types");
+}
+
 #[test]
 fn duplicate_id_manual_text_ships_single_row() {
     let a = perk_mod("a", "Tables.pak:Libs/Tables/rpg/perk.xml", "one");

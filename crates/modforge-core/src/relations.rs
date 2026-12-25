@@ -15,6 +15,7 @@ const REF_ATTRS: &[&str] = &[
     "perk_id",
     "first_perk_id",
     "second_perk_id",
+    "forward_perk_id",
     "buff_id",
     "item_id",
     "parent_id",
@@ -104,7 +105,9 @@ enum RefTarget {
 /// references: clones keep sharing them deliberately.
 fn reference_target(attr: &str) -> Option<RefTarget> {
     match attr {
-        "perk_id" | "first_perk_id" | "second_perk_id" => Some(RefTarget::Class("Perk")),
+        "perk_id" | "first_perk_id" | "second_perk_id" | "forward_perk_id" => {
+            Some(RefTarget::Class("Perk"))
+        }
         "buff_id" => Some(RefTarget::Class("Buff")),
         "BlacksmithRecipeId" => Some(RefTarget::Class("BlacksmithRecipe")),
         "IconId" | "icon_id" | "Icon" | "icon" | "UIName" | "UIDesc" | "UIInfo" => None,

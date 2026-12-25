@@ -192,7 +192,22 @@ fn console_command_grants_items_perks_and_buffs_only() {
 
 #[test]
 fn entries() {
-    assert_eq!(ItemEntry::all().len(), 185);
+    assert_eq!(ItemEntry::all().len(), 186);
+    let companion = ItemEntry::by_class("PerkCompanion").unwrap();
+    assert_eq!(
+        (
+            companion.id_key,
+            companion.file_name,
+            companion.xml_obj_name,
+            companion.parent_name
+        ),
+        (
+            "perk_id+forward_perk_id",
+            "perk_companion",
+            "perk_companion",
+            "perk_companions"
+        )
+    );
     let perk = ItemEntry::by_class("Perk").unwrap();
     assert_eq!(
         (perk.id_key, perk.file_name, perk.parent_name),

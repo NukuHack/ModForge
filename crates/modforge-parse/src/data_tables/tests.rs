@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn typed_tables_consistent() {
-    assert_eq!(ENTRIES.len(), 185);
+    assert_eq!(ENTRIES.len(), 186);
     // Registry keys are global lookups: class and xml tag unique.
     let mut classes = std::collections::HashSet::new();
     let mut tags = std::collections::HashSet::new();

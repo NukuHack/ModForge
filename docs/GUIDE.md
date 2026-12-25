@@ -923,7 +923,15 @@ fragment, the table group, or a whole `<database>`
 document — every row in the text ships. Clear manual text
 returns to the candidate picks, and unparseable row text
 leaves the conflict unresolved, with the error naming the
-offending row. Duplicate-row `_dup<N>` paks zero-pad
+offending row. Join tables key on their composite id, not
+their first `*_id` attribute: `PerkCompanion` rows are
+`perk_id+forward_perk_id` (like `PerkBuff` is
+`perk_id+buff_id`), so several mods' `perk_companion__<mod>.xml`
+patch tables auto-merge row by row instead of colliding as
+"duplicate id 0" on `companion_type_id` (0 Horse / 1 Dog,
+not part of identity — the same perk pair for both types is
+a duplicate-id conflict to resolve or keep both).
+Duplicate-row `_dup<N>` paks zero-pad
 past 9 (`dup02`…`dup27`) whether newly generated or
 preserved from a source mod, so lexicographic pak load
 order stays numeric. Manual
