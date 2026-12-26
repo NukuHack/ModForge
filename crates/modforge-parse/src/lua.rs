@@ -17,8 +17,15 @@ pub struct LuaScript {
 impl LuaScript {
     #[must_use]
     pub fn is_entry_point(&self, mod_id: &str) -> bool {
-        self.inner
-            .eq_ignore_ascii_case(&format!("Scripts/Mods/{mod_id}.lua"))
+        // Alloc-free prefix/suffix/middle compare (was a
+        // format! per script per call).
+        let inner = self.inner.as_bytes();
+        let (prefix, suffix) = (b"Scripts/Mods/", b".lua");
+        inner.len() == prefix.len() + mod_id.len() + suffix.len()
+            && inner[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && inner[prefix.len() + mod_id.len()..].eq_ignore_ascii_case(suffix)
+            && inner[prefix.len()..prefix.len() + mod_id.len()]
+                .eq_ignore_ascii_case(mod_id.as_bytes())
     }
     pub fn read(&self) -> std::io::Result<String> {
         if let Some(path) = &self.loose {
@@ -69,7 +76,12 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
                 .collect()
         },
     );
-    scripts.sort_by_cached_key(|s| s.inner.to_lowercase());
+    // ASCII-insensitive order without a lowercase key per
+    // script. Caveat: non-ASCII inners now order by raw
+    // bytes where Unicode lowercase folding tied/differed
+    // (e.g. Ä vs ä) — script paths are ASCII in practice,
+    // and the sort stays stable for ASCII-case ties.
+    scripts.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(&a.inner, &b.inner));
     scripts
 }
 
@@ -79,6 +91,10 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
 /// (`xLoadScript` does not count).
 #[must_use]
 pub fn load_script_refs(source: &str) -> Vec<String> {
+    // Memchr-backed precheck: most scripts never call it.
+    if !source.contains("LoadScript") {
+        return Vec::new();
+    }
     let bytes = source.as_bytes();
     let mut refs = Vec::new();
     let mut i = 0;
@@ -150,26 +166,39 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
     scripts: &[LuaScript],
     known: &std::collections::HashSet<String, S>,
 ) -> Vec<String> {
-    // Refs per script, keyed by lowercased inner path so the result
-    // can be assembled in script order regardless of read order.
-    let mut refs_by_inner: crate::util::FastMap<String, Vec<String>> =
-        crate::util::FastMap::default();
-    let mut pak_wanted: Vec<(PathBuf, crate::util::FastSet<String>)> = Vec::new();
+    // Refs stored index-keyed by script slot, only when
+    // non-empty. Duplicate inner paths (case-insensitive)
+    // share the first index's slot and the last read wins
+    // — including an empty read clearing earlier refs, as
+    // the old inner-keyed map did. Loose reads happen
+    // first, pak reads overwrite them, pak entry order
+    // decides within a pak: the historical precedence.
+    let mut slot_of: crate::util::FastMap<String, usize> = crate::util::FastMap::default();
+    slot_of.reserve(scripts.len());
+    for (i, script) in scripts.iter().enumerate() {
+        slot_of
+            .entry(crate::util::lowercase_cow(&script.inner).into_owned())
+            .or_insert(i);
+    }
+    let mut refs_by_slot: Vec<Option<Vec<String>>> = vec![None; scripts.len()];
+    let mut store = |slot: usize, refs: Vec<String>| {
+        refs_by_slot[slot] = (!refs.is_empty()).then_some(refs);
+    };
+    let mut pak_wanted: Vec<(PathBuf, crate::util::FastMap<String, usize>)> = Vec::new();
     for script in scripts {
+        let slot = slot_of[crate::util::lowercase_cow(&script.inner).as_ref()];
         if let Some(path) = &script.loose {
             if let Ok(text) = std::fs::read_to_string(path) {
-                refs_by_inner.insert(script.inner.to_lowercase(), load_script_refs(&text));
+                store(slot, load_script_refs(&text));
             }
         } else if let Some(pak) = &script.pak {
+            let key = crate::util::lowercase_cow(&script.inner).into_owned();
             match pak_wanted.iter_mut().find(|(p, _)| p == pak) {
                 Some((_, wanted)) => {
-                    wanted.insert(script.inner.to_lowercase());
+                    wanted.insert(key, slot);
                 }
                 None => {
-                    pak_wanted.push((
-                        pak.clone(),
-                        [script.inner.to_lowercase()].into_iter().collect(),
-                    ));
+                    pak_wanted.push((pak.clone(), [(key, slot)].into_iter().collect()));
                 }
             }
         }
@@ -181,39 +210,58 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
             pak,
             // Cow: already-lowercase entry names (the bulk of a
             // Scripts.pak) look up without allocating.
-            |name| wanted.contains(crate::util::lowercase_cow(name).as_ref()),
+            |name| wanted.contains_key(crate::util::lowercase_cow(name).as_ref()),
             |name, data| {
                 // Most scripts never call LoadScript: skip the
                 // lossy UTF-8 conversion for those entirely.
-                let refs = if data
-                    .windows(b"LoadScript".len())
-                    .any(|w| w == b"LoadScript")
-                {
+                // Candidate scan on `L` (memchr-ish) instead
+                // of a windows() compare at every byte.
+                let refs = if contains_load_script(data) {
                     load_script_refs(&String::from_utf8_lossy(data))
                 } else {
                     Vec::new()
                 };
-                (name.to_lowercase(), refs)
+                (crate::util::lowercase_cow(name).into_owned(), refs)
             },
         );
-        refs_by_inner.extend(found);
+        for (name, refs) in found {
+            if let Some(&slot) = wanted.get(&name) {
+                store(slot, refs);
+            }
+        }
     }
     let mut missing: Vec<String> = Vec::new();
-    let mut seen_missing: crate::util::FastSet<String> = crate::util::FastSet::default();
+    let mut seen_missing: crate::util::FastSet<&str> = crate::util::FastSet::default();
     for script in scripts {
-        let Some(refs) = refs_by_inner.get(crate::util::lowercase_cow(&script.inner).as_ref())
-        else {
+        let slot = slot_of[crate::util::lowercase_cow(&script.inner).as_ref()];
+        let Some(refs) = &refs_by_slot[slot] else {
             continue;
         };
         for r in refs {
             if !known.contains(crate::util::lowercase_cow(r).as_ref())
-                && seen_missing.insert(r.clone())
+                && seen_missing.insert(r.as_str())
             {
                 missing.push(r.clone());
             }
         }
     }
     missing
+}
+
+/// `LoadScript` substring search scanning for candidate
+/// `L` bytes first (the byte-slice `position` search is
+/// memchr-backed in practice).
+fn contains_load_script(data: &[u8]) -> bool {
+    let needle = b"LoadScript";
+    let mut i = 0;
+    while let Some(off) = data[i..].iter().position(|&b| b == b'L') {
+        i += off;
+        if data[i..].starts_with(needle) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// One syntax problem with its position, so the editor can
