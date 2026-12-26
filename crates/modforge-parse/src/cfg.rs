@@ -908,6 +908,21 @@ fn parse_typed_line(line: &str, setting_first: bool) -> Option<CfgLine> {
 impl CfgDocument {
     #[must_use]
     pub fn parse(text: &str) -> CfgDocument {
+        let mut doc = CfgDocument {
+            lines: Self::parse_lines(text),
+            original: None,
+        };
+        // Snapshot bytes exclude the BOM, as before
+        // (`load` re-attaches the exact file bytes).
+        doc.attach_original(text.trim_start_matches('\u{feff}').as_bytes());
+        doc
+    }
+
+    /// Lines only, no original-bytes snapshot: the
+    /// `replace_text` path, which keeps its existing
+    /// snapshot and must not pay a render + line clone
+    /// for a discarded document.
+    fn parse_lines(text: &str) -> Vec<CfgLine> {
         // Strip a UTF-8 BOM instead of parking it on line one
         // (which made the first setting unparseable).
         let text = text.trim_start_matches('\u{feff}');
@@ -929,12 +944,7 @@ impl CfgDocument {
                 CfgLine::Raw(rewrite_invalid_comment_markers(line))
             }));
         }
-        let mut doc = CfgDocument {
-            lines,
-            original: None,
-        };
-        doc.attach_original(text.as_bytes());
-        doc
+        lines
     }
     #[must_use]
     pub fn load(path: &Path) -> CfgDocument {
@@ -974,7 +984,7 @@ impl CfgDocument {
     /// byte-exact unedited save, and the non-UTF8 edited
     /// save refusal still applies.
     pub fn replace_text(&mut self, text: &str) {
-        self.lines = CfgDocument::parse(text).lines;
+        self.lines = Self::parse_lines(text);
     }
     /// True when the lines still match the parsed snapshot:
     /// [`Self::save`] is then byte-exact.
