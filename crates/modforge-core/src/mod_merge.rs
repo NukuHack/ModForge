@@ -417,14 +417,12 @@ impl FileSrc {
     /// and one was silently dropped from the merge.
     fn content_hash(&self) -> Option<u64> {
         match &self.kind {
-            // util::hash_file is (len, hash); pak hash_entry
-            // below is (hash, size) — mind the order.
             FileSrcKind::Loose(p) => {
-                let (len, hash) = crate::util::hash_file(p).ok()?;
-                (len == self.size).then_some(hash)
+                let fp = crate::util::hash_file(p).ok()?;
+                (fp.len == self.size).then_some(fp.hash)
             }
             FileSrcKind::Pak(p, inner) => match crate::pak::hash_entry(p, inner) {
-                Ok(Some((hash, size))) if size == self.size => Some(hash),
+                Ok(Some(fp)) if fp.len == self.size => Some(fp.hash),
                 _ => None,
             },
             // Same FNV-1a the streamed hashes compute, so a

@@ -71,7 +71,17 @@ impl fmt::Display for Error {
         }
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            Error::Zip(e) => Some(e),
+            Error::Tex(e) => Some(e),
+            Error::Image(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 macro_rules! from_error {
     ($($ty:ty => $variant:ident),* $(,)?) => {$(
         impl From<$ty> for Error {
@@ -92,9 +102,9 @@ impl From<String> for Error {
         Error::Msg(s.into())
     }
 }
-impl From<&str> for Error {
-    fn from(s: &str) -> Self {
-        Error::Msg(s.to_owned().into())
+impl From<&'static str> for Error {
+    fn from(s: &'static str) -> Self {
+        Error::Msg(std::borrow::Cow::Borrowed(s))
     }
 }
 

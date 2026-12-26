@@ -4,7 +4,7 @@
 //! and the game does not care).
 
 use crate::error::{Error, Result};
-use crate::util::{fnv1a, fnv1a_update};
+use crate::util::{fingerprint_reader, Fingerprint};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -136,8 +136,7 @@ fn read_entry_limited(path: &Path, inner: &str, limit: Option<u64>) -> Result<Op
 /// in memory (merge identical-checks on large textures/audio).
 /// Central-directory scan only until the match, then one
 /// decompression pass in chunks.
-pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
-    use std::io::Read as _;
+pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<Fingerprint>> {
     let mut zip = open_pak(path)?;
     let mut idx = None;
     for i in 0..zip.len() {
@@ -157,18 +156,7 @@ pub fn hash_entry(path: &Path, inner: &str) -> Result<Option<(u64, u64)>> {
     }
     let Some(i) = idx else { return Ok(None) };
     let mut entry = zip.by_index(i)?;
-    let mut hash = fnv1a(&[]);
-    let mut size = 0u64;
-    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
-    loop {
-        let n = entry.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash = fnv1a_update(hash, &buf[..n]);
-        size += n as u64;
-    }
-    Ok(Some((hash, size)))
+    Ok(Some(fingerprint_reader(&mut entry)?))
 }
 
 pub fn read_entries_filtered(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<PakEntry>> {
@@ -627,23 +615,11 @@ impl PakWriteData<'_> {
         }
     }
 
-    /// FNV-1a of the contents, streamed for files.
-    fn hash(&self) -> Result<u64> {
+    /// Fingerprint of the contents, streamed for files.
+    fn fingerprint(&self) -> Result<Fingerprint> {
         match self {
-            PakWriteData::Bytes(data) => Ok(fnv1a(data)),
-            PakWriteData::File(path) => {
-                let mut file = std::fs::File::open(path)?;
-                let mut hash = fnv1a(&[]);
-                let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
-                loop {
-                    let read = file.read(&mut buf)?;
-                    if read == 0 {
-                        break;
-                    }
-                    hash = fnv1a_update(hash, &buf[..read]);
-                }
-                Ok(hash)
-            }
+            PakWriteData::Bytes(data) => Ok(Fingerprint::of_bytes(data)),
+            PakWriteData::File(path) => Ok(fingerprint_reader(&mut std::fs::File::open(path)?)?),
         }
     }
 }
@@ -702,7 +678,6 @@ fn verify_pak_inner(
             expected.len()
         )));
     }
-    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
     for (i, (name, data)) in expected.iter().enumerate() {
         let mut entry = zip.by_index(i).map_err(|e| {
             Error::msg(format!(
@@ -722,17 +697,9 @@ fn verify_pak_inner(
                 entry.size()
             )));
         }
-        let mut hash = fnv1a(&[]);
-        loop {
-            let read = entry.read(&mut buf).map_err(|e| {
-                Error::msg(format!("pak verification failed: {name} decompress: {e}"))
-            })?;
-            if read == 0 {
-                break;
-            }
-            hash = fnv1a_update(hash, &buf[..read]);
-        }
-        if hash != data.hash()? {
+        let actual = fingerprint_reader(&mut entry)
+            .map_err(|e| Error::msg(format!("pak verification failed: {name} decompress: {e}")))?;
+        if actual.hash != data.fingerprint()?.hash {
             return Err(Error::msg(format!(
                 "pak verification failed: {name} content hash mismatch"
             )));
@@ -1358,7 +1325,7 @@ pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
             entries.entry(key).or_default().push(MergeCandidate {
                 source,
                 size: entry.data.len(),
-                hash: fnv1a(&entry.data),
+                hash: Fingerprint::of_bytes(&entry.data).hash,
             });
         }
     }
@@ -1491,7 +1458,9 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
             };
             // Source changed since planning: never ship bytes
             // the plan did not analyze.
-            if entry.data.len() != candidate.size || fnv1a(&entry.data) != candidate.hash {
+            if entry.data.len() != candidate.size
+                || Fingerprint::of_bytes(&entry.data).hash != candidate.hash
+            {
                 return Err(Error::msg(format!(
                     "merge source {} entry {key} changed since planning; re-analyze",
                     path.display()

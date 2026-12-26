@@ -294,24 +294,44 @@ pub fn fnv1a_update(mut hash: u64, data: &[u8]) -> u64 {
     hash
 }
 
-/// `(len, fnv1a)` of a file, streamed: sources can be
+/// Streamed content identity: byte length + FNV-1a hash.
+/// One struct instead of `(len, hash)` / `(hash, size)`
+/// tuples whose opposite orders invited silent swaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint {
+    pub len: u64,
+    pub hash: u64,
+}
+
+impl Fingerprint {
+    #[must_use]
+    pub fn of_bytes(data: &[u8]) -> Self {
+        Self {
+            len: data.len() as u64,
+            hash: fnv1a(data),
+        }
+    }
+}
+
+/// Fingerprint a reader streamed in chunks: sources can be
 /// gigabytes and must not be read whole just to compare.
-/// Note the tuple order — pak entry hashes are `(hash, size)`.
-pub fn hash_file(path: &Path) -> Result<(u64, u64)> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path)?;
+pub fn fingerprint_reader(reader: &mut impl std::io::Read) -> std::io::Result<Fingerprint> {
     let mut hash = fnv1a(&[]);
     let mut len = 0u64;
     let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
     loop {
-        let n = file.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
         len += n as u64;
         hash = fnv1a_update(hash, &buf[..n]);
     }
-    Ok((len, hash))
+    Ok(Fingerprint { len, hash })
+}
+
+pub fn hash_file(path: &Path) -> Result<Fingerprint> {
+    Ok(fingerprint_reader(&mut std::fs::File::open(path)?)?)
 }
 
 /// US-ASCII encode like the Java transformer: non-ASCII -> numeric entities.

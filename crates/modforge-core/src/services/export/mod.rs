@@ -11,7 +11,7 @@ use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, writ
 use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
 };
-use crate::util::{hash_file, os_string, same_path};
+use crate::util::{hash_file, os_string, same_path, Fingerprint};
 use crate::validate::{is_patch_table_name, patch_tbl_renamed};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -581,10 +581,10 @@ fn dedupe_entries(entries: PakEntries, dest: &Path) -> Result<PakEntries> {
 
 /// `(inner path, source label, content identity)` for one
 /// destination pak, checked for differing duplicates.
-type EntryClaims = Vec<(String, String, (u64, u64))>;
+type EntryClaims = Vec<(String, String, Fingerprint)>;
 
 fn check_entry_claims(dest: &Path, claims: EntryClaims) -> Result<()> {
-    let mut seen: HashMap<String, (String, String, (u64, u64))> = HashMap::new();
+    let mut seen: HashMap<String, (String, String, Fingerprint)> = HashMap::new();
     for (name, source, identity) in claims {
         let key = name.to_lowercase();
         match seen.get(&key) {

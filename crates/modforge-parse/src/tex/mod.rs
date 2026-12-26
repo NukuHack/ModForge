@@ -38,7 +38,16 @@ impl fmt::Display for TexError {
         }
     }
 }
-impl std::error::Error for TexError {}
+impl std::error::Error for TexError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TexError::Io(e) => Some(e),
+            TexError::Dds(e) => Some(e),
+            TexError::Tiff(e) => Some(e),
+            TexError::Msg(_) => None,
+        }
+    }
+}
 macro_rules! from_error {
     ($($ty:ty => $variant:ident),+ $(,)?) => {$(
         impl From<$ty> for TexError {
