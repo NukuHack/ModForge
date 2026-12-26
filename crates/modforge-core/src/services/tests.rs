@@ -2469,10 +2469,18 @@ fn metadata_load_inventory_and_ensure_preserves_edits() {
     assert!(meta.localizations.is_empty());
     assert!(meta.icons().is_empty());
     assert_eq!(meta.config.get("x").map(String::as_str), Some("1"));
-    assert!(meta.content.table_files >= 1, "{:?}", meta.content);
-    assert_eq!(meta.content.scripts, 1);
-    assert_eq!(meta.content.adb, 1);
-    assert!(meta.content.localization_files >= 1, "{:?}", meta.content);
+    assert!(
+        meta.content[crate::inventory::ContentKind::TableXml] >= 1,
+        "{:?}",
+        meta.content
+    );
+    assert_eq!(meta.content[crate::inventory::ContentKind::Script], 1);
+    assert_eq!(meta.content[crate::inventory::ContentKind::Adb], 1);
+    assert!(
+        meta.content[crate::inventory::ContentKind::Localization] >= 1,
+        "{:?}",
+        meta.content
+    );
     assert!(meta.has_any_content());
 
     // Exporting the metadata mod must not lose table/loc
@@ -2522,7 +2530,7 @@ fn scan_mods_snapshot_is_metadata_only() {
     assert_eq!(mods.len(), 1);
     assert!(mods[0].is_metadata());
     assert!(mods[0].items.is_empty());
-    assert_eq!(mods[0].content.scripts, 1);
+    assert_eq!(mods[0].content[crate::inventory::ContentKind::Script], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

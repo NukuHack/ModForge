@@ -71,59 +71,80 @@ impl ContentKind {
             ContentKind::Other => "other files",
         }
     }
+
+    /// Every kind, in declaration (count-array) order.
+    pub const ALL: [ContentKind; 12] = [
+        ContentKind::TableXml,
+        ContentKind::Storm,
+        ContentKind::Localization,
+        ContentKind::Script,
+        ContentKind::Entity,
+        ContentKind::Adb,
+        ContentKind::Material,
+        ContentKind::Texture,
+        ContentKind::Icon,
+        ContentKind::Audio,
+        ContentKind::Xml,
+        ContentKind::Other,
+    ];
+
+    /// Stable machine key (CLI JSON field name).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            ContentKind::TableXml => "table_files",
+            ContentKind::Storm => "storm_files",
+            ContentKind::Localization => "localization_files",
+            ContentKind::Script => "scripts",
+            ContentKind::Entity => "entities",
+            ContentKind::Adb => "adb",
+            ContentKind::Material => "materials",
+            ContentKind::Texture => "textures",
+            ContentKind::Icon => "icons",
+            ContentKind::Audio => "audio",
+            ContentKind::Xml => "xml_files",
+            ContentKind::Other => "other_files",
+        }
+    }
 }
 
-/// Per-kind file counts for one mod. `Copy`: it rides on
-/// `ModData` and into merge rows without allocation.
+/// Per-kind file counts for one mod, indexed by
+/// [`ContentKind`] (`counts[ContentKind::Script]`). `Copy`:
+/// it rides on `ModData` and into merge rows without
+/// allocation. Array order is `ContentKind::ALL` order,
+/// which is declaration order, so `kind as usize` indexes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModContentCounts {
-    pub table_files: usize,
-    pub storm_files: usize,
-    pub localization_files: usize,
-    pub scripts: usize,
-    pub entities: usize,
-    pub adb: usize,
-    pub materials: usize,
-    pub textures: usize,
-    pub icons: usize,
-    pub audio: usize,
-    pub xml_files: usize,
-    pub other_files: usize,
+    counts: [usize; 12],
+}
+
+impl std::ops::Index<ContentKind> for ModContentCounts {
+    type Output = usize;
+    fn index(&self, kind: ContentKind) -> &usize {
+        &self.counts[kind as usize]
+    }
+}
+
+impl std::ops::IndexMut<ContentKind> for ModContentCounts {
+    fn index_mut(&mut self, kind: ContentKind) -> &mut usize {
+        &mut self.counts[kind as usize]
+    }
 }
 
 impl ModContentCounts {
     pub const fn add(&mut self, kind: ContentKind) {
-        let slot = match kind {
-            ContentKind::TableXml => &mut self.table_files,
-            ContentKind::Storm => &mut self.storm_files,
-            ContentKind::Localization => &mut self.localization_files,
-            ContentKind::Script => &mut self.scripts,
-            ContentKind::Entity => &mut self.entities,
-            ContentKind::Adb => &mut self.adb,
-            ContentKind::Material => &mut self.materials,
-            ContentKind::Texture => &mut self.textures,
-            ContentKind::Icon => &mut self.icons,
-            ContentKind::Audio => &mut self.audio,
-            ContentKind::Xml => &mut self.xml_files,
-            ContentKind::Other => &mut self.other_files,
-        };
-        *slot += 1;
+        self.counts[kind as usize] += 1;
     }
 
     #[must_use]
     pub const fn total(&self) -> usize {
-        self.table_files
-            + self.storm_files
-            + self.localization_files
-            + self.scripts
-            + self.entities
-            + self.adb
-            + self.materials
-            + self.textures
-            + self.icons
-            + self.audio
-            + self.xml_files
-            + self.other_files
+        let mut total = 0;
+        let mut i = 0;
+        while i < self.counts.len() {
+            total += self.counts[i];
+            i += 1;
+        }
+        total
     }
 
     #[must_use]
@@ -135,24 +156,11 @@ impl ModContentCounts {
     /// for badges and provenance lines.
     #[must_use]
     pub fn nonzero(&self) -> Vec<(usize, &'static str)> {
-        [
-            (self.table_files, ContentKind::TableXml),
-            (self.storm_files, ContentKind::Storm),
-            (self.localization_files, ContentKind::Localization),
-            (self.scripts, ContentKind::Script),
-            (self.entities, ContentKind::Entity),
-            (self.adb, ContentKind::Adb),
-            (self.materials, ContentKind::Material),
-            (self.textures, ContentKind::Texture),
-            (self.icons, ContentKind::Icon),
-            (self.audio, ContentKind::Audio),
-            (self.xml_files, ContentKind::Xml),
-            (self.other_files, ContentKind::Other),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, kind)| (n, kind.label()))
-        .collect()
+        ContentKind::ALL
+            .into_iter()
+            .filter(|kind| self[*kind] > 0)
+            .map(|kind| (self[kind], kind.label()))
+            .collect()
     }
 
     /// `"2 scripts, 4 adb"`; `"no files"` when empty.

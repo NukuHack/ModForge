@@ -1025,7 +1025,11 @@ fn perk_icons_pack_into_merged_pak_not_loose() {
             crate::services::IconLoading::FallbackOnly,
         );
         assert_eq!(m.icons().len(), 0, "fallback-only pool empty");
-        assert_eq!(m.content.icons, 5, "inventory sees the icons");
+        assert_eq!(
+            m.content[crate::inventory::ContentKind::Icon],
+            5,
+            "inventory sees the icons"
+        );
         mods.push(m);
     }
     let refs: Vec<&ModData> = mods.iter().collect();
@@ -1108,7 +1112,7 @@ fn perk_icons_pack_into_merged_pak_not_loose() {
     assert_eq!(paks, ["merged_perks.pak"], "single Data pak");
     let reopened = crate::services::load_mod(&folder);
     assert_eq!(reopened.icons().len(), 30, "icons visible on reopen");
-    assert_eq!(reopened.content.icons, 30);
+    assert_eq!(reopened.content[crate::inventory::ContentKind::Icon], 30);
     let report = crate::validate::validate_mod_folder(&folder).unwrap();
     assert_eq!(
         report.counts().0,
@@ -2294,8 +2298,8 @@ fn lua_and_adb_only_metadata_mods_merge_without_false_warning() {
         );
     }
     assert!(!out.provenance.contains("nothing to merge"));
-    assert_eq!(out.data.content.scripts, 1);
-    assert_eq!(out.data.content.adb, 4);
+    assert_eq!(out.data.content[crate::inventory::ContentKind::Script], 1);
+    assert_eq!(out.data.content[crate::inventory::ContentKind::Adb], 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2385,7 +2389,10 @@ fn pak_merge_table_rows_conflict_like_different_mods() {
     let labels: Vec<&str> = summary.iter().map(|s| s.label.as_str()).collect();
     assert_eq!(labels, ["a_tables.pak", "b_tables.pak", "Loose files"]);
     assert!(pak_merge_worthwhile(&summary));
-    assert_eq!(summary[0].content.table_files, 1);
+    assert_eq!(
+        summary[0].content[crate::inventory::ContentKind::TableXml],
+        1
+    );
 
     // Same row, different attribute: an item conflict, not
     // a whole-file pick. Config/localization seed from the

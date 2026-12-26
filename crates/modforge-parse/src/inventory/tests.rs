@@ -67,8 +67,8 @@ fn reported_lua_and_adb_mods_are_not_empty() {
     write(&ladders.join("mod.xml"), b"<mod/>");
     write(&ladders.join("mod.manifest"), b"modid = fast_ladders");
     let inv = collect_mod_inventory(&ladders);
-    assert_eq!(inv.counts.scripts, 1);
-    assert_eq!(inv.counts.xml_files, 1);
+    assert_eq!(inv.counts[ContentKind::Script], 1);
+    assert_eq!(inv.counts[ContentKind::Xml], 1);
     assert_eq!(inv.counts.total(), 2);
     assert_eq!(inv.counts.summary(), "1 scripts, 1 xml files");
 
@@ -80,7 +80,7 @@ fn reported_lua_and_adb_mods_are_not_empty() {
         );
     }
     let inv = collect_mod_inventory(&adb);
-    assert_eq!(inv.counts.adb, 4);
+    assert_eq!(inv.counts[ContentKind::Adb], 4);
     assert!(!inv.counts.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -121,13 +121,26 @@ fn pak_entries_split_dds_dedupe_and_icons() {
     )
     .unwrap();
     let inv = collect_mod_inventory(&m);
-    assert_eq!(inv.counts.scripts, 2, "loose/pak dedupe: {:?}", inv.counts);
-    assert_eq!(inv.counts.adb, 1);
-    assert_eq!(inv.counts.textures, 1, "split-DDS set is one unit");
-    assert_eq!(inv.counts.icons, 1, "icon set separate from textures");
-    assert_eq!(inv.counts.table_files, 1);
-    assert_eq!(inv.counts.localization_files, 1);
-    assert_eq!(inv.counts.materials, 1);
+    assert_eq!(
+        inv.counts[ContentKind::Script],
+        2,
+        "loose/pak dedupe: {:?}",
+        inv.counts
+    );
+    assert_eq!(inv.counts[ContentKind::Adb], 1);
+    assert_eq!(
+        inv.counts[ContentKind::Texture],
+        1,
+        "split-DDS set is one unit"
+    );
+    assert_eq!(
+        inv.counts[ContentKind::Icon],
+        1,
+        "icon set separate from textures"
+    );
+    assert_eq!(inv.counts[ContentKind::TableXml], 1);
+    assert_eq!(inv.counts[ContentKind::Localization], 1);
+    assert_eq!(inv.counts[ContentKind::Material], 1);
     assert_eq!(inv.unreadable_paks, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -212,7 +212,7 @@ mod smoke_tests {
         let mut app = test_app();
         let mut m = ModData::new("lua_mod", "Lua Mod", "", "me", "1.0", "2026");
         m.load_level = modforge_core::model::ModLoadLevel::Metadata;
-        m.content.scripts = 2;
+        m.content[modforge_core::inventory::ContentKind::Script] = 2;
         app.forge.as_mut().unwrap().mods.push(m);
         app.forge.as_mut().unwrap().mods_loaded = true;
         for kind in [

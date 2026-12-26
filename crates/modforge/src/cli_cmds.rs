@@ -689,24 +689,16 @@ pub fn list_mods_cli(json: bool) -> std::process::ExitCode {
         let rows: Vec<serde_json::Value> = mods
             .iter()
             .map(|m| {
+                let content: serde_json::Map<String, serde_json::Value> =
+                    modforge_core::inventory::ContentKind::ALL
+                        .into_iter()
+                        .map(|kind| (kind.key().to_owned(), m.content[kind].into()))
+                        .collect();
                 serde_json::json!({
                     "id": m.id, "name": m.name, "author": m.author,
                     "version": m.mod_version,
                     "supports": m.supports_game_versions,
-                    "content": {
-                        "table_files": m.content.table_files,
-                        "storm_files": m.content.storm_files,
-                        "localization_files": m.content.localization_files,
-                        "scripts": m.content.scripts,
-                        "entities": m.content.entities,
-                        "adb": m.content.adb,
-                        "materials": m.content.materials,
-                        "textures": m.content.textures,
-                        "icons": m.content.icons,
-                        "audio": m.content.audio,
-                        "xml_files": m.content.xml_files,
-                        "other_files": m.content.other_files,
-                    },
+                    "content": content,
                 })
             })
             .collect();

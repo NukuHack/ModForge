@@ -4206,7 +4206,7 @@ pub fn build_sources<S: std::hash::BuildHasher>(
         ));
     }
     if !out.icons().is_empty() {
-        out.content.icons = out.icons().len();
+        out.content[crate::inventory::ContentKind::Icon] = out.icons().len();
     }
     let provenance = provenance(&mods, meta, loose, choices, &out, &r, base_note);
     Ok(MergeOutput {
