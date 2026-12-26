@@ -538,6 +538,26 @@ the current path hurts, then a before/after number.
 | Delete `formats.rs` per-format `serialize()` methods (~110 lines) in favour of the generic XML serializer | S | **nukuhack's call, not a refactor:** the typed serializers are what the parse→serialize→parse round-trip contract (below) is tested against; removing them breaks that contract for Prefab/blend-space/command-list shapes until the trivia-tree stages land. Why not now: it trades a tested guarantee for ~110 lines |
 | Compression-analysis deferrals (external review, triaged 2026-12-21 — do not re-litigate without new evidence) | — | Rejected/deferred: declarative macro/table for adb/material parse+render+`novel_shapes` and one registry `novel_shapes` (round-trip contract at stake; trivia-tree stage 2 replaces these renderers, macro now is throwaway silent-loss risk — revisit on the trivia tree); removing `#[must_use]` via allowing `must_use_candidate` (lint deliberately added 2026-12-13, attributes catch discarded pure results under `unused_must_use = deny` — LOC cosmetics losing signal); sweep replacing qualified `crate::util::`/`crate::xml::`/`crate::pak::` paths with imports (huge churn, speculative savings, qualified paths show origin — opportunistic in touched files only); `game_xml_registry.rs` to `include_str!`/build.rs data (loses compile-time checking and const sorted-table/binary-search shape, adds startup parse/build complexity; rows already one-per-line diffable); sharing bench/example helper lines between `benches/hot_paths.rs` and `examples/perf.rs` (separate targets, common-module hack for ~34 lines). Collected-file family: shared `Origin` embedding measured 2026-12-21 at core −4 lines / +8 with call-site churn — aborted, not worth Deref magic; the one real twin (`collect_*_from_pak` adb/material) unified as `pak::collect_parsed_from_pak` instead. GUI load/clone/save family unification remains a roadmapped slice only (unverifiable GUI churn, do opportunistically per page) |
 
+### Optimize-batch overflow (2026-12-26)
+
+Found by the 2026-12-26 parse optimize batch, deliberately not
+done there: each is its own batch with its own measurement or
+risk review, not a rider on an alloc-trimming change.
+
+| Item | Why not now |
+|---|---|
+| `Origin` enum + `Collected<T>` unification (~335 refs across core/parse/GUI) | Churn: touches every collected-file family and its GUI rows at once; the earlier Origin-embedding probe measured net-negative LOC (see compression deferrals above), so this needs a fresh design + measurement, not a sweep |
+| `formats.rs` sectioned-XML dedupe (Prefab/blend/commands/GameXml share one sectioned shape) | Risk: per-format round-trip contract is tested against the separate serializers; dedupe must prove parse→serialize→parse identity per format first (trivia-tree stage may subsume it) |
+| adb/material/storm `from_root_owned` consuming the DOM instead of cloning out of `&XmlNode` | Risk/churn: every caller holding the root for warnings/raw sections must be audited; clone cost is load-time, measure on base-game-scale `.adb` before changing the boundary |
+| pak `plan_merge` streaming hash (hash entries without holding them) + `canonical_inner_path` single-pass `Cow` | Measure first: plan_merge currently reads entries whole; streaming changes error/skip semantics for corrupt entries and needs a large-pak bench to justify |
+| archive `Guard` normalize-once (normalize each entry path once, reuse for checks) | Risk: path-safety checks are security-sensitive; normalize-once must keep every rejection identical, with the fuzz corpus as the net — own change, not a rider |
+| tex mip-0-only load + assemble into the final buffer (skip decoding/holding unused mips, no intermediate copy) | Measure first: decode cost vs memory on real split-DDS sets; partial-mip behaviour for truncated sets must stay forgiving exactly as today |
+| xml `lossy_shapes` fused into parse (one event pass instead of parse + shape scan) | Risk: lossy-shape warnings are a tested contract (stage 1 round-trip); fusing changes where shapes are detected and needs the corpus warning counts pinned before/after |
+| lua completions prefix-filter during `defined_identifiers` (filter by typed prefix while collecting) | Measure first: completions already compute once per frame and dedup is O(n); profile a large script before coupling the collector to the query |
+| `FileKind` enum replacing stringly file-kind tags | Churn: tags cross core/GUI/CLI boundaries and persisted settings; needs an inventory of every spelling before an enum can be exhaustive without breaking saved state |
+| `DecodedImage` pixels enum (typed pixel formats instead of a byte buffer + format tag) | Risk: tex convert paths are byte-layout sensitive (TIFF/DDS tags); enum-ify only with byte-identical output checks on real exports |
+| `CommentOverride` enum for cfg comment-marker handling | Churn/risk: cfg byte-exact save depends on the current marker rewriting; enum is cosmetic until a third override mode exists — revisit if one appears |
+
 A note on total size, so nobody re-litigates it: 75,370 lines of
 Rust at `a383c78` (92 files; core 42,530, GUI 27,428, standalone
 test files 5,412, plus inline tests counted inside core/GUI).
