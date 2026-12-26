@@ -3,11 +3,10 @@
 
 use crate::language::Language;
 use crate::paths::child_dirs_ci;
-use crate::util::{escape_xml, write_xml};
+use crate::util::{escape_xml_into, write_xml, FastSet};
 use crate::xml::parse;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::Path;
 
 pub type LangMap = BTreeMap<Language, IndexMap<String, String>>;
@@ -18,26 +17,33 @@ pub fn parse_table(bytes: &[u8]) -> IndexMap<String, String> {
         return IndexMap::new();
     };
     let mut out = IndexMap::with_capacity(root.children.len());
+    // Consume the DOM: cell text moves into the map
+    // instead of cloning every value (tens of thousands
+    // of rows per language).
     for row in root
         .children
-        .iter()
+        .into_iter()
         .filter(|r| r.tag.eq_ignore_ascii_case("Row"))
     {
         // Key is the first Cell, value the third; legacy
         // two-cell rows (`key`, `value`) take the second.
-        // No Vec per row (tens of thousands per language).
         let mut cells = row
             .children
-            .iter()
+            .into_iter()
             .filter(|c| c.tag.eq_ignore_ascii_case("Cell"));
-        let (Some(key_cell), Some(second)) = (cells.next(), cells.next()) else {
+        let (Some(mut key_cell), Some(mut second)) = (cells.next(), cells.next()) else {
             continue;
         };
-        let value_cell = cells.next().unwrap_or(second);
+        let mut value_cell = cells.next().unwrap_or_else(|| std::mem::take(&mut second));
         let key = key_cell.text.trim();
         if !key.is_empty() {
             // empty values are kept: a mod may blank a game string
-            out.insert(key.to_owned(), value_cell.text.clone());
+            let key = if key.len() == key_cell.text.len() {
+                std::mem::take(&mut key_cell.text)
+            } else {
+                key.to_owned()
+            };
+            out.insert(key, std::mem::take(&mut value_cell.text));
         }
     }
     out
@@ -82,7 +88,9 @@ pub fn merge_table_entries<'a>(
     sorted.sort_by_cached_key(|(name, _)| (table_file_rank(name), *name));
     let mut map = IndexMap::new();
     for (_, data) in sorted {
-        for (key, value) in parse_table(data) {
+        let parsed = parse_table(data);
+        map.reserve(parsed.len());
+        for (key, value) in parsed {
             map.entry(key).or_insert(value);
         }
     }
@@ -94,11 +102,38 @@ pub fn merge_table_entries<'a>(
 /// preserving the duplicated pak byte-for-byte).
 #[must_use]
 pub fn has_duplicate_keys<'a>(entries: impl IntoIterator<Item = &'a [u8]>) -> bool {
-    let mut seen = std::collections::HashSet::new();
-    entries
-        .into_iter()
-        .flat_map(|data| parse_table(data).into_keys())
-        .any(|key| !seen.insert(key))
+    // Keys only: values are never materialized into a map.
+    // A key repeated within one file is not a duplicate
+    // here (parse_table dedupes it into one entry), so
+    // each file's keys dedupe before the cross-file check.
+    let mut seen: FastSet<String> = FastSet::default();
+    for data in entries {
+        let Some(root) = parse(data) else {
+            continue;
+        };
+        let mut file_keys: FastSet<&str> = FastSet::default();
+        for row in root
+            .children
+            .iter()
+            .filter(|r| r.tag.eq_ignore_ascii_case("Row"))
+        {
+            let mut cells = row
+                .children
+                .iter()
+                .filter(|c| c.tag.eq_ignore_ascii_case("Cell"));
+            let (Some(key_cell), Some(_second)) = (cells.next(), cells.next()) else {
+                continue;
+            };
+            let key = key_cell.text.trim();
+            if key.is_empty() || !file_keys.insert(key) {
+                continue;
+            }
+            if !seen.insert(key.to_owned()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[must_use]
@@ -111,25 +146,34 @@ pub fn render_table(entries: &IndexMap<String, String>) -> String {
     let mut out =
         String::with_capacity(sorted.iter().map(|(k, v)| k.len() * 2 + v.len() + 64).sum());
     out.push_str("<Table>\n");
+    // Key escaped once into a reused scratch, emitted twice.
+    // Exact historical bytes: a string with no `&<>"'` is
+    // emitted raw (literal newline/tab included); one with
+    // any of them goes through escape_xml_into, which also
+    // entity-escapes `\n\r\t`. Do not "fix" either side.
+    let mut key_scratch = String::new();
     for (key, value) in sorted {
-        fn esc(t: &str) -> std::borrow::Cow<'_, str> {
-            // escape_xml allocates even when nothing needs escaping
-            if t.contains(['&', '<', '>', '"', '\'']) {
-                std::borrow::Cow::Owned(escape_xml(t))
-            } else {
-                std::borrow::Cow::Borrowed(t)
-            }
-        }
-        let _ = write!(
-            out,
-            "  <Row>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n  </Row>\n",
-            esc(key),
-            esc(key),
-            esc(value)
-        );
+        key_scratch.clear();
+        escape_table_text(&mut key_scratch, key);
+        out.push_str("  <Row>\n    <Cell>");
+        out.push_str(&key_scratch);
+        out.push_str("</Cell>\n    <Cell>");
+        out.push_str(&key_scratch);
+        out.push_str("</Cell>\n    <Cell>");
+        escape_table_text(&mut out, value);
+        out.push_str("</Cell>\n  </Row>\n");
     }
     out.push_str("</Table>");
     out
+}
+
+/// `render_table`'s historical escaping (see there).
+fn escape_table_text(out: &mut String, text: &str) {
+    if text.contains(['&', '<', '>', '"', '\'']) {
+        escape_xml_into(out, text);
+    } else {
+        out.push_str(text);
+    }
 }
 
 /// Entries as editable table XML, in entry order (the
@@ -138,15 +182,29 @@ pub fn render_table(entries: &IndexMap<String, String>) -> String {
 /// user's cursor).
 #[must_use]
 pub fn render_table_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
-    let mut out = String::from("<Table>\n");
+    let entries: Vec<(&str, &str)> = entries.into_iter().collect();
+    let mut out = String::with_capacity(
+        entries
+            .iter()
+            .map(|(k, v)| k.len() * 2 + v.len() + 64)
+            .sum::<usize>()
+            + 16,
+    );
+    out.push_str("<Table>\n");
+    // Key escaped once into a reused scratch, emitted twice.
+    // Full escape_xml_into semantics here (unlike
+    // render_table): `\n\r\t` become character references.
+    let mut key_scratch = String::new();
     for (key, value) in entries {
-        let _ = write!(
-            out,
-            "  <Row>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n    <Cell>{}</Cell>\n  </Row>\n",
-            escape_xml(key),
-            escape_xml(key),
-            escape_xml(value)
-        );
+        key_scratch.clear();
+        escape_xml_into(&mut key_scratch, key);
+        out.push_str("  <Row>\n    <Cell>");
+        out.push_str(&key_scratch);
+        out.push_str("</Cell>\n    <Cell>");
+        out.push_str(&key_scratch);
+        out.push_str("</Cell>\n    <Cell>");
+        escape_xml_into(&mut out, value);
+        out.push_str("</Cell>\n  </Row>\n");
     }
     out.push_str("</Table>\n");
     out
@@ -175,39 +233,53 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
         .filter(|w| !w.contains("text whitespace"))
         .collect();
     let mut entries: Vec<(String, String)> = Vec::with_capacity(root.children.len());
-    for row in &root.children {
+    // O(n) duplicate check; the error still names the
+    // first duplicate in file order.
+    let mut seen: FastSet<String> = FastSet::default();
+    seen.reserve(root.children.len());
+    for mut row in root.children {
         if !row.tag.eq_ignore_ascii_case("Row") {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
                 format!("expected <Row> inside <Table>, found <{}>", row.tag),
             ));
         }
-        let cells: Vec<&crate::xml::XmlNode> = row
+        // Iterator cells, no per-row Vec: count + first/last.
+        let child_count = row.children.len();
+        let mut cell_count = 0usize;
+        let mut key = String::new();
+        let mut value = String::new();
+        for cell in row
             .children
-            .iter()
+            .iter_mut()
             .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
-            .collect();
-        if !matches!(cells.len(), 2 | 3) || row.children.len() != cells.len() {
+        {
+            if cell_count == 0 {
+                cell.text.trim().clone_into(&mut key);
+            }
+            value = std::mem::take(&mut cell.text);
+            cell_count += 1;
+        }
+        if !matches!(cell_count, 2 | 3) || child_count != cell_count {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
                 "each <Row> needs three <Cell> elements (key, key, value) or the legacy two (key, value)"
                     .to_owned(),
             ));
         }
-        let key = cells[0].text.trim().to_owned();
         if key.is_empty() {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
                 "localization key must not be empty".to_owned(),
             ));
         }
-        if entries.iter().any(|(k, _)| *k == key) {
+        if !seen.insert(key.clone()) {
             return Err(crate::xml::XmlParseError::at_root(
                 text,
                 format!("duplicate localization key `{key}`"),
             ));
         }
-        entries.push((key, cells[cells.len() - 1].text.clone()));
+        entries.push((key, value));
     }
     Ok((entries, warnings))
 }
@@ -272,17 +344,8 @@ fn lang_xml_identity(name: &str, pak: bool) -> Option<Language> {
 #[must_use]
 pub fn loc_paks(dir: &Path, lang: Language) -> Vec<std::path::PathBuf> {
     let want = format!("{}_xml.pak", lang.pak_stem());
-    let mut paks: Vec<std::path::PathBuf> = Vec::new();
-    for root in child_dirs_ci(dir, "Localization") {
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            paks.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
-                p.is_file()
-                    && p.file_name().is_some_and(|n| {
-                        lang_xml_identity(&n.to_string_lossy(), true) == Some(lang)
-                    })
-            }));
-        }
-    }
+    let mut paks = loc_entries(dir, lang, true);
+    // Canonical spelling first, then path order.
     paks.sort_by(|a, b| {
         let rank = |p: &std::path::PathBuf| {
             usize::from(p.file_name().is_none_or(|n| n.to_string_lossy() != want))
@@ -297,19 +360,26 @@ pub fn loc_paks(dir: &Path, lang: Language) -> Vec<std::path::PathBuf> {
 /// shape validate already reads keys from).
 #[must_use]
 pub fn loc_loose_folders(dir: &Path, lang: Language) -> Vec<std::path::PathBuf> {
-    let mut folders: Vec<std::path::PathBuf> = Vec::new();
+    let mut folders = loc_entries(dir, lang, false);
+    folders.sort();
+    folders
+}
+
+/// Shared discovery: `<Language>_xml.pak` files (`pak`) or
+/// `<Language>_xml/` folders under every case-variant
+/// `Localization/` root, unsorted (callers own the order).
+fn loc_entries(dir: &Path, lang: Language, pak: bool) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
     for root in child_dirs_ci(dir, "Localization") {
         if let Ok(rd) = std::fs::read_dir(&root) {
-            folders.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
-                p.is_dir()
-                    && p.file_name().is_some_and(|n| {
-                        lang_xml_identity(&n.to_string_lossy(), false) == Some(lang)
-                    })
+            out.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                (if pak { p.is_file() } else { p.is_dir() })
+                    && p.file_name()
+                        .is_some_and(|n| lang_xml_identity(&n.to_string_lossy(), pak) == Some(lang))
             }));
         }
     }
-    folders.sort();
-    folders
+    out
 }
 
 /// One language's table from `<dir>/Localization/`:
@@ -432,19 +502,25 @@ impl UiStrings {
         }
     }
 
-    /// Configured language -> English -> raw key. `{0}`/`{1}` substitution
-    /// like Java `MessageFormat` (without its whitespace collapsing).
-    pub fn get(&self, lang: Language, key: &str, args: &[&str]) -> String {
-        if key.trim().is_empty() {
-            return args.join(" ");
-        }
-        let raw = self
-            .map
+    /// Configured language (non-blank) -> English -> the
+    /// key itself: the one lookup `get`/`get_ref` share.
+    fn raw<'a>(&'a self, lang: Language, key: &'a str) -> &'a str {
+        self.map
             .get(&lang)
             .and_then(|m| m.get(key))
             .filter(|s| !s.trim().is_empty())
             .or_else(|| self.map.get(&Language::ENGLISH).and_then(|m| m.get(key)))
-            .map_or(key, String::as_str);
+            .map_or(key, String::as_str)
+    }
+
+    /// Configured language -> English -> raw key. `{0}`/`{1}` substitution
+    /// like Java `MessageFormat` (without its whitespace collapsing).
+    #[must_use]
+    pub fn get(&self, lang: Language, key: &str, args: &[&str]) -> String {
+        if key.trim().is_empty() {
+            return args.join(" ");
+        }
+        let raw = self.raw(lang, key);
         if !raw.contains("''") && !raw.contains('{') {
             return raw.to_owned();
         }
@@ -501,17 +577,12 @@ impl UiStrings {
     /// Borrowed lookup for the common no-args, no-escapes case:
     /// per-frame labels (sidebar) should not allocate a String
     /// per label per frame.
+    #[must_use]
     pub fn get_ref<'a>(&'a self, lang: Language, key: &'a str) -> std::borrow::Cow<'a, str> {
         if key.trim().is_empty() {
             return std::borrow::Cow::Borrowed("");
         }
-        let raw = self
-            .map
-            .get(&lang)
-            .and_then(|m| m.get(key))
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| self.map.get(&Language::ENGLISH).and_then(|m| m.get(key)))
-            .map_or(key, String::as_str);
+        let raw = self.raw(lang, key);
         if raw.contains("''") || raw.contains('{') {
             std::borrow::Cow::Owned(self.get(lang, key, &[]))
         } else {
