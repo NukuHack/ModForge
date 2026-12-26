@@ -55,23 +55,6 @@ impl Language {
     pub const fn iso_code(&self) -> &'static str {
         self.0.iso_code
     }
-    /// By constant (`ENGLISH`), English name (`English`) or
-    /// pak stem (`Chineses`), case-insensitive: authored
-    /// spellings vary (`english_xml.pak` is valid input) and
-    /// identity must not depend on their casing. Display
-    /// always uses the canonical name.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Language> {
-        Self::all().find(|l| {
-            l.constant().eq_ignore_ascii_case(name)
-                || l.name().eq_ignore_ascii_case(name)
-                || l.pak_stem().eq_ignore_ascii_case(name)
-        })
-    }
-    #[must_use]
-    pub fn from_display_name(name: &str) -> Option<Language> {
-        Self::all().find(|l| crate::util::eq_ignore_case(l.display_name(), name.trim()))
-    }
     /// Any identity spelling a file/folder/config may carry:
     /// constant, English name, display name, pak stem or ISO
     /// code, case-insensitive, with `_`/`-`/parentheses

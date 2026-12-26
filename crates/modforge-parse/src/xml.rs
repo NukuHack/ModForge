@@ -288,13 +288,6 @@ impl std::fmt::Display for XmlParseError {
 impl std::error::Error for XmlParseError {}
 
 impl XmlParseError {
-    /// Error at a byte offset in `text` (root-tag mismatches
-    /// and other checks above the parser itself).
-    #[must_use]
-    pub fn at(text: &str, byte_pos: usize, message: String) -> Self {
-        parse_error(text, byte_pos, message)
-    }
-
     /// Error pointing at the root element's start tag.
     #[must_use]
     pub fn at_root(text: &str, message: String) -> Self {

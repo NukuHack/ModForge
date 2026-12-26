@@ -17,24 +17,6 @@ pub struct ValueEnum {
 mod value_enums;
 pub use value_enums::VALUE_ENUMS;
 
-#[derive(Debug, Clone, Copy)]
-pub struct ItemCategory {
-    pub constant: &'static str,
-    pub instanceable: bool,
-}
-
-impl ItemCategory {
-    const fn new(constant: &'static str, instanceable: bool) -> Self {
-        Self {
-            constant,
-            instanceable,
-        }
-    }
-}
-
-mod item_categories;
-pub use item_categories::ITEM_CATEGORY_INSTANCEABLE;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LanguageInfo {
     pub constant: &'static str,

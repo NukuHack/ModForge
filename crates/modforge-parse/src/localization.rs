@@ -349,27 +349,6 @@ pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<Stri
     (!map.is_empty()).then_some(map)
 }
 
-/// Resolve a localization key: mod first, then base game.
-#[must_use]
-pub fn resolve<'a>(
-    key: &str,
-    lang: Language,
-    mod_map: Option<&'a LangMap>,
-    game_map: &'a LangMap,
-) -> Option<&'a str> {
-    let key = key.trim();
-    // mod, then base game, then both again in English
-    [
-        (mod_map, lang),
-        (Some(game_map), lang),
-        (mod_map, Language::ENGLISH),
-        (Some(game_map), Language::ENGLISH),
-    ]
-    .into_iter()
-    .find_map(|(map, lang)| map.and_then(|m| m.get(&lang)).and_then(|m| m.get(key)))
-    .map(String::as_str)
-}
-
 // ── Bundled UI translations ───────────────────────────────────────────────
 
 fn ui_source(lang: Language) -> Option<&'static str> {

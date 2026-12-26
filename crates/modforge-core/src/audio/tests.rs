@@ -190,9 +190,9 @@ fn row(inner: &str, source: &str, localization: bool) -> CollectedAudio {
 
 #[test]
 fn language_derives_from_pak_and_path() {
-    let english = Language::from_name("English").unwrap();
-    let czech = Language::from_name("Czech").unwrap();
-    let chinese = Language::from_name("Chinese (Simplified)").unwrap();
+    let english = Language::from_any("English").unwrap();
+    let czech = Language::from_any("Czech").unwrap();
+    let chinese = Language::from_any("Chinese (Simplified)").unwrap();
     // Voiceover pak, text-style pak, loose language folder.
     assert_eq!(
         row("Localization/dialog/a.ogg", "english.pak", true).language(),
@@ -208,7 +208,7 @@ fn language_derives_from_pak_and_path() {
     );
     assert_eq!(
         row("Localization/German/Dialog/a.ogg", "", true).language(),
-        Some(Language::from_name("German").unwrap())
+        Some(Language::from_any("German").unwrap())
     );
     // Mod-added Vietnamese voiceover pak, any casing.
     assert_eq!(
@@ -251,7 +251,7 @@ fn language_derives_from_pak_and_path() {
 
 #[test]
 fn filter_composes_language_source_and_search() {
-    let english = Language::from_name("English").unwrap();
+    let english = Language::from_any("English").unwrap();
     let rows = vec![
         row("Localization/dialog/henry.ogg", "english.pak", true),
         row("Localization/dialog/henry.ogg", "czech.pak", true),
@@ -342,7 +342,7 @@ fn filter_composes_language_source_and_search() {
     // unmarked/non-localization rows contribute none.
     assert_eq!(
         audio_languages(&rows),
-        [Language::from_name("Czech").unwrap(), english]
+        [Language::from_any("Czech").unwrap(), english]
     );
     assert!(audio_languages(&rows[3..]).is_empty());
 }
