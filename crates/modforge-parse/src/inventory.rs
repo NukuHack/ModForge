@@ -14,8 +14,7 @@
 
 use crate::files::{is_texture_file, split_dds_base_ref};
 use crate::paths::{child_dirs_ci, is_stage_inner};
-use crate::util::{contains_ignore_case, ends_with_ignore_case};
-use std::collections::BTreeMap;
+use crate::util::{contains_ignore_case, ends_with_ignore_case, FastMap};
 use std::path::{Path, PathBuf};
 
 /// What one shipped file is, by destination shape. Table
@@ -227,7 +226,31 @@ fn starts_with_path_ci(path: &str, prefix: &str) -> bool {
 /// over paths, merge over every emitted file.
 #[must_use]
 pub fn classify_content(dest: &str) -> ContentKind {
-    let inner = inner_of(dest);
+    classify_impl(
+        inner_of(dest),
+        starts_with_path_ci(dest, "localization/"),
+        false,
+    )
+}
+
+/// Classify `top/rel` without building the joined string
+/// (inventory's per-file path). Only the two real tops take
+/// the alloc-free path; any other top falls back to the
+/// joined destination so semantics stay exact for all input.
+fn classify_parts(top: &str, rel: &str) -> ContentKind {
+    if top.eq_ignore_ascii_case("data") {
+        classify_impl(rel, false, false)
+    } else if top.eq_ignore_ascii_case("localization") {
+        // Inner is `Localization/<rel>`: the `libs/...`
+        // prefix rules cannot fire (`prefixed`), and the
+        // destination is under `localization/` by construction.
+        classify_impl(rel, true, true)
+    } else {
+        classify_content(&format!("{top}/{rel}"))
+    }
+}
+
+fn classify_impl(inner: &str, dest_is_localization: bool, prefixed: bool) -> ContentKind {
     let ext_is = |ext: &str| ends_with_ignore_case(inner, ext);
     if ext_is(".ogg")
         || ext_is(".wav")
@@ -257,14 +280,14 @@ pub fn classify_content(dest: &str) -> ContentKind {
         || ext_is(".tga")
         || ext_is(".bmp")
     {
-        return if starts_with_path_ci(inner, "libs/ui/textures") {
+        return if !prefixed && starts_with_path_ci(inner, "libs/ui/textures") {
             ContentKind::Icon
         } else {
             ContentKind::Texture
         };
     }
     if ext_is(".xml") || ext_is(".tbl") {
-        if starts_with_path_ci(inner, "libs/tables/") {
+        if !prefixed && starts_with_path_ci(inner, "libs/tables/") {
             return ContentKind::TableXml;
         }
         // Folder context (any casing/separator), a leading
@@ -273,7 +296,7 @@ pub fn classify_content(dest: &str) -> ContentKind {
         // no folder to judge by, and the name is the
         // identity the game loads it by.
         let file = inner.rsplit(['/', '\\']).next().unwrap_or(inner);
-        if starts_with_path_ci(dest, "localization/")
+        if dest_is_localization
             || contains_ignore_case(inner, "localization/")
             || contains_ignore_case(inner, "localization\\")
             || starts_with_path_ci(inner, "lang/")
@@ -324,16 +347,61 @@ const fn is_bookkeeping_root(name: &str) -> bool {
 /// Dedupe key for one destination: case-insensitive, and a
 /// split-DDS set collapses to its base so the set is one
 /// texture/icon unit however many parts ship.
-fn unit_key(dest: &str) -> String {
-    let base = split_dds_base_ref(dest).unwrap_or(dest);
-    base.replace('\\', "/").to_lowercase()
+/// Fold `s` into `out` (cleared first): `\\` -> `/`, then
+/// Unicode lowercase, char-wise into the reused scratch.
+/// `str::to_lowercase` differs from char-wise only for
+/// Greek final sigma (context-sensitive), so a `Σ` takes
+/// the allocating whole-string path to keep dedupe exact.
+fn fold_into(out: &mut String, s: &str) {
+    out.clear();
+    if s.contains('Σ') {
+        out.push_str(&s.replace('\\', "/").to_lowercase());
+        return;
+    }
+    for ch in s.chars() {
+        if ch == '\\' {
+            out.push('/');
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
+}
+
+fn unit_key_into(out: &mut String, dest: &str) {
+    fold_into(out, split_dds_base_ref(dest).unwrap_or(dest));
+}
+
+/// `unit_key_into` for `top/rel` without joining first.
+/// Sigma context: the char before `rel` is `/` (not cased),
+/// so folding `rel` as its own string matches folding the
+/// joined destination.
+fn unit_key_parts_into(out: &mut String, top: &str, rel: &str) {
+    let base = split_dds_base_ref(rel).unwrap_or(rel);
+    if base.contains('Σ') {
+        fold_into(out, top);
+        out.push('/');
+        out.push_str(&base.replace('\\', "/").to_lowercase());
+        return;
+    }
+    fold_into(out, top);
+    out.push('/');
+    for ch in base.chars() {
+        if ch == '\\' {
+            out.push('/');
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
 }
 
 struct Collector {
     /// unit key -> kind; loose wins over pak for the same
     /// destination (kind can differ only by casing games,
     /// but the loose file is what the game reads first).
-    units: BTreeMap<String, (ContentKind, bool)>,
+    units: FastMap<String, (ContentKind, bool)>,
+    /// Reused dedupe-key buffer: the key is cloned only
+    /// when a unit is first inserted.
+    scratch: String,
     unreadable_paks: usize,
     warnings: Vec<String>,
     pak_bytes: u64,
@@ -342,16 +410,57 @@ struct Collector {
 
 impl Collector {
     fn add(&mut self, dest: &str, loose: bool) {
-        let key = unit_key(dest);
-        match self.units.get_mut(&key) {
-            Some((kind, was_loose)) => {
-                if loose && !*was_loose {
-                    *kind = classify_content(dest);
-                    *was_loose = true;
-                }
+        unit_key_into(&mut self.scratch, dest);
+        self.add_keyed(loose, || classify_content(dest));
+    }
+
+    fn add_parts(&mut self, top: &str, rel: &str, loose: bool) {
+        unit_key_parts_into(&mut self.scratch, top, rel);
+        self.add_keyed(loose, || classify_parts(top, rel));
+    }
+
+    /// Insert/upgrade the unit whose key is in `scratch`;
+    /// `classify` runs only when the kind is actually needed
+    /// (first sight, or a loose file upgrading a pak entry).
+    fn add_keyed(&mut self, loose: bool, classify: impl FnOnce() -> ContentKind) {
+        if let Some((kind, was_loose)) = self.units.get_mut(self.scratch.as_str()) {
+            if loose && !*was_loose {
+                *kind = classify();
+                *was_loose = true;
             }
-            None => {
-                self.units.insert(key, (classify_content(dest), loose));
+            return;
+        }
+        let key = self.scratch.clone();
+        self.units.insert(key, (classify(), loose));
+    }
+
+    /// Root files of `dir` (top level only, sorted):
+    /// bookkeeping skipped; paks count as Data when
+    /// `paks_as_data`, else skipped (loose source: paks are
+    /// their own merge sources).
+    fn add_root(&mut self, dir: &Path, paks_as_data: bool) {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        for file in files {
+            if file.file_name().is_none() {
+                continue;
+            }
+            let name = crate::util::os_string(file.file_name());
+            if is_bookkeeping_root(&name) {
+                continue;
+            }
+            if ends_with_ignore_case(&name, ".pak") {
+                if paks_as_data {
+                    self.add_pak(&file, "Data");
+                }
+            } else {
+                self.add(&name, true);
             }
         }
     }
@@ -359,25 +468,27 @@ impl Collector {
     fn add_pak(&mut self, pak: &Path, top: &str) {
         let size = std::fs::metadata(pak).map_or(0, |m| m.len());
         self.pak_bytes += size;
-        let name = pak
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         if self
             .largest_pak
             .as_ref()
             .is_none_or(|(_, largest)| size > *largest)
         {
-            self.largest_pak = Some((name, size));
+            self.largest_pak = Some((crate::util::os_string(pak.file_name()), size));
         }
         match crate::pak::entry_index(pak) {
             Ok(entries) => {
                 for (name, _size) in entries {
-                    let inner = name.replace('\\', "/");
+                    // entry_index already normalizes `\\`;
+                    // only pay the replace when one survived.
+                    let inner = if name.contains('\\') {
+                        name.replace('\\', "/")
+                    } else {
+                        name
+                    };
                     if top == "Data" && is_stage_inner(&inner) {
                         continue;
                     }
-                    self.add(&format!("{top}/{inner}"), false);
+                    self.add_parts(top, &inner, false);
                 }
             }
             Err(e) => {
@@ -407,7 +518,12 @@ impl Collector {
             let Ok(rel) = file.strip_prefix(dir) else {
                 continue;
             };
-            let rel = rel.to_string_lossy().replace('\\', "/");
+            let rel = rel.to_string_lossy();
+            let rel: std::borrow::Cow<'_, str> = if rel.contains('\\') {
+                std::borrow::Cow::Owned(rel.replace('\\', "/"))
+            } else {
+                rel
+            };
             if top == "Data" && is_stage_inner(&rel) {
                 continue;
             }
@@ -416,16 +532,17 @@ impl Collector {
                     self.add_pak(&file, top);
                 }
             } else {
-                self.add(&format!("{top}/{rel}"), true);
+                self.add_parts(top, &rel, true);
             }
         }
     }
 }
 
 impl Collector {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
-            units: BTreeMap::new(),
+            units: FastMap::default(),
+            scratch: String::new(),
             unreadable_paks: 0,
             warnings: Vec::new(),
             pak_bytes: 0,
@@ -433,6 +550,12 @@ impl Collector {
         }
     }
 
+    // Counts only: hash iteration order cannot leak into
+    // the result (per-kind totals, no ordering).
+    #[allow(
+        clippy::iter_over_hash_type,
+        reason = "per-kind totals only; hash order cannot leak"
+    )]
     fn finish(self) -> ModInventory {
         let mut counts = ModContentCounts::default();
         for (kind, _loose) in self.units.values() {
@@ -469,24 +592,7 @@ pub fn collect_loose_inventory(roots: &[(PathBuf, String)]) -> ModInventory {
     let mut collector = Collector::new();
     for (dir, top) in roots {
         if top.is_empty() {
-            // Root: top-level loose files only.
-            let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-                .map(|rd| {
-                    rd.filter_map(|e| e.ok().map(|e| e.path()))
-                        .filter(|p| p.is_file())
-                        .collect()
-                })
-                .unwrap_or_default();
-            files.sort();
-            for file in files {
-                let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                    continue;
-                };
-                if is_bookkeeping_root(&name) || ends_with_ignore_case(&name, ".pak") {
-                    continue;
-                }
-                collector.add(&name, true);
-            }
+            collector.add_root(dir, false);
         } else {
             collector.add_loose_tree_paks(dir, top, top != "Data");
         }
@@ -511,27 +617,7 @@ pub fn collect_mod_inventory(mod_path: &Path) -> ModInventory {
         collector.add_loose_tree(&dir, "Localization");
     }
     // Root: top-level loose files + root paks as Data.
-    let mut root_files: Vec<PathBuf> = std::fs::read_dir(mod_path)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_file())
-                .collect()
-        })
-        .unwrap_or_default();
-    root_files.sort();
-    for file in root_files {
-        let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        if is_bookkeeping_root(&name) {
-            continue;
-        }
-        if ends_with_ignore_case(&name, ".pak") {
-            collector.add_pak(&file, "Data");
-        } else {
-            collector.add(&name, true);
-        }
-    }
+    collector.add_root(mod_path, true);
     collector.finish()
 }
 
