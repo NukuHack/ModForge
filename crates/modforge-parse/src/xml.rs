@@ -209,7 +209,7 @@ impl XmlNode {
     /// attributes; that produced broken XML, fixed here).
     #[must_use]
     pub fn render(&self, depth: usize) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(render_estimate(self));
         self.render_into(&mut out, depth);
         out
     }
@@ -816,6 +816,34 @@ pub(crate) fn has_declaration(text: &str) -> bool {
     text.trim_start_matches('\u{feff}')
         .trim_start()
         .starts_with("<?xml")
+}
+
+/// Rough rendered size of a node tree, for reserving the
+/// serialize buffer once instead of regrowing it (escape
+/// expansion and indentation make this an estimate, not
+/// exact; saturating so a huge tree cannot overflow).
+pub(crate) fn render_estimate(node: &XmlNode) -> usize {
+    let mut size = 32usize
+        .saturating_add(node.tag.len().saturating_mul(2))
+        .saturating_add(node.text.len());
+    for (name, value) in &node.attrs {
+        size = size
+            .saturating_add(name.len())
+            .saturating_add(value.len())
+            .saturating_add(4);
+    }
+    for child in &node.children {
+        size = size.saturating_add(render_estimate(child));
+    }
+    size
+}
+
+/// Rough rendered size of an attribute list.
+pub(crate) fn attrs_estimate(attrs: &[(String, String)]) -> usize {
+    attrs
+        .iter()
+        .map(|(n, v)| n.len().saturating_add(v.len()).saturating_add(4))
+        .fold(0usize, usize::saturating_add)
 }
 
 pub(crate) fn attr_in<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {

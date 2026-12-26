@@ -218,7 +218,7 @@ impl MaterialFile {
     /// self-closing leaves, declaration iff the source had one).
     #[must_use]
     pub fn serialize(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(material_estimate(&self.root).saturating_add(64));
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
         }
@@ -377,6 +377,71 @@ fn texture_from_node(node: &XmlNode) -> Texture {
 /// Direct typed rendering for `serialize` (no deep-cloned
 /// `XmlNode` tree), including extra-children-after-typed
 /// order.
+/// Rough serialized size of a material tree, for the
+/// output reserve (saturating; estimate, not exact).
+fn material_estimate(material: &Material) -> usize {
+    fn nodes(nodes: &[XmlNode]) -> usize {
+        nodes
+            .iter()
+            .map(crate::xml::render_estimate)
+            .fold(0usize, usize::saturating_add)
+    }
+    let mut size = 64usize.saturating_add(crate::xml::attrs_estimate(&material.attrs));
+    for child in &material.children {
+        size = size.saturating_add(48);
+        size = size.saturating_add(match child {
+            MaterialChild::Textures(textures) => {
+                let mut s = crate::xml::attrs_estimate(&textures.extra_attrs)
+                    .saturating_add(nodes(&textures.extra_children));
+                for texture in &textures.textures {
+                    s = s
+                        .saturating_add(48)
+                        .saturating_add(crate::xml::attrs_estimate(&texture.attrs))
+                        .saturating_add(nodes(&texture.extra_children));
+                    if let Some(tex_mod) = &texture.tex_mod {
+                        s = s
+                            .saturating_add(32)
+                            .saturating_add(crate::xml::attrs_estimate(&tex_mod.attrs))
+                            .saturating_add(nodes(&tex_mod.children));
+                    }
+                }
+                s
+            }
+            MaterialChild::SubMaterials(sub) => {
+                let mut s = crate::xml::attrs_estimate(&sub.extra_attrs);
+                for entry in &sub.entries {
+                    s = s.saturating_add(match entry {
+                        SubEntry::Material(m) => material_estimate(m),
+                        SubEntry::Ref(attrs) => {
+                            32usize.saturating_add(crate::xml::attrs_estimate(attrs))
+                        }
+                        SubEntry::Unknown(node) => crate::xml::render_estimate(node),
+                    });
+                }
+                s
+            }
+            MaterialChild::PublicParams(attrs)
+            | MaterialChild::FeatureSlots(attrs)
+            | MaterialChild::MaterialPropagationFlags(attrs) => crate::xml::attrs_estimate(attrs),
+            MaterialChild::VertexDeform { attrs, children } => {
+                crate::xml::attrs_estimate(attrs).saturating_add(nodes(children))
+            }
+            MaterialChild::Decals(decals) => {
+                let mut s = crate::xml::attrs_estimate(&decals.extra_attrs)
+                    .saturating_add(nodes(&decals.extra_children));
+                for attrs in &decals.decals {
+                    s = s
+                        .saturating_add(32)
+                        .saturating_add(crate::xml::attrs_estimate(attrs));
+                }
+                s
+            }
+            MaterialChild::Unknown(node) => crate::xml::render_estimate(node),
+        });
+    }
+    size
+}
+
 fn attrs_of(attrs: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
     attrs.iter().map(|(n, v)| (n.as_str(), v.as_str()))
 }
