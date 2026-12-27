@@ -62,7 +62,7 @@ use widgets::{
     small_hover_button, special_hover_button,
 };
 
-#[derive(Default, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq)]
 pub struct ModForm {
     pub id: String,
     pub name: String,
@@ -72,6 +72,16 @@ pub struct ModForm {
     pub description: String,
     pub modifies_level: bool,
     pub supported: Vec<String>,
+    /// Carried manifest tree (unknown elements/attrs),
+    /// copied from the mod and replaced by each valid
+    /// text-mode parse: a text edit's unknowns survive
+    /// switching back to the form and the form save.
+    pub manifest_tree: Option<modforge_core::xml::XmlNode>,
+    /// Text-mode buffer; `Some` = text mode (form hidden,
+    /// fields/tree hold the last valid parse). Invalid
+    /// text blocks switch-back/save/export with the text
+    /// intact, like the other typed editors.
+    pub text: Option<TextBuffer>,
 }
 
 impl ModForm {
@@ -85,10 +95,16 @@ impl ModForm {
             description: m.description.clone(),
             modifies_level: m.modifies_level,
             supported: m.supports_game_versions.clone(),
+            manifest_tree: m.manifest_tree.clone(),
+            text: None,
         }
     }
     /// Fieldwise compare without rebuilding a form (the
     /// close guard ran this every frame, cloning 6 strings).
+    /// Unknown manifest content counts too (a text edit
+    /// that only touched unknowns is dirty), as does
+    /// invalid text (unsaved work exists even when the
+    /// last valid parse matches the stored mod).
     #[allow(
         clippy::suspicious_operation_groupings,
         reason = "form fields are renamed vs ModData (version/mod_version)"
@@ -102,6 +118,11 @@ impl ModForm {
             && self.description == m.description
             && self.modifies_level == m.modifies_level
             && self.supported == m.supports_game_versions
+            && self.text_error().is_none()
+            && modforge_core::services::manifest_unknowns_equal(
+                self.manifest_tree.as_ref(),
+                m.manifest_tree.as_ref(),
+            )
     }
     fn apply(&self, m: &mut ModData) {
         m.id.clone_from(&self.id);
@@ -117,6 +138,49 @@ impl ModForm {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
+        m.manifest_tree.clone_from(&self.manifest_tree);
+    }
+    /// Fields + carried tree as a bare model, for
+    /// rendering the text-mode seed without cloning the
+    /// stored mod's pools.
+    pub(crate) fn manifest_model(&self) -> ModData {
+        let mut model = ModData::default();
+        self.apply(&mut model);
+        model
+    }
+    /// The blocking error when text mode holds invalid XML.
+    pub(crate) fn text_error(&self) -> Option<&str> {
+        self.text.as_ref().and_then(|b| b.error.as_deref())
+    }
+    /// Re-parse the text buffer into the form after an
+    /// edit. Valid: fields/tree follow the parsed
+    /// manifest (unknowns included), lossy shapes warn
+    /// inline. Invalid: fields/tree keep the last valid
+    /// parse, error shows inline, dirty via `matches`.
+    pub(crate) fn sync_from_text(&mut self) {
+        let Some(buffer) = &mut self.text else {
+            return;
+        };
+        match modforge_core::services::manifest_from_xml_text(&buffer.text) {
+            Ok(parsed) => {
+                buffer.error = None;
+                buffer.warnings = parsed.warnings;
+                let m = parsed.mod_data;
+                self.id = m.id;
+                self.name = m.name;
+                self.author = m.author;
+                self.version = m.mod_version;
+                self.created_on = m.created_on;
+                self.description = m.description;
+                self.modifies_level = m.modifies_level;
+                self.supported = m.supports_game_versions;
+                self.manifest_tree = m.manifest_tree;
+            }
+            Err(e) => {
+                buffer.error = Some(e);
+                buffer.warnings.clear();
+            }
+        }
     }
 }
 

@@ -129,6 +129,21 @@ One mod's metadata (name, id, author, version, supported game versions — with 
 *Auto* button that slugifies the name into a valid id), its items and localisation
 counts, export button, and **Import table diff…**.
 
+The metadata form has a **Form | Text** toggle at the top, like the other
+typed editors. Text mode edits the whole `mod.manifest` as XML — including
+elements/attributes the form has no fields for, which are carried in the
+model and survive switching back to the form, a form save and export
+(adding, changing or deleting an unknown element in text is a real edit,
+dirty like a field change; switching modes alone never dirties). Live
+validation: parse errors show inline with line/column and block switching
+back, Save (button or Ctrl+S) and Export/Export as until fixed, with the
+text kept intact; the root must stay `<kcd_mod>`, and shapes the model
+drops/moves (comments, duplicate known-field elements, …) warn instead of
+vanishing. Name/version/id/supported-version validation is the form's, in
+both modes. An unedited manifest still saves byte-identical; a manifest
+that does not parse on disk still refuses save/export (repair it via the
+Files kind raw section, then refresh).
+
 *Why table diff:* the official Modding Tool workflow is "edit the game's tables,
 ship the difference". Point it at a folder of modified tables (loose XML or paks)
 and ModForge compares every row against the base game, importing only new/changed

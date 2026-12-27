@@ -319,6 +319,14 @@ impl App {
             Page::Storm => self.save_storm_editor(),
             Page::Config => self.save_config(),
             Page::Loadouts => self.save_loadouts(),
+            // Mod Editor: same Save button path (manifest
+            // + mod.cfg, form validation first — invalid
+            // manifest text blocks it, text intact).
+            Page::ModEdit => {
+                if let Some(index) = self.edit_mod {
+                    self.save_mod(index);
+                }
+            }
             // Browser: save by active kind. The typed editor
             // wins while it is dirty; with typed work clean,
             // Ctrl+S saves unsaved raw XML in the detail's

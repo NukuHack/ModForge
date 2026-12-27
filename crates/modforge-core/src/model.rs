@@ -1036,6 +1036,19 @@ pub struct ModData {
     pub mod_version: String,
     pub created_on: String,
     pub modifies_level: bool,
+    /// Parsed `mod.manifest` root as loaded (or as last
+    /// validly text-edited in the mod form): the carrier
+    /// for manifest content the fields above do not
+    /// represent — unknown elements/attributes anywhere
+    /// in the tree. Known-field elements inside it are a
+    /// stale copy; render/write patch them from the
+    /// fields, so the fields stay the one source of truth
+    /// for what they represent and the tree for the rest.
+    /// `None` for new/merged/programmatic mods that never
+    /// had a manifest parsed: write then patches the
+    /// on-disk manifest (preserving its unknowns) or
+    /// renders the canonical one, as before.
+    pub manifest_tree: Option<XmlNode>,
     /// Load problems worth showing (skipped unreadable pak
     /// entries): an incomplete load must not look clean,
     /// especially before export prunes stale paks.
@@ -1106,6 +1119,7 @@ impl Clone for ModData {
             mod_version: self.mod_version.clone(),
             created_on: self.created_on.clone(),
             modifies_level: self.modifies_level,
+            manifest_tree: self.manifest_tree.clone(),
             load_warnings: self.load_warnings.clone(),
             skipped_pak_entries: self.skipped_pak_entries,
             source_folder: self.source_folder.clone(),

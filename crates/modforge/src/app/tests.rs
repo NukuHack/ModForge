@@ -548,6 +548,94 @@ mod smoke_tests {
     }
 
     #[test]
+    fn mod_form_text_mode_unknowns_dirty_and_invalid_blocks_save() {
+        let mut app = test_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-manifest-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        let mod_dir = game.join("Mods/my_mod");
+        std::fs::create_dir_all(&mod_dir).expect("mod dir");
+        std::fs::write(
+            mod_dir.join("mod.manifest"),
+            "<kcd_mod custom=\"kept\"><info><name>My</name><modid>my_mod</modid>\
+             <version>1.0</version><future_field>keep</future_field></info>\
+             <supports><version>1.0</version></supports></kcd_mod>",
+        )
+        .expect("manifest");
+        let forge = app.forge.as_mut().expect("forge");
+        forge.user_config.game_dir = game.to_string_lossy().into_owned();
+        forge.mods = vec![modforge_core::services::load_mod_manifest(&mod_dir)];
+        app.edit_mod = Some(0);
+        app.mod_form = crate::pages::ModForm::from_mod(&app.forge.as_ref().expect("forge").mods[0]);
+        assert!(!app.mod_form_dirty());
+        // Entering text mode (seed = current form
+        // rendered, unknowns included) and syncing the
+        // unedited seed never dirties.
+        let seed =
+            modforge_core::services::render_manifest(&app.forge.as_ref().expect("forge").mods[0]);
+        assert!(seed.contains("future_field"), "{seed}");
+        app.mod_form.text = Some(crate::pages::TextBuffer::new(seed.clone()));
+        app.mod_form.sync_from_text();
+        assert!(!app.mod_form_dirty(), "mode switch alone is clean");
+        // Unknown-only text edit is dirty even though
+        // every form field is unchanged.
+        let edited = seed.replace(
+            "</kcd_mod>",
+            "  <brand_new flag=\"yes\">added</brand_new>\n</kcd_mod>",
+        );
+        app.mod_form.text = Some(crate::pages::TextBuffer::new(edited));
+        app.mod_form.sync_from_text();
+        assert!(app.mod_form_dirty(), "unknown-only edit is dirty");
+        assert!(
+            app.dirty_reasons()
+                .iter()
+                .any(|(_, reason)| reason.contains("manifest text")),
+            "dirty reason names the manifest text"
+        );
+        // Invalid XML: dirty, save blocked, stored mod
+        // untouched, text intact for fixing.
+        app.mod_form.text = Some(crate::pages::TextBuffer::new("<kcd_mod><info>".to_owned()));
+        app.mod_form.sync_from_text();
+        assert!(app.mod_form.text_error().is_some());
+        assert!(app.mod_form_dirty());
+        assert!(!app.save_mod(0), "invalid text blocks save");
+        assert_eq!(
+            app.mod_form.text.as_ref().expect("buffer").text,
+            "<kcd_mod><info>",
+            "text kept intact"
+        );
+        let on_disk = std::fs::read_to_string(mod_dir.join("mod.manifest")).expect("manifest");
+        assert!(!on_disk.contains("brand_new"), "nothing written: {on_disk}");
+        // Fix the text (unknowns included), switch back
+        // to the form, edit a field there, save: both
+        // the text unknowns and the form edit land.
+        let fixed = seed
+            .replace(
+                "</kcd_mod>",
+                "  <brand_new flag=\"yes\">added</brand_new>\n</kcd_mod>",
+            )
+            .replace("<name>My</name>", "<name>Text Name</name>");
+        app.mod_form.text = Some(crate::pages::TextBuffer::new(fixed));
+        app.mod_form.sync_from_text();
+        assert!(app.mod_form.text_error().is_none());
+        app.mod_form.text = None;
+        app.mod_form.name = "Form Name".to_owned();
+        assert!(app.save_mod(0), "form save after text edit succeeds");
+        let on_disk = std::fs::read_to_string(mod_dir.join("mod.manifest")).expect("manifest");
+        for kept in [
+            "custom=\"kept\"",
+            "<future_field>keep</future_field>",
+            "<brand_new flag=\"yes\">added</brand_new>",
+            "<name>Form Name</name>",
+        ] {
+            assert!(on_disk.contains(kept), "{kept} in {on_disk}");
+        }
+        assert!(!app.mod_form_dirty(), "saved form is clean");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn manifest_save_without_cfg_creates_no_cfg() {
         // Saving the manifest of a mod that never had a
         // mod.cfg must not invent a header-only one: the

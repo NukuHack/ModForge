@@ -1653,6 +1653,14 @@ impl App {
                                 if f.supported != m.supports_game_versions {
                                     fields.push("supported versions");
                                 }
+                                if f.text_error().is_some() {
+                                    fields.push("manifest text (invalid XML)");
+                                } else if !modforge_core::services::manifest_unknowns_equal(
+                                    f.manifest_tree.as_ref(),
+                                    m.manifest_tree.as_ref(),
+                                ) {
+                                    fields.push("manifest text");
+                                }
                                 format!(
                                     "mod '{}' ({}): {} changed",
                                     m.id,
@@ -1931,6 +1939,12 @@ impl App {
                 f.id, f.name, f.author, f.version, f.created_on, f.modifies_level, f.supported,
                 f.description
             );
+            // Text mode: the buffer itself is the work
+            // (invalid XML included — it exists nowhere
+            // else), so the snapshot carries it verbatim.
+            if let Some(buffer) = &f.text {
+                let _ = writeln!(out, "-- mod.manifest text --\n{}\n", buffer.text);
+            }
         }
         if dirty.contains(DirtySource::Settings) {
             let _ = writeln!(
@@ -2511,6 +2525,26 @@ impl App {
 
     fn on_mod_content_loaded(&mut self, loaded: Vec<ModData>, then: Option<PendingModAction>) {
         self.apply_mod_content_loaded(loaded);
+        // Manifest text typed invalid while the load ran
+        // blocks the pending export like Save does: the
+        // form holds the last valid parse, and previewing
+        // an export of that would silently drop the text.
+        let pending_id = match &then {
+            Some(PendingModAction::Export(id) | PendingModAction::ExportAs(id)) => Some(id),
+            None => None,
+        };
+        let form_is_pending = pending_id.is_some_and(|id| {
+            self.edit_mod.is_some_and(|index| {
+                self.forge
+                    .as_ref()
+                    .and_then(|f| f.mods.get(index))
+                    .is_some_and(|m| &m.id == id)
+            })
+        });
+        if form_is_pending && let Some(error) = self.mod_form.text_error().map(str::to_owned) {
+            self.error(error);
+            return;
+        }
         match then {
             Some(PendingModAction::Export(id)) => {
                 if let Some(index) = self.mod_index_by_id(&id) {

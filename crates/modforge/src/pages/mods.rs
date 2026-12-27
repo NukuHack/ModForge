@@ -4,12 +4,12 @@ use std::fmt::Write as _;
 
 use super::{
     card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
-    filled_frame, form_row, generate_mod_id, is_user_mod, load_mod_metadata, load_prompt,
-    loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label, muted_small,
-    open_in_file_manager, page_header, primary_button, search_field, section_label, trash_list,
-    trash_move, trash_restore, write_manifest, App, ConfirmAction, ExportOptions, GameRunningGate,
-    IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal, Page, PathBuf, SUCCESS, TITLEBAR,
-    WARNING,
+    filled_frame, form_row, form_text_toggle, generate_mod_id, is_user_mod, load_mod_metadata,
+    load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
+    muted_small, open_in_file_manager, page_header, primary_button, search_field, section_label,
+    text_buffer_ui, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
+    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
+    Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -516,6 +516,30 @@ impl App {
             ui.label(self.t("ui_no_item"));
             return;
         }
+        // Form | Text toggle at the top, like the other
+        // typed editors: text mode edits the whole
+        // mod.manifest as XML (unknown elements/attrs
+        // included, carried back into the form model on
+        // every valid parse); switching back is blocked
+        // while the text does not parse, with the error
+        // shown inline and the text kept intact.
+        // Switching modes alone never dirties: the seed
+        // is the current form rendered, and dirty derives
+        // from fields + unknown content vs the stored mod.
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        if let Some(to_text) =
+            form_text_toggle(ui, self.mod_form.text.is_some(), &form_label, &text_label)
+        {
+            if to_text {
+                let text =
+                    modforge_core::services::render_manifest(&self.mod_form.manifest_model());
+                self.mod_form.text = Some(TextBuffer::new(text));
+            } else if let Some(error) = self.mod_form.text_error().map(str::to_owned) {
+                self.error(error);
+            } else {
+                self.mod_form.text = None;
+            }
+        }
         let lang = self.ui_language();
         let labels = [
             crate::app::tr_of(self.ui.as_ref(), lang, "ui_mod_id"),
@@ -529,7 +553,12 @@ impl App {
             crate::app::tr_of(self.ui.as_ref(), lang, "ui_add_version"),
         ];
         let form = &mut self.mod_form;
+        let mut text_changed = false;
         card(ui, "", |ui| {
+            if let Some(buffer) = &mut form.text {
+                text_changed = text_buffer_ui(ui, buffer, ("mod_manifest_text", index), 28);
+                return;
+            }
             egui::Grid::new("mod_form")
                 .num_columns(2)
                 .spacing([12.0, 10.0])
@@ -575,6 +604,9 @@ impl App {
                 form.supported.push(String::new());
             }
         });
+        if text_changed {
+            self.mod_form.sync_from_text();
+        }
         ui.horizontal(|ui| {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_mod(index);
@@ -690,6 +722,14 @@ impl App {
     /// with another mod's id used to apply first and then
     /// write into that mod's folder).
     pub(super) fn validate_mod_form(&mut self, index: usize) -> bool {
+        // Invalid manifest text blocks save/export like
+        // the other text editors: the form fields hold
+        // the last valid parse, and writing those would
+        // silently drop the text being fixed.
+        if let Some(error) = self.mod_form.text_error().map(str::to_owned) {
+            self.error(error);
+            return false;
+        }
         if self.mod_form.name.trim().is_empty() {
             self.error_key("ui_error_mod_name_required", &[]);
             return false;

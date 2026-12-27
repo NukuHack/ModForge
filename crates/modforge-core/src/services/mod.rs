@@ -34,8 +34,9 @@ pub(crate) use items::{storm_patch_suffix, template_rows_warning};
 pub(crate) use manifest::collect_carried_from_paks;
 pub use manifest::{
     format_bytes, large_pak_warning, load_mod, load_mod_checked, load_mod_manifest,
-    load_mod_metadata, load_mod_with_icon_loading, manifest_lossy_warnings, parse_manifest,
-    render_manifest, write_manifest, LargeModLoad, TooLargeMod, HUGE_MOD_BYTES, LARGE_PAK_BYTES,
+    load_mod_metadata, load_mod_with_icon_loading, manifest_from_xml_text, manifest_lossy_warnings,
+    manifest_unknowns_equal, parse_manifest, render_manifest, write_manifest, LargeModLoad,
+    ManifestTextParse, TooLargeMod, HUGE_MOD_BYTES, LARGE_PAK_BYTES,
 };
 pub use scan::{
     audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,

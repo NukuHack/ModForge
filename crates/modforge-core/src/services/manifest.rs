@@ -15,7 +15,14 @@ use super::items::load_items_counted;
 
 #[must_use]
 pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
-    let root = parse(bytes)?;
+    Some(parse_manifest_root(parse(bytes)?))
+}
+
+/// Fields + carried tree from a parsed manifest root.
+/// The tree rides along in `manifest_tree` so unknown
+/// elements/attributes survive form edits, text edits
+/// and export (see the field's doc).
+fn parse_manifest_root(root: XmlNode) -> ModData {
     let text_of = |tag: &str| {
         root.find_deep(tag)
             .map(|n| n.text.trim().to_owned())
@@ -43,7 +50,8 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
         }
     }
     mod_data.supports_game_versions = versions.iter().map(|n| n.text.trim().to_owned()).collect();
-    Some(mod_data)
+    mod_data.manifest_tree = Some(root);
+    mod_data
 }
 
 /// The manifest's plain text fields, one table for render,
@@ -59,8 +67,29 @@ const fn manifest_fields(mod_data: &ModData) -> [(&'static str, &String); 6] {
     ]
 }
 
+/// The manifest text for this model: the carried tree
+/// with known fields patched in (unknown elements/attrs
+/// and their order preserved), or the canonical manifest
+/// when no tree was ever parsed. This is also the mod
+/// form's text-mode seed, so what text mode shows is
+/// exactly what a save would write.
 #[must_use]
 pub fn render_manifest(mod_data: &ModData) -> String {
+    let root = match &mod_data.manifest_tree {
+        Some(tree) => {
+            let mut root = tree.clone();
+            patch_manifest(&mut root, mod_data);
+            root
+        }
+        None => canonical_manifest_root(mod_data),
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
+        root.render(0)
+    )
+}
+
+fn canonical_manifest_root(mod_data: &ModData) -> XmlNode {
     let mut info = XmlNode::new("info");
     for (tag, value) in manifest_fields(mod_data) {
         let mut el = XmlNode::new(tag);
@@ -87,16 +116,94 @@ pub fn render_manifest(mod_data: &ModData) -> String {
     ));
     root.children.push(info);
     root.children.push(supports);
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
-        root.render(0)
-    )
+    root
 }
 
 fn manifest_fields_equal(a: &ModData, b: &ModData) -> bool {
     manifest_fields(a) == manifest_fields(b)
         && a.modifies_level == b.modifies_level
         && a.supports_game_versions == b.supports_game_versions
+}
+
+/// Tags the form fields represent, wherever they sit in
+/// the tree (mirrors `patch_field`, which sets the first
+/// deep match and removes duplicates): everything else
+/// in the tree is unknown content the tree carries.
+const MANIFEST_KNOWN_TAGS: [&str; 8] = [
+    "name",
+    "description",
+    "author",
+    "version",
+    "created_on",
+    "modid",
+    "modifies_level",
+    "kcd_version",
+];
+
+/// A manifest tree reduced to its unknown content:
+/// known-field text cleared (the fields supersede it),
+/// whitespace-only text cleared (indentation is not
+/// content), and plain known-field/`info`/`supports`
+/// elements dropped — their presence alone is not
+/// content, patching re-adds them. A known element
+/// carrying unknown attrs or children stays: patching
+/// preserves those, so they are unknown content and an
+/// edit to them must dirty/write like any other.
+/// `None` (no tree ever parsed) reduces to the
+/// canonical tree's unknowns, i.e. just the root
+/// element with its `xmlns` attrs.
+fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
+    fn normalize(node: &mut XmlNode) {
+        for child in &mut node.children {
+            normalize(child);
+        }
+        if MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
+            node.text.clear();
+        }
+        node.children.retain(|c| {
+            !((MANIFEST_KNOWN_TAGS.contains(&c.tag.as_str())
+                || c.tag == "info"
+                || c.tag == "supports")
+                && c.attrs.is_empty()
+                && c.children.is_empty()
+                && c.text.is_empty())
+        });
+    }
+    let mut root = tree.cloned().unwrap_or_else(|| {
+        let mut root = XmlNode::new("kcd_mod");
+        root.attrs.push((
+            "xmlns:xsd".into(),
+            "http://www.w3.org/2001/XMLSchema".into(),
+        ));
+        root.attrs.push((
+            "xmlns:xsi".into(),
+            "http://www.w3.org/2001/XMLSchema-instance".into(),
+        ));
+        root
+    });
+    normalize(&mut root);
+    root
+}
+
+/// Whether two carried manifest trees hold the same
+/// unknown content, ignoring the known-field elements
+/// (stale copies the fields supersede). The mod form's
+/// dirty check: a text edit that only adds/removes an
+/// unknown element is dirty even when every form field
+/// is unchanged, and reverting a known field in the
+/// form after editing it in text is clean again.
+#[must_use]
+pub fn manifest_unknowns_equal(a: Option<&XmlNode>, b: Option<&XmlNode>) -> bool {
+    // Fast path: identical trees (the clean per-frame
+    // dirty check) skip the strip clones.
+    a == b || manifest_unknowns(a) == manifest_unknowns(b)
+}
+
+/// Fields + unknown content: everything a manifest
+/// save would write, compared without rendering.
+fn manifest_content_equal(a: &ModData, b: &ModData) -> bool {
+    manifest_fields_equal(a, b)
+        && manifest_unknowns_equal(a.manifest_tree.as_ref(), b.manifest_tree.as_ref())
 }
 
 fn find_deep_mut<'a>(node: &'a mut XmlNode, tag: &str) -> Option<&'a mut XmlNode> {
@@ -191,27 +298,33 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
     }
 }
 
-/// Lossy shapes an edited manifest save would drop/move
-/// (comments, CRLF, …), as one warning string; empty when
-/// the manifest is absent, unparseable (save refuses it), or
-/// already matches the model (save leaves it byte-identical).
-/// The manifest serializer writes a UTF-8 declaration, so a
-/// UTF-8 declaration is preserved, not a lossy shape here.
-#[must_use]
-pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String> {
-    let folder = mod_data.folder_in(game_dir);
-    let manifest = existing_child_ci(&folder, "mod.manifest");
-    let Ok(bytes) = std::fs::read(&manifest) else {
-        return Vec::new();
-    };
-    let Some(existing) = parse_manifest(&bytes) else {
-        return Vec::new();
-    };
-    if manifest_fields_equal(&existing, mod_data) {
-        return Vec::new();
+/// Whether the on-disk manifest already matches the
+/// model, so a save leaves it byte-identical. With a
+/// carried tree the unknown content must match too (a
+/// text edit that only touched unknowns still writes);
+/// without one the model does not represent unknowns
+/// and the disk patch preserves them, so fields alone
+/// decide — a programmatic/merged mod must not rewrite
+/// a manifest it never parsed.
+fn manifest_matches_disk(existing: &ModData, mod_data: &ModData) -> bool {
+    if mod_data.manifest_tree.is_none() {
+        manifest_fields_equal(existing, mod_data)
+    } else {
+        manifest_content_equal(existing, mod_data)
     }
-    let shapes: Vec<String> = crate::xml::lossy_shapes(&bytes)
+}
+
+/// Lossy-shape descriptions for a manifest document.
+/// The manifest serializer writes a UTF-8 declaration,
+/// so a UTF-8 declaration is preserved, not a lossy
+/// shape here (the generic describe says "us-ascii").
+fn manifest_shape_warnings(
+    bytes: &[u8],
+    skip: impl Fn(&crate::xml::LossyShape) -> bool,
+) -> Vec<String> {
+    crate::xml::lossy_shapes(bytes)
         .iter()
+        .filter(|shape| !skip(shape))
         .filter_map(|shape| match shape {
             crate::xml::LossyShape::DeclarationEncoding(enc)
                 if enc.eq_ignore_ascii_case("utf-8") =>
@@ -223,7 +336,27 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
             )),
             other => Some(other.describe()),
         })
-        .collect();
+        .collect()
+}
+
+/// Lossy shapes an edited manifest save would drop/move
+/// (comments, CRLF, …), as one warning string; empty when
+/// the manifest is absent, unparseable (save refuses it), or
+/// already matches the model (save leaves it byte-identical).
+#[must_use]
+pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String> {
+    let folder = mod_data.folder_in(game_dir);
+    let manifest = existing_child_ci(&folder, "mod.manifest");
+    let Ok(bytes) = std::fs::read(&manifest) else {
+        return Vec::new();
+    };
+    let Some(existing) = parse_manifest(&bytes) else {
+        return Vec::new();
+    };
+    if manifest_matches_disk(&existing, mod_data) {
+        return Vec::new();
+    }
+    let shapes = manifest_shape_warnings(&bytes, |_| false);
     if shapes.is_empty() {
         Vec::new()
     } else {
@@ -234,15 +367,121 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
     }
 }
 
+/// A manifest parsed back from text-mode XML: the model
+/// (fields + carried tree, unknowns included) and the
+/// lossy-shape warnings the editor shows live.
+#[derive(Debug)]
+pub struct ManifestTextParse {
+    pub mod_data: ModData,
+    pub warnings: Vec<String>,
+}
+
+/// Parse mod-form text-mode XML into the manifest model.
+/// Strict like the other text editors: malformed XML is
+/// an error with line/column (the caller keeps the text
+/// intact and blocks switch/save), the root must stay
+/// `<kcd_mod>`, and shapes the model drops/moves warn
+/// instead of vanishing — comments/PIs/CDATA/mixed text,
+/// duplicate known-field elements (patching keeps the
+/// first), a `modifies_level` that is not true/false.
+/// Unknown elements/attributes are not warnings: they
+/// ride in the carried tree and survive the next form
+/// save/export. Field validation (blank name, invalid
+/// modid/supported version) stays with the form's save
+/// validation, warn-don't-block at parse time.
+pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextParse, String> {
+    let root = crate::xml::parse_str_detailed(text).map_err(|e| e.to_string())?;
+    if root.tag != "kcd_mod" {
+        return Err(crate::xml::XmlParseError::at_root(
+            text,
+            format!("expected root element <kcd_mod>, found <{}>", root.tag),
+        )
+        .to_string());
+    }
+    // BOM/CRLF excluded like the other text editors: the
+    // buffer is LF text, pasting CRLF is not a per-keystroke loss.
+    let mut warnings = manifest_shape_warnings(text.as_bytes(), |shape| {
+        matches!(
+            shape,
+            crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
+        )
+    });
+    if let Some(warning) = crate::xml::root_text_warning(&root) {
+        warnings.push(warning);
+    }
+    // Single-valued fields only: <version>/<kcd_version>
+    // legitimately repeat under <supports>.
+    for tag in [
+        "name",
+        "description",
+        "author",
+        "created_on",
+        "modid",
+        "modifies_level",
+    ] {
+        let mut found = Vec::new();
+        root.find_all_deep(tag, &mut found);
+        if found.len() > 1 {
+            warnings.push(format!(
+                "{} <{tag}> elements: only the first is kept on save",
+                found.len()
+            ));
+        }
+    }
+    // Supported-version elements are rebuilt plain on
+    // save (patch_manifest), so attrs/children on them
+    // would vanish — warn instead of dropping silently.
+    // (Attrs/children on the other known elements are
+    // preserved by patching and need no warning.)
+    let mut version_els = Vec::new();
+    root.find_all_deep("kcd_version", &mut version_els);
+    if let Some(supports) = root.find_deep("supports") {
+        version_els.extend(supports.children.iter().filter(|c| c.tag == "version"));
+    }
+    if version_els
+        .iter()
+        .any(|el| !el.attrs.is_empty() || !el.children.is_empty())
+    {
+        warnings.push(
+            "attributes/children on <version>/<kcd_version> elements are dropped on save"
+                .to_owned(),
+        );
+    }
+    // The manifest renderer hides `_`-prefixed attrs
+    // (internal markers elsewhere); in a manifest they
+    // would vanish on save, so name them.
+    fn has_underscore_attr(node: &XmlNode) -> bool {
+        node.attrs.iter().any(|(name, _)| name.starts_with('_'))
+            || node.children.iter().any(has_underscore_attr)
+    }
+    if has_underscore_attr(&root) {
+        warnings.push("attributes starting with '_' are dropped on save".to_owned());
+    }
+    if let Some(el) = root.find_deep("modifies_level") {
+        let value = el.text.trim();
+        if !value.eq_ignore_ascii_case("true") && !value.eq_ignore_ascii_case("false") {
+            warnings.push(format!(
+                "<modifies_level>{value}</modifies_level> is not true/false; it saves as false"
+            ));
+        }
+    }
+    let mod_data = parse_manifest_root(root);
+    Ok(ManifestTextParse { mod_data, warnings })
+}
+
 /// Write `mod.manifest`. No `Data/` is created here: a mod
 /// whose content is localization-only (or whose pak entries
 /// are all unrepresented, like a keybind profile + startup
 /// Lua) would otherwise grow an empty `Data/` on every
 /// save/export; export creates it only when a pak actually
 /// lands there. An existing
-/// manifest whose fields already match the model is left
+/// manifest that already matches the model (fields, and
+/// unknown content when the model carries a tree) is left
 /// byte-for-byte alone; otherwise known fields are patched
-/// in place so unknown fields/elements survive. An existing
+/// into the carried tree — or the on-disk tree when the
+/// model never parsed one — so unknown fields/elements
+/// survive, including unknowns a text edit added, changed
+/// or removed. An existing
 /// non-empty manifest that does not parse is an error, never
 /// a silent overwrite. Returns the lossy-shape warnings for
 /// a rewrite (see [`manifest_lossy_warnings`]) so callers
@@ -253,10 +492,18 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
     let manifest = existing_child_ci(&folder, "mod.manifest");
     if let Ok(bytes) = std::fs::read(&manifest) {
         if let Some(existing) = parse_manifest(&bytes) {
-            if manifest_fields_equal(&existing, mod_data) {
+            if manifest_matches_disk(&existing, mod_data) {
                 return Ok(Vec::new());
             }
-            let mut root = parse(&bytes).expect("parse_manifest succeeded");
+            // Carried tree wins (it holds text edits the
+            // disk file does not); a model without one
+            // patches the disk tree, preserving unknowns
+            // it never represented.
+            let mut root = mod_data
+                .manifest_tree
+                .clone()
+                .or(existing.manifest_tree)
+                .expect("parse_manifest carries its tree");
             patch_manifest(&mut root, mod_data);
             let content = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
@@ -849,6 +1096,12 @@ impl ModData {
         full.modifies_level = self.modifies_level;
         full.supports_game_versions
             .clone_from(&self.supports_game_versions);
+        // The carried manifest tree follows the fields:
+        // a text edit's unknown elements must not be
+        // clobbered by the disk tree the full load parsed.
+        if self.manifest_tree.is_some() {
+            full.manifest_tree.clone_from(&self.manifest_tree);
+        }
         if !self.config.is_empty() {
             full.config.clone_from(&self.config);
         }

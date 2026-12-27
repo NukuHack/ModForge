@@ -354,6 +354,170 @@ fn manifest_patch_preserves_unknown_fields() {
 }
 
 #[test]
+fn manifest_text_edit_unknowns_survive_form_save() {
+    let (dir, game) = game_fixture("manifest-text-edit");
+    let mod_dir = game.join("Mods/my_mod");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    let original = "<kcd_mod custom=\"kept\">\n  <info>\n    <name>Old</name>\n    <modid>my_mod</modid>\n    <future_field answer=\"42\">keep me</future_field>\n    <version>1.0</version>\n  </info>\n  <supports><version>1.0</version><future_support>x</future_support></supports>\n  <extra_section a=\"1\">text</extra_section>\n</kcd_mod>\n";
+    std::fs::write(mod_dir.join("mod.manifest"), original).unwrap();
+    let m = load_mod_manifest(&mod_dir);
+    // The text-mode seed shows the unknowns, not just
+    // the form fields, and parses back warning-free.
+    let seed = render_manifest(&m);
+    for shown in ["custom=\"kept\"", "future_field", "extra_section"] {
+        assert!(seed.contains(shown), "{shown} in seed {seed}");
+    }
+    let round_trip = manifest_from_xml_text(&seed).unwrap();
+    assert!(round_trip.warnings.is_empty(), "{:?}", round_trip.warnings);
+    assert_eq!(round_trip.mod_data.name, m.name);
+    assert!(manifest_unknowns_equal(
+        m.manifest_tree.as_ref(),
+        round_trip.mod_data.manifest_tree.as_ref()
+    ));
+    // Text edit: change a known field and an unknown,
+    // add a new unknown element/attr, delete another
+    // unknown. Then a form edit on top, then save.
+    let edited = seed
+        .replace("<name>Old</name>", "<name lang=\"en\">Text Name</name>")
+        .replace("answer=\"42\">keep me", "answer=\"43\">changed")
+        .replace(
+            "</kcd_mod>",
+            "  <brand_new flag=\"yes\">added in text</brand_new>\n</kcd_mod>",
+        )
+        .replace("  <extra_section a=\"1\">text</extra_section>\n", "");
+    assert_ne!(edited, seed);
+    let parsed = manifest_from_xml_text(&edited).unwrap();
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    let mut model = parsed.mod_data;
+    assert_eq!(model.name, "Text Name");
+    model.name = "Form Name".into();
+    write_manifest(game.to_str().unwrap(), &model).unwrap();
+    let text = std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap();
+    for kept in [
+        "custom=\"kept\"",
+        "<future_field answer=\"43\">changed</future_field>",
+        "<future_support>x</future_support>",
+        "<brand_new flag=\"yes\">added in text</brand_new>",
+        // Unknown attr on a known element survives too.
+        "<name lang=\"en\">Form Name</name>",
+    ] {
+        assert!(text.contains(kept), "{kept} in {text}");
+    }
+    assert!(
+        !text.contains("extra_section"),
+        "deleted unknown stays deleted: {text}"
+    );
+    // Unknown-only edit (fields already match disk)
+    // still writes instead of leaving the file alone.
+    let reloaded = load_mod_manifest(&mod_dir);
+    let seed = render_manifest(&reloaded);
+    let edited = seed.replace("</kcd_mod>", "  <only_unknown>u</only_unknown>\n</kcd_mod>");
+    let model = manifest_from_xml_text(&edited).unwrap().mod_data;
+    write_manifest(game.to_str().unwrap(), &model).unwrap();
+    let text = std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap();
+    assert!(text.contains("<only_unknown>u</only_unknown>"), "{text}");
+    // A model that never parsed a manifest (no carried
+    // tree) still patches the disk tree instead of
+    // dropping its unknowns, and leaves a matching
+    // manifest byte-identical.
+    let mut programmatic = ModData::new("my_mod", "Form Name", "", "", "1.0", "");
+    programmatic.supports_game_versions = vec!["1.0".into()];
+    let before = std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap();
+    write_manifest(game.to_str().unwrap(), &programmatic).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap(),
+        before,
+        "matching fields + no carried tree = byte-identical"
+    );
+    programmatic.name = "Programmatic".into();
+    write_manifest(game.to_str().unwrap(), &programmatic).unwrap();
+    let text = std::fs::read_to_string(mod_dir.join("mod.manifest")).unwrap();
+    assert!(text.contains("<only_unknown>u</only_unknown>"), "{text}");
+    assert!(
+        text.contains("<name lang=\"en\">Programmatic</name>"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn manifest_from_xml_text_errors_and_warnings() {
+    // Invalid XML: line/column error, like the other
+    // text editors.
+    let err = manifest_from_xml_text("<kcd_mod>\n  <info>\n</kcd_mod>").unwrap_err();
+    assert!(err.contains("line"), "{err}");
+    // Wrong root is named, not silently accepted.
+    let err = manifest_from_xml_text("<mod><info/></mod>").unwrap_err();
+    assert!(err.contains("expected root element <kcd_mod>"), "{err}");
+    // Lossy shapes warn; unknowns do not.
+    let parsed = manifest_from_xml_text(
+        "<!-- note --><kcd_mod><info><name>A</name><name>B</name><modid>m</modid>\
+         <modifies_level>yes</modifies_level><future>x</future></info>\
+         <supports><version>1.0</version><version>1.1</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    assert_eq!(parsed.mod_data.name, "A");
+    assert!(!parsed.mod_data.modifies_level);
+    assert_eq!(parsed.mod_data.supports_game_versions, ["1.0", "1.1"]);
+    for warned in ["comment", "2 <name>", "modifies_level"] {
+        assert!(
+            parsed.warnings.iter().any(|w| w.contains(warned)),
+            "{warned} in {:?}",
+            parsed.warnings
+        );
+    }
+    assert!(
+        !parsed.warnings.iter().any(|w| w.contains("future")),
+        "unknowns are carried, not warned: {:?}",
+        parsed.warnings
+    );
+    // Attrs on supported-version elements are rebuilt
+    // away on save, so they warn.
+    let parsed = manifest_from_xml_text(
+        "<kcd_mod><info><modid>m</modid></info>\
+         <supports><version channel=\"beta\">1.0</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    assert!(
+        parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("<version>/<kcd_version>")),
+        "{:?}",
+        parsed.warnings
+    );
+    // Unknowns equality ignores known-field copies and
+    // treats no-tree as the canonical manifest.
+    let canonical = manifest_from_xml_text(&render_manifest(&my_mod()))
+        .unwrap()
+        .mod_data;
+    assert!(manifest_unknowns_equal(
+        None,
+        canonical.manifest_tree.as_ref()
+    ));
+    let with_unknown =
+        manifest_from_xml_text("<kcd_mod><info><modid>my_mod</modid></info><extra/></kcd_mod>")
+            .unwrap()
+            .mod_data;
+    assert!(!manifest_unknowns_equal(
+        None,
+        with_unknown.manifest_tree.as_ref()
+    ));
+    let renamed = manifest_from_xml_text(
+        "<kcd_mod><info><name>Other</name><modid>my_mod</modid></info><extra/></kcd_mod>",
+    )
+    .unwrap()
+    .mod_data;
+    assert!(
+        manifest_unknowns_equal(
+            with_unknown.manifest_tree.as_ref(),
+            renamed.manifest_tree.as_ref()
+        ),
+        "known-field text is not unknown content"
+    );
+}
+
+#[test]
 fn corrupt_manifest_load_warns_instead_of_silent_defaults() {
     let (dir, game) = game_fixture("manifest-corrupt");
     let mod_dir = game.join("Mods/my_mod");
