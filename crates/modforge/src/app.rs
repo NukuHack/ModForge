@@ -2295,8 +2295,28 @@ impl App {
         let Some(forge) = &self.forge else {
             return Vec::new();
         };
+        // Folder-source candidates gate the same way:
+        // an over-1 GiB uninstalled mod must not full-load
+        // on Analyze without the same explicit go-ahead.
+        let folder_mods: &[ModData] = self
+            .merge
+            .folder_scan
+            .as_ref()
+            .map_or(&[], |scan| scan.mods.as_slice());
         ids.iter()
-            .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
+            .filter_map(|id| {
+                // The active merge pool first: the same id
+                // can exist installed and in the folder.
+                let (first, second) = if self.merge.folder_mode {
+                    (folder_mods, forge.mods.as_slice())
+                } else {
+                    (forge.mods.as_slice(), folder_mods)
+                };
+                first
+                    .iter()
+                    .find(|m| &m.id == id)
+                    .or_else(|| second.iter().find(|m| &m.id == id))
+            })
             .filter(|m| {
                 m.is_metadata()
                     && m.pak_bytes > modforge_core::services::HUGE_MOD_BYTES
@@ -2364,6 +2384,16 @@ impl App {
         }
         if let Some(forge) = &mut self.forge {
             for m in &mut forge.mods {
+                if mods
+                    .iter()
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                {
+                    m.allow_large_load = true;
+                }
+            }
+        }
+        if let Some(scan) = &mut self.merge.folder_scan {
+            for m in &mut scan.mods {
                 if mods
                     .iter()
                     .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
@@ -2781,30 +2811,47 @@ impl App {
                     self.on_mod_content_loaded(loaded, then);
                 }
                 JobMsg::MergeFolderExported {
+                    folder_mode,
                     id,
                     dest,
                     ids,
                     choices_rev,
                     result,
                 } => {
-                    self.on_merge_folder_exported(&id, &dest, &ids, choices_rev, result);
+                    self.on_merge_folder_exported(
+                        folder_mode,
+                        &id,
+                        &dest,
+                        &ids,
+                        choices_rev,
+                        result,
+                    );
                 }
                 JobMsg::MergeValidated {
+                    folder_mode,
                     ids,
                     choices_rev,
                     mod_id,
                     kind,
                     result,
                 } => {
-                    self.on_merge_validated(ids, choices_rev, mod_id, kind, result);
+                    self.on_merge_validated(folder_mode, ids, choices_rev, mod_id, kind, result);
                 }
                 JobMsg::ModMergePlan {
+                    folder_mode,
                     loaded,
                     ids,
                     kind,
                     plan,
                 } => {
-                    self.on_mod_merge_plan(loaded, ids, kind, *plan);
+                    self.on_mod_merge_plan(folder_mode, loaded, ids, kind, *plan);
+                }
+                JobMsg::MergeFolderScanned {
+                    root,
+                    masks,
+                    result,
+                } => {
+                    self.on_merge_folder_scanned(&root, &masks, result);
                 }
                 JobMsg::MergePlanDone(result) => self.on_merge_plan_done(result),
                 JobMsg::MergeDone(dest, result) => self.on_merge_done(&dest, result),

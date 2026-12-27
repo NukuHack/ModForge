@@ -1111,6 +1111,42 @@ non-empty `<folder>/<modid>/` is refused, never overwritten —
 and a failed folder merge leaves the plan and picks in place
 for a retry (any partial folder is named in the error).
 
+**Folder source** merges a folder of unzipped mods
+(`Source/<mod>/Data|Localization`) without installing them
+into the game's `Mods/` first — a download folder, say.
+Switch **Sources** to *Folder of unzipped mods*, pick the
+source folder, and **Scan folder** (picking or typing never
+scans on its own). Exclude masks are comma-separated
+wildcards on folder names (`*` any run, `?` one character,
+case-insensitive; `_*` and `.*` by default for
+backup/hidden folders), applied on Scan. Every candidate
+starts ticked in folder order — untick the exceptions
+(select-all-except), reorder with ↑/↓, **All**/**None**/**A–Z**
+as usual; exactly one ticked folder pak-merges it like one
+installed mod. Everything that is not a candidate is listed
+under **Skipped** with its reason, never silent: excluded
+by a mask, not a folder (unzip archives first), no
+`mod.manifest` and no `Data/`/`Localization/` (a folder
+containing mod folders one level down says so — scan that
+folder instead), an unsafe folder name, a symlink (never
+followed, so nothing outside the source is read), or a
+duplicate modid (the first folder in folder order wins and
+is named, like the installed scan). A manifest-less folder
+with `Data/`/`Localization/` still merges under its folder
+name, load warnings badged on its row. From Analyze on it
+is the ordinary merge above — conflicts, bundle picks,
+strategies, **Check merged result**, provenance (sources
+shown from the source folder's name down, no absolute
+paths) — with every source read from its own folder, even
+when an installed mod shares the modid. Originals are
+never written and nothing outside the source folder is
+touched; the output is the usual choice (install into the
+game's `Mods/`, or an **Output folder** — which may sit
+beside the sources but not inside a source mod folder,
+where it would modify an original). Switching back to
+*Installed mods* keeps each selection apart and resets the
+plan, since the same modid can exist in both.
+
 ### Merge Paks
 
 Merge many paks into one, git-style: entries that are unique or identical merge

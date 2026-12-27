@@ -2291,7 +2291,7 @@ pub fn merge_output_dest(game_dir: &str, output_root: &Path, mod_id: &str) -> Re
         )));
     }
     let dest = output_root.join(mod_id);
-    if !game_dir.trim().is_empty() && export_as::path_is_within(&dest, Path::new(game_dir)) {
+    if !game_dir.trim().is_empty() && crate::paths::path_is_within(&dest, Path::new(game_dir)) {
         return Err(Error::msg(format!(
             "merge output {} is inside the game folder; pick a folder outside it, or clear the output folder to install the merged mod into the game",
             dest.display()

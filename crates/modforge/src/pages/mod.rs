@@ -1309,7 +1309,6 @@ pub enum MergePlanKind {
     Pak,
 }
 
-#[derive(Default)]
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
@@ -1398,6 +1397,72 @@ pub struct MergeState {
     /// Bumped on collapse/editor toggles; keys the
     /// virtualization offset caches.
     pub ui_gen: u64,
+    /// Folder-source merge: sources are unzipped mod
+    /// folders under `folder_root`, scanned explicitly,
+    /// instead of the installed mods. The two selections
+    /// are kept apart; switching mode resets the plan
+    /// (the same modid can exist in both pools).
+    pub folder_mode: bool,
+    pub folder_root: String,
+    /// Exclude-mask text (comma separated wildcards,
+    /// e.g. `_*`); applied on Scan, never live.
+    pub folder_masks: String,
+    /// Last folder scan: candidates + skipped with
+    /// reasons. `None` until the first explicit Scan.
+    pub folder_scan: Option<modforge_core::mod_merge::FolderSourceScan>,
+    /// Ticked folder-source modids in merge order;
+    /// a fresh scan ticks every candidate
+    /// (select-all-except: untick the exceptions).
+    pub folder_sel: Vec<String>,
+}
+
+impl Default for MergeState {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            plan: None,
+            choices: std::collections::HashMap::new(),
+            pak_custom: std::collections::HashMap::new(),
+            pak_editor_buf: std::collections::HashMap::new(),
+            pak_offsets: None,
+            pak_choices_gen: 0,
+            pak_unresolved: None,
+            output: String::new(),
+            mod_sel: Vec::new(),
+            mod_plan: None,
+            mod_plan_ids: Vec::new(),
+            mod_plan_kind: MergePlanKind::default(),
+            pak_summary: None,
+            mod_choices: std::collections::HashMap::new(),
+            mod_custom: std::collections::HashMap::new(),
+            loose_strategy: modforge_core::mod_merge::LooseStrategy::default(),
+            mod_name: String::new(),
+            mod_id: String::new(),
+            mod_author: String::new(),
+            mod_version: String::new(),
+            mod_description: String::new(),
+            mod_output_root: String::new(),
+            choices_rev: 0,
+            validation: None,
+            pending_copies: None,
+            adb_show_auto: false,
+            choices_gen: 0,
+            plan_cache: None,
+            overlap_cache: None,
+            collapsed: std::collections::HashSet::new(),
+            editor_open: std::collections::HashSet::new(),
+            ui_gen: 0,
+            folder_mode: false,
+            folder_root: String::new(),
+            // Backup/hidden folders excluded by default;
+            // they still list as skipped with the mask
+            // named, and clearing the field + rescanning
+            // brings them back.
+            folder_masks: "_*, .*".into(),
+            folder_scan: None,
+            folder_sel: Vec::new(),
+        }
+    }
 }
 
 /// A pre-export check of the merged result (scratch

@@ -73,7 +73,9 @@ How the pieces fit together:
   [Destuur/ModForge](https://github.com/Destuur/ModForge),
   [Kamzik123/KCDTextureExporter](https://github.com/Kamzik123/KCDTextureExporter),
   [realpawski/KCD2-ModMaster](https://github.com/realpawski/KCD2-ModMaster),
-  [maximusmaltby/KCD2MCC](https://github.com/maximusmaltby/KCD2MCC).
+  [maximusmaltby/KCD2MCC](https://github.com/maximusmaltby/KCD2MCC),
+  [KCD2 Mods Merger with GUI](https://www.nexusmods.com/kingdomcomedeliverance2/mods/2894)
+  by ffregad18 (folder-source merge).
 - Cvar semantics follow the official
   [CryEngine console/config documentation](https://www.cryengine.com/docs/static/engines/cryengine-3/categories/1638401/pages/1605736);
   bundled English cvar notes keep per-row cleanup.cfg/community-guide sources.

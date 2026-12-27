@@ -555,6 +555,21 @@ impl MergeSource {
             warnings,
         }
     }
+
+    /// A whole mod as one source rooted at an explicit
+    /// folder (folder-source merge: an unzipped mod that
+    /// is not installed). Candidates come from `folder`
+    /// itself, never from an installed mod that happens
+    /// to share the id.
+    #[must_use]
+    pub fn from_folder(data: ModData, folder: PathBuf) -> Self {
+        let warnings = data.load_warnings.clone();
+        Self {
+            data,
+            roots: vec![SourceRoot::Folder(folder)],
+            warnings,
+        }
+    }
 }
 
 /// Where one source's loose-file candidates are discovered.
@@ -563,6 +578,11 @@ pub enum SourceRoot {
     /// The mod's installed folder (Data/, Localization/,
     /// root), resolved by mod id — mod merge's shape.
     ModFolder,
+    /// An explicit mod folder (Data/, Localization/,
+    /// root) that is not installed — folder-source
+    /// merge's shape. Same candidate walk as `ModFolder`,
+    /// rooted where the user pointed instead of by id.
+    Folder(PathBuf),
     /// One pak file; its entries head for `top`
     /// (`Data` for a mod Data pak).
     Pak { top: String, pak: PathBuf },
@@ -2086,8 +2106,11 @@ fn collect_loose_candidates(
         let m = mods[mi];
         for root in &source.roots {
             match root {
-                SourceRoot::ModFolder => {
-                    let folder = mod_folder(game_dir, &m.id);
+                SourceRoot::ModFolder | SourceRoot::Folder(_) => {
+                    let folder = match root {
+                        SourceRoot::Folder(folder) => folder.clone(),
+                        _ => mod_folder(game_dir, &m.id),
+                    };
                     // Every case-variant Data/Localization
                     // folder merges (canonical first): picking
                     // one spelling dropped the other's files.
@@ -2519,7 +2542,28 @@ fn variant_signature(parts: &[(String, FileSrc)]) -> VariantSig {
 /// folder, so no local paths leak), pak entries as
 /// `<pak path>:<inner path>`.
 fn source_desc(mods: &[&ModData], game_dir: &str, src: &FileSrc) -> String {
-    let rel = |p: &std::path::Path| crate::util::slash_path(p.strip_prefix(game_dir).unwrap_or(p));
+    // Relative to the game folder for installed sources
+    // (Mods/<folder>/…); a folder source outside the game
+    // is shown from its source root's name down
+    // (<root>/<folder>/…), never as an absolute local path.
+    let rel = |p: &std::path::Path| {
+        if let Ok(rel) = p.strip_prefix(game_dir) {
+            return crate::util::slash_path(rel);
+        }
+        if let Some(root) = mods
+            .get(src.mod_index)
+            .and_then(|m| m.source_folder.as_deref())
+            .and_then(|folder| folder.parent())
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            let root_name = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return format!("{root_name}/{}", crate::util::slash_path(rel));
+        }
+        crate::util::slash_path(p.file_name().map(std::path::Path::new).unwrap_or(p))
+    };
     match &src.kind {
         FileSrcKind::Loose(p) => format!(
             "{}: {} ({} bytes)",
@@ -3537,6 +3581,7 @@ fn unique_keep_all_base(
 mod adb;
 mod bundle;
 mod detail;
+mod folder_source;
 mod lua_path;
 mod pak_merge;
 
@@ -3544,6 +3589,10 @@ pub use bundle::{
     bundle_base, bundle_default_on, bundle_part_checked, bundle_resolution, bundle_resolved_keys,
     bundle_take, BundleCandidate, BundleOpportunity, BundlePart, BundlePartKind, BundlePartStatus,
     BundleResolution,
+};
+pub use folder_source::{
+    folder_output_problem, mask_matches, parse_masks, scan_folder_source, FolderSourceScan,
+    SkippedFolder,
 };
 pub use lua_path::LuaPathWarning;
 
@@ -4126,6 +4175,89 @@ pub fn build_with<S: std::hash::BuildHasher>(
         .map(MergeSource::from_mod)
         .collect();
     build_sources(&sources, game_dir, choices, loose, meta, None, None)
+}
+
+/// Folder-source sources: each mod full-loaded from its
+/// own `source_folder` and rooted there, so candidates
+/// never resolve through an installed mod with the same
+/// id. A mod with no source folder gets no roots and a
+/// named warning instead of silently merging pools only.
+fn folder_sources(mods: &[&ModData], game_dir: &str) -> Vec<MergeSource> {
+    ensured_sources(mods, game_dir)
+        .into_iter()
+        .map(|data| {
+            if let Some(folder) = data.source_folder.clone() {
+                MergeSource::from_folder(data, folder)
+            } else {
+                let warning = format!(
+                    "mod '{}' has no source folder; its loose files and pak entries cannot merge",
+                    data.id
+                );
+                let mut warnings = data.load_warnings.clone();
+                warnings.push(warning);
+                MergeSource {
+                    data,
+                    roots: Vec::new(),
+                    warnings,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Analyze a folder-source merge (see
+/// [`scan_folder_source`]): the ordinary mod merge, with
+/// every source rooted at its uninstalled folder.
+#[must_use]
+pub fn plan_folder_mods(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
+    let sources = folder_sources(mods, game_dir);
+    plan_sources(&sources, game_dir, loose, None)
+}
+
+/// Build a folder-source merge. Fails while any conflict
+/// is unresolved, and when a source has no folder to read
+/// loose files from (merging its pools alone would
+/// silently drop them).
+pub fn build_folder_mods<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    meta: &MergeMeta,
+) -> Result<MergeOutput, String> {
+    if mods.len() < 2 {
+        return Err("Select at least two mods to merge.".into());
+    }
+    if let Some(m) = mods.iter().find(|m| m.source_folder.is_none()) {
+        return Err(format!(
+            "mod '{}' has no source folder; rescan the merge source folder and analyze again",
+            m.id
+        ));
+    }
+    let sources = folder_sources(mods, game_dir);
+    // Provenance header: where the sources lived, by
+    // folder name only (no local paths leak, as with
+    // installed sources' Mods/<folder>/… references).
+    let root_name = mods
+        .first()
+        .and_then(|m| m.source_folder.as_deref())
+        .and_then(|folder| folder.parent())
+        .and_then(|root| root.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let note = root_name.map(|name| {
+        format!(
+            "Sources are uninstalled mod folders from {name:?} (folder-source merge); nothing was installed into the game to merge them."
+        )
+    });
+    build_sources(
+        &sources,
+        game_dir,
+        choices,
+        loose,
+        meta,
+        None,
+        note.as_deref(),
+    )
 }
 
 /// Build from merge sources (pak merge's entry point).

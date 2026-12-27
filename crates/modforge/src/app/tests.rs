@@ -161,6 +161,40 @@ mod smoke_tests {
     }
 
     #[test]
+    fn folder_scan_landing_selects_all_and_gates_large() {
+        let mut app = test_app();
+        assert_eq!(app.merge.folder_masks, "_*, .*");
+        app.merge.folder_mode = true;
+        app.merge.folder_root = "/downloads".into();
+        let mut huge = ModData::new("huge", "Huge", "", "me", "1.0", "2026");
+        huge.load_level = modforge_core::model::ModLoadLevel::Metadata;
+        huge.pak_bytes = modforge_core::services::HUGE_MOD_BYTES + 1;
+        huge.source_folder = Some("/downloads/huge".into());
+        let scan = modforge_core::mod_merge::FolderSourceScan {
+            root: "/downloads".into(),
+            masks: vec!["_*".into(), ".*".into()],
+            mods: vec![
+                ModData::new("cool_mod", "Cool", "", "me", "1.0", "2026"),
+                huge,
+            ],
+            skipped: vec![modforge_core::mod_merge::SkippedFolder {
+                name: "_backup".into(),
+                reason: "excluded by mask \"_*\"".into(),
+            }],
+        };
+        // Stale landing (fields moved on) is discarded.
+        app.on_merge_folder_scanned("/elsewhere", "_*, .*", Ok(Box::new(scan.clone())));
+        assert!(app.merge.folder_scan.is_none());
+        app.on_merge_folder_scanned("/downloads", "_*, .*", Ok(Box::new(scan)));
+        assert_eq!(app.merge.folder_sel, ["cool_mod", "huge"]);
+        // Over-1 GiB folder candidate gates Analyze like
+        // an installed mod, even with no installed huge.
+        let ids = vec!["huge".to_owned()];
+        assert!(!app.gate_large_load(&ids, LargeLoadAction::MergeAnalyze));
+        assert!(matches!(app.modal, Some(Modal::LargeModLoad { .. })));
+    }
+
+    #[test]
     fn splash_renders_without_forge() {
         let ctx = egui::Context::default();
         let (tx, rx) = channel();

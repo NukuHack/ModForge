@@ -117,6 +117,9 @@ pub enum JobMsg {
     /// and picks stay put until this lands Ok, so a failure
     /// retries from the same state.
     MergeFolderExported {
+        /// Pool the merge ran from; success clears only
+        /// that pool's selection/form state.
+        folder_mode: bool,
         id: String,
         dest: PathBuf,
         /// State the merge ran from: success clears the
@@ -131,6 +134,7 @@ pub enum JobMsg {
     /// state it checked, so a landing after the picks
     /// moved shows as stale, not as current findings.
     MergeValidated {
+        folder_mode: bool,
         ids: Vec<String>,
         choices_rev: u64,
         mod_id: String,
@@ -140,10 +144,19 @@ pub enum JobMsg {
     /// Merge page: selected mods full-loaded and the mod
     /// merge plan computed on a worker.
     ModMergePlan {
+        folder_mode: bool,
         loaded: Vec<ModData>,
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
         plan: Box<modforge_core::mod_merge::ModMergePlan>,
+    },
+    /// Merge page: folder-source scan done on a worker.
+    /// Root/mask text ride along so a landing whose fields
+    /// moved on is dropped, not applied to new text.
+    MergeFolderScanned {
+        root: String,
+        masks: String,
+        result: Result<Box<modforge_core::mod_merge::FolderSourceScan>, Error>,
     },
     /// Merge page: pak analysis (reads every source pak) done.
     MergePlanDone(Result<Box<MergePlan>, Error>),

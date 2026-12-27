@@ -3,7 +3,7 @@
 //! Windows `%APPDATA%\ModForge`, macOS `~/Library/Application Support/ModForge`,
 //! elsewhere `$XDG_CONFIG_HOME/modforge` or `~/.config/modforge`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use modforge_parse::paths::{
     canonical_inner_path, canonical_pak_stem, child_dirs_ci, existing_child_ci, home_dir,
@@ -21,12 +21,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[must_use]
-pub fn config_dir_for(
-    os: &str,
-    appdata: Option<&str>,
-    xdg: Option<&str>,
-    home: &std::path::Path,
-) -> PathBuf {
+pub fn config_dir_for(os: &str, appdata: Option<&str>, xdg: Option<&str>, home: &Path) -> PathBuf {
     match os {
         "windows" => match appdata {
             Some(a) if !a.trim().is_empty() => PathBuf::from(a).join("ModForge"),
@@ -106,7 +101,7 @@ pub fn mod_folder(game: &str, mod_id: &str) -> PathBuf {
 /// The id scan assigns a mod folder: a valid manifest
 /// `modid`, else the folder name (missing/unparseable
 /// manifest or blank/invalid modid — see `load_mod_manifest`).
-fn declared_mod_id(dir: &std::path::Path) -> String {
+fn declared_mod_id(dir: &Path) -> String {
     let folder_name = crate::util::os_string(dir.file_name());
     std::fs::read(existing_child_ci(dir, "mod.manifest"))
         .ok()
@@ -138,5 +133,38 @@ pub fn mod_local_dir(game: &str, mod_id: &str) -> PathBuf {
 pub fn icons_pak(game: &str) -> PathBuf {
     data_dir(game).join("IPL_GameData.pak")
 }
+
+/// Is `child` equal to or inside `parent`, resolving
+/// symlinks and `.`/`..` through canonicalization (the
+/// nearest existing ancestor for a not-yet-created
+/// destination)? The guard behind "never write inside
+/// the game / a source mod folder" checks.
+pub(crate) fn path_is_within(child: &Path, parent: &Path) -> bool {
+    let canon = |p: &Path| {
+        p.canonicalize().unwrap_or_else(|_| {
+            // Non-existent destination: canonicalize the
+            // nearest existing ancestor, keep the rest.
+            let mut anc = p.to_path_buf();
+            let mut rest = Vec::new();
+            while !anc.exists() {
+                match anc.file_name() {
+                    Some(name) => {
+                        rest.push(name.to_owned());
+                        anc.pop();
+                    }
+                    None => break,
+                }
+            }
+            let mut out = anc.canonicalize().unwrap_or(anc);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            out
+        })
+    };
+    let (child, parent) = (canon(child), canon(parent));
+    child == parent || child.starts_with(&parent)
+}
+
 #[cfg(test)]
 mod tests;

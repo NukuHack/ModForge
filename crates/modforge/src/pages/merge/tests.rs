@@ -237,6 +237,7 @@ fn merge_selection_order_is_explicit() {
         icons: 0,
         content: Default::default(),
         metadata: false,
+        warnings: 0,
     };
     let rows = vec![row("b", "Beta"), row("a", "alpha")];
     sort_merge_selection(&mut sel, &rows);

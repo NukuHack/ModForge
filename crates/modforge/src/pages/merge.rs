@@ -482,6 +482,11 @@ struct ModRow<'a> {
     /// with empty parsed pools.
     content: modforge_core::inventory::ModContentCounts,
     metadata: bool,
+    /// Load warnings (invalid manifest, unreadable pak…):
+    /// badged on the row so a folder candidate that loaded
+    /// with problems is visible before Analyze repeats
+    /// them in the plan warnings.
+    warnings: usize,
 }
 
 /// Tick/untick one mod in the ordered merge selection:
@@ -584,6 +589,7 @@ fn merge_mod_rows(mods: &[ModData]) -> Vec<ModRow<'_>> {
             icons: m.icons().len(),
             content: m.content,
             metadata: m.is_metadata(),
+            warnings: m.load_warnings.len(),
         })
         .collect()
 }
@@ -648,6 +654,7 @@ fn merge_mod_row_list(
     rows: &[ModRow<'_>],
     sel_pos: &std::collections::HashMap<&str, usize>,
     mod_sel: &mut Vec<String>,
+    show_edit: bool,
 ) -> (Option<usize>, Option<(String, isize)>) {
     let mut open_mod: Option<usize> = None;
     let mut reorder: Option<(String, isize)> = None;
@@ -706,7 +713,13 @@ fn merge_mod_row_list(
                     if row.metadata {
                         cfg_badge(ui, "not loaded", MUTED);
                     }
-                    if small_hover_button(ui, "Edit", "Open this mod in the editor") {
+                    if row.warnings > 0 {
+                        cfg_badge(ui, &format!("⚠ {} load warning(s)", row.warnings), WARNING);
+                    }
+                    // Folder-source mods are not installed:
+                    // no editor (exporting one would install
+                    // it), they only merge.
+                    if show_edit && small_hover_button(ui, "Edit", "Open this mod in the editor") {
                         open_mod = Some(row.index);
                     }
                 });
@@ -780,23 +793,104 @@ impl App {
         card(ui, "Merge mods", |ui| self.merge_mods_body(ui));
     }
 
+    /// The active merge pool: installed mods, or the
+    /// folder-source scan's candidates. The same modid
+    /// can exist in both; the mode decides which one a
+    /// selection id means.
+    fn merge_pool(&self) -> &[ModData] {
+        if self.merge.folder_mode {
+            self.merge
+                .folder_scan
+                .as_ref()
+                .map_or(&[], |scan| scan.mods.as_slice())
+        } else {
+            self.forge.as_ref().map_or(&[], |f| f.mods.as_slice())
+        }
+    }
+
+    /// Clones of the pool mods for `ids`, in order;
+    /// `None` when one is no longer in the pool.
+    fn merge_pool_clones(&self, ids: &[String]) -> Option<Vec<ModData>> {
+        let pool = self.merge_pool();
+        let clones: Vec<ModData> = ids
+            .iter()
+            .filter_map(|id| pool.iter().find(|m| &m.id == id).cloned())
+            .collect();
+        (clones.len() == ids.len()).then_some(clones)
+    }
+
     /// Selected ids in explicit merge order, dropping any
-    /// that are no longer loaded. This order is what
+    /// that are no longer in the pool. This order is what
     /// analyze/build (and therefore *whatever*) resolve in.
     fn selected_mod_ids(&self) -> Vec<String> {
-        self.forge
-            .as_ref()
-            .map(|f| {
-                let loaded: std::collections::HashSet<&str> =
-                    f.mods.iter().map(|m| m.id.as_str()).collect();
-                self.merge
-                    .mod_sel
-                    .iter()
-                    .filter(|id| loaded.contains(id.as_str()))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        let loaded: std::collections::HashSet<&str> =
+            self.merge_pool().iter().map(|m| m.id.as_str()).collect();
+        let sel = if self.merge.folder_mode {
+            &self.merge.folder_sel
+        } else {
+            &self.merge.mod_sel
+        };
+        sel.iter()
+            .filter(|id| loaded.contains(id.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// Explicit folder-source scan on a worker (metadata
+    /// load + pak inventories, like the mods scan).
+    /// Picking a folder or editing masks never scans on
+    /// its own — no autoload.
+    fn merge_folder_scan_run(&mut self) {
+        let root = self.merge.folder_root.trim().to_owned();
+        if root.is_empty() {
+            self.warn("Pick the folder that contains the unzipped mod folders first.".into());
+            return;
+        }
+        let masks = self.merge.folder_masks.clone();
+        self.spawn_job("ui_loading", move |tx| {
+            let result =
+                mm::scan_folder_source(std::path::Path::new(&root), &mm::parse_masks(&masks))
+                    .map(Box::new);
+            let _ = tx.send(JobMsg::MergeFolderScanned {
+                root,
+                masks,
+                result,
+            });
+        });
+    }
+
+    pub(crate) fn on_merge_folder_scanned(
+        &mut self,
+        root: &str,
+        masks: &str,
+        result: Result<Box<mm::FolderSourceScan>, modforge_core::error::Error>,
+    ) {
+        // Fields moved on while scanning: the result is
+        // for text that is no longer there.
+        if root != self.merge.folder_root.trim() || masks != self.merge.folder_masks {
+            self.warn(
+                "Folder scan discarded: the source folder or masks changed while it ran. Scan again."
+                    .into(),
+            );
+            return;
+        }
+        match result {
+            Ok(scan) => {
+                let (mods, skipped) = (scan.mods.len(), scan.skipped.len());
+                // Select-all-except: every candidate ticked
+                // in folder order; untick the exceptions.
+                self.merge.folder_sel = scan.mods.iter().map(|m| m.id.clone()).collect();
+                self.merge.folder_scan = Some(*scan);
+                self.merge_mods_reset_plan();
+                self.clear_mod_choices();
+                self.merge.mod_custom.clear();
+                self.merge.pak_summary = None;
+                self.success(format!(
+                    "Folder scan: {mods} mod folder(s) ready to merge, {skipped} skipped (listed with reasons below). Nothing was installed."
+                ));
+            }
+            Err(error) => self.error(error.to_string()),
+        }
     }
 
     /// Pick a conflict winner; bump the choices generation
@@ -893,16 +987,11 @@ impl App {
         if !self.gate_large_load(&ids, crate::app::LargeLoadAction::MergeAnalyze) {
             return;
         }
-        let mut sel: Vec<ModData> = {
-            let forge = self.forge();
-            ids.iter()
-                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id).cloned())
-                .collect()
-        };
-        if sel.len() != ids.len() {
+        let folder_mode = self.merge.folder_mode;
+        let Some(mut sel) = self.merge_pool_clones(&ids) else {
             self.warn("A selected mod is no longer loaded. Pick mods again.".to_owned());
             return;
-        }
+        };
         for m in &mut sel {
             if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
                 m.allow_large_load = true;
@@ -938,12 +1027,17 @@ impl App {
             }
             let plan = match kind {
                 MergePlanKind::Pak => mm::plan_pak_merge(&sel[0], &game_dir, strategy),
+                MergePlanKind::Mods if folder_mode => {
+                    let refs: Vec<&ModData> = sel.iter().collect();
+                    mm::plan_folder_mods(&refs, &game_dir, strategy)
+                }
                 MergePlanKind::Mods => {
                     let refs: Vec<&ModData> = sel.iter().collect();
                     mm::plan_with(&refs, &game_dir, strategy)
                 }
             };
             let _ = tx.send(JobMsg::ModMergePlan {
+                folder_mode,
                 loaded: sel,
                 ids,
                 kind,
@@ -959,12 +1053,46 @@ impl App {
 
     pub(crate) fn on_mod_merge_plan(
         &mut self,
+        folder_mode: bool,
         loaded: Vec<ModData>,
         ids: Vec<String>,
         kind: MergePlanKind,
         plan: mm::ModMergePlan,
     ) {
-        self.apply_mod_content_loaded(loaded);
+        // Mode switched while analyzing: this plan is for
+        // the other pool (ids may collide across pools).
+        if folder_mode != self.merge.folder_mode {
+            for m in &loaded {
+                self.mod_content_loading.remove(&m.id);
+            }
+            return;
+        }
+        if folder_mode {
+            // Swap full-loaded candidates back into the
+            // scan, same metadata-only guard as installed.
+            let mut warnings = Vec::new();
+            if let Some(scan) = &mut self.merge.folder_scan {
+                for m in loaded {
+                    self.mod_content_loading.remove(&m.id);
+                    if let Some(slot) = scan.mods.iter_mut().find(|x| x.id == m.id)
+                        && slot.is_metadata()
+                    {
+                        warnings.extend(
+                            m.load_warnings
+                                .iter()
+                                .filter(|w| !slot.load_warnings.contains(w))
+                                .cloned(),
+                        );
+                        *slot = m;
+                    }
+                }
+            }
+            for warning in warnings {
+                self.warn(warning);
+            }
+        } else {
+            self.apply_mod_content_loaded(loaded);
+        }
         // Selection moved on while analyzing: the plan is
         // for a selection that no longer exists.
         if self.selected_mod_ids() != ids {
@@ -978,23 +1106,19 @@ impl App {
         // Pak merge labels are the pak filenames (plus the
         // loose-files source), in source order.
         let labels: std::sync::Arc<[String]> = match kind {
-            MergePlanKind::Mods => {
-                let forge = self.forge();
-                ids.iter()
-                    .map(|id| {
-                        forge
-                            .mods
-                            .iter()
-                            .find(|m| &m.id == id)
-                            .map_or_else(|| id.clone(), mod_title)
-                    })
-                    .collect()
-            }
+            MergePlanKind::Mods => ids
+                .iter()
+                .map(|id| {
+                    self.merge_pool()
+                        .iter()
+                        .find(|m| &m.id == id)
+                        .map_or_else(|| id.clone(), mod_title)
+                })
+                .collect(),
             MergePlanKind::Pak => {
                 let game_dir = self.forge().user_config.game_dir.clone();
                 let summary = self
-                    .forge()
-                    .mods
+                    .merge_pool()
                     .iter()
                     .find(|m| Some(&m.id) == ids.first())
                     .map(|m| mm::pak_merge_summary(m, &game_dir))
@@ -1006,8 +1130,7 @@ impl App {
         if kind == MergePlanKind::Pak
             && let Some(id) = ids.first().cloned()
             && let Some(title) = self
-                .forge()
-                .mods
+                .merge_pool()
                 .iter()
                 .find(|m| m.id == id)
                 .map(|m| m.title().to_owned())
@@ -1019,7 +1142,9 @@ impl App {
             if self.merge.mod_id.trim().is_empty() || self.merge.mod_id.starts_with("merged_mod") {
                 let mut candidate = format!("{id}_pak");
                 let mut n = 2;
-                while self.forge().mods.iter().any(|m| m.id == candidate) {
+                while self.forge().mods.iter().any(|m| m.id == candidate)
+                    || self.merge_pool().iter().any(|m| m.id == candidate)
+                {
                     candidate = format!("{id}_pak{n}");
                     n += 1;
                 }
@@ -1101,9 +1226,16 @@ impl App {
     /// plan/conflicts/picks/selection or name/id may
     /// linger. The output root stays, like the pak-merge
     /// output path, for the next bundle.
-    fn clear_finished_merge(&mut self) {
+    fn clear_finished_merge(&mut self, folder_mode: bool) {
         self.merge_mods_reset_plan();
-        self.merge.mod_sel.clear();
+        // Only the pool the merge ran from loses its
+        // selection; the other pool's picks are not
+        // leftovers of this merge.
+        if folder_mode {
+            self.merge.folder_sel.clear();
+        } else {
+            self.merge.mod_sel.clear();
+        }
         self.merge.mod_id.clear();
         self.merge.mod_name.clear();
         self.merge.mod_author.clear();
@@ -1118,32 +1250,35 @@ impl App {
         let ids = self.merge.mod_plan_ids.clone();
         let meta = self.merge_meta();
         let kind = self.merge.mod_plan_kind;
-        let result = {
-            let forge = self.forge();
-            let sel: Vec<&ModData> = ids
-                .iter()
-                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id))
-                .collect();
-            if sel.len() == ids.len() {
+        let folder_mode = self.merge.folder_mode;
+        let result = match self.merge_pool_clones(&ids) {
+            Some(sel) => {
+                let refs: Vec<&ModData> = sel.iter().collect();
                 match kind {
                     MergePlanKind::Pak => mm::build_pak_merge(
-                        sel[0],
+                        &sel[0],
+                        &game_dir,
+                        &self.merge.mod_choices,
+                        self.merge.loose_strategy,
+                        &meta,
+                    ),
+                    MergePlanKind::Mods if folder_mode => mm::build_folder_mods(
+                        &refs,
                         &game_dir,
                         &self.merge.mod_choices,
                         self.merge.loose_strategy,
                         &meta,
                     ),
                     MergePlanKind::Mods => mm::build_with(
-                        &sel,
+                        &refs,
                         &game_dir,
                         &self.merge.mod_choices,
                         self.merge.loose_strategy,
                         &meta,
                     ),
                 }
-            } else {
-                Err("A selected mod is no longer loaded. Analyze again.".to_owned())
             }
+            None => Err("A selected mod is no longer loaded. Analyze again.".to_owned()),
         };
         match result {
             Ok(out) => {
@@ -1180,6 +1315,7 @@ impl App {
                         )
                         .map(|exported| exported.outcome);
                         let _ = tx.send(JobMsg::MergeFolderExported {
+                            folder_mode,
                             id,
                             dest,
                             ids,
@@ -1200,7 +1336,7 @@ impl App {
                     single_data_pak: kind == MergePlanKind::Pak,
                 });
                 // pending_copies stays: the export needs it.
-                self.clear_finished_merge();
+                self.clear_finished_merge(folder_mode);
                 self.success(if kind == MergePlanKind::Pak {
                     format!(
                         "Consolidated into {id} — exporting as a single Data pak now. The original mod is untouched."
@@ -1230,6 +1366,7 @@ impl App {
     /// leaves plan/picks/form untouched for a retry.
     pub(crate) fn on_merge_folder_exported(
         &mut self,
+        folder_mode: bool,
         id: &str,
         dest: &std::path::Path,
         ids: &[String],
@@ -1241,11 +1378,12 @@ impl App {
                 // Only clear the form the merge ran from:
                 // a selection/pick/id change while the
                 // export ran is newer work, not leftovers.
-                if self.merge.mod_plan_ids == ids
+                if folder_mode == self.merge.folder_mode
+                    && self.merge.mod_plan_ids == ids
                     && self.merge.choices_rev == choices_rev
                     && self.merge.mod_id.trim() == id
                 {
-                    self.clear_finished_merge();
+                    self.clear_finished_merge(folder_mode);
                 }
                 self.success(format!(
                     "Merged into {id} at {} — not installed into the game. Import or open that folder to use it.",
@@ -1290,21 +1428,20 @@ impl App {
         let choices = self.merge.mod_choices.clone();
         let strategy = self.merge.loose_strategy;
         let config_dir = self.forge().config_dir.clone();
-        let sel: Vec<ModData> = {
-            let forge = self.forge();
-            ids.iter()
-                .filter_map(|id| forge.mods.iter().find(|m| &m.id == id).cloned())
-                .collect()
-        };
-        if sel.len() != ids.len() {
+        let folder_mode = self.merge.folder_mode;
+        let Some(sel) = self.merge_pool_clones(&ids) else {
             self.warn("A selected mod is no longer loaded. Analyze again.".to_owned());
             return;
-        }
+        };
         let mod_id = meta.id.clone();
         self.spawn_job("ui_loading", move |tx| {
             let built = match kind {
                 MergePlanKind::Pak => {
                     mm::build_pak_merge(&sel[0], &game_dir, &choices, strategy, &meta)
+                }
+                MergePlanKind::Mods if folder_mode => {
+                    let refs: Vec<&ModData> = sel.iter().collect();
+                    mm::build_folder_mods(&refs, &game_dir, &choices, strategy, &meta)
                 }
                 MergePlanKind::Mods => {
                     let refs: Vec<&ModData> = sel.iter().collect();
@@ -1330,6 +1467,7 @@ impl App {
                 })
                 .map(Box::new);
             let _ = tx.send(JobMsg::MergeValidated {
+                folder_mode,
                 ids,
                 choices_rev,
                 mod_id,
@@ -1341,12 +1479,18 @@ impl App {
 
     pub(crate) fn on_merge_validated(
         &mut self,
+        folder_mode: bool,
         ids: Vec<String>,
         choices_rev: u64,
         mod_id: String,
         kind: MergePlanKind,
         result: Result<Box<modforge_core::validate::ValidationReport>, modforge_core::error::Error>,
     ) {
+        // Mode switched while checking: findings for the
+        // other pool must not land as this merge's.
+        if folder_mode != self.merge.folder_mode {
+            return;
+        }
         match result {
             Ok(report) => {
                 let (errors, warnings, infos) = report.counts();
@@ -1365,40 +1509,192 @@ impl App {
         }
     }
 
+    /// Source pool toggle plus, in folder mode, the
+    /// source-folder/mask/Scan controls and the skipped
+    /// list. Picking or typing never scans — Scan is the
+    /// explicit trigger (no autoload), and a scan whose
+    /// fields have since changed says so instead of
+    /// presenting itself as current.
+    fn merge_source_mode_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sources:");
+            for (folder, label, hint) in [
+                (
+                    false,
+                    "Installed mods",
+                    "Merge mods loaded from the game's Mods folder",
+                ),
+                (
+                    true,
+                    "Folder of unzipped mods",
+                    "Merge Source/<mod>/Data|Localization folders without installing them into the game first; originals stay untouched",
+                ),
+            ] {
+                if ui
+                    .radio(
+                        self.merge.folder_mode == folder,
+                        egui::RichText::new(label).color(TEXT),
+                    )
+                    .on_hover_text(hint)
+                    .clicked()
+                    && self.merge.folder_mode != folder
+                {
+                    self.merge.folder_mode = folder;
+                    // Same modid can exist in both pools:
+                    // plan/picks from the other pool must
+                    // not carry over. Selections stay apart.
+                    self.merge_mods_reset_plan();
+                    self.clear_mod_choices();
+                    self.merge.mod_custom.clear();
+                    self.merge.pak_summary = None;
+                    self.merge.overlap_cache = None;
+                }
+            }
+        });
+        if !self.merge.folder_mode {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Source folder:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.folder_root)
+                    .desired_width(320.0)
+                    .hint_text("folder containing unzipped mod folders"),
+            );
+            if ui.button("Pick…").clicked()
+                && let Some(dir) = pick_folder()
+            {
+                self.merge.folder_root = dir.display().to_string();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Exclude masks:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.merge.folder_masks)
+                    .desired_width(200.0)
+                    .hint_text("_*, .*"),
+            );
+            let can = !self.merge.folder_root.trim().is_empty() && self.busy.is_none();
+            if ui
+                .add_enabled(can, egui::Button::new("Scan folder"))
+                .on_hover_text(
+                    "List the mod folders inside the source folder (read-only; nothing is installed or written). Masks are wildcards on folder names: * = any run, ? = one character, comma separated.",
+                )
+                .clicked()
+            {
+                self.merge_folder_scan_run();
+            }
+            muted_small(
+                ui,
+                "Wildcards on folder names, comma separated; applied on Scan. Every candidate starts ticked — untick the exceptions.",
+            );
+        });
+        let Some(scan) = &self.merge.folder_scan else {
+            return;
+        };
+        let stale = std::path::Path::new(self.merge.folder_root.trim()) != scan.root
+            || mm::parse_masks(&self.merge.folder_masks) != scan.masks;
+        ui.horizontal_wrapped(|ui| {
+            cfg_badge(
+                ui,
+                &format!("{} mod folder(s)", scan.mods.len()),
+                if scan.mods.is_empty() { WARNING } else { SUCCESS },
+            );
+            if !scan.skipped.is_empty() {
+                cfg_badge(
+                    ui,
+                    &format!("{} skipped", scan.skipped.len()),
+                    WARNING,
+                );
+            }
+            if stale {
+                muted_small(
+                    ui,
+                    "Source folder or masks changed since this scan — Scan again to apply; the list below is from the last scan.",
+                );
+            }
+        });
+        if !scan.skipped.is_empty() {
+            // Skipped folders with reasons, never silent.
+            // Capped rendering like validation findings;
+            // the count above stays exact.
+            let skipped: Vec<(String, String)> = scan
+                .skipped
+                .iter()
+                .take(200)
+                .map(|s| (s.name.clone(), s.reason.clone()))
+                .collect();
+            let total = scan.skipped.len();
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!(
+                    "Skipped ({total}) — why each folder is not merging"
+                ))
+                .color(WARNING),
+            )
+            .id_salt("merge_folder_skipped")
+            .show(ui, |ui| {
+                for (name, reason) in &skipped {
+                    muted_small(ui, format!("• {name} — {reason}"));
+                }
+                if total > skipped.len() {
+                    muted_small(ui, format!("…and {} more skipped", total - skipped.len()));
+                }
+            });
+        }
+        ui.add_space(4.0);
+    }
+
     fn merge_mods_body(&mut self, ui: &mut egui::Ui) {
         if !self.merge_mods_intro(ui) {
             return;
         }
-        // Field access, not `self.forge()`: rows borrow the
-        // mods while the selection (another field) mutates.
-        let rows = merge_mod_rows(
-            &self
-                .forge
-                .as_ref()
-                .expect("forge loaded before pages render (ui gates on splash)")
-                .mods,
-        );
+        self.merge_source_mode_row(ui);
+        let folder_mode = self.merge.folder_mode;
+        // Rows borrow the active pool's mods; the selection
+        // is taken out so the row closures can mutate it
+        // without cloning every id/title per frame.
+        let mut mod_sel = if folder_mode {
+            std::mem::take(&mut self.merge.folder_sel)
+        } else {
+            std::mem::take(&mut self.merge.mod_sel)
+        };
+        let rows = merge_mod_rows(self.merge_pool());
         if rows.is_empty() {
-            muted_label(ui, "You need at least one loaded mod to merge.");
+            if folder_mode {
+                muted_label(
+                    ui,
+                    if self.merge.folder_scan.is_some() {
+                        "No mod folders in the last scan — check the skipped list and masks above, then Scan again."
+                    } else {
+                        "Pick a folder of unzipped mods and Scan it — nothing is installed."
+                    },
+                );
+            } else {
+                muted_label(ui, "You need at least one loaded mod to merge.");
+            }
+            if folder_mode {
+                self.merge.folder_sel = mod_sel;
+            } else {
+                self.merge.mod_sel = mod_sel;
+            }
             return;
         }
-        // Rows borrow the forge's mods; the selection is
-        // taken out so the row closures can mutate it
-        // without cloning every id/title per frame.
-        let mut mod_sel = std::mem::take(&mut self.merge.mod_sel);
         prune_merge_selection(&mut mod_sel, &rows);
         let sel_pos = merge_selection_positions(&rows, &mod_sel);
 
         // ── 1. pick mods ────────────────────────────────────────────
         merge_pick_mods_header(ui, &rows, &mut mod_sel);
-        let (open_mod, reorder) = merge_mod_row_list(ui, &rows, &sel_pos, &mut mod_sel);
+        let (open_mod, reorder) =
+            merge_mod_row_list(ui, &rows, &sel_pos, &mut mod_sel, !folder_mode);
         if let Some((id, delta)) = reorder {
             // A real move changes selected_mod_ids, so the
             // stale-plan check below resets the analysis.
             move_merge_selection(&mut mod_sel, &id, delta);
         }
+        // Conflict Checker scans installed mods only; its
+        // overlap counts would mislabel folder sources.
         let overlap_inputs = merge_overlap_inputs(
-            self.conflict_report.is_some(),
+            !folder_mode && self.conflict_report.is_some(),
             self.conflict_report_gen,
             self.merge.overlap_cache.as_ref(),
             &rows,
@@ -1406,7 +1702,11 @@ impl App {
             &mod_sel,
         );
         drop(rows);
-        self.merge.mod_sel = mod_sel;
+        if folder_mode {
+            self.merge.folder_sel = mod_sel;
+        } else {
+            self.merge.mod_sel = mod_sel;
+        }
         if let Some(i) = open_mod {
             self.open_mod_edit(i);
             return;
@@ -1424,7 +1724,9 @@ impl App {
             self.merge_pak_panel(ui, &ids[0]);
         } else {
             self.merge_analyze_row(ui, &ids);
-            self.merge_overlap_note(ui, &overlap_inputs);
+            if !folder_mode {
+                self.merge_overlap_note(ui, &overlap_inputs);
+            }
         }
         self.merge_mods_plan_section(ui);
     }
@@ -1435,17 +1737,21 @@ impl App {
         muted_small(
             ui,
             "Combine loaded mods into one new mod — or select exactly one mod to pak-merge \
-             its Data paks into a single Data/<modid>.pak (the Steam Workshop form). Whatever \
+             its Data paks into a single Data/<modid>.pak (the Steam Workshop form). Folder \
+             source merges a folder of unzipped mods without installing them first. Whatever \
              only one source touches, or where sources agree, merges on its own. Where they \
              disagree you pick the winner per key / attribute, like a git merge. Your \
              original mods stay untouched.",
         );
         ui.add_space(6.0);
-        if !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
+        if !self.merge.folder_mode && !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
             muted_label(ui, "Mods aren't loaded yet.");
             if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
                 self.rescan_mods_announcing(true);
             }
+            // Folder source needs no installed mods: the
+            // toggle stays reachable from here.
+            self.merge_source_mode_row(ui);
             return false;
         }
         true
@@ -1527,8 +1833,7 @@ impl App {
         {
             let game_dir = self.forge().user_config.game_dir.clone();
             let summary = self
-                .forge()
-                .mods
+                .merge_pool()
                 .iter()
                 .find(|m| m.id == id)
                 .map(|m| mm::pak_merge_summary(m, &game_dir))
@@ -2079,6 +2384,20 @@ impl App {
             .as_ref()
             .map(|f| f.user_config.game_dir.clone())
             .unwrap_or_default();
+        // Folder-source: the bundle must not land inside
+        // a source mod folder (that modifies an original).
+        // Beside the sources is fine.
+        let folder_problem: Option<String> = if self.merge.folder_mode && !output_root.is_empty() {
+            let source_folders: Vec<PathBuf> = self
+                .merge_pool()
+                .iter()
+                .filter(|m| self.merge.mod_plan_ids.contains(&m.id))
+                .filter_map(|m| m.source_folder.clone())
+                .collect();
+            mm::folder_output_problem(&source_folders, std::path::Path::new(&output_root), &id)
+        } else {
+            None
+        };
         // A chosen output folder replaces the install
         // collisions (loaded id, existing Mods/ folder)
         // with the destination checks: absent-or-empty,
@@ -2092,6 +2411,8 @@ impl App {
             && modforge_core::paths::mod_folder(&game_dir, &id).exists()
         {
             Some("A mod folder with this id already exists.".into())
+        } else if let Some(problem) = folder_problem {
+            Some(problem)
         } else if !output_root.is_empty()
             && let Err(e) = modforge_core::services::merge_output_dest(
                 &game_dir,

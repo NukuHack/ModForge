@@ -132,33 +132,6 @@ pub(super) fn prune_empty_export_dirs(folder: &Path) {
 // exception, generated over the destination with a
 // warning because the model is their source.
 
-pub(super) fn path_is_within(child: &Path, parent: &Path) -> bool {
-    let canon = |p: &Path| {
-        p.canonicalize().unwrap_or_else(|_| {
-            // Non-existent destination: canonicalize the
-            // nearest existing ancestor, keep the rest.
-            let mut anc = p.to_path_buf();
-            let mut rest = Vec::new();
-            while !anc.exists() {
-                match anc.file_name() {
-                    Some(name) => {
-                        rest.push(name.to_owned());
-                        anc.pop();
-                    }
-                    None => break,
-                }
-            }
-            let mut out = anc.canonicalize().unwrap_or(anc);
-            for part in rest.iter().rev() {
-                out.push(part);
-            }
-            out
-        })
-    };
-    let (child, parent) = (canon(child), canon(parent));
-    child == parent || child.starts_with(&parent)
-}
-
 /// Destination-relative path for a source file: top-level
 /// `Data`/`Localization` (and known inner folders) take
 /// canonical casing, so `data/x.pak` and `Data/loose.lua`
@@ -405,19 +378,20 @@ fn validate_export_as_dest(
             dest.display()
         )));
     }
-    if source.is_dir() && path_is_within(dest, source) {
+    if source.is_dir() && crate::paths::path_is_within(dest, source) {
         return Err(Error::msg(
             "export-as destination is the mod folder itself or inside it; use plain Export for that",
         ));
     }
-    if source.is_dir() && path_is_within(source, dest) && dest.is_dir() {
+    if source.is_dir() && crate::paths::path_is_within(source, dest) && dest.is_dir() {
         return Err(Error::msg(
             "export-as destination contains the source mod folder; copying would recurse",
         ));
     }
     let game = Path::new(game_dir);
     if !game_dir.trim().is_empty()
-        && (path_is_within(dest, game) && dest == game || dest == crate::paths::mods_dir(game_dir))
+        && (crate::paths::path_is_within(dest, game) && dest == game
+            || dest == crate::paths::mods_dir(game_dir))
     {
         return Err(Error::msg(
             "export-as destination must be a mod folder, not the game folder or Mods/ itself",
