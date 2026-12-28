@@ -139,16 +139,48 @@ pub enum JobMsg {
         choices_rev: u64,
         mod_id: String,
         kind: crate::pages::MergePlanKind,
+        /// The user cancelled during the build phase: no
+        /// scratch export ran and `result` is a placeholder.
+        cancelled: bool,
         result: Result<Box<modforge_core::validate::ValidationReport>, Error>,
     },
     /// Merge page: selected mods full-loaded and the mod
-    /// merge plan computed on a worker.
+    /// merge plan computed on a worker. `plan` is None
+    /// when the user cancelled (the loaded mods still swap
+    /// back in; the previous plan/picks stay). Keyed by
+    /// the selection, pick revision and strategy it ran
+    /// from: a landing any of those moved past is stale
+    /// and discarded, picks preserved.
     ModMergePlan {
         folder_mode: bool,
         loaded: Vec<ModData>,
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
-        plan: Box<modforge_core::mod_merge::ModMergePlan>,
+        choices_rev: u64,
+        strategy: modforge_core::mod_merge::LooseStrategy,
+        plan: Option<Box<modforge_core::mod_merge::ModMergePlan>>,
+    },
+    /// Merge page: merged mod built on a worker (nothing
+    /// written yet — export starts from the landing, so a
+    /// cancel or a stale landing leaves no partial
+    /// output). Keyed by everything the build read:
+    /// selection, picks, strategy, manifest form and
+    /// output root; any of those moving while it built
+    /// discards the output instead of exporting a merge
+    /// the page no longer shows.
+    MergeBuilt {
+        folder_mode: bool,
+        ids: Vec<String>,
+        kind: crate::pages::MergePlanKind,
+        choices_rev: u64,
+        strategy: modforge_core::mod_merge::LooseStrategy,
+        meta: modforge_core::mod_merge::MergeMeta,
+        output_root: String,
+        game_dir: String,
+        result: Result<
+            Box<modforge_core::mod_merge::MergeOutput>,
+            modforge_core::mod_merge::MergeBuildError,
+        >,
     },
     /// Merge page: folder-source scan done on a worker.
     /// Root/mask text ride along so a landing whose fields

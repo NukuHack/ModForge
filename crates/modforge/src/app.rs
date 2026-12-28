@@ -2767,6 +2767,10 @@ impl App {
                 JobMsg::EntitiesLoaded(token, entities) => self.on_entities_loaded(token, entities),
                 JobMsg::JobDone => {
                     self.busy = None;
+                    // A merge build that landed just before
+                    // this JobDone queued its export here:
+                    // the busy slot it needed is free now.
+                    self.start_pending_merge_export();
                 }
                 JobMsg::LatestGameVersion(version) => {
                     // Prefill only: never overwrite what the
@@ -2833,18 +2837,60 @@ impl App {
                     choices_rev,
                     mod_id,
                     kind,
+                    cancelled,
                     result,
                 } => {
-                    self.on_merge_validated(folder_mode, ids, choices_rev, mod_id, kind, result);
+                    self.on_merge_validated(
+                        folder_mode,
+                        ids,
+                        choices_rev,
+                        mod_id,
+                        kind,
+                        cancelled,
+                        result,
+                    );
                 }
                 JobMsg::ModMergePlan {
                     folder_mode,
                     loaded,
                     ids,
                     kind,
+                    choices_rev,
+                    strategy,
                     plan,
                 } => {
-                    self.on_mod_merge_plan(folder_mode, loaded, ids, kind, *plan);
+                    self.on_mod_merge_plan(
+                        folder_mode,
+                        loaded,
+                        ids,
+                        kind,
+                        choices_rev,
+                        strategy,
+                        plan.map(|plan| *plan),
+                    );
+                }
+                JobMsg::MergeBuilt {
+                    folder_mode,
+                    ids,
+                    kind,
+                    choices_rev,
+                    strategy,
+                    meta,
+                    output_root,
+                    game_dir,
+                    result,
+                } => {
+                    self.on_merge_built(
+                        folder_mode,
+                        ids,
+                        kind,
+                        choices_rev,
+                        strategy,
+                        meta,
+                        output_root,
+                        game_dir,
+                        result,
+                    );
                 }
                 JobMsg::MergeFolderScanned {
                     root,
@@ -3642,9 +3688,16 @@ impl App {
     fn on_job_failed(&mut self, ctx: &egui::Context, failure: &JobFailure) {
         if failure.clears_busy {
             self.busy = None;
+            // A merge build result that landed before the
+            // panic queued its export; the busy slot is
+            // free, so it still starts instead of stranding.
+            self.start_pending_merge_export();
             // A panicked mod-content load must not strand
             // its Loading state forever.
             self.mod_content_loading.clear();
+            // Same for a panicked merge job's progress row:
+            // its landing will never arrive to clear it.
+            self.merge.job = None;
         }
         if failure.restore_forge && self.forge.is_none() {
             // Boot/reload died with the only Forge:

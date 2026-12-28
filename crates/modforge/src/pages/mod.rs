@@ -1309,6 +1309,108 @@ pub enum MergePlanKind {
     Pak,
 }
 
+/// Which merge worker job is running (Analyze, Build, or
+/// the pre-export Check): all three report progress and
+/// take a cancel through the core progress sink.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MergeJobKind {
+    Analyze,
+    Build,
+    Check,
+}
+
+impl MergeJobKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Analyze => "Analyzing",
+            Self::Build => "Building merged mod",
+            Self::Check => "Checking merged result",
+        }
+    }
+}
+
+/// Live progress of the running merge job, written by the
+/// worker's sink and read by the page each frame. `total`
+/// 0 = a phase with no countable units (label only).
+pub struct MergeJobProgress {
+    pub label: &'static str,
+    pub done: usize,
+    pub total: usize,
+    /// False once the job passes the point cancel can
+    /// honour (the check's scratch export): the button
+    /// disables instead of promising a stop it cannot do.
+    pub cancellable: bool,
+}
+
+/// The running merge job: cancel flag + progress cell the
+/// worker writes, plus whether the user already asked to
+/// cancel (a result that raced past the last checkpoint
+/// is still discarded on landing).
+pub struct MergeJobState {
+    pub kind: MergeJobKind,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub progress: std::sync::Arc<std::sync::Mutex<MergeJobProgress>>,
+    pub cancelling: bool,
+}
+
+impl MergeJobState {
+    pub fn new(kind: MergeJobKind, total: usize) -> Self {
+        Self {
+            kind,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: std::sync::Arc::new(std::sync::Mutex::new(MergeJobProgress {
+                label: "Loading sources",
+                done: 0,
+                total,
+                cancellable: true,
+            })),
+            cancelling: false,
+        }
+    }
+
+    /// Core progress sink for the worker: records the
+    /// phase/counts for the page and answers the cancel
+    /// flag at every checkpoint.
+    pub fn sink(&self) -> modforge_core::mod_merge::MergeProgressSink {
+        let cancel = std::sync::Arc::clone(&self.cancel);
+        let progress = std::sync::Arc::clone(&self.progress);
+        std::sync::Arc::new(move |update| {
+            if let Ok(mut cell) = progress.lock() {
+                cell.label = update.phase.label();
+                cell.done = update.done;
+                cell.total = update.total;
+                cell.cancellable = true;
+            }
+            !cancel.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+}
+
+/// A finished merge build waiting for the busy slot to
+/// free before its export starts: the build landing runs
+/// while its own job still owns `busy` (JobDone follows
+/// the result), and `start_export` refuses while busy.
+/// Consumed by the JobDone/failure handler in the same
+/// poll drain, so no user action can interleave.
+pub enum PendingMergeExport {
+    /// Install into the game's Mods/: the merged mod is
+    /// already in the loaded list; export it by id.
+    Install { id: String },
+    /// Export to a chosen output folder (not installed).
+    Folder {
+        folder_mode: bool,
+        id: String,
+        dest: PathBuf,
+        root: PathBuf,
+        ids: Vec<String>,
+        choices_rev: u64,
+        kind: MergePlanKind,
+        game_dir: String,
+        config_dir: PathBuf,
+        out: Box<modforge_core::mod_merge::MergeOutput>,
+    },
+}
+
 pub struct MergeState {
     pub sources: Vec<PathBuf>,
     pub plan: Option<modforge_core::pak::MergePlan>,
@@ -1414,6 +1516,13 @@ pub struct MergeState {
     /// a fresh scan ticks every candidate
     /// (select-all-except: untick the exceptions).
     pub folder_sel: Vec<String>,
+    /// Running Analyze/Build/Check worker, if any: its
+    /// progress row + Cancel button render from this.
+    pub job: Option<MergeJobState>,
+    /// Finished build whose export starts when the build
+    /// job's JobDone frees the busy slot (see
+    /// [`PendingMergeExport`]).
+    pub pending_export: Option<PendingMergeExport>,
 }
 
 impl Default for MergeState {
@@ -1461,6 +1570,8 @@ impl Default for MergeState {
             folder_masks: "_*, .*".into(),
             folder_scan: None,
             folder_sel: Vec::new(),
+            job: None,
+            pending_export: None,
         }
     }
 }

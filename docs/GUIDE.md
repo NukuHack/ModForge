@@ -862,7 +862,25 @@ explicit: ticking a mod appends it to the order (numbered `#1`, `#2`,
 … in the pick list), ↑/↓ reorder it, **All** takes list order and
 **A–Z** sorts the selection by name; reordering invalidates the
 analysis, and the shown order is the order *whatever* and conflict
-defaults resolve in (later wins). unique or identical content
+defaults resolve in (later wins). **Find conflicts** (Analyze),
+the merge build itself, and **Check merged result** all run on a
+worker with a progress row (phase plus done/total within it —
+loading sources, items, collecting/merging files, reading the
+merged files…) and a **Cancel** button; the page stays usable
+while they run, in installed and folder-source mode alike
+(pak merge too). Cancelling stops at the next checkpoint and
+writes nothing — the build only produces the merged mod in
+memory, and export starts from a finished build — so the plan,
+picks, selection and form stay exactly as they were. The same
+holds for a result that lands after you moved on: if the
+selection, picks, strategy or manifest form changed while
+Analyze or the build ran, the landing is discarded with a
+warning instead of overwriting your newer picks or exporting a
+merge the page no longer shows. The export after a finished
+build is the ordinary export job (busy spinner, no cancel);
+the check's scratch-export step likewise finishes once started,
+and its Cancel disables there instead of promising a stop it
+cannot do. unique or identical content
 (items, config, text, icons, loose files under `Data/`/`Localization/` and
 mod-root extras) merges on its own; disagreements are conflicts you resolve
 per key/attribute/file — nothing is silently dropped. The same item id under

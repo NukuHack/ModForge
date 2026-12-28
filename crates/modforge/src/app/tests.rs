@@ -194,6 +194,259 @@ mod smoke_tests {
         assert!(matches!(app.modal, Some(Modal::LargeModLoad { .. })));
     }
 
+    /// App with two installed mods selected, a plan, one
+    /// pick, and the merge form filled — the state an
+    /// Analyze/Build landing must preserve or consume.
+    fn merge_landing_app() -> App {
+        let mut app = test_app();
+        for id in ["a", "b"] {
+            app.forge
+                .as_mut()
+                .unwrap()
+                .mods
+                .push(ModData::new(id, id, "", "me", "1.0", "2026"));
+        }
+        app.merge.mod_sel = vec!["a".into(), "b".into()];
+        app.merge.mod_plan = Some(modforge_core::mod_merge::ModMergePlan::default());
+        app.merge.mod_plan_ids = vec!["a".into(), "b".into()];
+        app.merge.mod_choices.insert(
+            modforge_core::mod_merge::ConflictKey::Config("x".into()),
+            modforge_core::mod_merge::Choice::Mod(1),
+        );
+        app.merge.choices_rev = 7;
+        app.merge.mod_name = "Merged".into();
+        app.merge.mod_id = "merged".into();
+        app
+    }
+
+    fn merge_meta_fixture() -> modforge_core::mod_merge::MergeMeta {
+        modforge_core::mod_merge::MergeMeta {
+            id: "merged".into(),
+            name: "Merged".into(),
+            description: String::new(),
+            author: String::new(),
+            version: "1.0".into(),
+            created: "2026".into(),
+        }
+    }
+
+    fn merge_output_fixture() -> Box<modforge_core::mod_merge::MergeOutput> {
+        Box::new(modforge_core::mod_merge::MergeOutput {
+            data: ModData::new("merged", "Merged", "", "me", "1.0", "2026"),
+            copies: Vec::new(),
+            stats: modforge_core::mod_merge::MergeStats::default(),
+            provenance: String::new(),
+        })
+    }
+
+    #[test]
+    fn merge_build_cancel_and_stale_landings_write_nothing() {
+        use modforge_core::mod_merge::{LooseStrategy, MergeBuildError};
+        // Cancelled: plan, picks, selection, form intact;
+        // no mod pushed, no export queued.
+        let mut app = merge_landing_app();
+        app.merge.job = Some(crate::pages::MergeJobState::new(
+            crate::pages::MergeJobKind::Build,
+            2,
+        ));
+        app.on_merge_built(
+            false,
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            merge_meta_fixture(),
+            String::new(),
+            String::new(),
+            Err(MergeBuildError::Cancelled),
+        );
+        assert!(app.merge.job.is_none(), "job tracking cleared");
+        assert!(app.merge.mod_plan.is_some(), "plan preserved");
+        assert_eq!(app.merge.mod_choices.len(), 1, "picks preserved");
+        assert_eq!(app.merge.mod_sel, ["a", "b"]);
+        assert_eq!(app.forge().mods.len(), 2, "nothing installed");
+        assert!(app.merge.pending_export.is_none());
+
+        // Stale (picks moved while building): the finished
+        // output is discarded whole, never exported.
+        let mut app = merge_landing_app();
+        app.on_merge_built(
+            false,
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            6, // landing ran from an older pick revision
+            LooseStrategy::Manual,
+            merge_meta_fixture(),
+            String::new(),
+            String::new(),
+            Ok(merge_output_fixture()),
+        );
+        assert!(app.merge.mod_plan.is_some(), "plan preserved");
+        assert_eq!(app.merge.mod_choices.len(), 1, "newer picks preserved");
+        assert_eq!(app.forge().mods.len(), 2, "stale output not installed");
+        assert!(
+            app.merge.pending_export.is_none(),
+            "stale output not exported"
+        );
+
+        // Cancel clicked but the build raced to completion:
+        // still discarded.
+        let mut app = merge_landing_app();
+        let mut job = crate::pages::MergeJobState::new(crate::pages::MergeJobKind::Build, 2);
+        job.cancelling = true;
+        app.merge.job = Some(job);
+        app.on_merge_built(
+            false,
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            merge_meta_fixture(),
+            String::new(),
+            String::new(),
+            Ok(merge_output_fixture()),
+        );
+        assert_eq!(app.forge().mods.len(), 2, "cancelled output not installed");
+        assert!(app.merge.pending_export.is_none());
+        assert!(app.merge.mod_plan.is_some());
+    }
+
+    #[test]
+    fn merge_build_success_queues_export_until_busy_frees() {
+        use modforge_core::mod_merge::LooseStrategy;
+        // Installed: mod pushed, form cleared, export
+        // queued — and it must not start while the build
+        // job still owns the busy slot.
+        let mut app = merge_landing_app();
+        app.busy = Some("Loading".into());
+        app.on_merge_built(
+            false,
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            merge_meta_fixture(),
+            String::new(),
+            String::new(),
+            Ok(merge_output_fixture()),
+        );
+        assert_eq!(app.forge().mods.len(), 3, "merged mod installed in list");
+        assert!(app.merge.mod_plan.is_none(), "finished merge cleared");
+        assert!(app.merge.mod_sel.is_empty());
+        assert!(matches!(
+            app.merge.pending_export,
+            Some(crate::pages::PendingMergeExport::Install { .. })
+        ));
+        app.start_pending_merge_export();
+        assert!(
+            app.merge.pending_export.is_some(),
+            "busy slot still owned by the build job"
+        );
+        app.busy = None;
+        app.start_pending_merge_export();
+        assert!(
+            app.merge.pending_export.is_none(),
+            "JobDone frees the slot and the export starts (here: warns, no game dir)"
+        );
+
+        // Folder output: nothing installed, plan/picks stay
+        // until the export itself lands.
+        let mut app = merge_landing_app();
+        app.merge.mod_output_root = "/tmp/out".into();
+        app.on_merge_built(
+            false,
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            merge_meta_fixture(),
+            "/tmp/out".into(),
+            String::new(),
+            Ok(merge_output_fixture()),
+        );
+        assert_eq!(app.forge().mods.len(), 2, "folder merge installs nothing");
+        assert!(app.merge.mod_plan.is_some(), "plan stays for export retry");
+        assert_eq!(app.merge.mod_choices.len(), 1);
+        assert!(matches!(
+            app.merge.pending_export,
+            Some(crate::pages::PendingMergeExport::Folder { .. })
+        ));
+    }
+
+    #[test]
+    fn merge_analyze_cancel_and_stale_landings_preserve_picks() {
+        use modforge_core::mod_merge::{LooseStrategy, ModMergePlan};
+        // Cancelled re-analyze: previous plan/picks stay.
+        let mut app = merge_landing_app();
+        app.on_mod_merge_plan(
+            false,
+            Vec::new(),
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            None,
+        );
+        assert!(app.merge.mod_plan.is_some(), "previous plan preserved");
+        assert_eq!(app.merge.mod_choices.len(), 1);
+
+        // Picks moved while analyzing: new plan discarded.
+        let mut app = merge_landing_app();
+        app.merge.mod_plan = None;
+        app.on_mod_merge_plan(
+            false,
+            Vec::new(),
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            6,
+            LooseStrategy::Manual,
+            Some(ModMergePlan::default()),
+        );
+        assert!(app.merge.mod_plan.is_none(), "stale plan discarded");
+        assert_eq!(app.merge.mod_choices.len(), 1, "newer picks preserved");
+
+        // Current landing applies (and resets picks, as a
+        // fresh analysis always has).
+        let mut app = merge_landing_app();
+        app.merge.mod_plan = None;
+        app.on_mod_merge_plan(
+            false,
+            Vec::new(),
+            vec!["a".into(), "b".into()],
+            crate::pages::MergePlanKind::Mods,
+            7,
+            LooseStrategy::Manual,
+            Some(ModMergePlan::default()),
+        );
+        assert!(app.merge.mod_plan.is_some(), "fresh plan applied");
+        assert_eq!(app.merge.mod_plan_ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn merge_check_cancel_landing_keeps_plan_and_picks() {
+        let mut app = merge_landing_app();
+        app.merge.job = Some(crate::pages::MergeJobState::new(
+            crate::pages::MergeJobKind::Check,
+            2,
+        ));
+        app.on_merge_validated(
+            false,
+            vec!["a".into(), "b".into()],
+            7,
+            "merged".into(),
+            crate::pages::MergePlanKind::Mods,
+            true,
+            Err(modforge_core::error::Error::msg("merge cancelled")),
+        );
+        assert!(app.merge.job.is_none());
+        assert!(
+            app.merge.validation.is_none(),
+            "no findings from a cancelled check"
+        );
+        assert!(app.merge.mod_plan.is_some());
+        assert_eq!(app.merge.mod_choices.len(), 1);
+    }
+
     #[test]
     fn splash_renders_without_forge() {
         let ctx = egui::Context::default();

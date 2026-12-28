@@ -3,9 +3,9 @@
 use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
     muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
-    special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergePlanCache,
-    MergePlanKind, ModData, Modal, Page, PathBuf, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT,
-    TITLEBAR, WARNING,
+    special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergeJobKind,
+    MergeJobState, MergePlanCache, MergePlanKind, ModData, Modal, Page, PathBuf,
+    PendingMergeExport, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -973,12 +973,186 @@ impl App {
         self.merge.plan_cache = None;
     }
 
+    /// Start tracking a merge worker job (progress row +
+    /// Cancel): returns the sink the worker reports
+    /// through. The caller clears `merge.job` when the
+    /// spawn is refused, and the landing clears it via
+    /// [`Self::finish_merge_job`].
+    fn begin_merge_job(&mut self, kind: MergeJobKind, total: usize) -> mm::MergeProgressSink {
+        let job = MergeJobState::new(kind, total);
+        let sink = job.sink();
+        self.merge.job = Some(job);
+        sink
+    }
+
+    /// The merge job landed: stop tracking it and report
+    /// whether the user asked to cancel while it ran (a
+    /// result that raced past the last checkpoint is
+    /// discarded on landing, so Cancel always means
+    /// nothing was applied).
+    fn finish_merge_job(&mut self, kind: MergeJobKind) -> bool {
+        match self.merge.job.take() {
+            Some(job) if job.kind == kind => job.cancelling,
+            other => {
+                self.merge.job = other;
+                false
+            }
+        }
+    }
+
+    /// Progress row for the running merge job: phase,
+    /// done/total within the phase, bar, and Cancel. One
+    /// row in one place (under Analyze, above the plan)
+    /// so the layout below does not shift per phase.
+    fn merge_job_progress_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(job) = &self.merge.job else {
+            return;
+        };
+        let (label, done, total, cancellable) = match job.progress.lock() {
+            Ok(cell) => (cell.label, cell.done, cell.total, cell.cancellable),
+            Err(poisoned) => {
+                let cell = poisoned.into_inner();
+                (cell.label, cell.done, cell.total, cell.cancellable)
+            }
+        };
+        let kind = job.kind;
+        let cancelling = job.cancelling;
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                egui::RichText::new(format!("{} — {label}", kind.label()))
+                    .strong()
+                    .color(ACCENT),
+            );
+            if total > 0 {
+                ui.label(format!("{done}/{total}"));
+                let fraction = done as f32 / total.max(1) as f32;
+                ui.add(
+                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                        .desired_width(180.0),
+                );
+            }
+            let can_cancel = cancellable && !cancelling;
+            if ui
+                .add_enabled(can_cancel, egui::Button::new("Cancel"))
+                .on_hover_text(
+                    "Stops at the next checkpoint. Nothing is written and your selection and picks stay as they are.",
+                )
+                .clicked()
+                && let Some(job) = &mut self.merge.job
+            {
+                job.cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                job.cancelling = true;
+            }
+            if cancelling {
+                muted_small(ui, "cancelling…");
+            } else if !cancellable {
+                muted_small(ui, "finishing this step…");
+            }
+        });
+    }
+
+    /// Whether the manifest form still says what a build
+    /// ran from (the created date is excluded: midnight
+    /// rolling over mid-build is not a user edit).
+    fn merge_meta_matches_form(&self, meta: &MergeMeta) -> bool {
+        let current = self.merge_meta();
+        current.id == meta.id
+            && current.name == meta.name
+            && current.description == meta.description
+            && current.author == meta.author
+            && current.version == meta.version
+    }
+
+    /// Start the export a finished build was waiting on,
+    /// once the build job's JobDone freed the busy slot.
+    /// Called from the JobDone/failure handlers in the
+    /// same poll drain as the landing, so nothing the
+    /// user does can interleave between build and export.
+    pub(crate) fn start_pending_merge_export(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(pending) = self.merge.pending_export.take() else {
+            return;
+        };
+        match pending {
+            PendingMergeExport::Install { id } => {
+                let index = self.forge().mods.iter().position(|m| m.id == id);
+                match index {
+                    Some(index) => self.start_export(
+                        index,
+                        GameRunningGate::Ask,
+                        super::IncompleteLoadGate::Refuse,
+                    ),
+                    None => self.warn(format!(
+                        "Merged mod {id} is no longer loaded; export it from the Mods page."
+                    )),
+                }
+            }
+            PendingMergeExport::Folder {
+                folder_mode,
+                id,
+                dest,
+                root,
+                ids,
+                choices_rev,
+                kind,
+                game_dir,
+                config_dir,
+                out,
+            } => {
+                let single_data_pak = kind == MergePlanKind::Pak;
+                let spawned = self.spawn_job("ui_loading", move |tx| {
+                    let result = modforge_core::services::export_merged_to_folder(
+                        &out.data,
+                        &game_dir,
+                        &config_dir,
+                        &root,
+                        modforge_core::services::MergePrefiles {
+                            copies: &out.copies,
+                            provenance: &out.provenance,
+                        },
+                        modforge_core::services::ExportOptions {
+                            allow_incomplete_load: false,
+                            single_data_pak,
+                        },
+                    )
+                    .map(|exported| exported.outcome);
+                    let _ = tx.send(JobMsg::MergeFolderExported {
+                        folder_mode,
+                        id,
+                        dest,
+                        ids,
+                        choices_rev,
+                        result,
+                    });
+                });
+                if !spawned {
+                    self.warn(
+                        "Merged mod built but its export could not start (another job is running); merge again to export it."
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+    }
+
     /// Analyze on a worker: selected metadata-only mods
     /// full-load there (clones carry in-memory edits,
     /// preserved over disk), the plan computes there, and
     /// the loaded mods swap back in so badges/plan/run
-    /// all see the same pools. The UI stays usable.
+    /// all see the same pools. The UI stays usable;
+    /// progress + Cancel render from `merge.job`, and a
+    /// landing the selection/picks/strategy moved past is
+    /// discarded with the picks preserved.
     pub(crate) fn merge_mods_analyze(&mut self) {
+        if self.busy.is_some() {
+            self.warn_key("ui_busy", &[]);
+            return;
+        }
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -998,6 +1172,7 @@ impl App {
             }
         }
         let strategy = self.merge.loose_strategy;
+        let choices_rev = self.merge.choices_rev;
         // Merge always loads every icon raw, whatever the
         // preview setting says: fallback-only left the icon
         // pool empty, so icons merged as loose files and
@@ -1021,44 +1196,82 @@ impl App {
             .filter(|m| m.is_metadata())
             .map(|m| m.id.clone())
             .collect();
+        let sink = self.begin_merge_job(MergeJobKind::Analyze, sel.len());
         let spawned = self.spawn_job("ui_loading", move |tx| {
-            for m in &mut sel {
+            // Full-load per mod with a checkpoint between
+            // mods: cancel keeps the mods loaded so far
+            // (they swap back in) and produces no plan.
+            let total = sel.len();
+            let mut loaded_count = 0;
+            let mut cancelled = false;
+            for (index, m) in sel.iter_mut().enumerate() {
+                if !sink(mm::MergeProgress {
+                    phase: mm::MergePhase::LoadingSources,
+                    done: index,
+                    total,
+                }) {
+                    cancelled = true;
+                    break;
+                }
                 m.ensure_content_loaded(icon_loading);
+                loaded_count = index + 1;
             }
-            let plan = match kind {
-                MergePlanKind::Pak => mm::plan_pak_merge(&sel[0], &game_dir, strategy),
-                MergePlanKind::Mods if folder_mode => {
-                    let refs: Vec<&ModData> = sel.iter().collect();
-                    mm::plan_folder_mods(&refs, &game_dir, strategy)
-                }
-                MergePlanKind::Mods => {
-                    let refs: Vec<&ModData> = sel.iter().collect();
-                    mm::plan_with(&refs, &game_dir, strategy)
-                }
+            let (loaded, plan) = if cancelled {
+                (sel.into_iter().take(loaded_count).collect(), None)
+            } else {
+                let refs: Vec<&ModData> = sel.iter().collect();
+                let plan = match kind {
+                    MergePlanKind::Pak => {
+                        mm::plan_pak_merge_with_progress(&sel[0], &game_dir, strategy, Some(&sink))
+                    }
+                    MergePlanKind::Mods if folder_mode => {
+                        mm::plan_folder_mods_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                    }
+                    MergePlanKind::Mods => {
+                        mm::plan_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                    }
+                };
+                (sel, plan.ok().map(Box::new))
             };
             let _ = tx.send(JobMsg::ModMergePlan {
                 folder_mode,
-                loaded: sel,
+                loaded,
                 ids,
                 kind,
-                plan: Box::new(plan),
+                choices_rev,
+                strategy,
+                plan,
             });
         });
         if !spawned {
+            self.merge.job = None;
             for id in loading_ids {
                 self.mod_content_loading.remove(&id);
             }
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one landing message, fields named at the send site"
+    )]
     pub(crate) fn on_mod_merge_plan(
         &mut self,
         folder_mode: bool,
         loaded: Vec<ModData>,
         ids: Vec<String>,
         kind: MergePlanKind,
-        plan: mm::ModMergePlan,
+        choices_rev: u64,
+        strategy: LooseStrategy,
+        plan: Option<mm::ModMergePlan>,
     ) {
+        let cancelling = self.finish_merge_job(MergeJobKind::Analyze);
+        // The job is over either way: a cancel during the
+        // full-load returns only the loaded prefix, so the
+        // rest of the selection must not stay "loading".
+        for id in &ids {
+            self.mod_content_loading.remove(id);
+        }
         // Mode switched while analyzing: this plan is for
         // the other pool (ids may collide across pools).
         if folder_mode != self.merge.folder_mode {
@@ -1093,9 +1306,25 @@ impl App {
         } else {
             self.apply_mod_content_loaded(loaded);
         }
-        // Selection moved on while analyzing: the plan is
-        // for a selection that no longer exists.
-        if self.selected_mod_ids() != ids {
+        // Cancelled (or raced past the last checkpoint
+        // after Cancel): no plan lands, the previous
+        // plan/picks/selection are exactly as they were.
+        let Some(plan) = plan.filter(|_| !cancelling) else {
+            self.success("Merge analyze cancelled — selection and picks unchanged.".to_owned());
+            return;
+        };
+        // Selection, picks or strategy moved on while
+        // analyzing: the plan is for a state that no
+        // longer exists. Discard it; the picks the user
+        // just made are newer work, never overwritten.
+        if self.selected_mod_ids() != ids
+            || self.merge.choices_rev != choices_rev
+            || self.merge.loose_strategy != strategy
+        {
+            self.warn(
+                "Merge analyze discarded: the selection, picks or strategy changed while it ran. Find conflicts again."
+                    .to_owned(),
+            );
             return;
         }
         self.apply_merge_plan(ids, kind, plan);
@@ -1243,7 +1472,18 @@ impl App {
         self.merge.mod_description.clear();
     }
 
+    /// Build the merged mod on a worker. Nothing is
+    /// written by the build itself: the landing either
+    /// installs the output and starts its export, or
+    /// queues the folder export — so cancelling, or a
+    /// landing the selection/picks/form moved past,
+    /// leaves no partial output and keeps the plan and
+    /// picks for a retry. Returns whether the job spawned.
     fn merge_mods_run(&mut self) -> bool {
+        if self.busy.is_some() {
+            self.warn_key("ui_busy", &[]);
+            return false;
+        }
         let Some(game_dir) = self.game_dir_or_warn() else {
             return false;
         };
@@ -1251,104 +1491,118 @@ impl App {
         let meta = self.merge_meta();
         let kind = self.merge.mod_plan_kind;
         let folder_mode = self.merge.folder_mode;
-        let result = match self.merge_pool_clones(&ids) {
-            Some(sel) => {
-                let refs: Vec<&ModData> = sel.iter().collect();
-                match kind {
-                    MergePlanKind::Pak => mm::build_pak_merge(
-                        &sel[0],
-                        &game_dir,
-                        &self.merge.mod_choices,
-                        self.merge.loose_strategy,
-                        &meta,
-                    ),
-                    MergePlanKind::Mods if folder_mode => mm::build_folder_mods(
-                        &refs,
-                        &game_dir,
-                        &self.merge.mod_choices,
-                        self.merge.loose_strategy,
-                        &meta,
-                    ),
-                    MergePlanKind::Mods => mm::build_with(
-                        &refs,
-                        &game_dir,
-                        &self.merge.mod_choices,
-                        self.merge.loose_strategy,
-                        &meta,
-                    ),
-                }
-            }
-            None => Err("A selected mod is no longer loaded. Analyze again.".to_owned()),
+        let choices_rev = self.merge.choices_rev;
+        let strategy = self.merge.loose_strategy;
+        let output_root = self.merge.mod_output_root.trim().to_owned();
+        let choices = self.merge.mod_choices.clone();
+        let Some(sel) = self.merge_pool_clones(&ids) else {
+            self.modal = Some(Modal::Message {
+                title: "Merge failed".into(),
+                body: "A selected mod is no longer loaded. Analyze again.".into(),
+            });
+            self.merge_mods_reset_plan();
+            return false;
         };
-        match result {
-            Ok(out) => {
-                let id = meta.id;
-                // Chosen output folder: export the bundle
-                // there on a worker, install nothing, add
-                // nothing to the loaded mods. Plan/picks/
-                // form stay until it lands Ok (see
-                // on_merge_folder_exported), so a failure —
-                // non-empty target, full disk — retries
-                // from the same state instead of losing
-                // the merge.
-                let output_root = self.merge.mod_output_root.trim().to_owned();
-                if !output_root.is_empty() {
-                    let root = PathBuf::from(output_root);
-                    let dest = root.join(&id);
-                    let config_dir = self.forge().config_dir.clone();
-                    let single_data_pak = kind == MergePlanKind::Pak;
-                    let choices_rev = self.merge.choices_rev;
-                    let spawned = self.spawn_job("ui_loading", move |tx| {
-                        let result = modforge_core::services::export_merged_to_folder(
-                            &out.data,
-                            &game_dir,
-                            &config_dir,
-                            &root,
-                            modforge_core::services::MergePrefiles {
-                                copies: &out.copies,
-                                provenance: &out.provenance,
-                            },
-                            modforge_core::services::ExportOptions {
-                                allow_incomplete_load: false,
-                                single_data_pak,
-                            },
-                        )
-                        .map(|exported| exported.outcome);
-                        let _ = tx.send(JobMsg::MergeFolderExported {
-                            folder_mode,
-                            id,
-                            dest,
-                            ids,
-                            choices_rev,
-                            result,
-                        });
-                    });
-                    return spawned;
-                }
-                let forge = self.forge_mut();
-                forge.mods.push(out.data);
-                let idx = forge.mods.len() - 1;
-                self.mark_unexported(idx);
-                self.merge.pending_copies = Some(super::PendingMergeCopies {
-                    mod_id: id.clone(),
-                    copies: out.copies,
-                    provenance: out.provenance,
-                    single_data_pak: kind == MergePlanKind::Pak,
-                });
-                // pending_copies stays: the export needs it.
-                self.clear_finished_merge(folder_mode);
-                self.success(if kind == MergePlanKind::Pak {
-                    format!(
-                        "Consolidated into {id} — exporting as a single Data pak now. The original mod is untouched."
-                    )
-                } else {
-                    format!("Merged into {id} — exporting it now. Pick mods to merge again.")
-                });
-                self.start_export(idx, GameRunningGate::Ask, super::IncompleteLoadGate::Refuse);
-                true
+        let sink = self.begin_merge_job(MergeJobKind::Build, sel.len());
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            let refs: Vec<&ModData> = sel.iter().collect();
+            let result = match kind {
+                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                    &sel[0],
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                    &refs,
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
+                MergePlanKind::Mods => mm::build_with_progress(
+                    &refs,
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
             }
-            Err(body) => {
-                // Stale plan (a mod changed since Analyze) → refresh it.
+            .map(Box::new);
+            let _ = tx.send(JobMsg::MergeBuilt {
+                folder_mode,
+                ids,
+                kind,
+                choices_rev,
+                strategy,
+                meta,
+                output_root,
+                game_dir,
+                result,
+            });
+        });
+        if !spawned {
+            self.merge.job = None;
+        }
+        spawned
+    }
+
+    /// Build landed. Cancel/stale/failure keep the plan,
+    /// picks and form exactly as they are and write
+    /// nothing; success installs (or queues the folder
+    /// export) and clears the finished merge, with the
+    /// export itself starting at JobDone (see
+    /// [`PendingMergeExport`]).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one landing message, fields named at the send site"
+    )]
+    pub(crate) fn on_merge_built(
+        &mut self,
+        folder_mode: bool,
+        ids: Vec<String>,
+        kind: MergePlanKind,
+        choices_rev: u64,
+        strategy: LooseStrategy,
+        meta: MergeMeta,
+        output_root: String,
+        game_dir: String,
+        result: Result<Box<mm::MergeOutput>, mm::MergeBuildError>,
+    ) {
+        let cancelling = self.finish_merge_job(MergeJobKind::Build);
+        if cancelling || matches!(result, Err(mm::MergeBuildError::Cancelled)) {
+            self.success(
+                "Merge cancelled — nothing was written, plan and picks unchanged.".to_owned(),
+            );
+            return;
+        }
+        // Anything the build read moved while it ran: the
+        // output is for a merge the page no longer shows.
+        // Discard it whole; exporting it would ship picks
+        // or a form the user already changed.
+        let stale = folder_mode != self.merge.folder_mode
+            || self.merge.mod_plan_ids != ids
+            || self.selected_mod_ids() != ids
+            || self.merge.choices_rev != choices_rev
+            || self.merge.loose_strategy != strategy
+            || self.merge.mod_output_root.trim() != output_root
+            || !self.merge_meta_matches_form(&meta);
+        if stale {
+            self.warn(
+                "Merge build discarded: the selection, picks or form changed while it built. Nothing was written; merge again."
+                    .to_owned(),
+            );
+            return;
+        }
+        let out = match result {
+            Ok(out) => *out,
+            Err(mm::MergeBuildError::Failed(body)) => {
+                // Stale plan (a mod changed since Analyze)
+                // → refresh it.
                 if body.contains("no longer loaded") {
                     self.merge_mods_reset_plan();
                 }
@@ -1356,9 +1610,64 @@ impl App {
                     title: "Merge failed".into(),
                     body,
                 });
-                false
+                return;
             }
+            Err(mm::MergeBuildError::Cancelled) => return,
+        };
+        let id = meta.id;
+        if !output_root.is_empty() {
+            // Chosen output folder: export the bundle
+            // there, install nothing, add nothing to the
+            // loaded mods. Plan/picks/form stay until the
+            // export lands Ok (see on_merge_folder_exported),
+            // so a failure retries from the same state.
+            let root = PathBuf::from(output_root);
+            self.merge.pending_export = Some(PendingMergeExport::Folder {
+                folder_mode,
+                dest: root.join(&id),
+                root,
+                id,
+                ids,
+                choices_rev,
+                kind,
+                game_dir,
+                config_dir: self.forge().config_dir.clone(),
+                out: Box::new(out),
+            });
+            return;
         }
+        // A mod with this id appeared while building
+        // (import/rescan): never push a duplicate or
+        // export over it.
+        if self.forge().mods.iter().any(|m| m.id == id) {
+            self.modal = Some(Modal::Message {
+                title: "Merge failed".into(),
+                body: format!(
+                    "A loaded mod already uses id {id}. Nothing was written; pick another id and merge again."
+                ),
+            });
+            return;
+        }
+        let forge = self.forge_mut();
+        forge.mods.push(out.data);
+        let idx = forge.mods.len() - 1;
+        self.mark_unexported(idx);
+        self.merge.pending_copies = Some(super::PendingMergeCopies {
+            mod_id: id.clone(),
+            copies: out.copies,
+            provenance: out.provenance,
+            single_data_pak: kind == MergePlanKind::Pak,
+        });
+        // pending_copies stays: the export needs it.
+        self.clear_finished_merge(folder_mode);
+        self.success(if kind == MergePlanKind::Pak {
+            format!(
+                "Consolidated into {id} — exporting as a single Data pak now. The original mod is untouched."
+            )
+        } else {
+            format!("Merged into {id} — exporting it now. Pick mods to merge again.")
+        });
+        self.merge.pending_export = Some(PendingMergeExport::Install { id });
     }
 
     /// Merge to a chosen folder landed: success clears
@@ -1416,8 +1725,14 @@ impl App {
     /// export that is deleted afterwards. Nothing is
     /// installed and no output folder is touched; the
     /// findings render in the merge page, keyed to the
-    /// state checked.
+    /// state checked. Progress + Cancel cover the build;
+    /// the scratch export/check step itself is not
+    /// cancellable (the button disables there).
     fn merge_validate_run(&mut self) {
+        if self.busy.is_some() {
+            self.warn_key("ui_busy", &[]);
+            return;
+        }
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -1434,24 +1749,61 @@ impl App {
             return;
         };
         let mod_id = meta.id.clone();
-        self.spawn_job("ui_loading", move |tx| {
+        let sink = self.begin_merge_job(MergeJobKind::Check, sel.len());
+        let progress = self
+            .merge
+            .job
+            .as_ref()
+            .map(|job| std::sync::Arc::clone(&job.progress));
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            let refs: Vec<&ModData> = sel.iter().collect();
             let built = match kind {
-                MergePlanKind::Pak => {
-                    mm::build_pak_merge(&sel[0], &game_dir, &choices, strategy, &meta)
-                }
-                MergePlanKind::Mods if folder_mode => {
-                    let refs: Vec<&ModData> = sel.iter().collect();
-                    mm::build_folder_mods(&refs, &game_dir, &choices, strategy, &meta)
-                }
-                MergePlanKind::Mods => {
-                    let refs: Vec<&ModData> = sel.iter().collect();
-                    mm::build_with(&refs, &game_dir, &choices, strategy, &meta)
-                }
+                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                    &sel[0],
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                    &refs,
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
+                MergePlanKind::Mods => mm::build_with_progress(
+                    &refs,
+                    &game_dir,
+                    &choices,
+                    strategy,
+                    &meta,
+                    Some(&sink),
+                ),
             };
-            let result = built
-                .map_err(modforge_core::error::Error::msg)
-                .and_then(|out| {
-                    modforge_core::services::validate_merged_output(
+            let (cancelled, result) = match built {
+                Err(mm::MergeBuildError::Cancelled) => (
+                    true,
+                    Err(modforge_core::error::Error::msg("merge cancelled")),
+                ),
+                Err(mm::MergeBuildError::Failed(message)) => {
+                    (false, Err(modforge_core::error::Error::msg(message)))
+                }
+                Ok(out) => {
+                    // Past the cancellable build: say so in
+                    // the progress row instead of letting
+                    // Cancel promise a stop it cannot do.
+                    if let Some(progress) = &progress
+                        && let Ok(mut cell) = progress.lock()
+                    {
+                        cell.label = "Exporting scratch + checking";
+                        cell.done = 0;
+                        cell.total = 0;
+                        cell.cancellable = false;
+                    }
+                    let result = modforge_core::services::validate_merged_output(
                         &out.data,
                         &game_dir,
                         &config_dir,
@@ -1464,19 +1816,29 @@ impl App {
                             single_data_pak: kind == MergePlanKind::Pak,
                         },
                     )
-                })
-                .map(Box::new);
+                    .map(Box::new);
+                    (false, result)
+                }
+            };
             let _ = tx.send(JobMsg::MergeValidated {
                 folder_mode,
                 ids,
                 choices_rev,
                 mod_id,
                 kind,
+                cancelled,
                 result,
             });
         });
+        if !spawned {
+            self.merge.job = None;
+        }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one landing message, fields named at the send site"
+    )]
     pub(crate) fn on_merge_validated(
         &mut self,
         folder_mode: bool,
@@ -1484,11 +1846,17 @@ impl App {
         choices_rev: u64,
         mod_id: String,
         kind: MergePlanKind,
+        cancelled: bool,
         result: Result<Box<modforge_core::validate::ValidationReport>, modforge_core::error::Error>,
     ) {
+        let cancelling = self.finish_merge_job(MergeJobKind::Check);
         // Mode switched while checking: findings for the
         // other pool must not land as this merge's.
         if folder_mode != self.merge.folder_mode {
+            return;
+        }
+        if cancelled || cancelling {
+            self.success("Merged-result check cancelled — plan and picks unchanged.".to_owned());
             return;
         }
         match result {
@@ -1728,6 +2096,7 @@ impl App {
                 self.merge_overlap_note(ui, &overlap_inputs);
             }
         }
+        self.merge_job_progress_ui(ui);
         self.merge_mods_plan_section(ui);
     }
 
@@ -2428,7 +2797,6 @@ impl App {
         } else {
             None
         };
-        let mut merged = false;
         ui.horizontal_wrapped(|ui| {
             let can = problem.is_none() && self.busy.is_none();
             if ui
@@ -2447,7 +2815,9 @@ impl App {
                 .inner
                 .clicked()
             {
-                merged = self.merge_mods_run();
+                // Async build: the plan/picks stay until
+                // the landing clears them on success.
+                self.merge_mods_run();
             }
             // The check needs only a buildable merge: a
             // colliding id or non-empty output folder is
@@ -2466,7 +2836,7 @@ impl App {
             {
                 self.merge_validate_run();
             }
-            if !merged {
+            {
                 if let Some(p) = &problem {
                     muted_small(ui, p.clone());
                 } else if output_root.is_empty() {
@@ -2483,7 +2853,10 @@ impl App {
             }
         });
         self.merge_validation_ui(ui, &id);
-        merged
+        // The plan is consumed by the build landing, not
+        // here: cancelling or a stale landing must find
+        // the plan and picks exactly as they were.
+        false
     }
 
     /// Pre-export check findings, in the page where the
