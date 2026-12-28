@@ -18,7 +18,7 @@
 
 use crate::error::{Error, Result};
 use crate::model::ModData;
-use crate::paths::{child_dirs_ci, existing_child_ci};
+use crate::paths::{existing_child_ci, has_child_dir_ci};
 use std::path::{Path, PathBuf};
 
 /// One child of the source folder that is not a merge
@@ -53,6 +53,13 @@ pub struct FolderSourceScan {
 pub fn mask_matches(mask: &str, name: &str) -> bool {
     let mask: Vec<char> = mask.chars().flat_map(char::to_lowercase).collect();
     let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    mask_matches_lowered(&mask, &name)
+}
+
+/// [`mask_matches`] on pre-lowered char slices: a scan
+/// lowers each mask and each child name once instead of
+/// re-lowering both for every mask × child pair.
+fn mask_matches_lowered(mask: &[char], name: &[char]) -> bool {
     // Classic two-pointer glob with star backtracking:
     // linear-ish, no recursion, no exponential blowup on
     // adversarial masks like `*a*a*a*b`.
@@ -77,15 +84,31 @@ pub fn mask_matches(mask: &str, name: &str) -> bool {
     mask[m..].iter().all(|&c| c == '*')
 }
 
-/// Split the GUI's mask text into masks: comma, semicolon
-/// or newline separated, trimmed, empties dropped.
-#[must_use]
-pub fn parse_masks(text: &str) -> Vec<String> {
+/// The masks in GUI mask text, borrowed: comma,
+/// semicolon or newline separated, trimmed, empties
+/// dropped. One home for the splitting so the
+/// allocation-free comparison below cannot drift from
+/// [`parse_masks`].
+fn mask_parts(text: &str) -> impl Iterator<Item = &str> {
     text.split([',', ';', '\n'])
         .map(str::trim)
         .filter(|mask| !mask.is_empty())
-        .map(str::to_owned)
-        .collect()
+}
+
+/// Split the GUI's mask text into masks (see
+/// [`mask_parts`]).
+#[must_use]
+pub fn parse_masks(text: &str) -> Vec<String> {
+    mask_parts(text).map(str::to_owned).collect()
+}
+
+/// Whether `masks` is exactly what [`parse_masks`] makes
+/// of `text`, without allocating: the merge page asks
+/// per frame whether the mask field still matches the
+/// last scan.
+#[must_use]
+pub fn masks_match_text(masks: &[String], text: &str) -> bool {
+    mask_parts(text).eq(masks.iter().map(String::as_str))
 }
 
 /// Does `dir` look like a mod folder at all: a manifest,
@@ -94,8 +117,8 @@ pub fn parse_masks(text: &str) -> Vec<String> {
 /// scan — warn-don't-block, the load warnings say so).
 fn looks_like_mod(dir: &Path) -> bool {
     existing_child_ci(dir, "mod.manifest").is_file()
-        || !child_dirs_ci(dir, "Data").is_empty()
-        || !child_dirs_ci(dir, "Localization").is_empty()
+        || has_child_dir_ci(dir, "Data")
+        || has_child_dir_ci(dir, "Localization")
 }
 
 /// A skipped folder that itself contains mod folders one
@@ -142,7 +165,13 @@ pub fn scan_folder_source(root: &Path, masks: &[String]) -> Result<FolderSourceS
             root.display()
         )));
     }
-    let mut children: Vec<PathBuf> = std::fs::read_dir(root)
+    // Deterministic folder order (case-insensitive, then
+    // exact): duplicate-modid resolution and the default
+    // merge order must not depend on read_dir order. The
+    // name and its lowercase are computed once per child
+    // (the sort comparator used to recompute both, with
+    // allocations, per comparison).
+    let mut children: Vec<(String, String, PathBuf)> = std::fs::read_dir(root)
         .map_err(|e| {
             Error::msg(format!(
                 "merge source {} could not be read: {e}",
@@ -150,28 +179,35 @@ pub fn scan_folder_source(root: &Path, masks: &[String]) -> Result<FolderSourceS
             ))
         })?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .map(|child| {
+            let name = child_name(&child);
+            let lower = name.to_lowercase();
+            (lower, name, child)
+        })
         .collect();
-    // Deterministic folder order (case-insensitive, then
-    // exact): duplicate-modid resolution and the default
-    // merge order must not depend on read_dir order.
-    children.sort_by(|a, b| {
-        let (a, b) = (child_name(a), child_name(b));
-        a.to_lowercase()
-            .cmp(&b.to_lowercase())
-            .then_with(|| a.cmp(&b))
-    });
+    children.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    // Masks lowered once for the whole scan.
+    let lowered_masks: Vec<Vec<char>> = masks
+        .iter()
+        .map(|mask| mask.chars().flat_map(char::to_lowercase).collect())
+        .collect();
 
     let mut mods: Vec<ModData> = Vec::new();
     let mut skipped: Vec<SkippedFolder> = Vec::new();
-    for child in children {
-        let name = child_name(&child);
+    for (_, name, child) in children {
         let mut skip = |reason: String| {
             skipped.push(SkippedFolder {
                 name: name.clone(),
                 reason,
             });
         };
-        if let Some(mask) = masks.iter().find(|mask| mask_matches(mask, &name)) {
+        let lowered_name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+        if let Some(mask) = masks
+            .iter()
+            .zip(&lowered_masks)
+            .find(|(_, lowered)| mask_matches_lowered(lowered, &lowered_name))
+            .map(|(mask, _)| mask)
+        {
             skip(format!("excluded by mask {mask:?}"));
             continue;
         }
@@ -293,6 +329,9 @@ mod tests {
         assert!(!mask_matches("*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert_eq!(parse_masks(" _*, .* ; *.old\n"), ["_*", ".*", "*.old"]);
         assert!(parse_masks(" , ; ").is_empty());
+        assert!(masks_match_text(&parse_masks("_*, .*"), " _* ; .*\n"));
+        assert!(!masks_match_text(&parse_masks("_*"), "_*, .*"));
+        assert!(masks_match_text(&[], " , ; "));
     }
 
     fn write_mod(root: &Path, folder: &str, modid: &str) {

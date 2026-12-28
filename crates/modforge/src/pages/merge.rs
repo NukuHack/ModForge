@@ -1961,7 +1961,7 @@ impl App {
             return;
         };
         let stale = std::path::Path::new(self.merge.folder_root.trim()) != scan.root
-            || mm::parse_masks(&self.merge.folder_masks) != scan.masks;
+            || !mm::masks_match_text(&scan.masks, &self.merge.folder_masks);
         ui.horizontal_wrapped(|ui| {
             cfg_badge(
                 ui,
@@ -1986,13 +1986,11 @@ impl App {
             // Skipped folders with reasons, never silent.
             // Capped rendering like validation findings;
             // the count above stays exact.
-            let skipped: Vec<(String, String)> = scan
-                .skipped
-                .iter()
-                .take(200)
-                .map(|s| (s.name.clone(), s.reason.clone()))
-                .collect();
+            // Borrowed rows: cloning up to 200 name/reason
+            // pairs per frame (even collapsed) bought
+            // nothing — the closure only reads them.
             let total = scan.skipped.len();
+            let shown = total.min(200);
             egui::CollapsingHeader::new(
                 egui::RichText::new(format!(
                     "Skipped ({total}) — why each folder is not merging"
@@ -2001,11 +1999,11 @@ impl App {
             )
             .id_salt("merge_folder_skipped")
             .show(ui, |ui| {
-                for (name, reason) in &skipped {
-                    muted_small(ui, format!("• {name} — {reason}"));
+                for entry in scan.skipped.iter().take(shown) {
+                    muted_small(ui, format!("• {} — {}", entry.name, entry.reason));
                 }
-                if total > skipped.len() {
-                    muted_small(ui, format!("…and {} more skipped", total - skipped.len()));
+                if total > shown {
+                    muted_small(ui, format!("…and {} more skipped", total - shown));
                 }
             });
         }

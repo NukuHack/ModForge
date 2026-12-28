@@ -3782,8 +3782,8 @@ pub use bundle::{
     BundleResolution,
 };
 pub use folder_source::{
-    folder_output_problem, mask_matches, parse_masks, scan_folder_source, FolderSourceScan,
-    SkippedFolder,
+    folder_output_problem, mask_matches, masks_match_text, parse_masks, scan_folder_source,
+    FolderSourceScan, SkippedFolder,
 };
 pub use lua_path::LuaPathWarning;
 

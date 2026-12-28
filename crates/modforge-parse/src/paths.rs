@@ -67,6 +67,18 @@ pub fn child_dirs_ci(folder: &std::path::Path, name: &str) -> Vec<PathBuf> {
     dirs
 }
 
+/// Whether any case-variant child folder named `name`
+/// exists: `!child_dirs_ci(..).is_empty()` without
+/// collecting and sorting every match (existence probes
+/// in folder scans ran that per child).
+#[must_use]
+pub fn has_child_dir_ci(folder: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok().map(|e| e.path()))
+            .any(|p| p.is_dir() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    })
+}
+
 /// Canonical casing for a pak inner path: known KCD2
 /// directory segments get their vanilla spelling
 /// (`libs/tables` -> `Libs/Tables`, `libs/ui/textures/icons`

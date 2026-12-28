@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 pub use modforge_parse::paths::{
-    canonical_inner_path, canonical_pak_stem, child_dirs_ci, existing_child_ci, home_dir,
-    is_stage_inner, is_stage_rel,
+    canonical_inner_path, canonical_pak_stem, child_dirs_ci, existing_child_ci, has_child_dir_ci,
+    home_dir, is_stage_inner, is_stage_rel,
 };
 
 #[must_use]
