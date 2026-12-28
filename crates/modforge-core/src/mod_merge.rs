@@ -1203,12 +1203,15 @@ fn run<S: std::hash::BuildHasher>(
         .iter()
         .map(|(key, base)| (key.clone(), Choice::Mod(*base)))
         .collect();
-    let explicit: HashSet<ConflictKey> = choices.keys().cloned().collect();
     effective.extend(
         choices
             .iter()
             .map(|(key, choice)| (key.clone(), choice.clone())),
     );
+    // Explicit picks are exactly the caller's map keys:
+    // borrow it instead of cloning every key into a set
+    // (bundle defaults live only in `effective`).
+    let explicit = choices;
     let choices = &effective;
     let ctx = MergeCtx { mods, choices };
     // Phase checkpoints between the merge phases; the long
@@ -1242,13 +1245,13 @@ fn run<S: std::hash::BuildHasher>(
         game_dir,
         choices,
         &resolution.conditional,
-        &explicit,
+        explicit,
         loose,
-        &out.id.clone(),
+        &out.id,
         &mut r,
     ));
     if r.checkpoint(MergePhase::LuaLoader, 0, 1) {
-        add_lua_loader(mods, &out.id.clone(), choices, &mut r, &mut copies);
+        add_lua_loader(mods, &out.id, choices, &mut r, &mut copies);
     }
     (r, copies)
 }
@@ -2224,13 +2227,13 @@ type VariantGroups<'a> = Vec<(VariantSig, Vec<&'a LooseVariant>)>;
     clippy::too_many_arguments,
     reason = "one merge phase's inputs; bundling hides the borrow split"
 )]
-fn merge_loose_files<S: std::hash::BuildHasher>(
+fn merge_loose_files<S: std::hash::BuildHasher, E: std::hash::BuildHasher>(
     sources: &[MergeSource],
     mods: &[&ModData],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
     bundle_conditional: &HashSet<ConflictKey>,
-    explicit: &HashSet<ConflictKey>,
+    explicit: &HashMap<ConflictKey, Choice, E>,
     loose: LooseStrategy,
     out_id: &str,
     r: &mut Run,
@@ -2249,8 +2252,10 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
     }
     let (unit_order, units) = group_loose_units(&file_order, &files);
     // every dest name that exists, so keep-all renames never
-    // collide with a real file or each other
-    let reserved: HashSet<String> = file_order.iter().cloned().collect();
+    // collide with a real file or each other; borrowed
+    // from file_order (cloning every dest string into the
+    // set was per-merge waste), renames land in `renamed`
+    let reserved: HashSet<&str> = file_order.iter().map(String::as_str).collect();
     let mut merge = LooseMerge {
         mods,
         game_dir,
@@ -2259,6 +2264,7 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
         explicit,
         loose,
         reserved,
+        renamed: HashSet::new(),
         vanilla_cache: HashMap::new(),
         n_whatever: 0,
         n_keep_all: 0,
@@ -3011,7 +3017,7 @@ fn vanilla_file_bytes(game_dir: &str, dest_s: &str) -> Option<Vec<u8>> {
     None
 }
 
-struct LooseMerge<'a, S: std::hash::BuildHasher> {
+struct LooseMerge<'a, S: std::hash::BuildHasher, E: std::hash::BuildHasher> {
     mods: &'a [&'a ModData],
     game_dir: &'a str,
     choices: &'a HashMap<ConflictKey, Choice, S>,
@@ -3021,16 +3027,19 @@ struct LooseMerge<'a, S: std::hash::BuildHasher> {
     bundle_conditional: &'a HashSet<ConflictKey>,
     /// Keys the user picked explicitly (bundle defaults
     /// are in `choices` too, but are not explicit).
-    explicit: &'a HashSet<ConflictKey>,
+    explicit: &'a HashMap<ConflictKey, Choice, E>,
     loose: LooseStrategy,
-    reserved: HashSet<String>,
+    reserved: HashSet<&'a str>,
+    /// Keep-all dests already emitted (owned: they are
+    /// not in `file_order`, so nothing borrows them).
+    renamed: HashSet<String>,
     vanilla_cache: HashMap<String, Option<AnimDb>>,
     n_whatever: usize,
     n_keep_all: usize,
     n_sum_by: usize,
 }
 
-impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
+impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> {
     /// Resolve every unit in first-seen order, then report the
     /// strategy collision totals.
     fn resolve_units(
@@ -3106,7 +3115,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         // whatever the loose strategy says. An explicit
         // pick is never blocked.
         let bundle_blocked = self.bundle_conditional.contains(&ckey)
-            && !self.explicit.contains(&ckey)
+            && !self.explicit.contains_key(&ckey)
             && match self.choices.get(&ckey) {
                 Some(Choice::Mod(base)) => {
                     let base_group = unit
@@ -3150,7 +3159,7 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
                 unit.label(),
                 file_candidates(self.mods, &unit.groups),
                 mod_ref(self.mods, *want),
-                if self.bundle_conditional.contains(&ckey) && !self.explicit.contains(&ckey) {
+                if self.bundle_conditional.contains(&ckey) && !self.explicit.contains_key(&ckey) {
                     " (bundle pick)"
                 } else {
                     ""
@@ -3674,10 +3683,15 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
             let (mi, parts) = g.1[0];
             // rename the base, parts follow with
             // their suffixes: tex__a.dds, tex__a.dds.1
-            let base =
-                unique_keep_all_base(&unit.base_dest, &self.mods[*mi].id, parts, &self.reserved);
+            let base = unique_keep_all_base(
+                &unit.base_dest,
+                &self.mods[*mi].id,
+                parts,
+                &self.reserved,
+                &self.renamed,
+            );
             for (suffix, _) in parts {
-                self.reserved
+                self.renamed
                     .insert(format!("{}{}", crate::util::slash_path(&base), suffix).to_lowercase());
             }
             r.loose_notes.push(format!(
@@ -3742,17 +3756,18 @@ fn unique_keep_all_base(
     base_dest: &std::path::Path,
     modid: &str,
     parts: &[(String, FileSrc)],
-    reserved: &HashSet<String>,
+    reserved: &HashSet<&str>,
+    renamed: &HashSet<String>,
 ) -> PathBuf {
     let mut base = keep_all_dest(base_dest, modid);
     let mut n = 2;
-    let collides = |base: &PathBuf, reserved: &HashSet<String>| {
+    let collides = |base: &PathBuf| {
         parts.iter().any(|(suffix, _)| {
-            reserved
-                .contains(&format!("{}{}", crate::util::slash_path(base), suffix).to_lowercase())
+            let candidate = format!("{}{}", crate::util::slash_path(base), suffix).to_lowercase();
+            reserved.contains(candidate.as_str()) || renamed.contains(&candidate)
         })
     };
-    while collides(&base, reserved) {
+    while collides(&base) {
         let stem = keep_all_dest(base_dest, modid);
         let name = stem
             .file_name()
@@ -3882,9 +3897,26 @@ fn source_warnings(mods: &[&ModData], r: &Run) -> Vec<String> {
     }
     // Pak sources of one mod share manifest flags; the
     // same warning once per pak is noise, not information.
-    let mut seen: HashSet<String> = HashSet::new();
-    warnings.retain(|w| seen.insert(w.clone()));
+    dedupe_warnings(&mut warnings);
     warnings
+}
+
+/// Drop duplicate warnings, first occurrence wins, order
+/// preserved. Borrowed seen-set over keep flags: the
+/// retain-with-clone idiom cloned every warning string
+/// just to hash it.
+fn dedupe_warnings(warnings: &mut Vec<String>) {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(warnings.len());
+    let keep: Vec<bool> = warnings
+        .iter()
+        .map(|warning| seen.insert(warning.as_str()))
+        .collect();
+    let mut index = 0;
+    warnings.retain(|_| {
+        let keep = keep[index];
+        index += 1;
+        keep
+    });
 }
 
 /// One provenance section: title with count, `- none` when
@@ -4146,12 +4178,9 @@ fn provenance<S: std::hash::BuildHasher>(
         }
     }
 
-    let mut warnings: Vec<String> = Vec::new();
-    for warning in r.warnings.iter().chain(source_warnings(mods, r).iter()) {
-        if !warnings.contains(warning) {
-            warnings.push(warning.clone());
-        }
-    }
+    let mut warnings = r.warnings.clone();
+    warnings.extend(source_warnings(mods, r));
+    dedupe_warnings(&mut warnings);
     provenance_section(&mut text, "Warnings", &warnings);
     text
 }
@@ -4365,7 +4394,7 @@ pub fn plan_sources_with_progress(
     };
     let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mut out = base_output(&mods, &meta);
-    let (r, _) = run(
+    let (mut r, _) = run(
         sources,
         game_dir,
         &HashMap::new(),
@@ -4377,10 +4406,11 @@ pub fn plan_sources_with_progress(
     if r.cancelled {
         return Err(MergeCancelled);
     }
-    let mut warnings = r.warnings.clone();
-    warnings.extend(source_warnings(&mods, &r));
-    let mut seen: HashSet<String> = HashSet::new();
-    warnings.retain(|w| seen.insert(w.clone()));
+    // source_warnings reads r before the take empties it.
+    let source = source_warnings(&mods, &r);
+    let mut warnings = std::mem::take(&mut r.warnings);
+    warnings.extend(source);
+    dedupe_warnings(&mut warnings);
     Ok(ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
