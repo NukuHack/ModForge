@@ -368,10 +368,9 @@ mod tests {
         // only exist on unix; the scan check itself stays for folders
         // created on other filesystems.
         #[cfg(unix)]
-        {
-            std::fs::create_dir_all(root.join("bad:name")).unwrap();
-            std::fs::write(root.join("bad:name/mod.manifest"), "<kcd_mod/>").unwrap();
-        }
+        std::fs::create_dir_all(root.join("bad:name")).unwrap();
+        #[cfg(unix)]
+        std::fs::write(root.join("bad:name/mod.manifest"), "<kcd_mod/>").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("cool_mod"), root.join("linked_mod")).unwrap();
 
