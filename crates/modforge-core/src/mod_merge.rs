@@ -498,7 +498,7 @@ pub struct ModMergePlan {
     pub stats: MergeStats,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeMeta {
     pub id: String,
     pub name: String,
@@ -518,6 +518,129 @@ pub struct MergeOutput {
     /// human-readable provenance for `merge-provenance.txt` in the
     /// merged folder (ignored by the game; the editor does not need it)
     pub provenance: String,
+}
+
+/// One phase of a merge analyze/build, in run order. The
+/// GUI shows the label with `done`/`total` within the phase;
+/// totals reset per phase (sources, then item keys, then
+/// file units…), which is the honest shape of the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergePhase {
+    /// Full-loading / ensuring every selected source.
+    LoadingSources,
+    /// Bundle opportunities + resolution defaults.
+    Bundles,
+    Config,
+    Localization,
+    Icons,
+    Items,
+    DuplicateIds,
+    /// Walking sources for loose/pak-entry candidates.
+    CollectFiles,
+    /// Classifying candidates into mergeable dests.
+    ClassifyFiles,
+    /// Resolving file units (detailed .adb/XML/Lua here).
+    ResolveFiles,
+    LuaLoader,
+    /// Build only: reading every copy into memory.
+    Materializing,
+    /// Build only: writing the provenance text.
+    Provenance,
+}
+
+impl MergePhase {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LoadingSources => "Loading sources",
+            Self::Bundles => "Bundle picks",
+            Self::Config => "Config",
+            Self::Localization => "Localization",
+            Self::Icons => "Icons",
+            Self::Items => "Items",
+            Self::DuplicateIds => "Duplicate ids",
+            Self::CollectFiles => "Collecting files",
+            Self::ClassifyFiles => "Classifying files",
+            Self::ResolveFiles => "Merging files",
+            Self::LuaLoader => "Lua loader",
+            Self::Materializing => "Reading merged files",
+            Self::Provenance => "Provenance",
+        }
+    }
+}
+
+/// Progress within one [`MergePhase`]: `done` of `total`
+/// units (sources, keys, candidates, units, copies…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeProgress {
+    pub phase: MergePhase,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// Progress callback for analyze/build: called at phase
+/// boundaries and inside the long loops (per source, per
+/// file unit, per materialized copy; chunked in the cheap
+/// per-key loops). Returning `false` cancels: the run stops
+/// at that checkpoint and reports [`MergeCancelled`] /
+/// [`MergeBuildError::Cancelled`] instead of a result.
+/// Nothing is written by analyze/build either way — output
+/// lands only when the caller exports a finished build —
+/// so a cancelled run leaves no partial output by shape.
+pub type MergeProgressSink = std::sync::Arc<dyn Fn(MergeProgress) -> bool + Send + Sync>;
+
+/// The progress sink asked to cancel; no plan was produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeCancelled;
+
+impl std::fmt::Display for MergeCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("merge cancelled")
+    }
+}
+
+impl std::error::Error for MergeCancelled {}
+
+/// Why a build produced no output: cancelled through the
+/// progress sink, or the ordinary build failure (unresolved
+/// conflicts, a source with no folder, …).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeBuildError {
+    Cancelled,
+    Failed(String),
+}
+
+impl std::fmt::Display for MergeBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("merge cancelled"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MergeBuildError {}
+
+impl From<String> for MergeBuildError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<MergeCancelled> for MergeBuildError {
+    fn from(_: MergeCancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
+/// Report one checkpoint; `false` = cancel requested.
+fn checkpoint(
+    sink: Option<&MergeProgressSink>,
+    phase: MergePhase,
+    done: usize,
+    total: usize,
+) -> bool {
+    sink.is_none_or(|sink| sink(MergeProgress { phase, done, total }))
 }
 
 /// One merge source: parsed pools (`data`: items, config,
@@ -641,6 +764,24 @@ struct Run {
     bundles: Vec<BundleOpportunity>,
     /// bundle pick lines for the provenance file
     bundle_notes: Vec<String>,
+    /// progress/cancel sink for this run, if the caller
+    /// wants either (the GUI worker does; tests/CLI don't)
+    progress: Option<MergeProgressSink>,
+    /// the sink asked to cancel: phases stop at the next
+    /// checkpoint and the caller reports cancellation
+    /// instead of the partial run
+    cancelled: bool,
+}
+
+impl Run {
+    /// One progress checkpoint; `false` once cancelled
+    /// (sticky, so later phases skip without re-asking).
+    fn checkpoint(&mut self, phase: MergePhase, done: usize, total: usize) -> bool {
+        if !self.cancelled && !checkpoint(self.progress.as_ref(), phase, done, total) {
+            self.cancelled = true;
+        }
+        !self.cancelled
+    }
 }
 
 /// Credit `n` contributed loose files to source `mi`.
@@ -1019,6 +1160,7 @@ fn run<S: std::hash::BuildHasher>(
     loose: LooseStrategy,
     base: Option<&ModData>,
     out: &mut ModData,
+    progress: Option<&MergeProgressSink>,
 ) -> (Run, Vec<LooseCopy>) {
     let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mods = &mods[..];
@@ -1027,6 +1169,7 @@ fn run<S: std::hash::BuildHasher>(
         packed_contributed: vec![0; mods.len()],
         out_id: out.id.clone(),
         warnings: sources.iter().flat_map(|s| s.warnings.clone()).collect(),
+        progress: progress.cloned(),
         ..Run::default()
     };
     // Pak merge's base pools: config/localization/manifest
@@ -1048,6 +1191,9 @@ fn run<S: std::hash::BuildHasher>(
     // per-conflict pick always wins, which is what makes
     // a bundle pick manually back-trackable part by part
     // (see `bundle`).
+    if !r.checkpoint(MergePhase::Bundles, 0, 1) {
+        return (r, Vec::new());
+    }
     let bundles = bundle::opportunities(mods);
     let resolution = bundle_resolution(&bundles, choices);
     r.bundle_notes = bundle::notes(mods, &bundles, choices, &resolution);
@@ -1065,12 +1211,31 @@ fn run<S: std::hash::BuildHasher>(
     );
     let choices = &effective;
     let ctx = MergeCtx { mods, choices };
-    merge_config(&ctx, &mut r, out);
-    merge_localization(&ctx, &mut r, out);
+    // Phase checkpoints between the merge phases; the long
+    // loops (items, files) checkpoint inside themselves.
+    // A cancelled run returns what it has and the caller
+    // discards it whole — never a partial plan/output.
+    if r.checkpoint(MergePhase::Config, 0, 1) {
+        merge_config(&ctx, &mut r, out);
+    }
+    if r.checkpoint(MergePhase::Localization, 0, 1) {
+        merge_localization(&ctx, &mut r, out);
+    }
     let mut copies: Vec<LooseCopy> = Vec::new();
-    merge_icons(&ctx, &mut r, out, &mut copies);
-    let by_id = merge_items(&ctx, &mut r, out);
-    resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
+    if r.checkpoint(MergePhase::Icons, 0, 1) {
+        merge_icons(&ctx, &mut r, out, &mut copies);
+    }
+    let by_id = if r.checkpoint(MergePhase::Items, 0, 1) {
+        merge_items(&ctx, &mut r, out)
+    } else {
+        Default::default()
+    };
+    if r.checkpoint(MergePhase::DuplicateIds, 0, 1) {
+        resolve_duplicate_ids(&ctx, &mut r, out, &by_id);
+    }
+    if r.cancelled {
+        return (r, copies);
+    }
     copies.extend(merge_loose_files(
         sources,
         mods,
@@ -1082,7 +1247,9 @@ fn run<S: std::hash::BuildHasher>(
         &out.id.clone(),
         &mut r,
     ));
-    add_lua_loader(mods, &out.id.clone(), choices, &mut r, &mut copies);
+    if r.checkpoint(MergePhase::LuaLoader, 0, 1) {
+        add_lua_loader(mods, &out.id.clone(), choices, &mut r, &mut copies);
+    }
     (r, copies)
 }
 
@@ -1482,7 +1649,12 @@ fn merge_items<'a, S: std::hash::BuildHasher>(
     if let Some(warning) = crate::services::template_rows_warning(templates) {
         r.warnings.push(warning);
     }
-    for key in &item_order {
+    for (index, key) in item_order.iter().enumerate() {
+        // Chunked: per-key checkpoints would swamp the sink
+        // at base-game scale for no cancel-latency gain.
+        if index % 64 == 0 && !r.checkpoint(MergePhase::Items, index, item_order.len()) {
+            break;
+        }
         let Some(refs) = items.get(key) else {
             continue;
         };
@@ -2068,7 +2240,13 @@ fn merge_loose_files<S: std::hash::BuildHasher>(
         return copies;
     }
     let candidates = collect_loose_candidates(sources, mods, game_dir, r);
+    if r.cancelled {
+        return copies;
+    }
     let (file_order, files) = classify_loose_candidates(mods, out_id, r, candidates);
+    if r.cancelled {
+        return copies;
+    }
     let (unit_order, units) = group_loose_units(&file_order, &files);
     // every dest name that exists, so keep-all renames never
     // collide with a real file or each other
@@ -2103,6 +2281,9 @@ fn collect_loose_candidates(
     // (mod, top, rel, kind, size) candidates before classification
     let mut candidates: Vec<LooseCandidate> = Vec::new();
     for (mi, source) in sources.iter().enumerate() {
+        if !r.checkpoint(MergePhase::CollectFiles, mi, sources.len()) {
+            break;
+        }
         let m = mods[mi];
         for root in &source.roots {
             match root {
@@ -2271,7 +2452,11 @@ fn classify_loose_candidates(
     // Patch .tbl renames onto the merged modid, for one
     // aggregated warning + provenance notes (old -> new).
     let mut tbl_renames: Vec<(String, String)> = Vec::new();
-    for (mi, top, rel_s, kind, size) in candidates {
+    let candidate_total = candidates.len();
+    for (index, (mi, top, rel_s, kind, size)) in candidates.into_iter().enumerate() {
+        if index % 512 == 0 && !r.checkpoint(MergePhase::ClassifyFiles, index, candidate_total) {
+            break;
+        }
         let m = mods[mi];
         let low = rel_s.to_ascii_lowercase();
         // Memory candidates are pak entries held in RAM:
@@ -2855,7 +3040,13 @@ impl<S: std::hash::BuildHasher> LooseMerge<'_, S> {
         unit_order: &[String],
         units: &HashMap<String, Vec<LooseVariant>>,
     ) {
-        for unit_key in unit_order {
+        for (index, unit_key) in unit_order.iter().enumerate() {
+            // Per unit, not chunked: one unit can be a
+            // detailed .adb/XML/Lua merge, so this is the
+            // cancel latency that matters.
+            if !r.checkpoint(MergePhase::ResolveFiles, index, unit_order.len()) {
+                break;
+            }
             let Some(variants) = units.get(unit_key) else {
                 continue;
             };
@@ -3597,8 +3788,9 @@ pub use folder_source::{
 pub use lua_path::LuaPathWarning;
 
 pub use pak_merge::{
-    build_pak_merge, pak_merge_sources, pak_merge_summary, pak_merge_worthwhile, plan_pak_merge,
-    PakSourceKind, PakSourceSummary,
+    build_pak_merge, build_pak_merge_with_progress, pak_merge_sources, pak_merge_summary,
+    pak_merge_worthwhile, plan_pak_merge, plan_pak_merge_with_progress, PakSourceKind,
+    PakSourceSummary,
 };
 
 use adb::{merge_adb, vanilla_adb};
@@ -3971,9 +4163,20 @@ fn provenance<S: std::hash::BuildHasher>(
 /// unloaded pool or a stale inventory. The GUI loads
 /// selected mods itself so its badges match; this is
 /// the backstop for every other caller.
-fn ensured_sources(mods: &[&ModData], game_dir: &str) -> Vec<ModData> {
-    mods.iter()
-        .map(|m| {
+fn ensured_sources(
+    mods: &[&ModData],
+    game_dir: &str,
+    progress: Option<&MergeProgressSink>,
+) -> Result<Vec<ModData>, MergeCancelled> {
+    let mut ensured = Vec::with_capacity(mods.len());
+    for (index, m) in mods.iter().enumerate() {
+        // Per source: full-loading one mod is the unit of
+        // work, so cancel lands between mods, never inside
+        // a half-loaded pool.
+        if !checkpoint(progress, MergePhase::LoadingSources, index, mods.len()) {
+            return Err(MergeCancelled);
+        }
+        ensured.push({
             let mut full = (*m).clone();
             full.ensure_content_loaded(crate::services::IconLoading::All);
             let folder = full
@@ -4092,8 +4295,12 @@ fn ensured_sources(mods: &[&ModData], game_dir: &str) -> Vec<ModData> {
                 }
             }
             full
-        })
-        .collect()
+        });
+    }
+    if !checkpoint(progress, MergePhase::LoadingSources, mods.len(), mods.len()) {
+        return Err(MergeCancelled);
+    }
+    Ok(ensured)
 }
 
 /// Analyze: what merges silently, what conflicts, what looks odd.
@@ -4104,11 +4311,25 @@ pub fn plan(mods: &[&ModData], game_dir: &str) -> ModMergePlan {
 
 #[must_use]
 pub fn plan_with(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
-    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir)
+    // No sink: nothing can cancel this shape.
+    plan_with_progress(mods, game_dir, loose, None).expect("no progress sink, cannot cancel")
+}
+
+/// [`plan_with`] with progress/cancel (see
+/// [`MergeProgressSink`]): `Err(MergeCancelled)` means the
+/// sink stopped the run and no plan exists — never a
+/// partial plan presented as complete.
+pub fn plan_with_progress(
+    mods: &[&ModData],
+    game_dir: &str,
+    loose: LooseStrategy,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
+    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir, progress)?
         .into_iter()
         .map(MergeSource::from_mod)
         .collect();
-    plan_sources(&sources, game_dir, loose, None)
+    plan_sources_with_progress(&sources, game_dir, loose, None, progress)
 }
 
 /// Analyze merge sources (pak merge's entry point; mod
@@ -4122,6 +4343,18 @@ pub fn plan_sources(
     loose: LooseStrategy,
     base: Option<&ModData>,
 ) -> ModMergePlan {
+    plan_sources_with_progress(sources, game_dir, loose, base, None)
+        .expect("no progress sink, cannot cancel")
+}
+
+/// [`plan_sources`] with progress/cancel.
+pub fn plan_sources_with_progress(
+    sources: &[MergeSource],
+    game_dir: &str,
+    loose: LooseStrategy,
+    base: Option<&ModData>,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
@@ -4132,12 +4365,23 @@ pub fn plan_sources(
     };
     let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mut out = base_output(&mods, &meta);
-    let (r, _) = run(sources, game_dir, &HashMap::new(), loose, base, &mut out);
+    let (r, _) = run(
+        sources,
+        game_dir,
+        &HashMap::new(),
+        loose,
+        base,
+        &mut out,
+        progress,
+    );
+    if r.cancelled {
+        return Err(MergeCancelled);
+    }
     let mut warnings = r.warnings.clone();
     warnings.extend(source_warnings(&mods, &r));
     let mut seen: HashSet<String> = HashSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
-    ModMergePlan {
+    Ok(ModMergePlan {
         conflicts: r.conflicts,
         adb_diffs: r.adb_diffs,
         xml_diffs: r.xml_diffs,
@@ -4147,7 +4391,7 @@ pub fn plan_sources(
         bundles: r.bundles,
         warnings,
         stats: r.stats,
-    }
+    })
 }
 
 /// Build the merged mod. Fails while any conflict is unresolved.
@@ -4167,14 +4411,36 @@ pub fn build_with<S: std::hash::BuildHasher>(
     loose: LooseStrategy,
     meta: &MergeMeta,
 ) -> Result<MergeOutput, String> {
-    if mods.len() < 2 {
-        return Err("Select at least two mods to merge.".into());
+    match build_with_progress(mods, game_dir, choices, loose, meta, None) {
+        Ok(out) => Ok(out),
+        Err(MergeBuildError::Failed(message)) => Err(message),
+        // No sink was passed, so this cannot happen; if it
+        // ever did, an error beats a panic in the page.
+        Err(MergeBuildError::Cancelled) => Err("merge cancelled".into()),
     }
-    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir)
+}
+
+/// [`build_with`] with progress/cancel. A cancelled build
+/// writes nothing (build never writes; export does), so
+/// cancelling leaves no partial output.
+pub fn build_with_progress<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    meta: &MergeMeta,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
+    if mods.len() < 2 {
+        return Err("Select at least two mods to merge.".to_owned().into());
+    }
+    let sources: Vec<MergeSource> = ensured_sources(mods, game_dir, progress)?
         .into_iter()
         .map(MergeSource::from_mod)
         .collect();
-    build_sources(&sources, game_dir, choices, loose, meta, None, None)
+    build_sources_with_progress(
+        &sources, game_dir, choices, loose, meta, None, None, progress,
+    )
 }
 
 /// Folder-source sources: each mod full-loaded from its
@@ -4182,8 +4448,12 @@ pub fn build_with<S: std::hash::BuildHasher>(
 /// never resolve through an installed mod with the same
 /// id. A mod with no source folder gets no roots and a
 /// named warning instead of silently merging pools only.
-fn folder_sources(mods: &[&ModData], game_dir: &str) -> Vec<MergeSource> {
-    ensured_sources(mods, game_dir)
+fn folder_sources(
+    mods: &[&ModData],
+    game_dir: &str,
+    progress: Option<&MergeProgressSink>,
+) -> Result<Vec<MergeSource>, MergeCancelled> {
+    Ok(ensured_sources(mods, game_dir, progress)?
         .into_iter()
         .map(|data| {
             if let Some(folder) = data.source_folder.clone() {
@@ -4202,7 +4472,7 @@ fn folder_sources(mods: &[&ModData], game_dir: &str) -> Vec<MergeSource> {
                 }
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Analyze a folder-source merge (see
@@ -4210,8 +4480,19 @@ fn folder_sources(mods: &[&ModData], game_dir: &str) -> Vec<MergeSource> {
 /// every source rooted at its uninstalled folder.
 #[must_use]
 pub fn plan_folder_mods(mods: &[&ModData], game_dir: &str, loose: LooseStrategy) -> ModMergePlan {
-    let sources = folder_sources(mods, game_dir);
-    plan_sources(&sources, game_dir, loose, None)
+    plan_folder_mods_with_progress(mods, game_dir, loose, None)
+        .expect("no progress sink, cannot cancel")
+}
+
+/// [`plan_folder_mods`] with progress/cancel.
+pub fn plan_folder_mods_with_progress(
+    mods: &[&ModData],
+    game_dir: &str,
+    loose: LooseStrategy,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
+    let sources = folder_sources(mods, game_dir, progress)?;
+    plan_sources_with_progress(&sources, game_dir, loose, None, progress)
 }
 
 /// Build a folder-source merge. Fails while any conflict
@@ -4225,16 +4506,35 @@ pub fn build_folder_mods<S: std::hash::BuildHasher>(
     loose: LooseStrategy,
     meta: &MergeMeta,
 ) -> Result<MergeOutput, String> {
+    match build_folder_mods_with_progress(mods, game_dir, choices, loose, meta, None) {
+        Ok(out) => Ok(out),
+        Err(MergeBuildError::Failed(message)) => Err(message),
+        // No sink was passed, so this cannot happen; if it
+        // ever did, an error beats a panic in the page.
+        Err(MergeBuildError::Cancelled) => Err("merge cancelled".into()),
+    }
+}
+
+/// [`build_folder_mods`] with progress/cancel.
+pub fn build_folder_mods_with_progress<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    meta: &MergeMeta,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     if mods.len() < 2 {
-        return Err("Select at least two mods to merge.".into());
+        return Err("Select at least two mods to merge.".to_owned().into());
     }
     if let Some(m) = mods.iter().find(|m| m.source_folder.is_none()) {
         return Err(format!(
             "mod '{}' has no source folder; rescan the merge source folder and analyze again",
             m.id
-        ));
+        )
+        .into());
     }
-    let sources = folder_sources(mods, game_dir);
+    let sources = folder_sources(mods, game_dir, progress)?;
     // Provenance header: where the sources lived, by
     // folder name only (no local paths leak, as with
     // installed sources' Mods/<folder>/… references).
@@ -4249,7 +4549,7 @@ pub fn build_folder_mods<S: std::hash::BuildHasher>(
             "Sources are uninstalled mod folders from {name:?} (folder-source merge); nothing was installed into the game to merge them."
         )
     });
-    build_sources(
+    build_sources_with_progress(
         &sources,
         game_dir,
         choices,
@@ -4257,6 +4557,7 @@ pub fn build_folder_mods<S: std::hash::BuildHasher>(
         meta,
         None,
         note.as_deref(),
+        progress,
     )
 }
 
@@ -4272,8 +4573,34 @@ pub fn build_sources<S: std::hash::BuildHasher>(
     base: Option<&ModData>,
     base_note: Option<&str>,
 ) -> Result<MergeOutput, String> {
+    match build_sources_with_progress(
+        sources, game_dir, choices, loose, meta, base, base_note, None,
+    ) {
+        Ok(out) => Ok(out),
+        Err(MergeBuildError::Failed(message)) => Err(message),
+        // No sink was passed, so this cannot happen; if it
+        // ever did, an error beats a panic in the page.
+        Err(MergeBuildError::Cancelled) => Err("merge cancelled".into()),
+    }
+}
+
+/// [`build_sources`] with progress/cancel.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one sink beside the existing build inputs"
+)]
+pub fn build_sources_with_progress<S: std::hash::BuildHasher>(
+    sources: &[MergeSource],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    loose: LooseStrategy,
+    meta: &MergeMeta,
+    base: Option<&ModData>,
+    base_note: Option<&str>,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     if sources.is_empty() {
-        return Err("Nothing to merge.".into());
+        return Err("Nothing to merge.".to_owned().into());
     }
     let mods: Vec<&ModData> = sources.iter().map(|s| &s.data).collect();
     let mut out = base_output(&mods, meta);
@@ -4283,22 +4610,26 @@ pub fn build_sources<S: std::hash::BuildHasher>(
             .clone_from(&base.supports_game_versions);
         out.modifies_level = base.modifies_level;
     }
-    let (mut r, mut copies) = run(sources, game_dir, choices, loose, base, &mut out);
+    let (mut r, mut copies) = run(sources, game_dir, choices, loose, base, &mut out, progress);
+    if r.cancelled {
+        return Err(MergeBuildError::Cancelled);
+    }
     if let Some(e) = r.errors.first() {
-        return Err(e.clone());
+        return Err(e.clone().into());
     }
     if !r.conflicts.is_empty() {
-        return Err(format!(
-            "{} conflict(s) still unresolved.",
-            r.conflicts.len()
-        ));
+        return Err(format!("{} conflict(s) still unresolved.", r.conflicts.len()).into());
     }
     // Materialize every copy into memory: the merged mod
     // holds its content like a full load, so apply/export
     // survive the sources being deleted after the merge.
     // An unreadable copy source warns (never silent) and
     // keeps its disk kind, so apply still errors loudly.
-    for copy in &mut copies {
+    let copy_total = copies.len();
+    for (index, copy) in copies.iter_mut().enumerate() {
+        if !checkpoint(progress, MergePhase::Materializing, index, copy_total) {
+            return Err(MergeBuildError::Cancelled);
+        }
         let bytes = match &copy.kind {
             LooseCopyKind::File(src) => std::fs::read(src).ok(),
             LooseCopyKind::PakEntry(pak, inner) => {
@@ -4339,6 +4670,9 @@ pub fn build_sources<S: std::hash::BuildHasher>(
     }
     if !out.icons().is_empty() {
         out.content[crate::inventory::ContentKind::Icon] = out.icons().len();
+    }
+    if !checkpoint(progress, MergePhase::Provenance, 0, 1) {
+        return Err(MergeBuildError::Cancelled);
     }
     let provenance = provenance(&mods, meta, loose, choices, &out, &r, base_note);
     Ok(MergeOutput {

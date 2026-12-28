@@ -3635,3 +3635,178 @@ fn bundle_split_dds_set_follows_and_third_mod_blocks() {
     assert_eq!(mip.held_bytes(), Some(b"MIP-gamma".as_slice()));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── Progress / cancel ─────────────────────────────────────────
+
+/// Sink recording every checkpoint, cancelling when
+/// `cancel_at` first matches.
+fn recording_sink(
+    cancel_at: Option<MergePhase>,
+) -> (
+    MergeProgressSink,
+    std::sync::Arc<std::sync::Mutex<Vec<MergeProgress>>>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_seen = std::sync::Arc::clone(&seen);
+    let sink: MergeProgressSink = std::sync::Arc::new(move |progress| {
+        sink_seen.lock().unwrap().push(progress);
+        Some(progress.phase) != cancel_at
+    });
+    (sink, seen)
+}
+
+#[test]
+fn plan_progress_reports_phases_and_cancel_discards_plan() {
+    let a = cfg_mod("a", &[("x", "1")]);
+    let b = cfg_mod("b", &[("x", "2")]);
+    let mods = [&a, &b];
+
+    let (sink, seen) = recording_sink(None);
+    let p = plan_with_progress(&mods, "", LooseStrategy::Manual, Some(&sink)).unwrap();
+    assert_eq!(p.conflicts.len(), 1, "same plan as the sync shape");
+    let phases: Vec<MergePhase> = seen.lock().unwrap().iter().map(|p| p.phase).collect();
+    assert_eq!(phases.first(), Some(&MergePhase::LoadingSources));
+    for phase in [MergePhase::Bundles, MergePhase::Config, MergePhase::Items] {
+        assert!(phases.contains(&phase), "phase {phase:?} reported");
+    }
+    // Loading counts sources, not a bare spinner.
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.phase == MergePhase::LoadingSources && p.done == 2 && p.total == 2));
+
+    // Cancel at the first checkpoint: no plan at all.
+    let (sink, _seen) = recording_sink(Some(MergePhase::LoadingSources));
+    assert_eq!(
+        plan_with_progress(&mods, "", LooseStrategy::Manual, Some(&sink)).unwrap_err(),
+        MergeCancelled
+    );
+    // Cancel mid-run: still no partial plan.
+    let (sink, _seen) = recording_sink(Some(MergePhase::Config));
+    assert_eq!(
+        plan_with_progress(&mods, "", LooseStrategy::Manual, Some(&sink)).unwrap_err(),
+        MergeCancelled
+    );
+}
+
+#[test]
+fn build_cancel_is_distinct_from_failure_and_writes_nothing() {
+    let dir = crate::util::temp_dir("merge-cancel");
+    let game = dir.to_string_lossy().into_owned();
+    let mut mods = Vec::new();
+    for id in ["a", "b"] {
+        let folder = dir.join(format!("Mods/{id}"));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::write(
+            folder.join("mod.manifest"),
+            format!("<mod><modid>{id}</modid><name>{id}</name></mod>"),
+        )
+        .unwrap();
+        std::fs::write(folder.join(format!("Data/{id}.lua")), "-- lua\n").unwrap();
+        mods.push(crate::services::load_mod_metadata(&folder));
+    }
+    let refs: Vec<&ModData> = mods.iter().collect();
+
+    let (sink, seen) = recording_sink(None);
+    let out = build_with_progress(
+        &refs,
+        &game,
+        &HashMap::new(),
+        LooseStrategy::Manual,
+        &meta(),
+        Some(&sink),
+    )
+    .unwrap();
+    assert_eq!(out.copies.len(), 2);
+    let phases: Vec<MergePhase> = seen.lock().unwrap().iter().map(|p| p.phase).collect();
+    for phase in [
+        MergePhase::CollectFiles,
+        MergePhase::ResolveFiles,
+        MergePhase::Materializing,
+        MergePhase::Provenance,
+    ] {
+        assert!(phases.contains(&phase), "phase {phase:?} reported");
+    }
+
+    for phase in [
+        MergePhase::LoadingSources,
+        MergePhase::CollectFiles,
+        MergePhase::Materializing,
+    ] {
+        let (sink, _seen) = recording_sink(Some(phase));
+        assert_eq!(
+            build_with_progress(
+                &refs,
+                &game,
+                &HashMap::new(),
+                LooseStrategy::Manual,
+                &meta(),
+                Some(&sink),
+            )
+            .unwrap_err(),
+            MergeBuildError::Cancelled,
+            "cancel at {phase:?}"
+        );
+    }
+    // Nothing was written anywhere: build output exists
+    // only as the returned value, cancelled or not.
+    assert!(!dir.join("Mods/merged").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn folder_source_plan_and_build_cancel() {
+    let dir = crate::util::temp_dir("merge-folder-cancel");
+    let game = dir.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    let game = game.to_string_lossy().into_owned();
+    let mut mods = Vec::new();
+    for id in ["a", "b"] {
+        let folder = dir.join(format!("downloads/{id}"));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        std::fs::write(
+            folder.join("mod.manifest"),
+            format!("<mod><modid>{id}</modid><name>{id}</name></mod>"),
+        )
+        .unwrap();
+        std::fs::write(folder.join(format!("Data/{id}.lua")), "-- lua\n").unwrap();
+        let mut m = crate::services::load_mod_metadata(&folder);
+        m.source_folder = Some(folder);
+        mods.push(m);
+    }
+    let refs: Vec<&ModData> = mods.iter().collect();
+    let (sink, _seen) = recording_sink(Some(MergePhase::ResolveFiles));
+    assert_eq!(
+        plan_folder_mods_with_progress(&refs, &game, LooseStrategy::Manual, Some(&sink))
+            .unwrap_err(),
+        MergeCancelled
+    );
+    let (sink, _seen) = recording_sink(Some(MergePhase::ResolveFiles));
+    assert_eq!(
+        build_folder_mods_with_progress(
+            &refs,
+            &game,
+            &HashMap::new(),
+            LooseStrategy::Manual,
+            &meta(),
+            Some(&sink),
+        )
+        .unwrap_err(),
+        MergeBuildError::Cancelled
+    );
+    // Uncancelled folder build still works through the
+    // progress shape.
+    let (sink, _seen) = recording_sink(None);
+    let out = build_folder_mods_with_progress(
+        &refs,
+        &game,
+        &HashMap::new(),
+        LooseStrategy::Manual,
+        &meta(),
+        Some(&sink),
+    )
+    .unwrap();
+    assert_eq!(out.copies.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
