@@ -158,7 +158,14 @@ impl Guard {
                 detail: "Archive has too many entries".to_owned(),
             });
         }
-        let normalized = name.replace('\\', "/");
+        // Borrowed unless a backslash actually needs
+        // normalizing: the value is identical either way,
+        // so every rejection below is unchanged.
+        let normalized: std::borrow::Cow<'_, str> = if name.contains('\\') {
+            std::borrow::Cow::Owned(name.replace('\\', "/"))
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        };
         // Absolute (incl. UNC after normalization) entries are
         // rejected outright instead of silently re-rooted.
         if normalized.starts_with('/') {
@@ -166,7 +173,7 @@ impl Guard {
                 name: name.to_owned(),
             });
         }
-        let trimmed = normalized.as_str();
+        let trimmed = normalized.as_ref();
         if trimmed.is_empty() || trimmed == "." {
             return Ok(None);
         }

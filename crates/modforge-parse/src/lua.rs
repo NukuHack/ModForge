@@ -621,19 +621,22 @@ fn ident_tokens(source: &str) -> Vec<(usize, usize, &str)> {
 
 /// Identifiers a file defines: bare names (`local x`, `function f`,
 /// top-level `x =`) and members (`function t.f`, `t.f =`).
-fn defined_identifiers<'a>(source: &'a str) -> (Vec<String>, Vec<(String, String)>) {
+/// Borrowed from the source: completions run per keystroke
+/// and only read the names, so owning a copy of every
+/// defined identifier was pure allocation.
+fn defined_identifiers<'a>(source: &'a str) -> (Vec<&'a str>, Vec<(&'a str, &'a str)>) {
     let tokens = ident_tokens(source);
     let bytes = source.as_bytes();
-    let mut bare: Vec<String> = Vec::new();
-    let mut members: Vec<(String, String)> = Vec::new();
+    let mut bare: Vec<&'a str> = Vec::new();
+    let mut members: Vec<(&'a str, &'a str)> = Vec::new();
     // Dedup sets borrowing the source: linear `contains` over
     // the output Vecs made this O(n^2) on files defining
     // thousands of identifiers (completions run per keystroke).
     let mut bare_seen: crate::util::FastSet<&str> = crate::util::FastSet::default();
     let mut member_seen: crate::util::FastSet<(&str, &str)> = crate::util::FastSet::default();
-    let mut push_bare = |name: &'a str, bare: &mut Vec<String>| {
+    let mut push_bare = |name: &'a str, bare: &mut Vec<&'a str>| {
         if !LUA_KEYWORDS.contains(&name) && bare_seen.insert(name) {
-            bare.push(name.to_owned());
+            bare.push(name);
         }
     };
     // Significant byte before/after a token (skipping spaces and tabs).
@@ -689,7 +692,7 @@ fn defined_identifiers<'a>(source: &'a str) -> (Vec<String>, Vec<(String, String
                         Some(m) => {
                             push_bare(first, &mut bare);
                             if member_seen.insert((receiver, m)) {
-                                members.push((receiver.to_owned(), m.to_owned()));
+                                members.push((receiver, m));
                             }
                         }
                         None => push_bare(first, &mut bare),
@@ -709,7 +712,7 @@ fn defined_identifiers<'a>(source: &'a str) -> (Vec<String>, Vec<(String, String
                     && next_byte(end) == Some(b'=')
                     && member_seen.insert((receiver, name))
                 {
-                    members.push((receiver.to_owned(), name.to_owned()));
+                    members.push((receiver, name));
                 }
             }
         }
@@ -768,8 +771,8 @@ fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> V
     let (_, members) = defined_identifiers(source);
     let mut member_names: Vec<&str> = members
         .iter()
-        .filter(|(r, _)| r == receiver)
-        .map(|(_, m)| m.as_str())
+        .filter(|(r, _)| *r == receiver)
+        .map(|(_, m)| *m)
         .filter(|m| match_score(m, prefix).is_some())
         .collect();
     member_names.sort_unstable();
@@ -854,7 +857,7 @@ fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
     );
     let (bare, _) = defined_identifiers(source);
     items.extend(group(
-        bare.iter().map(String::as_str),
+        bare.iter().copied(),
         |_| "defined in this file".to_owned(),
         prefix,
         CompletionKind::Identifier,

@@ -290,6 +290,21 @@ fn benches(c: &mut Criterion) {
         });
     });
 
+    // Lua bare completion in a file defining thousands of
+    // identifiers: the defined-identifier scan runs per
+    // keystroke over the whole source.
+    let mut lua_many = String::new();
+    for i in 0..5_000 {
+        let _ = writeln!(lua_many, "local ident_{i} = {i}");
+    }
+    lua_many.push_str("ident_49");
+    c.bench_function("lua_bare_completion_5k_defined", |b| {
+        b.iter(|| {
+            modforge_core::lua::completions(black_box(&lua_many), black_box(lua_many.len()))
+                .map(|c| c.items.len())
+        });
+    });
+
     // Pak scan over mostly-binary entries: filtered-out
     // entries must cost a central-directory name, not a
     // local-header seek per entry.
