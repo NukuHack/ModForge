@@ -38,6 +38,7 @@ pub mod relations;
 pub mod row_anchor;
 pub mod services;
 pub mod steam;
+pub mod texture_refs;
 pub mod update;
 pub mod user_config;
 pub mod validate;

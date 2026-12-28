@@ -105,6 +105,32 @@ fn benches(c: &mut Criterion) {
     c.bench_function("relation_index_build_30k", |b| {
         b.iter(|| modforge_core::relations::RelationIndex::build_parallel(black_box(&pool)));
     });
+
+    // Texture back-links: one parallel extraction + index
+    // build per data generation, then bucket lookups.
+    let mut icon_items = items.clone();
+    for (i, item) in icon_items.iter_mut().enumerate() {
+        if let Some(attrs) = item.attributes_mut() {
+            attrs.push(Attribute::string("icon_id", format!("icon_{}", i % 5000)));
+        }
+    }
+    c.bench_function("texture_ref_extract_build_30k", |b| {
+        b.iter(|| {
+            let rows =
+                modforge_core::texture_refs::extract_item_texture_refs(black_box(&icon_items))
+                    .into_iter()
+                    .map(|(index, _attr, key)| (key, index));
+            modforge_core::texture_refs::TextureRefIndex::build(rows)
+        });
+    });
+    let texture_index = modforge_core::texture_refs::TextureRefIndex::build(
+        modforge_core::texture_refs::extract_item_texture_refs(&icon_items)
+            .into_iter()
+            .map(|(index, _attr, key)| (key, index)),
+    );
+    c.bench_function("texture_ref_lookup_cached", |b| {
+        b.iter(|| texture_index.referrers(black_box("Libs/UI/Textures/Icons/icon_42.dds")));
+    });
     let index = modforge_core::relations::RelationIndex::build_parallel(&pool);
     c.bench_function("bundle_positions_cached", |b| {
         b.iter(|| index.bundle_positions(black_box(42)));

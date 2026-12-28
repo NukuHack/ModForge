@@ -2297,6 +2297,90 @@ mod smoke_tests {
     }
 
     #[test]
+    fn texture_used_by_searches_only_loaded_kinds_and_jumps() {
+        use crate::pages::PageSource;
+        // Back-links: item IconId + material File= referrers
+        // of one texture, from loaded kinds only; unloaded
+        // scope is named, never silently "unused".
+        let mut app = test_app();
+        let perk = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        let mut row = ModItem::new(perk, "icon_perk", "Tables.pak:Libs/Tables/perk.xml");
+        *row.attributes_mut().unwrap() = vec![modforge_core::model::Attribute::string(
+            "icon_id",
+            "speech_icon",
+        )];
+        if let Some(forge) = &mut app.forge {
+            forge.game.add_item(row);
+            // Game data not loaded yet: items not searched.
+        }
+        app.browser.kinds[BrowserKind::Textures].list.pointed = PageSource::BaseGame;
+        app.ensure_texture_refs();
+        let cache = app.texture_refs_cache.as_ref().expect("cache built");
+        assert!(cache.items_scope.is_none(), "unloaded items not searched");
+        assert!(cache.items_missing.contains("base game"));
+        assert!(cache.materials_scope.is_none(), "unloaded materials");
+        assert!(cache
+            .items
+            .referrers("Libs/UI/Textures/Icons/speech_icon.dds")
+            .is_empty());
+
+        // Load game data + materials: both searched, both
+        // referrers found (material .tif ref matches .dds).
+        if let Some(forge) = &mut app.forge {
+            forge.game_data_loaded = true;
+        }
+        app.items_generation += 1;
+        let file = modforge_core::material::MaterialFile::parse_str(
+            "<Material><Textures>\
+             <Texture Map=\"Diffuse\" File=\"libs/ui/textures/icons/speech_icon.tif\"/>\
+             </Textures></Material>",
+        )
+        .expect("material parses");
+        app.materials.entries.push(MaterialEntryState::new(
+            modforge_core::material::CollectedMaterial {
+                inner: "Materials/speech.mtl".to_owned(),
+                source: "Materials.pak".to_owned(),
+                loose: None,
+                pak: None,
+                size: 64,
+                file,
+                lossy: Vec::new(),
+            },
+        ));
+        app.materials.loaded_source = Some(PageSource::BaseGame);
+        app.materials.generation += 1;
+        app.ensure_texture_refs();
+        let cache = app.texture_refs_cache.as_ref().expect("cache rebuilt");
+        assert_eq!(cache.items_scope.as_deref(), Some("base game"));
+        assert!(cache.items_missing.is_empty());
+        let items = cache
+            .items
+            .referrers("Libs/UI/Textures/Icons/speech_icon.dds");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].attr, "icon_id");
+        let materials = cache
+            .materials
+            .referrers("Libs/UI/Textures/Icons/speech_icon.dds");
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials[0].map.as_deref(), Some("Diffuse"));
+
+        // Material row jump lands on the exact entry
+        // (inner + origin), loading nothing.
+        app.page = Page::Browser;
+        app.goto(
+            BrowserKind::Materials,
+            GotoIdentity::FileRow {
+                inner: "Materials/speech.mtl".to_owned(),
+                origin: "Materials.pak".to_owned(),
+            },
+            PageSource::BaseGame,
+            LoadPolicy::Never,
+        );
+        assert_eq!(app.browser.kind, BrowserKind::Materials);
+        assert_eq!(app.selected_index(BrowserKind::Materials), Some(0));
+    }
+
+    #[test]
     fn goto_item_relation_falls_back_to_base_and_reports_missing() {
         // Item relation: origin mod first, then base game;
         // absent everywhere (game data loaded) is reported.

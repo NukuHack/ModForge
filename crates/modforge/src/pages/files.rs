@@ -10,9 +10,10 @@
 use super::{
     attr_rows, detail_column_ui, form_text_toggle, kind_count, kind_status_line, list_column_ui,
     list_selectable, list_width, loading_placeholder, mod_folder, muted_label, muted_small,
-    pick_folder, search_field, text_buffer_ui, truncated_label, vscroll_rows, warning_line, App,
-    BrowserKind, FileDetail, FilePreview, FilesTarget, JobMsg, PageSource, PathBuf,
-    PendingFileWrite, TextBuffer, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    pick_folder, related_row, search_field, text_buffer_ui, truncated_label, vscroll_rows,
+    warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget, ItemTextureRef, JobMsg,
+    MaterialTextureRef, PageSource, PathBuf, PendingFileWrite, TextBuffer, TextureRefsCache,
+    TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
@@ -993,6 +994,9 @@ impl App {
         }
         let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
         self.handle_file_action(ui, target, entry, action.as_ref());
+        if textures && modforge_core::files::is_texture_file(&entry.inner) {
+            self.texture_used_by_ui(ui, entry);
+        }
         let kind = self.browser.kind;
         let raw_dirty = self.files_state(target).dirty()
             && self
@@ -1543,6 +1547,354 @@ impl App {
         }
         if save_png {
             self.save_texture_png(target, entry);
+        }
+    }
+
+    /// Key of the reverse texture-reference indexes for
+    /// the current state (see `TextureRefsKey`).
+    pub(crate) fn texture_refs_key(&self) -> TextureRefsKey {
+        TextureRefsKey {
+            items_generation: self.items_generation,
+            textures_source: self.browser.kinds[BrowserKind::Textures]
+                .list
+                .pointed
+                .clone(),
+            materials_generation: self.materials.generation,
+            materials_source: self.materials.loaded_source.clone(),
+        }
+    }
+
+    /// Build the reverse texture-reference indexes if
+    /// stale. Only already-loaded kinds are searched —
+    /// building loads nothing: item pools are the pointed
+    /// mod (when full-loaded) plus the base game (when
+    /// game data is loaded), materials are whatever the
+    /// Materials kind has loaded. Extraction scans those
+    /// pools in parallel once per key; every later
+    /// selection is a same-stem bucket lookup, never a
+    /// rescan. Measured (sandbox, synthetic 30k rows all
+    /// icon-bearing): extract+build ~12 ms, lookup
+    /// ~0.4 µs (`texture_ref_*` benches) — inline build,
+    /// no worker/placeholder needed. Scope labels record
+    /// exactly what was (and was not) searched for the
+    /// section's honest note.
+    pub(crate) fn ensure_texture_refs(&mut self) {
+        let key = self.texture_refs_key();
+        if self
+            .texture_refs_cache
+            .as_ref()
+            .is_some_and(|cache| cache.key == key)
+        {
+            return;
+        }
+        let Some(forge) = &self.forge else {
+            return;
+        };
+        let mut pools: Vec<(Option<usize>, &[modforge_core::model::ModItem])> = Vec::new();
+        let mut searched: Vec<String> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        if let PageSource::Mod(index) = &key.textures_source {
+            match forge.mods.get(*index) {
+                Some(m) if !m.is_metadata() => {
+                    searched.push(format!("mod {}", m.id));
+                    pools.push((Some(*index), &m.items));
+                }
+                Some(m) => missing.push(format!("mod {} items not loaded", m.id)),
+                None => missing.push("mod items not loaded".to_owned()),
+            }
+        }
+        if forge.game_data_loaded {
+            searched.push("base game".to_owned());
+            pools.push((None, &forge.game.items));
+        } else {
+            missing.push("base game items not loaded".to_owned());
+        }
+        let mut item_rows = Vec::new();
+        for (source, items) in pools {
+            for (index, attr, ref_key) in
+                modforge_core::texture_refs::extract_item_texture_refs(items)
+            {
+                item_rows.push((
+                    ref_key,
+                    ItemTextureRef {
+                        source,
+                        index,
+                        attr,
+                    },
+                ));
+            }
+        }
+        let materials_scope = key
+            .materials_source
+            .as_ref()
+            .map(|source| self.source_label_for(source));
+        let material_rows = if key.materials_source.is_some() {
+            let files: Vec<&modforge_core::material::MaterialFile> = self
+                .materials
+                .entries
+                .iter()
+                .map(|entry| &entry.collected.file)
+                .collect();
+            modforge_core::texture_refs::extract_material_texture_refs(&files)
+                .into_iter()
+                .map(|(entry, material, map, ref_key)| {
+                    (
+                        ref_key,
+                        MaterialTextureRef {
+                            entry,
+                            material,
+                            map,
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.texture_refs_cache = Some(TextureRefsCache {
+            key,
+            items: modforge_core::texture_refs::TextureRefIndex::build(item_rows),
+            materials: modforge_core::texture_refs::TextureRefIndex::build(material_rows),
+            items_scope: (!searched.is_empty()).then(|| searched.join(" + ")),
+            items_missing: missing.join("; "),
+            materials_scope,
+        });
+    }
+
+    /// "Used by" back-links in the Textures detail: item
+    /// rows whose icon / `.dds` attribute references this
+    /// texture, and loaded materials whose texture files
+    /// reference it. Collapsed by default (expansion
+    /// persists across selections, like Related); the
+    /// header count is qualified whenever a kind in scope
+    /// was not loaded, so zero never claims "unused"
+    /// beyond the searched kinds. Rows jump through the
+    /// goto funnel with `LoadPolicy::Never` — an unloaded
+    /// target kind shows its Load button, nothing loads
+    /// by itself. The Load buttons in the body are the
+    /// deliberate way to widen the searched scope.
+    fn texture_used_by_ui(&mut self, ui: &mut egui::Ui, entry: &IndexedFile) {
+        /// Rows rendered per group; the header count stays
+        /// exact and the remainder is named, never dropped
+        /// silently (a default texture can have thousands
+        /// of material referrers).
+        const ROW_CAP: usize = 200;
+        self.ensure_texture_refs();
+        let Some(cache) = &self.texture_refs_cache else {
+            return;
+        };
+        let item_refs: Vec<ItemTextureRef> = cache
+            .items
+            .referrers(&entry.inner)
+            .into_iter()
+            .copied()
+            .collect();
+        let material_refs: Vec<MaterialTextureRef> = cache
+            .materials
+            .referrers(&entry.inner)
+            .into_iter()
+            .cloned()
+            .collect();
+        let items_scope = cache.items_scope.clone();
+        let items_missing = cache.items_missing.clone();
+        let materials_scope = cache.materials_scope.clone();
+        let materials_source = cache.key.materials_source.clone();
+        let textures_source = cache.key.textures_source.clone();
+        let total = item_refs.len() + material_refs.len();
+        let complete = items_missing.is_empty() && materials_scope.is_some();
+        let header = if complete {
+            format!("Used by ({total})")
+        } else {
+            format!("Used by ({total} in loaded kinds)")
+        };
+        let mut jump_item: Option<ItemTextureRef> = None;
+        let mut jump_material: Option<usize> = None;
+        let mut load_items = false;
+        let mut load_materials = false;
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(egui::RichText::new(header).strong().color(ACCENT))
+            .id_salt("texture_used_by")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("Items ({})", item_refs.len())).strong());
+                match &items_scope {
+                    Some(scope) => {
+                        let note = if items_missing.is_empty() {
+                            format!("Searched loaded items: {scope}.")
+                        } else {
+                            format!("Searched loaded items: {scope} ({items_missing}).")
+                        };
+                        muted_small(ui, note);
+                    }
+                    None => {
+                        muted_small(
+                            ui,
+                            format!(
+                                "Items not searched ({items_missing}) — load Items to search them."
+                            ),
+                        );
+                    }
+                }
+                if !items_missing.is_empty()
+                    && ui
+                        .button("Load items to search")
+                        .on_hover_text(
+                            "Load the item pools for this texture's source, then search them",
+                        )
+                        .clicked()
+                {
+                    load_items = true;
+                }
+                for referrer in item_refs.iter().take(ROW_CAP) {
+                    let Some(item) = self
+                        .forge
+                        .as_ref()
+                        .and_then(|forge| match referrer.source {
+                            Some(index) => forge.mods.get(index),
+                            None => Some(&forge.game),
+                        })
+                        .and_then(|data| data.items.get(referrer.index))
+                    else {
+                        continue;
+                    };
+                    let source_label = match referrer.source {
+                        Some(index) => self
+                            .forge
+                            .as_ref()
+                            .and_then(|forge| forge.mods.get(index))
+                            .map_or_else(|| format!("mod {index}"), |m| format!("mod {}", m.id)),
+                        None => "base game".to_owned(),
+                    };
+                    let detail = format!("{} · {} · {source_label}", item.id, referrer.attr);
+                    if related_row(ui, item.entry.class, &item.display_label(), &detail) {
+                        jump_item = Some(*referrer);
+                    }
+                }
+                if item_refs.len() > ROW_CAP {
+                    muted_small(
+                        ui,
+                        format!(
+                            "…and {} more item rows not shown.",
+                            item_refs.len() - ROW_CAP
+                        ),
+                    );
+                }
+
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("Materials ({})", material_refs.len())).strong(),
+                );
+                if let Some(scope) = &materials_scope {
+                    let different = materials_source.as_ref() != Some(&textures_source);
+                    muted_small(
+                        ui,
+                        format!(
+                            "Searched loaded materials: {scope}{}.",
+                            if different {
+                                " (different source than this texture)"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
+                } else {
+                    muted_small(
+                        ui,
+                        "Materials not searched — the Materials kind is not loaded.",
+                    );
+                    if ui
+                        .button("Load materials to search")
+                        .on_hover_text("Load materials for this texture's source, then search them")
+                        .clicked()
+                    {
+                        load_materials = true;
+                    }
+                }
+                for referrer in material_refs.iter().take(ROW_CAP) {
+                    let Some(material) = self.materials.entries.get(referrer.entry) else {
+                        continue;
+                    };
+                    let collected = &material.collected;
+                    let label = collected
+                        .inner
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&collected.inner);
+                    let mut detail = format!(
+                        "{} · {}",
+                        referrer.map.as_deref().unwrap_or("Texture"),
+                        collected.inner
+                    );
+                    if let Some(name) = &referrer.material {
+                        detail = format!("{detail} · sub-material {name}");
+                    }
+                    if !collected.source.is_empty() {
+                        detail = format!("{detail} · {}", collected.source);
+                    }
+                    if related_row(ui, "Material", label, &detail) {
+                        jump_material = Some(referrer.entry);
+                    }
+                }
+                if material_refs.len() > ROW_CAP {
+                    muted_small(
+                        ui,
+                        format!(
+                            "…and {} more materials not shown.",
+                            material_refs.len() - ROW_CAP
+                        ),
+                    );
+                }
+            });
+        if load_items {
+            let source = PageSource::from_mod_index(textures_source.mod_index());
+            if !self.load_kind(BrowserKind::Items, &source) {
+                self.load_game_data_async();
+            }
+        }
+        if load_materials {
+            self.load_kind(BrowserKind::Materials, &textures_source);
+        }
+        if let Some(referrer) = jump_item
+            && let Some(item) = self
+                .forge
+                .as_ref()
+                .and_then(|forge| match referrer.source {
+                    Some(index) => forge.mods.get(index),
+                    None => Some(&forge.game),
+                })
+                .and_then(|data| data.items.get(referrer.index))
+                .cloned()
+        {
+            let kind = if item.entry.class == "Storm" {
+                BrowserKind::Storm
+            } else {
+                BrowserKind::Items
+            };
+            self.goto(
+                kind,
+                crate::app::GotoIdentity::ItemRow {
+                    class: item.entry.class.to_owned(),
+                    id: item.id.clone(),
+                    path: Some(item.path.to_string()),
+                },
+                PageSource::from_mod_index(referrer.source),
+                crate::app::LoadPolicy::Never,
+            );
+        }
+        if let Some(index) = jump_material
+            && let Some(material) = self.materials.entries.get(index)
+        {
+            let identity = crate::app::GotoIdentity::FileRow {
+                inner: material.collected.inner.clone(),
+                origin: material.collected.source.clone(),
+            };
+            let source = materials_source.unwrap_or_else(|| textures_source.clone());
+            self.goto(
+                BrowserKind::Materials,
+                identity,
+                source,
+                crate::app::LoadPolicy::Never,
+            );
         }
     }
 

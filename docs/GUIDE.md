@@ -552,7 +552,21 @@ Clone into mod / Extract carry the whole split set as one unit
 (every target is checked before the first file writes, so a blocked
 member cannot leave a half-cloned set), and
 the **Raw file** section below shows the split parts and the hex
-dump of the raw selected part. For
+dump of the raw selected part. The **Used by** section lists the
+back-links: item rows whose `IconId`/`icon_id` (or other `.dds`
+attribute) references this texture, and materials whose texture
+files reference it (a `.tif` material source matches the shipped
+`.dds`, split parts included; a same-stem texture in another
+folder does not claim a path reference). Only already-loaded
+kinds are searched — the pointed mod's items when full-loaded,
+base-game items when game data is loaded, and whatever the
+Materials kind has loaded — and the section names exactly what
+was searched, qualifying its count whenever a kind in scope is
+not loaded, so "0" never silently means "unused". **Load items /
+materials to search** widens the scope deliberately; clicking a
+referrer jumps to that item/material through the same relation
+navigation as forward links (nothing loads by itself). At most
+200 rows per group are shown, with the remainder counted. For
 TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
 split/merge and batch mode, use the KCD Texture Exporter/Importer
 page; replacing a texture in place is not here yet (ROADMAP).

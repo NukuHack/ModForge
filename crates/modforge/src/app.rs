@@ -175,6 +175,10 @@ pub struct App {
     /// building; detail shows a loading placeholder meanwhile.
     pub relation_pending: Option<(u64, Option<usize>)>,
     pub detail_cache: Option<crate::pages::ItemDetailCache>,
+    /// Reverse texture-reference indexes (Textures "Used
+    /// by"), built once per key (parallel extraction,
+    /// cached; lookup is bucket-only).
+    pub texture_refs_cache: Option<crate::pages::TextureRefsCache>,
     // editors
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
@@ -371,6 +375,7 @@ impl App {
             relation_cache: None,
             relation_pending: None,
             detail_cache: None,
+            texture_refs_cache: None,
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
@@ -3512,6 +3517,7 @@ impl App {
             self.materials.source_label = label;
             self.materials.loaded_source = Some(source);
             self.materials.dirty = false;
+            self.materials.generation = self.materials.generation.wrapping_add(1);
             if self.files.dirty() {
                 // The confirmed-discarded raw
                 // detail goes with the old entries.
@@ -3633,6 +3639,7 @@ impl App {
             self.adb.source_label = label;
             self.adb.loaded_source = Some(source);
             self.adb.dirty = false;
+            self.adb.generation = self.adb.generation.wrapping_add(1);
             if self.files.dirty() {
                 self.files.detail = None;
                 self.files.detail_entry = None;

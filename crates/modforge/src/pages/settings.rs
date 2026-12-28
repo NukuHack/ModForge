@@ -479,6 +479,7 @@ impl App {
                 self.materials.loaded_source = None;
                 self.materials.filter_cache = None;
                 self.materials.source_label.clear();
+                self.materials.generation = self.materials.generation.wrapping_add(1);
             }
             UnloadTarget::Kind(BrowserKind::Adb) => {
                 if self.adb.dirty || self.raw_dirty_for_kind(BrowserKind::Adb) {
@@ -491,6 +492,7 @@ impl App {
                 self.adb.loaded_source = None;
                 self.adb.filter_cache = None;
                 self.adb.source_label.clear();
+                self.adb.generation = self.adb.generation.wrapping_add(1);
             }
             UnloadTarget::Kind(BrowserKind::Audio) => {
                 self.audio.load_gate.invalidate();

@@ -34,7 +34,9 @@ pub(super) fn classify_attr_link(name: &str, value: &str, in_pool: bool) -> Opti
             AttrLink::Unresolved
         });
     }
-    if matches!(name, "IconId" | "icon_id" | "Icon" | "icon") || ends_with_ignore_case(v, ".dds") {
+    // One home for the texture-reference rule, shared with
+    // the reverse index (Textures "Used by").
+    if modforge_core::texture_refs::is_texture_ref_attr(name, v) {
         return Some(AttrLink::Texture(v.to_owned()));
     }
     // Localization keys: UIName-style attrs, ui_* values on

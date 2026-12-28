@@ -661,6 +661,12 @@ pub struct EntryPane<Doc: EntryDoc> {
     /// Cached dirty flag (serializing every entry per frame to
     /// derive it would tax the frame at base-game scale).
     pub dirty: bool,
+    /// Bumped whenever entry content may have changed
+    /// (typed/text edit, load landing, unload): cache keys
+    /// that derive from entries (texture back-links)
+    /// include it, so a same-source reload or an edit
+    /// cannot serve a stale index.
+    pub generation: u64,
 }
 
 impl<Doc: EntryDoc> Default for EntryPane<Doc> {
@@ -672,6 +678,7 @@ impl<Doc: EntryDoc> Default for EntryPane<Doc> {
             filter_cache: None,
             source_label: String::new(),
             dirty: false,
+            generation: 0,
         }
     }
 }
@@ -689,6 +696,7 @@ impl<Doc: EntryDoc> EntryPane<Doc> {
         }
         self.refresh_dirty();
         self.filter_cache = None;
+        self.generation = self.generation.wrapping_add(1);
     }
     /// Fingerprint of the dirty state a load would discard
     /// (dirty entries + the shared raw detail), captured
@@ -1806,6 +1814,60 @@ pub struct RelationCache {
     pub source: Option<usize>,
     pub pool: Vec<(Option<usize>, usize)>,
     pub index: modforge_core::relations::RelationIndex,
+}
+
+/// One item row referencing a texture: pool source
+/// (`None` = base game), row index in that pool, and the
+/// referencing attribute (`IconId`, …).
+#[derive(Debug, Clone, Copy)]
+pub struct ItemTextureRef {
+    pub source: Option<usize>,
+    pub index: usize,
+    pub attr: &'static str,
+}
+
+/// One material referencing a texture: entry index in the
+/// loaded Materials list, sub-material name (`None` =
+/// root), and texture map (`Diffuse`, …).
+#[derive(Debug, Clone)]
+pub struct MaterialTextureRef {
+    pub entry: usize,
+    pub material: Option<String>,
+    pub map: Option<String>,
+}
+
+/// What a texture back-link index was built from. Any
+/// change rebuilds: item data generation, the Textures
+/// pointed source (which item pools are in scope), and the
+/// Materials pane generation + loaded source (which
+/// materials are in scope). Only already-loaded kinds are
+/// searched — building never loads anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureRefsKey {
+    pub items_generation: u64,
+    pub textures_source: PageSource,
+    pub materials_generation: u64,
+    pub materials_source: Option<PageSource>,
+}
+
+/// Cached reverse texture-reference indexes (Textures
+/// detail "Used by"), built once per [`TextureRefsKey`]
+/// (parallel extraction over the loaded pools). Scope
+/// labels name exactly what was
+/// searched, so an empty result never claims more than
+/// the loaded kinds cover: `None` = that kind was not
+/// loaded and was not searched at all.
+pub struct TextureRefsCache {
+    pub key: TextureRefsKey,
+    pub items: modforge_core::texture_refs::TextureRefIndex<ItemTextureRef>,
+    pub materials: modforge_core::texture_refs::TextureRefIndex<MaterialTextureRef>,
+    /// Searched item pools, e.g. "mod x + base game".
+    pub items_scope: Option<String>,
+    /// Item pools in scope but not loaded, e.g. "base
+    /// game items not loaded" (empty when all searched).
+    pub items_missing: String,
+    /// Searched materials source label.
+    pub materials_scope: Option<String>,
 }
 
 /// Which layer of the related-items graph a copy operates on
