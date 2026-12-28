@@ -23,18 +23,17 @@ pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
 /// elements/attributes survive form edits, text edits
 /// and export (see the field's doc).
 fn parse_manifest_root(root: XmlNode) -> ModData {
-    let text_of = |tag: &str| {
-        root.find_deep(tag)
-            .map(|n| n.text.trim().to_owned())
-            .unwrap_or_default()
-    };
+    // Borrowed field text: ModData::new copies once,
+    // instead of text_of allocating a String per field
+    // for the constructor to copy again.
+    let text_of = |tag: &str| root.find_deep(tag).map_or("", |n| n.text.trim());
     let mut mod_data = ModData::new(
-        &text_of("modid"),
-        &text_of("name"),
-        &text_of("description"),
-        &text_of("author"),
-        &text_of("version"),
-        &text_of("created_on"),
+        text_of("modid"),
+        text_of("name"),
+        text_of("description"),
+        text_of("author"),
+        text_of("version"),
+        text_of("created_on"),
     );
     mod_data.modifies_level = text_of("modifies_level").eq_ignore_ascii_case("true");
     let mut versions = Vec::new();
@@ -83,10 +82,32 @@ pub fn render_manifest(mod_data: &ModData) -> String {
         }
         None => canonical_manifest_root(mod_data),
     };
+    render_manifest_root(&root)
+}
+
+/// Manifest document text for a root: declaration +
+/// rendered tree. One home for render and save.
+fn render_manifest_root(root: &XmlNode) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
         root.render(0)
     )
+}
+
+/// Bare `<kcd_mod>` root with the canonical `xmlns`
+/// attrs: the canonical manifest's root and the
+/// unknowns reduction of a never-parsed manifest.
+fn kcd_mod_root() -> XmlNode {
+    let mut root = XmlNode::new("kcd_mod");
+    root.attrs.push((
+        "xmlns:xsd".into(),
+        "http://www.w3.org/2001/XMLSchema".into(),
+    ));
+    root.attrs.push((
+        "xmlns:xsi".into(),
+        "http://www.w3.org/2001/XMLSchema-instance".into(),
+    ));
+    root
 }
 
 fn canonical_manifest_root(mod_data: &ModData) -> XmlNode {
@@ -105,15 +126,7 @@ fn canonical_manifest_root(mod_data: &ModData) -> XmlNode {
         el.text.clone_from(v);
         supports.children.push(el);
     }
-    let mut root = XmlNode::new("kcd_mod");
-    root.attrs.push((
-        "xmlns:xsd".into(),
-        "http://www.w3.org/2001/XMLSchema".into(),
-    ));
-    root.attrs.push((
-        "xmlns:xsi".into(),
-        "http://www.w3.org/2001/XMLSchema-instance".into(),
-    ));
+    let mut root = kcd_mod_root();
     root.children.push(info);
     root.children.push(supports);
     root
@@ -169,18 +182,7 @@ fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
                 && c.text.is_empty())
         });
     }
-    let mut root = tree.cloned().unwrap_or_else(|| {
-        let mut root = XmlNode::new("kcd_mod");
-        root.attrs.push((
-            "xmlns:xsd".into(),
-            "http://www.w3.org/2001/XMLSchema".into(),
-        ));
-        root.attrs.push((
-            "xmlns:xsi".into(),
-            "http://www.w3.org/2001/XMLSchema-instance".into(),
-        ));
-        root
-    });
+    let mut root = tree.cloned().unwrap_or_else(kcd_mod_root);
     normalize(&mut root);
     root
 }
@@ -356,7 +358,14 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
     if manifest_matches_disk(&existing, mod_data) {
         return Vec::new();
     }
-    let shapes = manifest_shape_warnings(&bytes, |_| false);
+    manifest_rewrite_warnings(&bytes)
+}
+
+/// Lossy-shape warnings for rewriting the manifest at
+/// `bytes` (caller has established it does not already
+/// match the model, so a save really rewrites it).
+fn manifest_rewrite_warnings(bytes: &[u8]) -> Vec<String> {
+    let shapes = manifest_shape_warnings(bytes, |_| false);
     if shapes.is_empty() {
         Vec::new()
     } else {
@@ -487,7 +496,11 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
 /// a rewrite (see [`manifest_lossy_warnings`]) so callers
 /// surface what the edited save dropped.
 pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>> {
-    let warnings = manifest_lossy_warnings(game_dir, mod_data);
+    // One read + parse: the lossy warnings and the
+    // match/patch decision come from the same bytes
+    // (this used to call manifest_lossy_warnings, which
+    // read and parsed the file, then read and parsed it
+    // again here).
     let folder = mod_data.folder_in(game_dir);
     let manifest = existing_child_ci(&folder, "mod.manifest");
     if let Ok(bytes) = std::fs::read(&manifest) {
@@ -495,6 +508,7 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
             if manifest_matches_disk(&existing, mod_data) {
                 return Ok(Vec::new());
             }
+            let warnings = manifest_rewrite_warnings(&bytes);
             // Carried tree wins (it holds text edits the
             // disk file does not); a model without one
             // patches the disk tree, preserving unknowns
@@ -505,10 +519,7 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
                 .or(existing.manifest_tree)
                 .expect("parse_manifest carries its tree");
             patch_manifest(&mut root, mod_data);
-            let content = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}",
-                root.render(0)
-            );
+            let content = render_manifest_root(&root);
             crate::util::write_atomic(&manifest, content.as_bytes())?;
             return Ok(warnings);
         }
