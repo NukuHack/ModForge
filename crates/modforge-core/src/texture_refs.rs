@@ -224,6 +224,17 @@ impl<R> TextureRefIndex<R> {
     /// by path compatibility.
     #[must_use]
     pub fn referrers(&self, inner: &str) -> Vec<&R> {
+        self.referrers_capped(inner, usize::MAX).1
+    }
+
+    /// Referrers of the texture at `inner`, capped at
+    /// `cap` rows, with the exact total: a default
+    /// texture can have thousands of referrers and the
+    /// detail pane renders a capped list per frame, so
+    /// collecting every referrer just to count and
+    /// truncate was per-frame waste. Build order kept.
+    #[must_use]
+    pub fn referrers_capped(&self, inner: &str, cap: usize) -> (usize, Vec<&R>) {
         // Normalize once and look the stem up as a slice
         // of it: `texture_inner_key` would clone the stem
         // out of the path just for this lookup (per frame
@@ -235,17 +246,22 @@ impl<R> TextureRefIndex<R> {
             .unwrap_or_default();
         let stem = path.rsplit('/').next().unwrap_or(&path);
         let Some(bucket) = self.by_stem.get(stem) else {
-            return Vec::new();
+            return (0, Vec::new());
         };
-        bucket
-            .iter()
-            .filter(|(ref_path, _)| {
-                ref_path
-                    .as_deref()
-                    .is_none_or(|ref_path| paths_compatible(ref_path, &path))
-            })
-            .map(|(_, referrer)| referrer)
-            .collect()
+        let mut total = 0;
+        let mut out = Vec::new();
+        for (ref_path, referrer) in bucket {
+            if ref_path
+                .as_deref()
+                .is_none_or(|ref_path| paths_compatible(ref_path, &path))
+            {
+                total += 1;
+                if out.len() < cap {
+                    out.push(referrer);
+                }
+            }
+        }
+        (total, out)
     }
 
     /// Total indexed references (all stems).

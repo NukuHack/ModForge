@@ -72,6 +72,11 @@ fn icon_stem_matches_any_folder_case_insensitively() {
     assert!(index
         .referrers("Libs/UI/Textures/Icons/mace.dds")
         .is_empty());
+    // Capped lookup: exact total, capped rows, build order.
+    let (total, rows) = index.referrers_capped("Libs/UI/Textures/Icons/swordicon.dds", 0);
+    assert_eq!((total, rows.len()), (1, 0));
+    let (total, rows) = index.referrers_capped("Libs/UI/Textures/Icons/mace.dds", 10);
+    assert_eq!((total, rows.len()), (0, 0));
 }
 
 #[test]

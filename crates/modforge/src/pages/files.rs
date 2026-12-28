@@ -1579,14 +1579,19 @@ impl App {
     /// exactly what was (and was not) searched for the
     /// section's honest note.
     pub(crate) fn ensure_texture_refs(&mut self) {
-        let key = self.texture_refs_key();
-        if self
-            .texture_refs_cache
-            .as_ref()
-            .is_some_and(|cache| cache.key == key)
-        {
+        // Cache-hit check on borrowed fields: building the
+        // key cloned both PageSources (a PathBuf for a
+        // custom source) on every frame just to compare.
+        if self.texture_refs_cache.as_ref().is_some_and(|cache| {
+            cache.key.items_generation == self.items_generation
+                && cache.key.textures_source
+                    == self.browser.kinds[BrowserKind::Textures].list.pointed
+                && cache.key.materials_generation == self.materials.generation
+                && cache.key.materials_source == self.materials.loaded_source
+        }) {
             return;
         }
+        let key = self.texture_refs_key();
         let Some(forge) = &self.forge else {
             return;
         };
@@ -1683,24 +1688,20 @@ impl App {
         let Some(cache) = &self.texture_refs_cache else {
             return;
         };
-        let item_refs: Vec<ItemTextureRef> = cache
-            .items
-            .referrers(&entry.inner)
-            .into_iter()
-            .copied()
-            .collect();
-        let material_refs: Vec<MaterialTextureRef> = cache
-            .materials
-            .referrers(&entry.inner)
-            .into_iter()
-            .cloned()
-            .collect();
-        let items_scope = cache.items_scope.clone();
-        let items_missing = cache.items_missing.clone();
-        let materials_scope = cache.materials_scope.clone();
-        let materials_source = cache.key.materials_source.clone();
-        let textures_source = cache.key.textures_source.clone();
-        let total = item_refs.len() + material_refs.len();
+        // Borrowed, capped rows + borrowed scope labels:
+        // this runs per frame, and cloning every referrer
+        // (material rows carry two Strings each) plus the
+        // scope strings — even collapsed, for a header
+        // count — was pure waste. Totals stay exact.
+        let (item_total, item_refs) = cache.items.referrers_capped(&entry.inner, ROW_CAP);
+        let (material_total, material_refs) =
+            cache.materials.referrers_capped(&entry.inner, ROW_CAP);
+        let items_scope = &cache.items_scope;
+        let items_missing = &cache.items_missing;
+        let materials_scope = &cache.materials_scope;
+        let materials_source = &cache.key.materials_source;
+        let textures_source = &cache.key.textures_source;
+        let total = item_total + material_total;
         let complete = items_missing.is_empty() && materials_scope.is_some();
         let header = if complete {
             format!("Used by ({total})")
@@ -1716,8 +1717,8 @@ impl App {
             .id_salt("texture_used_by")
             .default_open(false)
             .show(ui, |ui| {
-                ui.label(egui::RichText::new(format!("Items ({})", item_refs.len())).strong());
-                match &items_scope {
+                ui.label(egui::RichText::new(format!("Items ({item_total})")).strong());
+                match items_scope {
                     Some(scope) => {
                         let note = if items_missing.is_empty() {
                             format!("Searched loaded items: {scope}.")
@@ -1745,7 +1746,7 @@ impl App {
                 {
                     load_items = true;
                 }
-                for referrer in item_refs.iter().take(ROW_CAP) {
+                for referrer in &item_refs {
                     let Some(item) = self
                         .forge
                         .as_ref()
@@ -1767,25 +1768,23 @@ impl App {
                     };
                     let detail = format!("{} · {} · {source_label}", item.id, referrer.attr);
                     if related_row(ui, item.entry.class, &item.display_label(), &detail) {
-                        jump_item = Some(*referrer);
+                        jump_item = Some(**referrer);
                     }
                 }
-                if item_refs.len() > ROW_CAP {
+                if item_total > item_refs.len() {
                     muted_small(
                         ui,
                         format!(
                             "…and {} more item rows not shown.",
-                            item_refs.len() - ROW_CAP
+                            item_total - item_refs.len()
                         ),
                     );
                 }
 
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("Materials ({})", material_refs.len())).strong(),
-                );
-                if let Some(scope) = &materials_scope {
-                    let different = materials_source.as_ref() != Some(&textures_source);
+                ui.label(egui::RichText::new(format!("Materials ({material_total})")).strong());
+                if let Some(scope) = materials_scope {
+                    let different = materials_source.as_ref() != Some(textures_source);
                     muted_small(
                         ui,
                         format!(
@@ -1810,7 +1809,7 @@ impl App {
                         load_materials = true;
                     }
                 }
-                for referrer in material_refs.iter().take(ROW_CAP) {
+                for referrer in &material_refs {
                     let Some(material) = self.materials.entries.get(referrer.entry) else {
                         continue;
                     };
@@ -1835,16 +1834,21 @@ impl App {
                         jump_material = Some(referrer.entry);
                     }
                 }
-                if material_refs.len() > ROW_CAP {
+                if material_total > material_refs.len() {
                     muted_small(
                         ui,
                         format!(
                             "…and {} more materials not shown.",
-                            material_refs.len() - ROW_CAP
+                            material_total - material_refs.len()
                         ),
                     );
                 }
             });
+        // Owned sources only now, for the load/goto calls
+        // below (the borrowed cache rows end with the
+        // closure above).
+        let textures_source = textures_source.clone();
+        let materials_source = materials_source.clone();
         if load_items {
             let source = PageSource::from_mod_index(textures_source.mod_index());
             if !self.load_kind(BrowserKind::Items, &source) {
