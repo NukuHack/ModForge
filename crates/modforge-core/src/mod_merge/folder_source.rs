@@ -364,8 +364,14 @@ mod tests {
         std::fs::create_dir_all(root.join("screenshots")).unwrap();
         write_mod(&root.join("bundle"), "inner_mod", "inner_mod");
         std::fs::write(root.join("cool_mod.zip"), "zip").unwrap();
-        std::fs::create_dir_all(root.join("bad:name")).unwrap();
-        std::fs::write(root.join("bad:name/mod.manifest"), "<kcd_mod/>").unwrap();
+        // ':' is illegal in Windows folder names, so this fixture can
+        // only exist on unix; the scan check itself stays for folders
+        // created on other filesystems.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("bad:name")).unwrap();
+            std::fs::write(root.join("bad:name/mod.manifest"), "<kcd_mod/>").unwrap();
+        }
         #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("cool_mod"), root.join("linked_mod")).unwrap();
 
@@ -400,6 +406,7 @@ mod tests {
         assert!(reason("screenshots").contains("not a mod folder"));
         assert!(reason("bundle").contains("contains mod folders"));
         assert!(reason("cool_mod.zip").contains("not a folder"));
+        #[cfg(unix)]
         assert!(reason("bad:name").contains("unsafe folder name"));
         #[cfg(unix)]
         assert!(reason("linked_mod").contains("symlink"));
