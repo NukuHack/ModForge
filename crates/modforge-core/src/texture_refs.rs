@@ -95,16 +95,22 @@ pub struct TextureRefKey {
 #[must_use]
 pub fn texture_ref_key(value: &str) -> Option<TextureRefKey> {
     let normalized = normalize_texture_path(value)?;
-    let stem = normalized
-        .rsplit('/')
-        .next()
-        .unwrap_or(&normalized)
-        .to_owned();
-    if stem.is_empty() {
-        return None;
+    // A bare icon stem is the whole normalized string:
+    // move it instead of cloning it into `stem` and
+    // dropping the original (the common icon case).
+    match normalized.rfind('/') {
+        Some(slash) => {
+            let stem = normalized[slash + 1..].to_owned();
+            (!stem.is_empty()).then_some(TextureRefKey {
+                stem,
+                path: Some(normalized),
+            })
+        }
+        None => (!normalized.is_empty()).then_some(TextureRefKey {
+            stem: normalized,
+            path: None,
+        }),
     }
-    let path = normalized.contains('/').then_some(normalized);
-    Some(TextureRefKey { stem, path })
 }
 
 /// Normalize a texture's inner path for lookup; the path is
@@ -124,22 +130,45 @@ pub fn texture_inner_key(inner: &str) -> TextureRefKey {
 }
 
 fn normalize_texture_path(value: &str) -> Option<String> {
-    let mut path = value.trim().replace('\\', "/").to_lowercase();
-    while let Some(rest) = path.strip_prefix("./") {
-        path = rest.to_owned();
+    let trimmed = value.trim();
+    // One allocation: ASCII (nearly every reference)
+    // lowercases and separator-normalizes in a single
+    // pass — ASCII lowercase is the full Unicode fold
+    // there. Non-ASCII keeps the general path.
+    let mut path: String = if trimmed.is_ascii() {
+        trimmed
+            .bytes()
+            .map(|b| match b {
+                b'\\' => '/',
+                _ => b.to_ascii_lowercase() as char,
+            })
+            .collect()
+    } else {
+        trimmed.replace('\\', "/").to_lowercase()
+    };
+    while path.starts_with("./") {
+        path.drain(..2);
     }
-    let path = path.trim_start_matches('/').trim_end_matches('/');
-    if path.is_empty() {
+    let inner = path.trim_start_matches('/').trim_end_matches('/');
+    if inner.is_empty() {
         return None;
     }
     // Split-DDS part (`foo.dds.1`, `foo.dds.a`) names the
     // same texture as its main `foo.dds`.
-    let base = crate::files::split_dds_base_ref(path).unwrap_or(path);
+    let base = crate::files::split_dds_base_ref(inner).unwrap_or(inner);
     let stem = [".dds", ".tiff", ".tif"]
         .iter()
         .find_map(|ext| base.strip_suffix(ext))
         .unwrap_or(base);
-    (!stem.is_empty()).then(|| stem.to_owned())
+    if stem.is_empty() {
+        None
+    } else if stem.len() == path.len() {
+        // Nothing was stripped: the normalized string is
+        // already the answer, no second copy.
+        Some(path)
+    } else {
+        Some(stem.to_owned())
+    }
 }
 
 /// Path compatibility between a reference path and a
@@ -195,16 +224,25 @@ impl<R> TextureRefIndex<R> {
     /// by path compatibility.
     #[must_use]
     pub fn referrers(&self, inner: &str) -> Vec<&R> {
-        let key = texture_inner_key(inner);
-        let Some(bucket) = self.by_stem.get(&key.stem) else {
+        // Normalize once and look the stem up as a slice
+        // of it: `texture_inner_key` would clone the stem
+        // out of the path just for this lookup (per frame
+        // in the Textures detail). A path normalizing to
+        // nothing — or to a trailing slash, whose stem is
+        // empty — is the empty key, as before.
+        let path = normalize_texture_path(inner)
+            .filter(|path| !path.ends_with('/'))
+            .unwrap_or_default();
+        let stem = path.rsplit('/').next().unwrap_or(&path);
+        let Some(bucket) = self.by_stem.get(stem) else {
             return Vec::new();
         };
-        let inner_path = key.path.as_deref().unwrap_or(&key.stem);
         bucket
             .iter()
-            .filter(|(path, _)| {
-                path.as_deref()
-                    .is_none_or(|path| paths_compatible(path, inner_path))
+            .filter(|(ref_path, _)| {
+                ref_path
+                    .as_deref()
+                    .is_none_or(|ref_path| paths_compatible(ref_path, &path))
             })
             .map(|(_, referrer)| referrer)
             .collect()
@@ -222,24 +260,12 @@ impl<R> TextureRefIndex<R> {
     }
 }
 
-/// Extract every item texture reference of a pool as
-/// `(row index, attribute, key)`, scanning in parallel
-/// chunks at base-game scale (order preserved). Only
-/// matching rows allocate; the scan itself is one cheap
-/// attribute-name / `.dds`-suffix check per attribute.
-#[must_use]
-pub fn extract_item_texture_refs(items: &[ModItem]) -> Vec<(usize, &'static str, TextureRefKey)> {
-    fn extract(items: &[ModItem], offset: usize) -> Vec<(usize, &'static str, TextureRefKey)> {
-        let mut out = Vec::new();
-        for (index, item) in items.iter().enumerate() {
-            for (attr, value) in item_texture_refs(item) {
-                if let Some(key) = texture_ref_key(value) {
-                    out.push((offset + index, attr, key));
-                }
-            }
-        }
-        out
-    }
+/// Run one extraction over `items` in parallel chunks at
+/// base-game scale (order preserved), inline below the
+/// threshold where threads cost more than the scan. One
+/// home for the chunking the item and material
+/// extractions share.
+fn parallel_extract<T: Sync, R: Send>(items: &[T], extract: fn(&[T], usize) -> Vec<R>) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(items.len().max(1));
@@ -261,6 +287,27 @@ pub fn extract_item_texture_refs(items: &[ModItem]) -> Vec<(usize, &'static str,
     })
 }
 
+/// Extract every item texture reference of a pool as
+/// `(row index, attribute, key)`, scanning in parallel
+/// chunks at base-game scale (order preserved). Only
+/// matching rows allocate; the scan itself is one cheap
+/// attribute-name / `.dds`-suffix check per attribute.
+#[must_use]
+pub fn extract_item_texture_refs(items: &[ModItem]) -> Vec<(usize, &'static str, TextureRefKey)> {
+    fn extract(items: &[ModItem], offset: usize) -> Vec<(usize, &'static str, TextureRefKey)> {
+        let mut out = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            for (attr, value) in item_texture_refs(item) {
+                if let Some(key) = texture_ref_key(value) {
+                    out.push((offset + index, attr, key));
+                }
+            }
+        }
+        out
+    }
+    parallel_extract(items, extract)
+}
+
 /// Extract every material texture reference as
 /// `(file index, sub-material name, map, key)`, scanning
 /// in parallel chunks at base-game scale (order
@@ -275,45 +322,33 @@ pub fn extract_material_texture_refs(
         files: &[&MaterialFile],
         offset: usize,
     ) -> Vec<(usize, Option<String>, Option<String>, TextureRefKey)> {
-        let mut out = Vec::new();
+        let mut out: Vec<(usize, Option<String>, Option<String>, TextureRefKey)> = Vec::new();
         for (index, file) in files.iter().enumerate() {
             let start = out.len();
             for (name, map, target) in material_texture_refs(file) {
                 let Some(key) = texture_ref_key(target) else {
                     continue;
                 };
-                let row = (
-                    offset + index,
-                    name.map(str::to_owned),
-                    map.map(str::to_owned),
-                    key,
-                );
-                if !out[start..].contains(&row) {
-                    out.push(row);
+                // Duplicate check on borrowed fields first:
+                // building the owned row just to compare
+                // allocated the name/map copies it then
+                // threw away for every exact repeat.
+                let duplicate = out[start..].iter().any(|(i, n, m, k)| {
+                    *i == offset + index && n.as_deref() == name && m.as_deref() == map && *k == key
+                });
+                if !duplicate {
+                    out.push((
+                        offset + index,
+                        name.map(str::to_owned),
+                        map.map(str::to_owned),
+                        key,
+                    ));
                 }
             }
         }
         out
     }
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(files.len().max(1));
-    if threads <= 1 || files.len() < 4096 {
-        return extract(files, 0);
-    }
-    let chunk_size = files.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        #[allow(clippy::needless_collect, reason = "spawn all chunks before joining")]
-        let handles: Vec<_> = files
-            .chunks(chunk_size)
-            .enumerate()
-            .map(|(chunk, part)| scope.spawn(move || extract(part, chunk * chunk_size)))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(crate::util::join_worker)
-            .collect()
-    })
+    parallel_extract(files, extract)
 }
 
 #[cfg(test)]
