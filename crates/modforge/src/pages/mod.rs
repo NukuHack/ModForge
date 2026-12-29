@@ -44,12 +44,12 @@ mod widgets;
 use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 
 pub use widgets::{
-    attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button, detail_column_ui,
-    ensure_filtered, ensure_filtered_parallel, entity_form, flattened_rows, form_row,
-    form_text_toggle, grid_row, header, kind_controls, kind_count, kind_status_line,
-    kind_warning_line, language_selector, list_column_ui, list_key, list_selectable,
-    list_selectable_font, list_width, load_prompt, loading_placeholder, loading_prompt,
-    muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
+    attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button,
+    danger_button_sized, detail_column_ui, ensure_filtered, ensure_filtered_parallel, entity_form,
+    flattened_rows, form_row, form_text_toggle, grid_row, header, kind_controls, kind_count,
+    kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
+    list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
+    loading_prompt, muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
     removable_list, search_field, section_label, stepped_pos, text_buffer_ui, truncate_ellipsis,
     truncated_label, undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line,
@@ -2060,6 +2060,14 @@ impl App {
                 } else {
                     open_in_file_manager(std::path::Path::new(&self.forge().user_config.game_dir));
                 }
+            }
+            ui.add_space(24.0);
+            // Under everything, red, same size as the other
+            // Home actions. Goes through request_close, so
+            // modified data gets the window-close "are you
+            // sure" with the exact dirty reasons.
+            if danger_button_sized(ui, &self.t("ui_close"), btn).clicked() {
+                self.request_close();
             }
         });
     }

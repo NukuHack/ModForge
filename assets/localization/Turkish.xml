@@ -161,6 +161,11 @@
 		<Cell>Modları Aç</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_close</Cell>
+		<Cell/>
+		<Cell>Kapat</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
 		<Cell>Yenile</Cell>

@@ -1364,6 +1364,35 @@ mod smoke_tests {
     }
 
     #[test]
+    fn request_close_clean_closes_dirty_asks_first() {
+        // Clean: closes immediately, no modal.
+        let mut app = test_app();
+        app.settings = app.forge.as_ref().unwrap().user_config.clone();
+        assert!(!app.has_unsaved());
+        app.request_close();
+        assert_eq!(app.close_state, CloseState::Closing);
+        assert!(app.modal.is_none());
+
+        // Dirty: same confirm as window close, still open;
+        // only confirming (QuitAnyway) closes.
+        let mut app = test_app();
+        app.settings = app.forge.as_ref().unwrap().user_config.clone();
+        app.unexported.insert("my_mod".to_owned(), 1);
+        app.request_close();
+        assert_eq!(app.close_state, CloseState::Open);
+        let Some(Modal::Confirm { body, action, .. }) = app.modal.take() else {
+            panic!("dirty close must open the confirm modal");
+        };
+        assert!(matches!(action, ConfirmAction::QuitAnyway));
+        assert!(
+            body.contains("not exported to disk for mod(s) 'my_mod'"),
+            "popup lists the exact reason: {body}"
+        );
+        app.run_confirm(action);
+        assert_eq!(app.close_state, CloseState::Closing);
+    }
+
+    #[test]
     fn remap_covers_modals_and_icon_target_verified_by_id() {
         let mut app = test_app();
         app.forge.as_mut().expect("forge").mods = vec![

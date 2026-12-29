@@ -161,6 +161,11 @@
 		<Cell>Abrir mods</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_close</Cell>
+		<Cell/>
+		<Cell>Fechar</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
 		<Cell>Atualizar</Cell>

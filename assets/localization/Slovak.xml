@@ -161,6 +161,11 @@
 		<Cell>Otvoriť mody</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_close</Cell>
+		<Cell/>
+		<Cell>Zavrieť</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
 		<Cell>Obnoviť</Cell>

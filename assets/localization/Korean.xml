@@ -161,6 +161,11 @@
 		<Cell>모드 열기</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_close</Cell>
+		<Cell/>
+		<Cell>닫기</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
 		<Cell>새로고침</Cell>

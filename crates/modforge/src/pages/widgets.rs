@@ -568,6 +568,10 @@ pub fn danger_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     colored_button(ui, text, DANGER, None)
 }
 
+pub fn danger_button_sized(ui: &mut egui::Ui, text: &str, size: egui::Vec2) -> egui::Response {
+    colored_button(ui, text, DANGER, Some(size))
+}
+
 pub fn combo_value<T: PartialEq + Clone, L: Into<egui::WidgetText>>(
     ui: &mut egui::Ui,
     id_salt: &'static str,

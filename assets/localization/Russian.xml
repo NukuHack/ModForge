@@ -161,6 +161,11 @@
 		<Cell>Открыть моды</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_close</Cell>
+		<Cell/>
+		<Cell>Закрыть</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_refresh</Cell>
 		<Cell/>
 		<Cell>Обновить</Cell>

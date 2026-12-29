@@ -1507,7 +1507,7 @@ tried by hand; the logic underneath is tested.
 | Mod-id rule (lowercase letters + `_`), generated ids are valid | Tested |
 | Install folder always equals manifest `modid` (stage + swap, no stale merge) | Tested |
 | Recently opened mods, mod search, copy-id, per-mod Open, Open mod folder, Ctrl+F / Esc | Manual |
-| Unsaved/unexported changes guard on close, and the popup lists the exact reason per dirty source (page + mod/item/file/cfg, loadout slot with Save-vs-Apply half) instead of a generic "unsaved changes" — one dirty-source table + one reason-string home drive quit guard, popup, recovery dump (same wording) and editor discard; matrix-tested per source; rescan/trash remap state by mod id (incl. modals) and preserve unexported mods; worker results verify their target mod by id before any success toast | Tested (dirty matrix, remap), Manual (close) |
+| Unsaved/unexported changes guard on close (window close and the red **Close** button under everything on Home share one `request_close` path; clean state closes immediately), and the popup lists the exact reason per dirty source (page + mod/item/file/cfg, loadout slot with Save-vs-Apply half) instead of a generic "unsaved changes" — one dirty-source table + one reason-string home drive quit guard, popup, recovery dump (same wording) and editor discard; matrix-tested per source; rescan/trash remap state by mod id (incl. modals) and preserve unexported mods; worker results verify their target mod by id before any success toast | Tested (dirty matrix, remap), Manual (close) |
 
 ### Data editing
 

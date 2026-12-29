@@ -1986,6 +1986,27 @@ impl App {
         !self.dirty_sources().is_empty()
     }
 
+    /// Ask to close the app: the one path behind both the
+    /// window's close button and Home's Close button, so the
+    /// unsaved-changes guard cannot differ between them.
+    /// Clean state closes immediately; dirty state opens the
+    /// same confirm (exact `dirty_reasons` lines) and only
+    /// its OK reaches `CloseState::Closing` — Cancel leaves
+    /// everything untouched. A modal already open blocks the
+    /// request, matching the window-close handler.
+    pub fn request_close(&mut self) {
+        if self.close_state != CloseState::Open {
+            return;
+        }
+        if !self.has_unsaved() {
+            self.close_state = CloseState::Closing;
+        } else if self.modal.is_none() {
+            let title = self.t("ui_unsaved_changes_title");
+            let body = self.unsaved_confirm_body(false);
+            self.confirm(title, body, ConfirmAction::QuitAnyway);
+        }
+    }
+
     /// Drop state parked behind a modal (discard target, page
     /// source, overwrite write) when that modal is cancelled —
     /// otherwise a later unrelated confirm runs the stale action.
@@ -3867,18 +3888,12 @@ impl App {
             ctx.request_repaint();
         }
         self.poll_jobs(&ctx);
-        if self.close_state == CloseState::Open
-            && ctx.input(|i| i.viewport().close_requested())
-            && self.has_unsaved()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.modal.is_none() {
-                let title = self.t("ui_unsaved_changes_title");
-                // Exact reasons, not just "unsaved changes":
-                // which page holds what (see dirty_reasons).
-                let body = self.unsaved_confirm_body(false);
-                self.confirm(title, body, ConfirmAction::QuitAnyway);
+        if self.close_state == CloseState::Open && ctx.input(|i| i.viewport().close_requested()) {
+            if self.has_unsaved() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
+            // Same guard as Home's Close button (request_close).
+            self.request_close();
         }
         // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
         let (find, esc, save) = ctx.input(|i| {
