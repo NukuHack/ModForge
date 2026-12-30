@@ -732,17 +732,45 @@ impl CommandList {
 /// `pathContains`) and optional `settings`. The document is kept
 /// as JSON values (game JSON tolerates trailing commas, which
 /// the lenient parser in scan already handles).
-#[derive(Debug, Clone, PartialEq)]
-#[allow(
-    clippy::derive_partial_eq_without_eq,
-    reason = "serde_json::Value contains f64, so Eq cannot hold"
-)]
+#[derive(Debug, Clone)]
 pub struct AnimJson {
     pub entries: Vec<serde_json::Value>,
     pub extra: Vec<(String, serde_json::Value)>,
+    trivia: Option<crate::json_trivia::JsonTrivia>,
+}
+
+impl PartialEq for AnimJson {
+    fn eq(&self, other: &Self) -> bool {
+        // Extra top-level keys are an object: order is
+        // not semantic (the raw tree keeps authored order).
+        self.entries == other.entries
+            && self.extra.len() == other.extra.len()
+            && self.extra.iter().all(|pair| other.extra.contains(pair))
+    }
 }
 
 impl AnimJson {
+    /// Parse with a raw-token backing (stage 5): ordered
+    /// keys, trailing commas, number/string spelling and
+    /// unknown keys survive an edited serialize.
+    /// Duplicate keys and other shapes the raw tree
+    /// refuses fall back to the lenient model + canonical
+    /// serialize. `None` exactly where the lenient parse
+    /// or the entries shape declines.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let value = parse_json_lenient(bytes).ok()?;
+        let mut doc = Self::from_value(&value)?;
+        doc.trivia = crate::json_trivia::JsonTrivia::parse_bytes(bytes, value);
+        Some(doc)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        let value = parse_json_lenient(text.as_bytes()).ok()?;
+        let mut doc = Self::from_value(&value)?;
+        doc.trivia = crate::json_trivia::JsonTrivia::parse_str(text, value);
+        Some(doc)
+    }
     #[must_use]
     pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         let object = value.as_object()?;
@@ -754,6 +782,50 @@ impl AnimJson {
                 .filter(|(k, _)| *k != "entries")
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            trivia: None,
+        })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    /// The model as one JSON value (`entries` + extra
+    /// top-level keys; object key order is the serde
+    /// map's, the raw tree keeps the authored order).
+    #[must_use]
+    pub fn to_value(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "entries".to_owned(),
+            serde_json::Value::Array(self.entries.clone()),
+        );
+        for (key, value) in &self.extra {
+            map.insert(key.clone(), value.clone());
+        }
+        serde_json::Value::Object(map)
+    }
+    #[must_use]
+    pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        let mut out =
+            serde_json::to_string_pretty(&self.to_value()).unwrap_or_else(|_| "{}".to_owned());
+        out.push('\n');
+        out
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        let trivia = self.trivia.as_ref()?;
+        let current = self.to_value();
+        trivia.render(&current, |text| {
+            parse_json_lenient(text.as_bytes()).is_ok_and(|again| again == current)
         })
     }
     /// Entry count from a borrowed JSON value: scan

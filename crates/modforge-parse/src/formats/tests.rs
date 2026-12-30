@@ -421,3 +421,39 @@ fn skald_trivia_patches_original() {
     assert!(SkaldDatabase::parse(b"<Database />").is_none());
     assert!(SkaldDatabase::parse(b"<Nope />").is_none());
 }
+
+#[test]
+fn anim_json_trivia_patches_original() {
+    // Stage 5: key order, trailing commas, number
+    // spelling, string escapes and unknown keys survive;
+    // only the edited value changes.
+    let source = "{\n  \"zeta\": 1.50,\n  \"entries\": [\n    {\"path\": \"a.dba\", \"weight\": 1e2, \"note\": \"caf\\u00e9\", \"custom\": true,},\n    {\"name\": \"b\", \"condition\": {\"inFolder\": {\"path\": \"x/\"},},},\n  ],\n  \"alpha\": [1, 2,],\n}\n";
+    let mut doc = AnimJson::parse(source.as_bytes()).unwrap();
+    assert!(doc.preserves_trivia());
+    assert_eq!(doc.serialize_bytes(), source.as_bytes());
+    doc.entries[0]["weight"] = serde_json::json!(2.5);
+    let out = doc.serialize();
+    assert_eq!(out, source.replace("\"weight\": 1e2", "\"weight\": 2.5"));
+    // Add/remove entry and top-level key: trailing
+    // commas stay consistent, order preserved.
+    doc.entries.remove(1);
+    doc.extra.retain(|(key, _)| key != "alpha");
+    doc.extra
+        .push(("omega".to_owned(), serde_json::json!({"n": 1})));
+    let out = doc.serialize();
+    let again = AnimJson::parse(out.as_bytes()).unwrap();
+    assert_eq!(again, doc);
+    assert!(
+        out.find("\"zeta\"").unwrap() < out.find("\"entries\"").unwrap(),
+        "{out}"
+    );
+    assert!(out.contains("1.50"), "number spelling kept: {out}");
+    assert!(out.contains("caf\\u00e9"), "escape spelling kept: {out}");
+    // Duplicate keys: model parses (last wins), no
+    // backing, canonical serialize.
+    let dup = AnimJson::parse(br#"{"entries": [], "entries": [{"name": "x"}]}"#).unwrap();
+    assert!(!dup.preserves_trivia());
+    assert_eq!(dup.entries.len(), 1);
+    assert!(AnimJson::parse(b"{\"nope\": 1}").is_none());
+    assert!(AnimJson::parse(b"not json").is_none());
+}

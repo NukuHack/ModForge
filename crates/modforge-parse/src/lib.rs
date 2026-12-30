@@ -37,6 +37,7 @@ pub mod files;
 pub mod formats;
 pub mod image;
 pub mod inventory;
+pub mod json_trivia;
 pub mod language;
 pub mod localization;
 pub mod log;

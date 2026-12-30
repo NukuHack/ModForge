@@ -711,7 +711,10 @@ encoding + unknowns survive), semantic drops named.
 Skald/GameXml are on the tree too (stage 4): exact backings,
 trivia-first parse (model = document projection, no baseline
 clone at graph scale), unknown sections in position.
-No typed parser remains semantic-only. That loss is not silent: `xml::lossy_shapes` detects it
+No typed parser remains semantic-only. Animation JSON is on
+a raw-token tree (stage 5): ordered keys, trailing commas,
+number/string spelling and unknown keys survive edited
+serialize; duplicate keys fall back canonical. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
 save/save-as/clone/extract/copy repeats it in its message;
@@ -752,7 +755,7 @@ Per-format gaps to close:
 | Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
 | `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
 | Prefab / `.cdf` / blend / commands | Done 2026-12-30 (typed models + scene fields via trivia; rootless command fragments keep fragment form) |
-| Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
+| Animation JSON | Done 2026-12-30 (stage 5, raw-token tree: ordered keys, trailing commas, number/string spelling, unknown keys; duplicate keys canonical) |
 | Skald / GameXml registry | Done 2026-12-30 (stage 4, exact backings, trivia-first parse without baseline clone; forgiving-loader-only shapes canonical) |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
 | Localization XML | Done 2026-12-30 (stage 4, single-source languages patch only edited rows; multi-file merged keys regenerate canonical + warnings; unedited pak byte-preserved) |
