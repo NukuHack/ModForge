@@ -271,3 +271,50 @@ fn valid_transform_shapes() {
         assert!(!valid_transform(bad), "{bad}");
     }
 }
+
+#[test]
+fn prefab_cdf_trivia_edited_save_and_scene_fields() {
+    // Typed scene-field edit (object Pos) patches into the
+    // original bytes; comments/mixed text/encoding survive.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<Prefab Id='p1'>note<Objects><!-- hero --><Object Name=\"hero\" Pos=\"1,2,3\" Rotate=\"0,0,0,1\"><Brush File=\"x.cgf\"/></Object><Object Name=\"side\" Pos=\"4,5,6\"/></Objects><FutureSection x=\"1\"/></Prefab>\r\n";
+    let mut prefab = Prefab::parse_str(source).unwrap();
+    assert!(prefab.preserves_trivia());
+    assert_eq!(prefab.serialize(), source, "unedited byte identity");
+    prefab.sections[0].children[0].set_attr("Pos", "9,9,9");
+    assert_eq!(
+        prefab.serialize(),
+        source.replace("Pos=\"1,2,3\"", "Pos=\"9,9,9\"")
+    );
+    // Deleting an object keeps its comment.
+    let mut prefab = Prefab::parse_str(source).unwrap();
+    prefab.sections[0].children.remove(0);
+    let text = prefab.serialize();
+    assert!(text.contains("<!-- hero -->"), "{text}");
+    assert_eq!(Prefab::parse_str(&text), Some(prefab));
+
+    // The GUI scene-field path edits the GenericXml DOM in
+    // place (scene_row_mut); that save is trivia-backed too.
+    let mut doc = crate::files::GenericXml::parse_str(source).unwrap();
+    let summary = scene_summary(&doc.root, 10).unwrap();
+    let row = scene_row_mut(&mut doc.root, &summary.rows[0].path).unwrap();
+    row.set_attr("Pos", "7,7,7");
+    assert_eq!(
+        doc.serialize(),
+        source.replace("Pos=\"1,2,3\"", "Pos=\"7,7,7\"")
+    );
+
+    let cdf_source = "<CharacterDefinition><!-- body --><Model File=\"hero.chr\" Material=\"hero\"/><AttachmentList><Attachment Type=\"CA_BONE\" AName=\"hat\" Binding=\"head\"/></AttachmentList></CharacterDefinition>\n";
+    let mut cdf = CharacterDefinition::parse_str(cdf_source).unwrap();
+    assert!(cdf.preserves_trivia());
+    assert_eq!(cdf.serialize(), cdf_source);
+    cdf.sections[1].children[0].set_attr("Binding", "neck");
+    assert_eq!(
+        cdf.serialize(),
+        cdf_source.replace("Binding=\"head\"", "Binding=\"neck\"")
+    );
+
+    // Fallback shape: canonical + no trivia claim.
+    let fallback = Prefab::parse_str("<!-- a -- b --><Prefab Id=\"x\"/>").unwrap();
+    assert!(!fallback.preserves_trivia());
+    assert_eq!(Prefab::parse_str(&fallback.serialize()), Some(fallback));
+}

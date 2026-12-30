@@ -903,7 +903,10 @@ name the problem: a non-numeric transform, a duplicate attachment
 at 100 shown (counts/warnings cover the whole file); everything else —
 unknown elements/attributes included — stays in the Raw file Form tree |
 Text below, and while Text mode is open the typed fields pause so the two
-never race. Save/Save as/Clone below carry typed edits like raw ones.
+never race. Save/Save as/Clone below carry typed edits like raw ones,
+patching only the edited field into the original bytes (comments,
+layout and encoding preserved; the typed Prefab/`.cdf` models carry
+the same trivia backing for programmatic edits).
 Scaleform `.gfx` UI movies and Bink 2 `.bk2` video show read-only header
 metadata in the detail — format/version (GFX/CFX, KB2 revision), stage
 size or dimensions, frame rate, frame count and duration, Bink audio

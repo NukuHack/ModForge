@@ -4,7 +4,17 @@
 //! JSON tables. Same contract as `.adb`/`.mtl`: lossless
 //! round-trip, unknown shapes preserved and reported by
 //! `novel_shapes()` instead of failing the parse.
+//!
+//! Round-trip stage 3: the XML formats here (blend spaces,
+//! Prefab, `.cdf`, command lists incl. rootless fragments)
+//! carry a trivia backing when parsed from source, so an
+//! edited save patches into the original bytes — comments,
+//! mixed text, interleaved unknowns, declaration encoding,
+//! BOM/CRLF/UTF-16 preserved, fragments keep fragment form —
+//! and forgiving-loader-only shapes fall back to the
+//! canonical serializer. Animation JSON is stage 5.
 
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::{clean_node, has_declaration, XmlNode};
 
 /// Game JSON allows trailing commas (all three Animations/*.json
@@ -91,6 +101,45 @@ pub(crate) fn serialize_parts(
     );
     out.push('\n');
     out
+}
+
+/// Typed projection of a sectioned root (Prefab/`.cdf`/
+/// blend/commands share the shape: root attributes plus
+/// cleaned section children; root text is the blind spot
+/// diff sync preserves).
+fn sections_to_node(tag: &str, attrs: &[(String, String)], sections: &[Element]) -> XmlNode {
+    XmlNode {
+        tag: tag.to_owned(),
+        attrs: attrs.to_vec(),
+        children: sections.to_vec(),
+        text: String::new(),
+    }
+}
+
+fn sections_eq_node(
+    tag: &str,
+    attrs: &[(String, String)],
+    sections: &[Element],
+    node: &XmlNode,
+) -> bool {
+    node.tag == tag && node.text.is_empty() && node.attrs == attrs && node.children == sections
+}
+
+/// Serialize through a trivia backing when present and
+/// the declaration flag still matches the source; `None`
+/// = canonical fallback.
+fn trivia_serialize(
+    trivia: Option<&TypedTrivia>,
+    has_declaration: bool,
+    eq: impl Fn(&XmlNode) -> bool,
+    build: impl FnOnce() -> XmlNode,
+    verify: impl FnOnce(&str) -> bool,
+) -> Option<(String, Vec<u8>)> {
+    let trivia = trivia?;
+    if has_declaration != trivia.doc().has_declaration() {
+        return None;
+    }
+    trivia.render_lazy(eq, build, verify)
 }
 
 // ── Blend spaces ──────────────────────────────────────────────────────────
@@ -247,14 +296,36 @@ impl BlendSpace {
 
 /// `<Prefab Id="…">` with `<Objects>`, optional `<Tags>` /
 /// `<NestedLinks>` sections.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Prefab {
     pub has_declaration: bool,
     pub attrs: Vec<(String, String)>,
     pub sections: Vec<Element>,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for Prefab {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration
+            && self.attrs == other.attrs
+            && self.sections == other.sections
+    }
 }
 
 impl Prefab {
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = crate::xml::decode_bytes(bytes)?;
+        let mut prefab = Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))?;
+        prefab.trivia = TypedTrivia::parse_bytes(bytes, prefab.to_node());
+        Some(prefab)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        let mut prefab = Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))?;
+        prefab.trivia = TypedTrivia::parse_str(text, prefab.to_node());
+        Some(prefab)
+    }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Prefab" {
@@ -264,7 +335,16 @@ impl Prefab {
             has_declaration,
             attrs: root.attrs.clone(),
             sections: root.children.iter().map(clean_node).collect(),
+            trivia: None,
         })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        sections_to_node("Prefab", &self.attrs, &self.sections)
     }
     /// `<Object>` entries across `<Objects>` sections.
     /// [`Self::objects`] count from a borrowed root (see
@@ -292,12 +372,35 @@ impl Prefab {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
         serialize_parts(
             "Prefab",
             &self.attrs,
             "",
             &self.sections,
             self.has_declaration,
+        )
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        trivia_serialize(
+            self.trivia.as_ref(),
+            self.has_declaration,
+            |node| sections_eq_node("Prefab", &self.attrs, &self.sections, node),
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
+                    .is_some_and(|again| again == *self)
+            },
         )
     }
     #[must_use]
@@ -580,18 +683,35 @@ mod tests;
 
 /// `.cdf`: `<CharacterDefinition>` with `<Model>` and
 /// `<AttachmentList><Attachment Type AName Binding Material …>`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CharacterDefinition {
     pub has_declaration: bool,
     pub extra_attrs: Vec<(String, String)>,
     pub sections: Vec<Element>,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for CharacterDefinition {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration
+            && self.extra_attrs == other.extra_attrs
+            && self.sections == other.sections
+    }
 }
 
 impl CharacterDefinition {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
-        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
+        let mut cdf = Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))?;
+        cdf.trivia = TypedTrivia::parse_bytes(bytes, cdf.to_node());
+        Some(cdf)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        let mut cdf = Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))?;
+        cdf.trivia = TypedTrivia::parse_str(text, cdf.to_node());
+        Some(cdf)
     }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
@@ -602,7 +722,16 @@ impl CharacterDefinition {
             has_declaration,
             extra_attrs: root.attrs.clone(),
             sections: root.children.iter().map(clean_node).collect(),
+            trivia: None,
         })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        sections_to_node("CharacterDefinition", &self.extra_attrs, &self.sections)
     }
     /// `<Attachment>` entries across `<AttachmentList>` sections.
     /// [`Self::attachments`] count from a borrowed root
@@ -630,12 +759,42 @@ impl CharacterDefinition {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
         serialize_parts(
             "CharacterDefinition",
             &self.extra_attrs,
             "",
             &self.sections,
             self.has_declaration,
+        )
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        trivia_serialize(
+            self.trivia.as_ref(),
+            self.has_declaration,
+            |node| {
+                sections_eq_node(
+                    "CharacterDefinition",
+                    &self.extra_attrs,
+                    &self.sections,
+                    node,
+                )
+            },
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
+                    .is_some_and(|again| again == *self)
+            },
         )
     }
     #[must_use]

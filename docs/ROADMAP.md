@@ -668,7 +668,7 @@ STORM). Two bars, in order:
 
 Current state (stage 1 landed 2026-12-20; stage 2 foundation +
 generic XML editor migrated 2026-12-30; stage 3 in progress
-2026-12-30, `.mtl`/`.adb` done): the shared
+2026-12-30, `.mtl`/`.adb`/Prefab/`.cdf` done): the shared
 trivia-preserving XML tree (`xml::trivia` in the parse crate)
 owns every byte — ordered element/text/CDATA/comment/PI/doctype/
 declaration nodes, attribute order/quoting/spacing, whitespace,
@@ -736,7 +736,7 @@ Per-format gaps to close:
 |---|---|
 | Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
 | `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
-| Prefab / `.cdf` / blend / commands | Same XML fidelity; rootless command fragments keep fragment form |
+| Prefab / `.cdf` / blend / commands | Prefab/`.cdf` done 2026-12-30 (typed models + scene fields via trivia); blend/commands remain, rootless fragments keep fragment form |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
@@ -785,7 +785,7 @@ trivia byte-identity vs named fallback per entry; `xml_trivia`
 fuzz target + seeded truncation/flip/generated-edit tests;
 generic XML raw editor migrated end-to-end as first consumer,
 renderer unification for typed formats rides stages 3-4);
-(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — `.mtl`/`.adb` done 2026-12-30, rest in progress;
+(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — `.mtl`/`.adb`/Prefab/`.cdf` done 2026-12-30, blend/commands in progress;
 (4) Skald/GameXml/table/localization/manifest; (5) animation
 JSON; corpus diff report each stage.
 
