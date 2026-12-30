@@ -919,22 +919,53 @@ impl App {
         // Write from a candidate clone: the stored mod (and
         // the form's dirty state against it) only changes
         // once manifest + mod.cfg are actually on disk.
-        let (ok, msg, lossy) = {
+        let (ok, msg, lossy, eula_note) = {
             let forge = self.forge();
             let Some(mut candidate) = forge.mods.get(index).cloned() else {
                 return false;
             };
             self.mod_form.apply(&mut candidate);
+            // New mod = no manifest on disk yet: the one
+            // moment modding_eula.txt copy-if-found runs
+            // (existing mods are never touched).
+            let folder_before = candidate.folder_in(&forge.user_config.game_dir);
+            let is_new = !folder_before.join("mod.manifest").exists();
             let manifest_result = write_manifest(&forge.user_config.game_dir, &candidate);
             let manifest_ok = manifest_result.is_ok();
             let lossy = manifest_result.unwrap_or_default();
             let folder = candidate.folder_in(&forge.user_config.game_dir);
             let cfg_result = cfg::save_mod_config(&folder, &candidate.id, &candidate.config);
             let ok = manifest_ok && cfg_result.is_ok();
+            let eula_note = if ok && is_new && forge.user_config.copy_modding_eula {
+                use modforge_core::eula::{copy_eula_to_mod, EulaCopy};
+                match copy_eula_to_mod(
+                    &folder,
+                    std::path::Path::new(&forge.user_config.game_dir),
+                    &forge.config_dir,
+                ) {
+                    Ok(EulaCopy::Copied { source, dest }) => Some((
+                        true,
+                        format!(
+                            "Copied modding_eula.txt from {} to {}",
+                            source.display(),
+                            dest.display()
+                        ),
+                    )),
+                    Ok(EulaCopy::AlreadyIdentical { .. }) => None,
+                    Ok(EulaCopy::SourceMissing) => Some((
+                        false,
+                        "modding_eula.txt not found in the game/tools install; new mod saved without it (requirement unproven — GUIDE Mods)".to_owned(),
+                    )),
+                    Err(e) => Some((false, e.to_string())),
+                }
+            } else {
+                None
+            };
             (
                 ok,
                 ok.then(|| self.tf("ui_manifest_saved", &[&candidate.name])),
                 lossy,
+                eula_note,
             )
         };
         if ok {
@@ -942,6 +973,13 @@ impl App {
         }
         for warning in lossy {
             self.warn(warning);
+        }
+        if let Some((copied, note)) = eula_note {
+            if copied {
+                self.success(note);
+            } else {
+                self.warn(note);
+            }
         }
         if let Some(msg) = msg {
             self.success(msg);

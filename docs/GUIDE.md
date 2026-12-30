@@ -255,6 +255,24 @@ the game disables mods whose `supports` does not match. The
 warning never blocks saving or exporting (`--validate` reports it
 as a warning too, not an error).
 
+**`modding_eula.txt`** (new mods): the official Modding Tools'
+Mod Generator copies a bundled `modding_eula.txt` into generated
+mods and calls it required, but Warhorse's published
+manual-install requirements list only `mod.manifest` and no
+official page found states mods must ship the file — the
+requirement is unproven (researched 2026-12-30). So ModForge
+copies it **verbatim when found** in the game/tools install
+(game root, `Tools/` beside it, a sibling `*modding*` folder
+such as the Steam Modding Tools install, or the config tools
+folder; bounded depth, symlinks not followed) into a new mod
+on its first save, naming source and destination; when no
+source exists it warns by name and saves without it. EULA text
+is never fabricated, a differing existing file is never
+overwritten, existing mods are never touched, and Settings
+**Copy modding_eula.txt into new mods** (`copyModdingEula`)
+turns it off. 🎮 Confirm against the current official tools
+whether shipping it is actually required.
+
 **Pak size splitting** (opt-in, off by default): Settings **Pak
 split limit** (`pakSplitLimitMiB`, `--set pakSplitLimitMiB=64`;
 `--export`/`--export-plan --pak-split-mib N` overrides per run,

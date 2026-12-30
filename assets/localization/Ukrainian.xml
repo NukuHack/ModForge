@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = вимкнено. Великі Data pak експортуються як name-part0.pak, name-part1.pak тощо; пакети локалізації не діляться.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Копіювати modding_eula.txt у нові моди</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Під час першого збереження нового мода копіювати дослівно з установки гри/інструментів (попереджає, якщо не знайдено; текст ніколи не вигадується).</Cell>
+	</Row>
 </Table>

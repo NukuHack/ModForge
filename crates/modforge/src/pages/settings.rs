@@ -253,6 +253,12 @@ impl App {
                     .on_hover_text(self.t("ui_pak_split_limit_note"));
                     ui.label("");
                     ui.end_row();
+                    ui.label("");
+                    let eula_label = self.t("ui_copy_modding_eula");
+                    ui.checkbox(&mut self.settings.copy_modding_eula, eula_label)
+                        .on_hover_text(self.t("ui_copy_modding_eula_note"));
+                    ui.label("");
+                    ui.end_row();
                 });
         });
         match load_action {

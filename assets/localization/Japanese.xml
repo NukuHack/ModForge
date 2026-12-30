@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = オフ。大きい Data pak は name-part0.pak、name-part1.pak などとして書き出されます。ローカライズ pak は分割されません。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt を新しい Mod にコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>新しい Mod の初回保存時にゲーム/ツールからそのままコピー（見つからなければ警告。文章は決して捏造しません）。</Cell>
+	</Row>
 </Table>

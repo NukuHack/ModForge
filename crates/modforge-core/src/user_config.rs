@@ -71,7 +71,9 @@ macro_rules! for_each_bool_field {
             load_adb, "loadAdb", false,
                 "Collect game-Data `.adb` animation databases at startup (ADB page), independent of `auto_load_game_data`.";
             load_textures, "loadTextures", false,
-                "Index game-Data textures at startup (Browser Textures kind; own index, independent of Files), independent of `auto_load_game_data`. Replaces the old load-icons settings row (icons themselves always load now)."
+                "Index game-Data textures at startup (Browser Textures kind; own index, independent of Files), independent of `auto_load_game_data`. Replaces the old load-icons settings row (icons themselves always load now).";
+            copy_modding_eula, "copyModdingEula", true,
+                "Copy modding_eula.txt from the game/tools install into a new mod on first save, when found (never fabricated)."
         }
     };
 }

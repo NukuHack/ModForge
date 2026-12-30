@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = desligado. Paks Data maiores exportam como name-part0.pak, name-part1.pak, ...; paks de localização não são divididos.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Copiar modding_eula.txt para novos mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Na primeira gravação de um novo mod, copiar tal como está da instalação do jogo/ferramentas (avisa se não encontrado; texto nunca inventado).</Cell>
+	</Row>
 </Table>

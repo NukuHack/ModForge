@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = 끔. 큰 Data pak은 name-part0.pak, name-part1.pak 등으로 내보냅니다. 현지화 pak은 나누지 않습니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt를 새 모드에 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>새 모드 첫 저장 시 게임/도구 설치에서 그대로 복사(없으면 경고, 텍스트를 만들지 않음).</Cell>
+	</Row>
 </Table>

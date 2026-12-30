@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = wyłączone. Większe paki Data eksportują się jako name-part0.pak, name-part1.pak itd.; paki lokalizacji nie są dzielone.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Kopiuj modding_eula.txt do nowych modów</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Przy pierwszym zapisie nowego moda kopiuj dosłownie z instalacji gry/narzędzi (ostrzega, gdy brak; tekstu nigdy nie wymyśla).</Cell>
+	</Row>
 </Table>

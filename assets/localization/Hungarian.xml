@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = ki. A nagyobb Data pakok name-part0.pak, name-part1.pak stb. néven exportálódnak; a lokalizációs pakok nem oszlanak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt másolása új modokba</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Új mod első mentésekor változtatás nélkül másolja a játék/eszköz telepítésből (ha nem található, figyelmeztet; szöveget sosem talál ki).</Cell>
+	</Row>
 </Table>

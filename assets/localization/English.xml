@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = off. Larger Data paks export as name-part0.pak, name-part1.pak, ...; localisation paks are not split.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Copy modding_eula.txt into new mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>On first save of a new mod, copy it verbatim from the game/tools install (warns when not found; text is never fabricated).</Cell>
+	</Row>
 </Table>

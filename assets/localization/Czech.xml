@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = vypnuto. Větší Data paky se exportují jako name-part0.pak, name-part1.pak atd.; lokalizační paky se nedělí.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Kopírovat modding_eula.txt do nových modů</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Při prvním uložení nového modu zkopíruje soubor z instalace hry/nástrojů (chybí-li, varuje; text se nikdy nevymýšlí).</Cell>
+	</Row>
 </Table>

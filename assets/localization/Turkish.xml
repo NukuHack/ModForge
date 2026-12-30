@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = kapalı. Büyük Data pak'ları name-part0.pak, name-part1.pak vb. olarak dışa aktarılır; yerelleştirme pak'ları bölünmez.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt dosyasını yeni modlara kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Yeni bir mod ilk kaydedildiğinde oyun/araç kurulumundan aynen kopyala (bulunamazsa uyarır; metin asla uydurulmaz).</Cell>
+	</Row>
 </Table>

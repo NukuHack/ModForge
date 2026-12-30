@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = aus. Größere Data-Paks exportieren als name-part0.pak, name-part1.pak, ...; Lokalisierungs-Paks werden nicht geteilt.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt in neue Mods kopieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Beim ersten Speichern eines neuen Mods wörtlich aus der Spiel-/Tools-Installation kopieren (warnt, wenn nicht gefunden; Text wird nie erfunden).</Cell>
+	</Row>
 </Table>

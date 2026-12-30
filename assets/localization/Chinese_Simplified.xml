@@ -1755,4 +1755,14 @@
 		<Cell/>
 		<Cell>0 = 关闭。较大的 Data pak 将导出为 name-part0.pak、name-part1.pak 等；本地化 pak 不分割。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>复制 modding_eula.txt 到新模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>首次保存新模组时，从游戏/工具安装中原样复制（找不到则警告；从不编造文本）。</Cell>
+	</Row>
 </Table>
