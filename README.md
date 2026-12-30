@@ -28,7 +28,8 @@ item/perk/buff/localisation/STORM/Lua editors with validation and undo,
 loadouts, conflict checker + Merge Paks, texture export/import, a unified
 Browser (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts
 kinds, each with its own editor or a generic file view — search/preview/
-edit/clone any pak file, DDS preview, audio player), and a
+edit/clone any pak file, DDS preview, audio player, model export to GLB /
+Open in Blender via an external converter), and a
 comment-preserving config editor.
 
 Page-by-page guide and verification status: [docs/GUIDE.md](docs/GUIDE.md).
@@ -88,6 +89,16 @@ How the pieces fit together:
   mirror (also hosted by [tkhquang/KCD2Tools](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)),
   merged with vanilla call sites and the mirror's `lua_dump_state` dump by
   `scripts/gen-lua-api.py`. No documentation prose is copied.
+- Model export (stage 1) invokes a user-installed
+  [Cryengine Converter](https://github.com/Markemp/Cryengine-Converter)
+  (GPL-2.0) as a separate program — never bundled, copied or linked —
+  and can launch Blender with a one-shot GLB import script. The pipeline
+  design follows the references above, in particular
+  [KCD2-ModMaster](https://github.com/realpawski/KCD2-ModMaster) (MIT);
+  no ModMaster code is copied. A
+  [KCD2 Blender Toolkit](https://github.com/LuneMods/KCD2-Blender-Toolkit)
+  folder is detect-only (its converter is found in the tools folder;
+  the toolkit itself is not copied or invoked as an add-on).
 - Texture codecs: [rusty_dds](https://github.com/Remade-With-Rust/rusty_dds).
   All bundled dependencies: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 

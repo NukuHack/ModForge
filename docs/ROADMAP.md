@@ -98,7 +98,7 @@ bespoke editors must beat that to justify themselves.
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Browser raw file section covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads): read-only header metadata landed 2026-12-30 (Files preview + `--validate` header check; GUIDE). Remaining: any decoding/playback, if ever | M | 🎮🖥️ Real .gfx/.bk2 eyeballed; decoding needs its own justification |
-| Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
+| Model export MVP: stage 1 landed 2026-12-30 — `.cgf`/`.cga` (`.skin`/`.chr` same path, rigged warning) → GLB / Open in Blender via an external converter, Browser Files actions + `--export-glb` + Settings paths (detail below). Remaining: 🖥️ real-model verification | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
 | Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
 | Native (ASI) mod awareness: recognise/package/install `.asi`/DLL + config mods alongside pak mods, DetourModKit + KCD2Tools as references (detail below) | M | 🎮🖥️ Windows game install with a real ASI mod; read-only recognition first, no building/hooking |
@@ -267,8 +267,12 @@ Current ModForge state: the Browser Files kind can extract/clone raw binary
 models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
 `.mtl` materials are editable, split DDS textures can be assembled and
 converted, and `.skin` parsing covers the chunk table plus
-vertex-color hiding groups. There is no geometry decoding, GLB/glTF
-export, 3D preview, or Blender integration yet.
+vertex-color hiding groups. Stage 1 below landed 2026-12-30 (core
+`model_export`, GUI actions, `--export-glb`, Settings paths; GUIDE
+Files/Settings/CLI) with fake-converter tests only — no real converter
+or Blender exists in the sandbox, so real-model/converter-version/
+Blender verification is 🖥️ owed. There is still no geometry decoding,
+3D preview, rigged export (stage 2) or round-trip compile (stage 3).
 
 How the reference pipeline works:
 
@@ -301,7 +305,8 @@ How the reference pipeline works:
 
 Proposed ModForge stages, in order:
 
-1. **Static GLB export (MVP).** Browser Files-kind actions "Export GLB" and
+1. **Static GLB export (MVP) — landed 2026-12-30, 🖥️ verification owed.**
+   Browser Files-kind actions "Export GLB…" and
    "Open in Blender" for `.cgf` (`.cga` only if converter output proves
    sane on real KCD2 files). Core owns staging: model + `.cgfm`
    companion, embedded-`MtlName` extraction, `.mtl` resolution,
@@ -313,7 +318,20 @@ Proposed ModForge stages, in order:
    Blender with a one-shot startup script that imports the GLB.
    Settings gain converter/Blender paths only if auto-discovery is not
    enough. Staging/cache must clean up after itself and never overwrite
-   user files without confirmation.
+   user files without confirmation. As landed: `.cga`/`.skin`/`.chr`
+   share the `.cgf` path (rigged exports warn stage 2 is owed),
+   companions `.cgfm`/`.cgam`/`.skina`/`.skinm` stage but never export
+   alone, discovery is configured path → tools folders (bounded walk,
+   so a dropped-in KCD2 Blender Toolkit folder is detected) → `PATH`
+   names → well-known Blender installs, the converter runs bounded
+   (no shell, timeout, captured output) and its `.glb` is located in
+   the staging tree and validated before success. Embedded
+   material-name extraction reads the MtlName chunk (type `0x1012`,
+   unverified on a real KCD2 model) with a `.mtl`-path-string fallback.
+   Texture/material resolution uses the loaded Files source only (a
+   mod model referencing vanilla textures needs the base-game source);
+   cross-source resolution is a possible follow-up if 🖥️ use shows it
+   matters.
 2. **Rigged export.** `.cdf` multi-part characters, `.skin` and `.chr`:
    parse `CA_SKIN` attachments and skeleton reference, resolve the
    skeleton for loose `.skin` files, convert each part, inject missing

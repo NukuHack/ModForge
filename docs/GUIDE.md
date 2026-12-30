@@ -792,9 +792,42 @@ export, vanilla-named table XML packs XML-only).
 **Extract to…** writes any file to a folder preserving its inner path.
 Both confirm before overwriting. **Load files at startup** in Settings
 builds the game-Data index ahead of time; opening the kind loads nothing.
+Model files (`.cgf`/`.cga`, and `.skin`/`.chr` through the same path)
+additionally get **Export GLB…** and **Open in Blender** (model export
+stage 1): ModForge stages the model plus its companions
+(`.cgfm`/`.cgam`/`.skina`/`.skinm` — companions are never exported
+alone), resolves the `.mtl` (the model's embedded material name first,
+then same-stem, then the folder's only `.mtl`; a missing or ambiguous
+material is named in a warning, never silently defaulted), stages its
+textures from this same loaded source with split-DDS sets combined into
+one `.dds` (missing textures are named; a mod model referencing vanilla
+textures needs the base-game Files source loaded to resolve them), and
+runs an external **Cryengine Converter** (`-glb -objectdir <staging>
+-embedtextures`, plus `-material` when a material resolved) with a
+timeout and captured output. The converter is GPL-2.0 and is only ever
+invoked as a separate user-installed program — never bundled, copied or
+linked; a KCD2 Blender Toolkit folder dropped in the tools folder is
+detected for its converter only. Discovery order: the Settings
+converter path (file or containing folder; set-but-missing is an error
+naming it), `<config>/tools`, `<exe dir>/tools`, the exe folder, then
+`PATH` (`cgf-converter` / `KCD2-Convertor` / …). The produced GLB is
+validated (magic/version/length/JSON chunk) before success is reported,
+staging is deleted afterwards, and an existing output file confirms
+before overwriting. **Open in Blender** exports to
+`<config>/model-exports/<stem>.glb` and launches Blender (Settings
+path, tools folder, `PATH`, then the usual Windows/macOS install
+locations) with a one-shot import script beside the GLB — no add-on is
+installed and nothing is written into Blender's config. Rigged
+`.skin`/`.chr` exports warn that skeleton/weights/UV fix-ups are stage
+2, so the GLB may be unrigged. 🖥️ Not yet verified on a real model,
+converter build or Blender version (none in the build sandbox);
+converter flag/output-placement differences between builds are the
+first thing to check there.
 
 *Technical:* core `files` module (parallel pak index, path-safe preserving
-writes, `GenericXml` over the game-XML registry).
+writes, `GenericXml` over the game-XML registry); model export is core
+`model_export` (staging/resolution/discovery/bounded subprocess/GLB
+validation, shared by the GUI actions and `--export-glb`).
 
 #### ADB (Browser kind)
 
@@ -1394,7 +1427,10 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 ### Settings
 
 Game directory (or mods-only folder, see above), author name, UI language,
-auto-load game data on startup, Nexus mods folder, refresh. **Load
+auto-load game data on startup, Nexus mods folder, **Cryengine Converter
+path** and **Blender path** for model export (empty = auto-discover:
+tools folder, then `PATH`; a folder containing the tool also works —
+see Files), refresh. **Load
 textures/materials/audio/LUA/files/adb at startup** (grouped as Browser kinds) pre-load those kinds from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
 **Load now** button beside it while that kind is not loaded, replaced by
@@ -1602,6 +1638,19 @@ ModForge --convert-ptf <mod-folder> [--vanilla <path>]
                                          # re-run, rollback on failure,
                                          # ptf-conversion.txt provenance);
                                          # exit 1 if any table kept whole
+ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>]
+                       [--converter <path>] [--blender <path>]
+                       [--open-blender] [--overwrite]
+                                         # model export stage 1 headless:
+                                         # .cgf/.cga/.skin/.chr -> GLB via an
+                                         # external Cryengine Converter (never
+                                         # bundled; converterPath/blenderPath
+                                         # settings or discovery);
+                                         # companions/material/textures
+                                         # resolve from --objectdir (game,
+                                         # Data or mod folder), else the
+                                         # model's folder; missing ones are
+                                         # named; overwrite never implied
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
                                          # later: --diff snap.json (exit 1 on
                                          # new parse failures)
