@@ -153,40 +153,6 @@ const MANIFEST_KNOWN_TAGS: [&str; 8] = [
     "kcd_version",
 ];
 
-/// A manifest tree reduced to its unknown content:
-/// known-field text cleared (the fields supersede it),
-/// whitespace-only text cleared (indentation is not
-/// content), and plain known-field/`info`/`supports`
-/// elements dropped — their presence alone is not
-/// content, patching re-adds them. A known element
-/// carrying unknown attrs or children stays: patching
-/// preserves those, so they are unknown content and an
-/// edit to them must dirty/write like any other.
-/// `None` (no tree ever parsed) reduces to the
-/// canonical tree's unknowns, i.e. just the root
-/// element with its `xmlns` attrs.
-fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
-    fn normalize(node: &mut XmlNode) {
-        for child in &mut node.children {
-            normalize(child);
-        }
-        if MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
-            node.text.clear();
-        }
-        node.children.retain(|c| {
-            !((MANIFEST_KNOWN_TAGS.contains(&c.tag.as_str())
-                || c.tag == "info"
-                || c.tag == "supports")
-                && c.attrs.is_empty()
-                && c.children.is_empty()
-                && c.text.is_empty())
-        });
-    }
-    let mut root = tree.cloned().unwrap_or_else(kcd_mod_root);
-    normalize(&mut root);
-    root
-}
-
 /// Whether two carried manifest trees hold the same
 /// unknown content, ignoring the known-field elements
 /// (stale copies the fields supersede). The mod form's
@@ -194,11 +160,66 @@ fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
 /// unknown element is dirty even when every form field
 /// is unchanged, and reverting a known field in the
 /// form after editing it in text is clean again.
+///
+/// Borrowed compare, no strip-clones: the reduction the
+/// old shape materialized (known-field text cleared,
+/// whitespace-only text cleared, plain known-field /
+/// `info` / `supports` elements dropped — their presence
+/// alone is not content, patching re-adds them; a known
+/// element carrying unknown attrs or children stays) is
+/// applied as predicates while walking both trees.
+/// `None` (no tree ever parsed) compares as the
+/// canonical root element with its `xmlns` attrs.
 #[must_use]
 pub fn manifest_unknowns_equal(a: Option<&XmlNode>, b: Option<&XmlNode>) -> bool {
     // Fast path: identical trees (the clean per-frame
-    // dirty check) skip the strip clones.
-    a == b || manifest_unknowns(a) == manifest_unknowns(b)
+    // dirty check) skip the walk.
+    if a == b {
+        return true;
+    }
+    let canonical;
+    let a = if let Some(tree) = a {
+        tree
+    } else {
+        canonical = kcd_mod_root();
+        &canonical
+    };
+    let canonical_b;
+    let b = if let Some(tree) = b {
+        tree
+    } else {
+        canonical_b = kcd_mod_root();
+        &canonical_b
+    };
+    fn effective_text(node: &XmlNode) -> &str {
+        if MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
+            ""
+        } else {
+            &node.text
+        }
+    }
+    fn kept(node: &XmlNode) -> bool {
+        !((MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str())
+            || node.tag == "info"
+            || node.tag == "supports")
+            && node.attrs.is_empty()
+            && effective_text(node).is_empty()
+            && !node.children.iter().any(kept))
+    }
+    fn equal(a: &XmlNode, b: &XmlNode) -> bool {
+        a.tag == b.tag && a.attrs == b.attrs && effective_text(a) == effective_text(b) && {
+            let mut a_children = a.children.iter().filter(|c| kept(c));
+            let mut b_children = b.children.iter().filter(|c| kept(c));
+            loop {
+                match (a_children.next(), b_children.next()) {
+                    (Some(x), Some(y)) if equal(x, y) => {}
+                    (None, None) => break true,
+                    _ => break false,
+                }
+            }
+        }
+    }
+    equal(a, b)
 }
 
 /// Fields + unknown content: everything a manifest

@@ -603,7 +603,6 @@ risk review, not a rider on an alloc-trimming change.
 | `DecodedImage` pixels enum (typed pixel formats instead of a byte buffer + format tag) | Risk: tex convert paths are byte-layout sensitive (TIFF/DDS tags); enum-ify only with byte-identical output checks on real exports |
 | `CommentOverride` enum for cfg comment-marker handling | Churn/risk: cfg byte-exact save depends on the current marker rewriting; enum is cosmetic until a third override mode exists — revisit if one appears |
 | merge effective-choices map clone (bundle defaults + explicit picks cloned into one map per run) | Found 2026-12-28 tiny sweep: avoiding it needs a two-map lookup threaded through every merge phase (or a hasher-unifying type change) — churn/risk around bundle-override semantics for one map clone per analyze/build; revisit only with a merge-profile showing it |
-| `manifest_unknowns_equal` borrowed compare (no strip-clones when trees differ) | Found 2026-12-28 tiny sweep: the clean per-frame dirty check already fast-paths identical trees; the clone+normalize cost only runs while the form is dirty, and a borrowed recursive compare must reproduce the normalization (known-tag/whitespace/plain-element dropping) exactly — own change with equivalence tests, not a rider |
 
 A note on total size, so nobody re-litigates it: 75,370 lines of
 Rust at `a383c78` (92 files; core 42,530, GUI 27,428, standalone

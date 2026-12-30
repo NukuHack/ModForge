@@ -518,6 +518,97 @@ fn manifest_from_xml_text_errors_and_warnings() {
 }
 
 #[test]
+fn manifest_unknowns_equal_matches_strip_clone_oracle() {
+    // The borrowed compare must reproduce the old
+    // clone-and-normalize reduction exactly, over every
+    // pairing of these shapes (known/info/supports/plain,
+    // attrs, whitespace and real text, nesting, None).
+    fn oracle(a: Option<&crate::xml::XmlNode>, b: Option<&crate::xml::XmlNode>) -> bool {
+        const KNOWN: [&str; 8] = [
+            "name",
+            "description",
+            "author",
+            "version",
+            "created_on",
+            "modid",
+            "modifies_level",
+            "kcd_version",
+        ];
+        fn normalize(node: &mut crate::xml::XmlNode) {
+            for child in &mut node.children {
+                normalize(child);
+            }
+            if KNOWN.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
+                node.text.clear();
+            }
+            node.children.retain(|c| {
+                !((KNOWN.contains(&c.tag.as_str()) || c.tag == "info" || c.tag == "supports")
+                    && c.attrs.is_empty()
+                    && c.children.is_empty()
+                    && c.text.is_empty())
+            });
+        }
+        fn reduced(tree: Option<&crate::xml::XmlNode>) -> crate::xml::XmlNode {
+            let mut root = tree.cloned().unwrap_or_else(|| {
+                let mut root = crate::xml::XmlNode::new("kcd_mod");
+                root.attrs.push((
+                    "xmlns:xsd".into(),
+                    "http://www.w3.org/2001/XMLSchema".into(),
+                ));
+                root.attrs.push((
+                    "xmlns:xsi".into(),
+                    "http://www.w3.org/2001/XMLSchema-instance".into(),
+                ));
+                root
+            });
+            normalize(&mut root);
+            root
+        }
+        a == b || reduced(a) == reduced(b)
+    }
+    let shapes = [
+        "<kcd_mod/>",
+        "<kcd_mod><info><name>A</name></info></kcd_mod>",
+        "<kcd_mod><info><name>B</name><modid>m</modid></info></kcd_mod>",
+        "<kcd_mod><info><name lang=\"en\">A</name></info></kcd_mod>",
+        "<kcd_mod><info><name lang=\"de\">A</name></info></kcd_mod>",
+        "<kcd_mod><info>text</info></kcd_mod>",
+        "<kcd_mod><info> </info></kcd_mod>",
+        "<kcd_mod><supports><version>1.0</version></supports></kcd_mod>",
+        "<kcd_mod><supports><version>2.0</version><extra/></supports></kcd_mod>",
+        "<kcd_mod><extra/></kcd_mod>",
+        "<kcd_mod><extra a=\"1\">x</extra></kcd_mod>",
+        "<kcd_mod><extra a=\"1\">y</extra></kcd_mod>",
+        "<kcd_mod><extra> </extra></kcd_mod>",
+        "<kcd_mod><extra><name>A</name></extra></kcd_mod>",
+        "<kcd_mod><extra><name a=\"1\">A</name></extra></kcd_mod>",
+        "<kcd_mod><info><info><name>A</name></info></info></kcd_mod>",
+        "<kcd_mod><info><extra/></info><name>A</name></kcd_mod>",
+        "<kcd_mod custom=\"1\"><info/></kcd_mod>",
+        "<kcd_mod xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"/>",
+        "<kcd_mod>hello<extra/></kcd_mod>",
+        "<kcd_mod> <extra/></kcd_mod>",
+        "<other><info/></other>",
+    ];
+    let trees: Vec<Option<crate::xml::XmlNode>> = std::iter::once(None)
+        .chain(
+            shapes
+                .iter()
+                .map(|shape| Some(crate::xml::parse_str(shape).unwrap())),
+        )
+        .collect();
+    for a in &trees {
+        for b in &trees {
+            assert_eq!(
+                manifest_unknowns_equal(a.as_ref(), b.as_ref()),
+                oracle(a.as_ref(), b.as_ref()),
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn corrupt_manifest_load_warns_instead_of_silent_defaults() {
     let (dir, game) = game_fixture("manifest-corrupt");
     let mod_dir = game.join("Mods/my_mod");
