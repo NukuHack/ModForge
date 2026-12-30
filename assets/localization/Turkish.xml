@@ -1470,4 +1470,24 @@
 		<Cell/>
 		<Cell>Metin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>Kanal:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>Yakınlaştır:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>Sığdır</Cell>
+	</Row>
 </Table>

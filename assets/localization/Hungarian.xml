@@ -1470,4 +1470,24 @@
 		<Cell/>
 		<Cell>Szöveg</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>Csatorna:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>Nagyítás:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>Igazítás</Cell>
+	</Row>
 </Table>

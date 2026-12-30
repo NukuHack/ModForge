@@ -224,10 +224,10 @@ pub enum JobMsg {
         modforge_core::row_anchor::ContainingFile,
     ),
     /// DDS preview decoded on a plain worker thread
-    /// (location + image/note or failure note).
+    /// (location + mip images/note or failure note).
     TexturePreviewLoaded(
         String,
-        Result<(modforge_core::tex::codec::Rgba, String), String>,
+        Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
     ),
     /// Materials page: collect .mtl from a folder/pak/game
     /// Data. Last field: fingerprint of the dirty state the

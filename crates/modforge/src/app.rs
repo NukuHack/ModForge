@@ -3454,35 +3454,37 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         location: String,
-        result: Result<(Rgba, String), String>,
+        result: Result<(Vec<Rgba>, String), String>,
     ) {
         if self.browser.texture_pending.as_deref() == Some(location.as_str()) {
             self.browser.texture_pending = None;
             self.browser.texture_preview = Some(match result {
-                Ok((rgba, note)) => {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [rgba.width as usize, rgba.height as usize],
-                        &rgba.pixels,
-                    );
-                    TexturePreview {
-                        handle: Some(ctx.load_texture(
+                Ok((mips, note)) => {
+                    let handle = mips.first().map(|rgba| {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width as usize, rgba.height as usize],
+                            &rgba.pixels,
+                        );
+                        ctx.load_texture(
                             format!("browser-tex-{location}"),
                             image,
                             egui::TextureOptions::LINEAR,
-                        )),
-                        width: rgba.width,
-                        height: rgba.height,
+                        )
+                    });
+                    TexturePreview {
+                        handle,
+                        mips,
                         location,
                         note,
+                        channel: modforge_core::tex::codec::ChannelView::Rgba,
+                        mip: 0,
+                        zoom: None,
+                        pan: egui::Vec2::ZERO,
+                        view_dirty: false,
+                        nearest: false,
                     }
                 }
-                Err(note) => TexturePreview {
-                    location,
-                    handle: None,
-                    width: 0,
-                    height: 0,
-                    note,
-                },
+                Err(note) => TexturePreview::failed(location, note),
             });
         }
     }
@@ -3589,6 +3591,8 @@ impl App {
                 state.detail_entry = None;
                 state.type_cache = None;
                 state.filter_cache = None;
+                state.texture_rows_cache = None;
+                state.texture_total_cache = None;
                 state.source_label = label;
                 state.loaded_source = Some(source);
             };

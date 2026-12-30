@@ -1189,6 +1189,10 @@ impl App {
 /// Files/Textures search.
 pub type IndexRows = std::sync::Arc<[usize]>;
 
+/// Collapsed Textures rows, shared by refcount like
+/// [`IndexRows`].
+pub type TextureRows = std::sync::Arc<[modforge_core::files::TextureSetRow]>;
+
 #[derive(Default)]
 pub struct FilesState {
     /// Source index loaded from; pointed/pending/search/
@@ -1213,6 +1217,15 @@ pub struct FilesState {
     /// search keystrokes scan only that subset (Textures
     /// preset over the full ~1M index was the slow search).
     pub type_cache: Option<(String, IndexRows)>,
+    /// Textures kind only: filtered rows collapsed to one
+    /// per split set, cached by the same (search, type)
+    /// key as `filter_cache` — collapsing per frame over
+    /// the texture subset would tax every keystroke frame.
+    pub texture_rows_cache: Option<((String, String), TextureRows)>,
+    /// Textures kind only: set count of the type subset,
+    /// cached by type text (the status total counts sets,
+    /// not parts).
+    pub texture_total_cache: Option<(String, usize)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
     /// Add-attribute / add-element drafts keyed by element path.

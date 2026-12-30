@@ -109,11 +109,13 @@ still owed.
 
 Still missing from the original page sketch:
 
-- Preview depth: checkerboard alpha, zoom/pan, channel view
-  R/G/B/A, mip-level selector, format/BC type, mip count,
-  novel/odd header notes (format/dimensions/mip count/part count/total size already in the preview note). One row per split set
-  in the list (parts are listed individually today; selecting any
-  part previews/clones the whole set).
+- Preview depth: landed 2026-12-30 — checkerboard alpha,
+  zoom/pan (drag/scroll, Fit/100%/percent, nearest past
+  200%), channel view R/G/B/A, mip-level selector,
+  format/BC/sRGB + mip count + novel/odd header notes +
+  set diagnosis in the preview note, one row per split set
+  in the list (Files kind keeps parts individually).
+  Remaining: list thumbnails (below).
 - Import/replace texture in place from PNG/TGA/TIFF/JPEG — encode
   BC1/3/4/5/7 as supported by the engine/profile, mip generation,
   split output (`.1…N`/`.a`) or combined, profile by suffix with
@@ -155,9 +157,12 @@ first two before the page so preview/validation share them):
   `--validate`, `tex info` and the importer. Merge still
   groups by name (its units are whole sets by construction).
 - Thumbnail caching + lazy decode at base-game scale: index from
-  central directories only, decode smallest mip first for list
-  thumbnails, bounded cache, worker-thread decode, no full-res
-  decode for off-screen rows.
+  central directories only (landed), bounded cache + worker
+  decode for the selected preview (landed 2026-12-30: one
+  texture, all mips). Remaining: list thumbnails — decode
+  smallest mip first, no full-res decode for off-screen
+  rows; needs a bounded multi-entry cache with eviction
+  measured on real Data before it earns its RAM.
 - `.dds.*` part assembly/disassembly as a typed core unit:
   landed 2026-12-30 (same `tex::set`; missing/extra/inert/
   orphan parts and mip sizes diagnosed, importer writes its

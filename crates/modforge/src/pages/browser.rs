@@ -320,6 +320,8 @@ impl App {
             BrowserKind::Textures => {
                 self.textures.filter_cache = None;
                 self.textures.type_cache = None;
+                self.textures.texture_rows_cache = None;
+                self.textures.texture_total_cache = None;
             }
             BrowserKind::Audio => self.audio.filter_cache = None,
             BrowserKind::Materials => self.materials.filter_cache = None,

@@ -16,8 +16,8 @@ use super::{
     TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
-    clone_set, collect_file_index, read_indexed, read_indexed_prefix, GenericXml, IndexedFile,
-    TypeFilter,
+    clone_set, collect_file_index, read_indexed, read_indexed_prefix, same_texture_set,
+    texture_set_rows, GenericXml, IndexedFile, TextureSetRow, TypeFilter,
 };
 use modforge_core::xml::XmlNode;
 
@@ -159,6 +159,8 @@ impl App {
                 };
                 state.type_cache = Some((type_filter.clone(), subset));
                 state.filter_cache = None;
+                state.texture_rows_cache = None;
+                state.texture_total_cache = None;
             }
             if state
                 .filter_cache
@@ -190,6 +192,37 @@ impl App {
                     filter_indices(&base, &state.entries, &|e| e.matches_path(&needle)).into()
                 };
                 state.filter_cache = Some((filter_key, indices));
+                state.texture_rows_cache = None;
+            }
+            // Textures: one row per split set. Collapse once
+            // per (search, type) change and cache; the total
+            // counts sets of the type subset, not parts.
+            if textures {
+                if state
+                    .texture_total_cache
+                    .as_ref()
+                    .is_none_or(|(key, _)| *key != type_filter)
+                {
+                    let subset: Vec<usize> = state
+                        .type_cache
+                        .as_ref()
+                        .map_or_else(Vec::new, |(_, subset)| subset.to_vec());
+                    let total = texture_set_rows(&state.entries, &subset).len();
+                    state.texture_total_cache = Some((type_filter.clone(), total));
+                }
+                if state
+                    .texture_rows_cache
+                    .as_ref()
+                    .is_none_or(|(key, _)| key.0 != search || key.1 != type_filter)
+                {
+                    let filtered: Vec<usize> = state
+                        .filter_cache
+                        .as_ref()
+                        .map_or_else(Vec::new, |(_, indices)| indices.to_vec());
+                    let rows: std::sync::Arc<[TextureSetRow]> =
+                        texture_set_rows(&state.entries, &filtered).into();
+                    state.texture_rows_cache = Some(((search, type_filter), rows));
+                }
             }
         }
 
@@ -198,16 +231,68 @@ impl App {
         let loaded = self.index_load_state(target, &pointed).is_loaded();
         let loading = self.files_state(target).load_gate.is_loading() || self.busy.is_some();
         let noun = if textures { "textures" } else { "files" };
-        let indices: super::IndexRows = self
-            .files_state(target)
-            .filter_cache
-            .as_ref()
-            .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
-        let total = self
-            .files_state(target)
-            .type_cache
-            .as_ref()
-            .map_or(0, |(_, subset)| subset.len());
+        // Display rows: filtered indices (Files), or one
+        // representative per split set (Textures).
+        let texture_rows: Option<std::sync::Arc<[TextureSetRow]>> = if textures {
+            self.files_state(target)
+                .texture_rows_cache
+                .as_ref()
+                .map(|(_, rows)| rows.clone())
+        } else {
+            None
+        };
+        let indices: super::IndexRows = match &texture_rows {
+            Some(rows) => rows
+                .iter()
+                .map(|row| row.representative)
+                .collect::<Vec<_>>()
+                .into(),
+            None => self
+                .files_state(target)
+                .filter_cache
+                .as_ref()
+                .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone()),
+        };
+        let total = if textures {
+            self.files_state(target)
+                .texture_total_cache
+                .as_ref()
+                .map_or(0, |(_, total)| *total)
+        } else {
+            self.files_state(target)
+                .type_cache
+                .as_ref()
+                .map_or(0, |(_, subset)| subset.len())
+        };
+        // Selection may sit on a part (goto); its row is
+        // the set representative.
+        let selected_rep = if textures {
+            let entries = &self.files_state(target).entries;
+            self.selected_index(kind).and_then(|selected| {
+                let entry = entries.get(selected)?;
+                // Main/raster selections are their own row
+                // representative (row clicks, most gotos);
+                // only a part selection scans for its set.
+                let is_part = matches!(
+                    modforge_core::tex::set::part_kind(&entry.inner),
+                    Some((_, kind)) if !matches!(
+                        kind,
+                        modforge_core::tex::set::PartKind::Main
+                    )
+                );
+                if !is_part {
+                    return Some(selected);
+                }
+                texture_rows.as_ref()?.iter().find_map(|row| {
+                    entries
+                        .get(row.representative)
+                        .is_some_and(|rep| same_texture_set(rep, entry))
+                        .then_some(row.representative)
+                })
+            })
+        } else {
+            self.selected_index(kind)
+        };
         let status = self.kind_status_text(
             loaded,
             &pointed,
@@ -218,8 +303,7 @@ impl App {
         );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
         let (mut select, enter) = if loaded {
-            let selected = self.selected_index(kind);
-            self.list_key_step(key, &indices, selected, "files_list", 24.0, list_height)
+            self.list_key_step(key, &indices, selected_rep, "files_list", 24.0, list_height)
         } else {
             (None, false)
         };
@@ -235,8 +319,9 @@ impl App {
                     FilesTarget::Textures => &self.textures,
                 };
                 let entries = &state.entries;
-                let selected = self.selected_index(kind);
+                let selected = selected_rep;
                 let indices: &[usize] = &indices;
+                let texture_rows = texture_rows.as_deref();
                 if self.list_load_prompt(
                     ui,
                     loaded,
@@ -263,14 +348,23 @@ impl App {
                     row_count,
                     &mut visible,
                     |ui, range| {
-                        for &idx in &indices[range] {
+                        for pos in range {
+                            let idx = indices[pos];
                             let entry = &entries[idx];
+                            // Textures rows name the set base
+                            // and total every part present.
+                            let row = texture_rows.and_then(|rows| rows.get(pos));
+                            let label = match row {
+                                Some(_) => modforge_core::tex::set::part_kind(&entry.inner)
+                                    .map_or(entry.inner.as_str(), |(base, _)| base),
+                                None => entry.inner.as_str(),
+                            };
                             ui.horizontal(|ui| {
                                 let full = entry.location();
                                 if list_selectable(
                                     ui,
                                     selected == Some(idx),
-                                    &entry.inner,
+                                    label,
                                     list_width - 150.0,
                                 )
                                 .on_hover_text(full)
@@ -278,11 +372,24 @@ impl App {
                                 {
                                     select = Some(idx);
                                 }
-                                let source = format!(
-                                    "{} · {}",
-                                    entry.source,
-                                    modforge_core::util::human_bytes(entry.size)
-                                );
+                                let source = match row {
+                                    Some(row) if row.parts > 1 => format!(
+                                        "{} · {} · {} parts",
+                                        entry.source,
+                                        modforge_core::util::human_bytes(row.total_size),
+                                        row.parts
+                                    ),
+                                    Some(row) => format!(
+                                        "{} · {}",
+                                        entry.source,
+                                        modforge_core::util::human_bytes(row.total_size)
+                                    ),
+                                    None => format!(
+                                        "{} · {}",
+                                        entry.source,
+                                        modforge_core::util::human_bytes(entry.size)
+                                    ),
+                                };
                                 truncated_label(
                                     ui,
                                     &source,
@@ -1512,38 +1619,242 @@ impl App {
     }
 
     /// DDS preview block for the Browser Textures kind:
-    /// decoded image (split set assembled), dimensions, and
-    /// convert-to-PNG. Decode happens once per selected
-    /// location and is cached (failures included); selecting
-    /// is the deliberate trigger, like the hex/text preview.
+    /// decoded image (split set assembled) over a
+    /// checkerboard (alpha reads as transparency, not
+    /// black), channel R/G/B/A view, mip selector,
+    /// zoom/pan, format/set-diagnosis note, convert-to-PNG.
+    /// Decode happens once per selected location on a
+    /// worker and is cached (failures included; the one
+    /// preview is the bounded cache — channel/mip switches
+    /// re-upload from its pixels, never re-decode);
+    /// selecting is the deliberate trigger, like the
+    /// hex/text preview. Controls and the viewport are
+    /// always allocated at fixed height, so loading /
+    /// error / channel states never shift the layout.
     fn texture_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        use modforge_core::tex::codec::ChannelView;
+        const VIEWPORT_H: f32 = 320.0;
         self.ensure_texture_preview(target, entry);
-        let mut save_png = false;
-        if self
+        let pending = self
             .browser
             .texture_pending
             .as_deref()
-            .is_some_and(|l| entry.location_eq(l))
+            .is_some_and(|l| entry.location_eq(l));
+        let has_preview = self
+            .browser
+            .texture_preview
+            .as_ref()
+            .is_some_and(|p| entry.location_eq(&p.location) && p.handle.is_some());
+        // Re-upload the GPU texture when channel/mip/nearest
+        // changed (pixels are already in RAM).
+        if has_preview
+            && let Some(preview) = &mut self.browser.texture_preview
+            && preview.view_dirty
+            && let Some(rgba) = preview.shown()
         {
-            loading_placeholder(ui, 220.0);
-            return;
+            let pixels = preview.channel.apply(&rgba.pixels);
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width as usize, rgba.height as usize],
+                &pixels,
+            );
+            let options = if preview.nearest {
+                egui::TextureOptions::NEAREST
+            } else {
+                egui::TextureOptions::LINEAR
+            };
+            preview.handle = Some(ui.ctx().load_texture(
+                format!("browser-tex-{}", preview.location),
+                image,
+                options,
+            ));
+            preview.view_dirty = false;
         }
-        if let Some(preview) = &self.browser.texture_preview
-            && entry.location_eq(&preview.location)
-        {
-            if let Some(handle) = &preview.handle {
-                let scale = (ui.available_width() / preview.width.max(1) as f32)
-                    .min(420.0 / preview.height.max(1) as f32)
-                    .min(4.0);
-                ui.image((
-                    handle.id(),
-                    egui::vec2(preview.width as f32 * scale, preview.height as f32 * scale),
-                ));
+        let (mut channel, mut mip, mip_count, mut zoom, mut pan, note) =
+            match &self.browser.texture_preview {
+                Some(preview) if entry.location_eq(&preview.location) => (
+                    preview.channel,
+                    preview.mip,
+                    preview.mips.len(),
+                    preview.zoom,
+                    preview.pan,
+                    Some(preview.note.clone()),
+                ),
+                _ => (ChannelView::Rgba, 0, 0, None, egui::Vec2::ZERO, None),
+            };
+        let mut save_png = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(self.t("ui_tex_channel"));
+            for view in ChannelView::ALL {
+                if ui
+                    .add_enabled(
+                        has_preview,
+                        egui::Button::selectable(channel == view, view.label()),
+                    )
+                    .clicked()
+                {
+                    channel = view;
+                }
             }
-            muted_small(ui, preview.note.clone());
-            if preview.handle.is_some() && ui.button("Save as PNG…").clicked() {
+            ui.separator();
+            ui.label(self.t("ui_tex_mip"));
+            let mut mip_value = mip as i64;
+            if ui
+                .add_enabled(
+                    has_preview && mip_count > 1,
+                    egui::DragValue::new(&mut mip_value)
+                        .range(0..=mip_count.saturating_sub(1) as i64),
+                )
+                .changed()
+            {
+                mip = mip_value.max(0) as usize;
+            }
+            ui.label(format!("/ {}", mip_count.saturating_sub(1)));
+            ui.separator();
+            ui.label(self.t("ui_tex_zoom"));
+            if ui
+                .add_enabled(
+                    has_preview,
+                    egui::Button::selectable(zoom.is_none(), self.t("ui_tex_fit")),
+                )
+                .clicked()
+            {
+                zoom = None;
+                pan = egui::Vec2::ZERO;
+            }
+            if ui
+                .add_enabled(has_preview, egui::Button::new("100%"))
+                .clicked()
+            {
+                zoom = Some(1.0);
+            }
+            let fit_percent = self
+                .browser
+                .texture_preview
+                .as_ref()
+                .and_then(|p| p.shown())
+                .map_or(100.0, |rgba| {
+                    ((ui.available_width() / rgba.width.max(1) as f32)
+                        .min(VIEWPORT_H / rgba.height.max(1) as f32)
+                        .min(4.0))
+                        * 100.0
+                });
+            let mut percent = zoom.map_or(fit_percent, |z| z * 100.0);
+            if ui
+                .add_enabled(
+                    has_preview,
+                    egui::DragValue::new(&mut percent)
+                        .range(5.0..=1600.0)
+                        .suffix("%")
+                        .speed(1.0),
+                )
+                .changed()
+            {
+                zoom = Some((percent / 100.0).clamp(0.05, 16.0));
+            }
+            ui.separator();
+            if ui
+                .add_enabled(has_preview, egui::Button::new("Save as PNG…"))
+                .clicked()
+            {
                 save_png = true;
             }
+        });
+        // Fixed-height viewport: checkerboard + image,
+        // drag to pan, scroll to zoom.
+        let width = ui.available_width();
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, VIEWPORT_H), egui::Sense::click_and_drag());
+        if pending {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading preview…",
+                egui::FontId::proportional(13.0),
+                MUTED,
+            );
+        } else if has_preview
+            && let Some(preview) = &self.browser.texture_preview
+            && let (Some(handle), Some(rgba)) = (&preview.handle, preview.shown())
+        {
+            let tex_size = egui::vec2(rgba.width.max(1) as f32, rgba.height.max(1) as f32);
+            let fit = (rect.width() / tex_size.x)
+                .min(rect.height() / tex_size.y)
+                .min(4.0);
+            let scale = zoom.unwrap_or(fit);
+            if response.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    zoom = Some((scale * (1.0 + scroll * 0.001)).clamp(0.05, 16.0));
+                }
+            }
+            if response.dragged() {
+                pan += response.drag_delta();
+            }
+            let img_size = tex_size * scale;
+            // Keep some of the image inside the viewport.
+            let limit = (img_size + rect.size()) / 2.0;
+            pan.x = pan.x.clamp(-limit.x, limit.x);
+            pan.y = pan.y.clamp(-limit.y, limit.y);
+            let img_rect = egui::Rect::from_center_size(rect.center() + pan, img_size);
+            let painter = ui.painter_at(rect);
+            // Checkerboard under the visible image area.
+            let visible = img_rect.intersect(rect);
+            if visible.is_positive() {
+                const CELL: f32 = 16.0;
+                let light = egui::Color32::from_gray(96);
+                let dark = egui::Color32::from_gray(64);
+                painter.rect_filled(visible, 0.0, dark);
+                let x0 = ((visible.left() - img_rect.left()) / CELL).floor() as i64;
+                let x1 = ((visible.right() - img_rect.left()) / CELL).ceil() as i64;
+                let y0 = ((visible.top() - img_rect.top()) / CELL).floor() as i64;
+                let y1 = ((visible.bottom() - img_rect.top()) / CELL).ceil() as i64;
+                for cy in y0..y1 {
+                    for cx in x0..x1 {
+                        if (cx + cy).rem_euclid(2) == 0 {
+                            let cell = egui::Rect::from_min_size(
+                                img_rect.min + egui::vec2(cx as f32 * CELL, cy as f32 * CELL),
+                                egui::vec2(CELL, CELL),
+                            )
+                            .intersect(visible);
+                            painter.rect_filled(cell, 0.0, light);
+                        }
+                    }
+                }
+            }
+            painter.image(
+                handle.id(),
+                img_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            if response.hovered() {
+                response.on_hover_text("Drag to pan · scroll to zoom");
+            }
+        } else {
+            ui.painter()
+                .rect_filled(rect, 4.0, egui::Color32::from_gray(40));
+        }
+        if let Some(note) = note {
+            muted_small(ui, note);
+        } else {
+            // Reserve the note line so the sections below
+            // do not jump when the decode lands.
+            muted_small(ui, " ");
+        }
+        // Write view state back; a channel/mip change (or
+        // crossing into pixel-zoom) re-uploads next frame.
+        if let Some(preview) = &mut self.browser.texture_preview
+            && entry.location_eq(&preview.location)
+        {
+            let nearest = zoom.is_some_and(|z| z >= 2.0);
+            if preview.channel != channel || preview.mip != mip || preview.nearest != nearest {
+                preview.view_dirty = true;
+            }
+            preview.channel = channel;
+            preview.mip = mip.min(preview.mips.len().saturating_sub(1));
+            preview.zoom = zoom;
+            preview.pan = pan;
+            preview.nearest = nearest;
         }
         if save_png {
             self.save_texture_png(target, entry);
@@ -1959,7 +2270,11 @@ impl App {
         std::thread::spawn(move || {
             use image::ImageEncoder as _;
             let result = (|| -> Result<String, String> {
-                let (rgba, _) = decode_texture_set(set)?;
+                let (mips, _) = decode_texture_set(set)?;
+                let rgba = mips
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "Preview unavailable: no mip levels".to_owned())?;
                 let mut buf = Vec::new();
                 image::codecs::png::PngEncoder::new(&mut buf)
                     .write_image(
@@ -2765,11 +3080,17 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
 /// Decode the selected texture, assembling its split-DDS
 /// set from the indexed parts (pak or loose). The colour
 /// main wins; an alpha-only set previews the alpha
-/// companion. Returns the image plus a dimensions/parts
-/// note, or the reason no preview is possible.
+/// companion. Returns every mip level plus a
+/// format/parts/diagnosis note, or the reason no preview
+/// is possible. Classification, format detection and set
+/// diagnosis are the typed set unit's — the same facts
+/// `--validate` and `tex info` report.
 fn decode_texture_set(
     set: Vec<IndexedFile>,
-) -> Result<(modforge_core::tex::codec::Rgba, String), String> {
+) -> Result<(Vec<modforge_core::tex::codec::Rgba>, String), String> {
+    use modforge_core::tex::set::{
+        chains_from_members, diagnose_set, part_kind, OrphanPolicy, PartKind,
+    };
     // Raster texture (.tif/.tiff): single file, no set.
     if set.len() == 1 && !modforge_core::files::is_split_dds_member(&set[0].inner) {
         let entry = &set[0];
@@ -2783,35 +3104,28 @@ fn decode_texture_set(
         let rgba = modforge_core::tex::codec::decode_raster(&bytes)
             .map_err(|e| format!("Preview unavailable: {e}"))?;
         let note = format!("{}×{} · raster texture", rgba.width, rgba.height);
-        return Ok((rgba, note));
+        return Ok((vec![rgba], note));
     }
+    let members: Vec<(String, u64)> = set
+        .iter()
+        .map(|member| (member.inner.clone(), member.size))
+        .collect();
     let mut color_main = None;
     let mut alpha_main = None;
     let mut color_chunks: Vec<(u32, IndexedFile)> = Vec::new();
     let mut alpha_chunks: Vec<(u32, IndexedFile)> = Vec::new();
     for member in set {
-        let lower = member.inner.to_lowercase();
-        let Some(pos) = lower.rfind(".dds") else {
-            continue;
-        };
-        match &lower[pos + 4..] {
-            "" => color_main = Some(member),
-            ".a" => alpha_main = Some(member),
-            suffix => {
-                let Some(part) = suffix.strip_prefix('.') else {
-                    continue;
-                };
-                if let Some(digits) = part.strip_suffix('a') {
-                    if let Ok(n) = digits.parse() {
-                        alpha_chunks.push((n, member));
-                    }
-                } else if let Ok(n) = part.parse() {
-                    color_chunks.push((n, member));
-                }
-            }
+        match part_kind(&member.inner) {
+            Some((_, PartKind::Main)) => color_main = Some(member),
+            Some((_, PartKind::AlphaMain)) => alpha_main = Some(member),
+            Some((_, PartKind::Colour(n))) => color_chunks.push((n, member)),
+            Some((_, PartKind::Alpha(n))) => alpha_chunks.push((n, member)),
+            // Inert parts are diagnosed below, never assembled.
+            _ => {}
         }
     }
     let alpha_present = alpha_main.is_some() || !alpha_chunks.is_empty();
+    let alpha_entry = alpha_main.clone();
     let (main, mut chunks, trimmed_magic, alpha_only) = match color_main {
         Some(main) => (main, color_chunks, false, false),
         None => match alpha_main {
@@ -2825,28 +3139,69 @@ fn decode_texture_set(
     };
     // Largest mip first (.N .. .1), as assembly expects.
     chunks.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    let total: u64 = main.size + chunks.iter().map(|(_, c)| c.size).sum::<u64>();
+    let total: u64 = members.iter().map(|(_, size)| size).sum();
     if total > 512 * 1024 * 1024 {
         return Err(format!(
             "Preview unavailable: texture set is {} (clone/extract still work).",
             modforge_core::util::human_bytes(total)
         ));
     }
-    let part_count = 1 + chunks.len();
+    let part_count = members.len();
     let main_bytes = read_indexed(&main).map_err(|e| format!("Preview unavailable: {e}"))?;
     let mut chunk_bytes = Vec::with_capacity(chunks.len());
     for (_, chunk) in &chunks {
         chunk_bytes.push(read_indexed(chunk).map_err(|e| format!("Preview unavailable: {e}"))?);
     }
+    // Diagnosis from names+sizes+header prefixes (alpha
+    // prefix only: the companion payload is not previewed).
+    let alpha_prefix = alpha_entry.as_ref().and_then(|entry| {
+        read_indexed_prefix(entry, 144)
+            .ok()
+            .map(|b| (b, entry.size))
+    });
+    let (colour_chain, alpha_chain) = chains_from_members(
+        members.iter().map(|(name, size)| (name.as_str(), *size)),
+        (!alpha_only).then_some((&main_bytes[..main_bytes.len().min(148)], main.size)),
+        if alpha_only {
+            Some((&main_bytes[..main_bytes.len().min(144)], main.size))
+        } else {
+            alpha_prefix
+                .as_ref()
+                .map(|(bytes, size)| (bytes.as_slice(), *size))
+        },
+    );
+    let problems = diagnose_set(
+        &colour_chain,
+        &alpha_chain,
+        OrphanPolicy::Report,
+        &|_, _| false,
+    );
+    let header = if alpha_only {
+        alpha_chain.header.as_ref()
+    } else {
+        colour_chain.header.as_ref()
+    };
     let dds = modforge_core::tex::kcd::assemble_parts(main_bytes, trimmed_magic, &chunk_bytes)
         .map_err(|e| format!("Preview unavailable: {e}"))?;
-    let rgba = modforge_core::tex::codec::decode_dds_obj(&dds)
+    let mips = modforge_core::tex::codec::decode_dds_mips_obj(&dds)
         .map_err(|e| format!("Preview unavailable: {e}"))?;
+    let format = header.and_then(|h| h.format.as_ref()).map_or_else(
+        || modforge_core::tex::codec::dds_info(&dds),
+        |f| {
+            let header = header.expect("format came from the header");
+            format!(
+                "{} · {}×{} · {} mip(s)",
+                f.label,
+                header.width,
+                header.height,
+                header.mips.unwrap_or(1)
+            )
+        },
+    );
     let mut note = format!(
-        "{} · {} · {}",
-        modforge_core::tex::codec::dds_info(&dds),
+        "{format} · {} · {}",
         if part_count > 1 {
-            format!("split set assembled from {part_count} part(s)")
+            format!("split set of {part_count} part(s)")
         } else {
             "single DDS".to_owned()
         },
@@ -2857,7 +3212,17 @@ fn decode_texture_set(
     } else if alpha_present {
         note.push_str(" · alpha companion present (not shown; clone/extract carry the whole set)");
     }
-    Ok((rgba, note))
+    if let Some(header) = header {
+        for odd in &header.notes {
+            use std::fmt::Write as _;
+            let _ = write!(note, " · {odd}");
+        }
+    }
+    for problem in &problems {
+        use std::fmt::Write as _;
+        let _ = write!(note, " · ⚠ {problem}");
+    }
+    Ok((mips, note))
 }
 
 /// Which file actions a raw section renders above its

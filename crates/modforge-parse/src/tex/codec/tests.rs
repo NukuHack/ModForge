@@ -63,3 +63,30 @@ fn tif_decodes_to_rgba() {
     assert_eq!((rgba.width, rgba.height), (2, 2));
     assert_eq!(&rgba.pixels[..4], &[10, 20, 30, 255]);
 }
+
+#[test]
+fn channel_view_isolates_channels() {
+    let px = [10u8, 20, 30, 40, 50, 60, 70, 80];
+    assert!(matches!(
+        ChannelView::Rgba.apply(&px),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert_eq!(&*ChannelView::R.apply(&px), &[10, 0, 0, 255, 50, 0, 0, 255]);
+    assert_eq!(&*ChannelView::G.apply(&px), &[0, 20, 0, 255, 0, 60, 0, 255]);
+    assert_eq!(
+        &*ChannelView::A.apply(&px),
+        &[40, 40, 40, 255, 80, 80, 80, 255]
+    );
+}
+
+#[test]
+fn all_mips_decode_largest_first() {
+    let px = vec![128u8; 64 * 64 * 4];
+    let bytes = encode_dds(&px, 64, 64, Target::Bc3, true).unwrap();
+    let dds = DdsView::parse(&bytes).unwrap();
+    let mips = decode_dds_mips_obj(&dds).unwrap();
+    assert_eq!(mips.len(), 7);
+    assert_eq!((mips[0].width, mips[0].height), (64, 64));
+    assert_eq!((mips[6].width, mips[6].height), (1, 1));
+    assert_eq!(mips[3].pixels.len(), 8 * 8 * 4);
+}

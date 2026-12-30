@@ -526,6 +526,8 @@ impl App {
                 state.loaded_source = None;
                 state.filter_cache = None;
                 state.type_cache = None;
+                state.texture_rows_cache = None;
+                state.texture_total_cache = None;
                 state.source_label.clear();
                 self.clear_kind_selection(kind);
                 if kind == BrowserKind::Textures {

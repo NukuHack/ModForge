@@ -32,7 +32,13 @@ pub fn decode_dds(bytes: &[u8]) -> Result<Rgba> {
 }
 
 pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
-    let id = SubresourceId::new(0, 0, 0);
+    decode_dds_mip_obj(dds, 0)
+}
+
+/// Decode one mip level (layer 0, face 0) to RGBA8 — the
+/// preview's mip selector; mip 0 is [`decode_dds_obj`].
+pub fn decode_dds_mip_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>, mip: u32) -> Result<Rgba> {
+    let id = SubresourceId::new(mip, 0, 0);
     // SNORM channels wrap through the 8-bit path; remap via f32 instead
     if matches!(
         dds.decode_content(),
@@ -244,6 +250,75 @@ pub fn encode_dds_srgb(
         }
     }
     Ok(bytes)
+}
+
+/// Every mip level decoded, largest first (preview mip
+/// selector). A level that fails to decode stops the list
+/// there instead of failing the whole preview: the levels
+/// above it are still honest pixels.
+pub fn decode_dds_mips_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Vec<Rgba>> {
+    let count = dds.get_num_mipmap_levels().max(1);
+    let mut out = Vec::with_capacity(count as usize);
+    for mip in 0..count {
+        match decode_dds_mip_obj(dds, mip) {
+            Ok(rgba) => out.push(rgba),
+            Err(e) if mip == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
+/// Preview channel isolation. `Rgba` is the texture as-is
+/// (alpha over the checkerboard); single channels render
+/// opaque so their values read exactly (`A` as grey).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelView {
+    #[default]
+    Rgba,
+    R,
+    G,
+    B,
+    A,
+}
+
+impl ChannelView {
+    pub const ALL: [Self; 5] = [Self::Rgba, Self::R, Self::G, Self::B, Self::A];
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChannelView::Rgba => "RGBA",
+            ChannelView::R => "R",
+            ChannelView::G => "G",
+            ChannelView::B => "B",
+            ChannelView::A => "A",
+        }
+    }
+    /// Transform RGBA8 pixels for display. `Rgba` borrows
+    /// (no copy on the common path); single channels
+    /// allocate one transformed copy.
+    #[must_use]
+    pub fn apply<'a>(&self, pixels: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let channel = match self {
+            ChannelView::Rgba => return std::borrow::Cow::Borrowed(pixels),
+            ChannelView::R => 0,
+            ChannelView::G => 1,
+            ChannelView::B => 2,
+            ChannelView::A => 3,
+        };
+        let mut out = Vec::with_capacity(pixels.len());
+        for px in pixels.as_chunks::<4>().0 {
+            let v = px[channel];
+            if channel == 3 {
+                out.extend_from_slice(&[v, v, v, 255]);
+            } else {
+                let mut rgb = [0, 0, 0, 255];
+                rgb[channel] = v;
+                out.extend_from_slice(&rgb);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
 }
 
 #[cfg(test)]

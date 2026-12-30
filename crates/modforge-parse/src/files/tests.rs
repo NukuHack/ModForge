@@ -355,3 +355,33 @@ fn generic_xml_parse_str_detailed_errors() {
     let _ = GenericXml::parse_str_detailed("").unwrap_err();
     let _ = GenericXml::parse_str_detailed("<a/><b/>").unwrap_err();
 }
+
+#[test]
+fn texture_set_rows_collapse_parts_per_source() {
+    let pak_a = PathBuf::from("Data/Textures.pak");
+    let pak_b = PathBuf::from("Data/Other.pak");
+    let entry = |pak: Option<PathBuf>, inner: &str, size: u64| {
+        IndexedFile::from_parts(pak, "src".to_owned(), inner.to_owned(), size, None)
+    };
+    let entries = vec![
+        entry(Some(pak_a.clone()), "tex/x.dds.2", 400),
+        entry(Some(pak_a.clone()), "tex/x.dds", 100),
+        entry(Some(pak_a.clone()), "tex/x.dds.1", 200),
+        entry(Some(pak_a.clone()), "tex/x.dds.a", 50),
+        // Same inner in another pak: a different texture.
+        entry(Some(pak_b), "tex/x.dds", 100),
+        entry(Some(pak_a), "tex/y_dif.tif", 999),
+    ];
+    let all: Vec<usize> = (0..entries.len()).collect();
+    let rows = texture_set_rows(&entries, &all);
+    assert_eq!(rows.len(), 3);
+    // Main is the representative even when a part came first.
+    assert_eq!(rows[0].representative, 1);
+    assert_eq!((rows[0].total_size, rows[0].parts), (750, 4));
+    assert_eq!(rows[1].representative, 4);
+    assert_eq!(rows[2].representative, 5);
+    // A search matching only one part still yields the set row.
+    let rows = texture_set_rows(&entries, &[2]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].representative, 2);
+}

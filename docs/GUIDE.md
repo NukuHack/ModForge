@@ -539,15 +539,25 @@ of one silently shadowing the other. Authored file names on disk are
 not renamed; only what ModForge writes takes canonical casing.
 
 #### Textures (Browser kind)
-The Files body preset to `dds,dds.*,tif,tiff` — main `.dds` files, their
-split parts (`.1…N` larger mips, `.a` alpha companion, `.1a…`), and
-raster `.tif`/`.tiff` textures. BC6H/float DDS (cubemap env probes)
-preview via HDR tonemapping, with format/dimensions/mips noted. Select
-any part and the detail pane shows the decoded image: the split set is
-assembled from the indexed parts (pak or loose) exactly as the
-Exporter does, dimensions and part count are noted, and an alpha
-companion is reported (the colour main is previewed; an alpha-only set
-previews the alpha). **Save as PNG…** converts the assembled texture.
+The Files body preset to `dds,dds.*,tif,tiff`, one list row per
+split-DDS set (main `.dds` + `.1…N` larger mips + `.a` alpha
+companion + `.1a…`, total size and part count on the row; the same
+inner path in two paks stays two rows) plus raster `.tif`/`.tiff`
+textures. The Files kind still lists parts individually for raw
+access. BC6H/float DDS (cubemap env probes) preview via HDR
+tonemapping. Select a set and the detail pane shows the decoded
+image over a checkerboard (alpha reads as transparency): the split
+set is assembled from the indexed parts (pak or loose) exactly as
+the Exporter does, the note names the detected format (BC type and
+sRGB from the header), dimensions, mip count, part count and total
+size, odd-but-legal header shapes (NPOT, short chain, cubemap) and
+set problems (missing/extra/inert parts, wrong mip sizes, alpha
+dimension mismatch) — the same diagnosis `--validate` reports. An
+alpha companion is reported (the colour main is previewed; an
+alpha-only set previews the alpha). **Channel** isolates
+RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
+and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
+**Save as PNG…** converts the assembled texture.
 Clone into mod / Extract carry the whole split set as one unit
 (every target is checked before the first file writes, so a blocked
 member cannot leave a half-cloned set), and
@@ -572,10 +582,15 @@ split/merge and batch mode, use the KCD Texture Exporter/Importer
 page; replacing a texture in place is not here yet (ROADMAP).
 
 *Technical:* assembly reuses the core split-DDS loader in memory
-(`tex::kcd::assemble_parts`), decode via `rusty_dds` (BC4 presented as
-grey, SNORM remapped); the preview texture is cached by file location,
-failures included, so a broken texture is not re-decoded per frame.
-Sets over 512 MiB are not previewed (clone/extract still work).
+(`tex::kcd::assemble_parts`), classification/format/diagnosis the
+typed set unit (`tex::set`), decode via `rusty_dds` (BC4 presented
+as grey, SNORM remapped) on a worker. The bounded preview cache is
+the one selected texture: all its mips stay in RAM so channel/mip
+switches re-upload without re-decoding, failures are cached too,
+and selecting another texture replaces it. Set rows collapse once
+per search/type change and are cached (synthetic 64k rows / 16k
+sets: ~16 ms). Sets over 512 MiB are not
+previewed (clone/extract still work).
 
 #### Audio (Browser kind)
 

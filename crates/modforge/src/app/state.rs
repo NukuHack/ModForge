@@ -668,13 +668,49 @@ impl Default for BrowserState {
 }
 
 /// One decoded texture preview: `handle` is `None` when the
-/// decode failed, with the reason in `note`.
+/// decode failed, with the reason in `note`. The bounded
+/// cache is this one preview: every mip's pixels are kept
+/// (channel/mip switches re-upload from RAM, no re-decode),
+/// and selecting another texture replaces it wholesale.
 pub struct TexturePreview {
     pub location: String,
     pub handle: Option<egui::TextureHandle>,
-    pub width: u32,
-    pub height: u32,
+    /// Decoded mip levels, largest first (raster: one).
+    pub mips: Vec<Rgba>,
     pub note: String,
+    pub channel: modforge_core::tex::codec::ChannelView,
+    /// Shown mip level, clamped to `mips`.
+    pub mip: usize,
+    /// Display zoom; `None` = fit the viewport.
+    pub zoom: Option<f32>,
+    /// Pan offset in viewport pixels from centred.
+    pub pan: egui::Vec2,
+    /// Channel/mip changed since the handle was uploaded.
+    pub view_dirty: bool,
+    /// Handle uploaded with NEAREST (zoomed pixel view).
+    pub nearest: bool,
+}
+
+impl TexturePreview {
+    pub const fn failed(location: String, note: String) -> Self {
+        TexturePreview {
+            location,
+            handle: None,
+            mips: Vec::new(),
+            note,
+            channel: modforge_core::tex::codec::ChannelView::Rgba,
+            mip: 0,
+            zoom: None,
+            pan: egui::Vec2::ZERO,
+            view_dirty: false,
+            nearest: false,
+        }
+    }
+    /// The mip currently shown, when decoded.
+    pub fn shown(&self) -> Option<&Rgba> {
+        self.mips
+            .get(self.mip.min(self.mips.len().saturating_sub(1)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
