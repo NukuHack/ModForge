@@ -711,7 +711,7 @@ impl CfgLine {
     /// whole document allocated two strings per line before.
     pub fn render_into(&self, out: &mut String) {
         use std::fmt::Write as _;
-        let comment = match self {
+        let (comment, bare_dashes_ok) = match self {
             CfgLine::Raw(text) => {
                 out.push_str(text);
                 return;
@@ -722,7 +722,12 @@ impl CfgLine {
                 comment,
             } => {
                 let _ = write!(out, "{key}={value}");
-                comment
+                // An empty value cannot carry a bare dashes
+                // comment: `a= -- note` re-parses with the
+                // `--` as the value (a leading marker after
+                // `=` is value content), so it stays behind
+                // the `;` it came from.
+                (comment, !value.trim().is_empty())
             }
             CfgLine::Bind {
                 key,
@@ -730,14 +735,14 @@ impl CfgLine {
                 comment,
             } => {
                 let _ = write!(out, "bind {key} {command}");
-                comment
+                (comment, !command.trim().is_empty())
             }
         };
         match comment {
             // Only a dashes comment renders bare; `//`/`#`
             // comment text (from `;// note`) stays behind
             // the valid `;` marker.
-            Some(c) if c.starts_with("-- ") => {
+            Some(c) if bare_dashes_ok && c.starts_with("-- ") => {
                 let _ = write!(out, " {c}");
             }
             Some(c) => {

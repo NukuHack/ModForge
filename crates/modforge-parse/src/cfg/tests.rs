@@ -74,6 +74,15 @@ fn value_starting_with_dashes_survives_rerender() {
             "fixpoint {text:?}"
         );
     }
+    // Fuzz-nightly 2026-12-29 (seed 52508846077326822): an
+    // empty value with a `;--note` comment rendered
+    // `a= -- note`, which re-parsed with `-- note` as the
+    // value. The comment stays behind `;` when there is no
+    // value for it to trail. (An empty bind command is not
+    // a typed bind at all; it stays a raw line verbatim.)
+    let rendered = CfgDocument::parse("a=;--note\n").to_string();
+    assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
+    assert!(rendered.contains("-- note"), "{rendered}");
 }
 
 #[test]
