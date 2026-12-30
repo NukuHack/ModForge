@@ -313,3 +313,21 @@ fn missing_refs_bulk_reads_pak_and_loose() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn defined_completions_prefix_filtered_during_collection() {
+    // Exact typed word never completes to itself;
+    // case-insensitive prefix still matches; duplicates
+    // collapse.
+    let src = "local AlphaOne = 1\nlocal alphaTwo = 2\nlocal AlphaOne = 3\nlocal Beta = 4\nalp";
+    let c = complete_at(src).unwrap();
+    assert_eq!(inserts(&c), ["AlphaOne", "alphaTwo"]);
+    let src = "local AlphaOne = 1\nAlphaOne";
+    if let Some(c) = complete_at(src) {
+        assert!(!inserts(&c).contains(&"AlphaOne"));
+    }
+    // Members only from the typed receiver.
+    let src = "function hero.Zebra() end\nfunction villain.Zebu() end\nhero.Zeb";
+    let c = complete_at(src).unwrap();
+    assert_eq!(inserts(&c), ["Zebra"]);
+}

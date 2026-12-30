@@ -624,7 +624,20 @@ fn ident_tokens(source: &str) -> Vec<(usize, usize, &str)> {
 /// Borrowed from the source: completions run per keystroke
 /// and only read the names, so owning a copy of every
 /// defined identifier was pure allocation.
-fn defined_identifiers<'a>(source: &'a str) -> (Vec<&'a str>, Vec<(&'a str, &'a str)>) {
+/// Which defined names a completion query can use:
+/// filtering during collection keeps non-matching names
+/// out of the dedup sets and output Vecs entirely (the
+/// token scan itself is the floor).
+#[derive(Clone, Copy)]
+enum DefinedQuery<'a> {
+    Bare(&'a str),
+    Members { receiver: &'a str, prefix: &'a str },
+}
+
+fn defined_identifiers<'a>(
+    source: &'a str,
+    query: DefinedQuery,
+) -> (Vec<&'a str>, Vec<(&'a str, &'a str)>) {
     let tokens = ident_tokens(source);
     let bytes = source.as_bytes();
     let mut bare: Vec<&'a str> = Vec::new();
@@ -635,10 +648,13 @@ fn defined_identifiers<'a>(source: &'a str) -> (Vec<&'a str>, Vec<(&'a str, &'a 
     let mut bare_seen: crate::util::FastSet<&str> = crate::util::FastSet::default();
     let mut member_seen: crate::util::FastSet<(&str, &str)> = crate::util::FastSet::default();
     let mut push_bare = |name: &'a str, bare: &mut Vec<&'a str>| {
-        if !LUA_KEYWORDS.contains(&name) && bare_seen.insert(name) {
+        let wanted =
+            matches!(&query, DefinedQuery::Bare(prefix) if match_score(name, prefix).is_some());
+        if wanted && !LUA_KEYWORDS.contains(&name) && bare_seen.insert(name) {
             bare.push(name);
         }
     };
+    let member_wanted = |receiver: &str, member: &str| matches!(&query, DefinedQuery::Members { receiver: r, prefix } if *r == receiver && match_score(member, prefix).is_some());
     // Significant byte before/after a token (skipping spaces and tabs).
     let prev_byte = |start: usize| {
         bytes[..start]
@@ -691,7 +707,7 @@ fn defined_identifiers<'a>(source: &'a str) -> (Vec<&'a str>, Vec<(&'a str, &'a 
                     match member {
                         Some(m) => {
                             push_bare(first, &mut bare);
-                            if member_seen.insert((receiver, m)) {
+                            if member_wanted(receiver, m) && member_seen.insert((receiver, m)) {
                                 members.push((receiver, m));
                             }
                         }
@@ -710,6 +726,7 @@ fn defined_identifiers<'a>(source: &'a str) -> (Vec<&'a str>, Vec<(&'a str, &'a 
                 if prev_byte(start) == Some(b'.')
                     && let Some(&(_, _, receiver)) = idx.checked_sub(1).and_then(|p| tokens.get(p))
                     && next_byte(end) == Some(b'=')
+                    && member_wanted(receiver, name)
                     && member_seen.insert((receiver, name))
                 {
                     members.push((receiver, name));
@@ -768,7 +785,7 @@ fn rank_api<'a>(
 /// deduplicated by name keeping the best-ranked table's signature.
 fn unknown_receiver_completions(source: &str, receiver: &str, prefix: &str) -> Vec<Completion> {
     let mut items: Vec<Completion> = Vec::new();
-    let (_, members) = defined_identifiers(source);
+    let (_, members) = defined_identifiers(source, DefinedQuery::Members { receiver, prefix });
     let mut member_names: Vec<&str> = members
         .iter()
         .filter(|(r, _)| *r == receiver)
@@ -856,7 +873,7 @@ fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
         false,
         true,
     );
-    let (bare, _) = defined_identifiers(source);
+    let (bare, _) = defined_identifiers(source, DefinedQuery::Bare(prefix));
     items.extend(group(
         bare.iter().copied(),
         |_| "defined in this file".to_owned(),
