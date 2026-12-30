@@ -765,6 +765,15 @@ at 100 shown (counts/warnings cover the whole file); everything else —
 unknown elements/attributes included — stays in the Raw file Form tree |
 Text below, and while Text mode is open the typed fields pause so the two
 never race. Save/Save as/Clone below carry typed edits like raw ones.
+Scaleform `.gfx` UI movies and Bink 2 `.bk2` video show read-only header
+metadata in the detail — format/version (GFX/CFX, KB2 revision), stage
+size or dimensions, frame rate, frame count and duration, Bink audio
+tracks (rate, stereo/mono, DCT/FFT) and flags — with corrupt or unknown
+headers named as problems (wrong signature, truncated, declared length
+mismatch, zero dimensions/rate, unknown revision), never silently
+blank. Nothing is decoded: a compressed `.gfx` inflates only its first
+bytes for the stage/rate fields, a `.bk2` over the preview cap reads a
+4 KiB header prefix, and the hex dump stays in the raw section.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
 the edited text — only for the file the edits belong to; cloning a
@@ -1438,7 +1447,11 @@ included; vanilla-named overrides like `text_ui_items.xml` pass) — the game
 only applies/loads the `__<modid>` shapes, verified in its log, so the rest
 silently never apply — the same inner path shipped in several Data paks
 (the game opens paks lexicographically, only the last copy applies; the
-finding names the winning pak), `//`/`#` comments in a shipped root `.cfg`
+finding names the winning pak), a `.gfx`/`.bk2` movie whose header
+cannot describe a movie (wrong signature, truncated, declared length
+mismatch, zero dimensions/frame rate, unknown Bink revision, audio
+descriptors/frame index past EOF; 4 KiB prefix read, nothing decoded),
+`//`/`#` comments in a shipped root `.cfg`
 (the game rejects those lines; save rewrites them as `;`), a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split sets are checked for internal consistency from names, sizes and the main/alpha headers: the main payload must be a tail of the declared mip chain, each shipped part (`.dds.1`, `.dds.1a`, …) must be exactly its mip's size, extra parts beyond the chain and inert part names (`.dds.0`) are named, a set shipping some parts but missing others warns (the base game or another pak may supply them), and a shipped alpha companion (`.dds.a`) must have a valid header at the colour texture's dimensions. A main with no parts, a parts-only mip override, an absent alpha companion (opaque textures have none) and a declared chain shorter than a full chain to 1×1 are not flagged — a partial vanilla override looks exactly like that.
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
@@ -1622,6 +1635,7 @@ tried by hand; the logic underneath is tested.
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
 | Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--export`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
+| `.gfx` / `.bk2` header metadata in Browser Files + `--validate` header check (signature/length/dimensions/rate/audio descriptors, 4 KiB prefix, no decoding; truncation/flip sweeps never panic) | Tested (known-answer + corrupt fixtures); GUI not screenshot-verified |
 | Prefab / `.cdf` typed detail in Browser Files: object/attachment rows, safe in-place field edits (transform shape warned), clickable model/material/texture refs, scene warnings; generic Raw Form tree \| Text remains the whole-file editor | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
 
 ### Load order and conflicts

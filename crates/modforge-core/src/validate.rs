@@ -40,6 +40,11 @@
 //! framework is installed is the user's install, not this
 //! mod's defect.
 //!
+//! `.gfx` / `.bk2` movies are header-checked too (signature,
+//! declared length, dimensions/frame rate, audio descriptors):
+//! only a 4 KiB prefix is read, loose or pak, nothing decoded —
+//! see `modforge_parse::movie`.
+//!
 //! Main `.dds` textures are header-checked too (magic, header
 //! sizes, non-zero dimensions, a mip count the dimensions can
 //! hold, DX10 extension present): only the first 148 bytes are
@@ -343,6 +348,12 @@ pub enum FindingKind {
     /// CryEngine cfg syntax, the game logs an error per
     /// line and ignores it. Save rewrites them as `;`.
     InvalidCfgComment,
+    /// `.gfx` / `.bk2` whose header cannot describe a movie
+    /// (wrong signature, truncated, declared length mismatch,
+    /// zero dimensions/frame rate, unknown revision, audio
+    /// descriptors/frame index past EOF). Warning: header
+    /// metadata only was read, nothing decoded.
+    InvalidMovieHeader,
 }
 
 impl FindingKind {
@@ -371,7 +382,8 @@ impl FindingKind {
             | Self::LocalizationPatchMismatch
             | Self::ShadowedPakEntry
             | Self::MissingLuaEntryPoint
-            | Self::InvalidCfgComment => Severity::Warning,
+            | Self::InvalidCfgComment
+            | Self::InvalidMovieHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -461,6 +473,10 @@ impl FindingKind {
             Self::InvalidCfgComment => {
                 "invalid cfg comment marker(s): the game logs an error and ignores \
                  those lines; ModForge rewrites them as ';' on save"
+            }
+            Self::InvalidMovieHeader => {
+                "movie header is invalid; the game may not play this .gfx/.bk2 \
+                 (header metadata only was read, nothing decoded)"
             }
         }
     }
@@ -1355,6 +1371,16 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 &Origin::Loose,
             );
         }
+        if crate::movie::is_movie_file(inner) {
+            check_movie_header(
+                &mut collector,
+                file,
+                inner,
+                size,
+                rel.clone(),
+                Origin::Loose,
+            );
+        }
         if is_table_xml(inner) {
             match std::fs::read(file) {
                 Ok(bytes) => check_table_xml(
@@ -1465,6 +1491,68 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
     rel.get(..5)
         .filter(|p| p.eq_ignore_ascii_case("data/"))
         .map(|_| &rel[5..])
+}
+
+/// Header-check one loose `.gfx` / `.bk2`: first
+/// [`crate::movie::MOVIE_HEADER_BYTES`] only, never the
+/// whole movie. An unreadable header is the same warning
+/// class (the movie cannot be vetted), with the read
+/// error as detail.
+fn check_movie_header(
+    collector: &mut Collector,
+    file: &Path,
+    inner: &str,
+    size: Option<u64>,
+    path: String,
+    origin: Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(crate::movie::MOVIE_HEADER_BYTES as usize);
+    let read = std::fs::File::open(file).and_then(|f| {
+        f.take(crate::movie::MOVIE_HEADER_BYTES)
+            .read_to_end(&mut bytes)
+    });
+    match read {
+        Ok(_) => {
+            // A short read is the whole file (EOF); a full
+            // prefix needs the metadata size for the
+            // declared-length check.
+            let total = if (bytes.len() as u64) < crate::movie::MOVIE_HEADER_BYTES {
+                bytes.len() as u64
+            } else {
+                size.unwrap_or(bytes.len() as u64)
+            };
+            check_movie_header_bytes(collector, inner, &bytes, total, path, origin);
+        }
+        Err(e) => collector.push(
+            FindingKind::InvalidMovieHeader,
+            path,
+            origin,
+            format!("header unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak movie verdict: named problems joined
+/// into one finding per file.
+fn check_movie_header_bytes(
+    collector: &mut Collector,
+    inner: &str,
+    bytes: &[u8],
+    total_size: u64,
+    path: String,
+    origin: Origin,
+) {
+    if let Some(meta) = crate::movie::movie_metadata(inner, bytes, total_size)
+        && !meta.problems.is_empty()
+    {
+        collector.push(
+            FindingKind::InvalidMovieHeader,
+            path,
+            origin,
+            meta.problems.join("; "),
+        );
+    }
 }
 
 /// Header-check one loose main `.dds`: first 148 bytes only,
@@ -1639,20 +1727,33 @@ fn check_pak(
             .insert(pak_rel.to_owned());
         dds.observe(inner, *size, &Origin::Pak(pak_rel.to_owned()), inner);
     }
-    // Decompress table XML whole and main-.dds headers as a
-    // 148-byte prefix, in one pak pass; everything else stayed
+    // Decompress table XML whole, main-.dds headers as a
+    // 148-byte prefix and movie headers as a 4 KiB prefix,
+    // in one pak pass; everything else stayed
     // central-directory data. A truncated .dds (<128 B) was
     // already flagged from the index and its prefix is the
     // whole entry, which dds_header_problems stays silent on.
+    // Movie declared-length checks need the entry's real
+    // size from the index, not the prefix length.
+    let movie_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, _)| crate::movie::is_movie_file(inner))
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
     let keep = |name: &str| {
         !is_stage_inner(name)
-            && (is_table_xml(name) || is_main_dds(name) || dds_sets::is_alpha_dds(name))
+            && (is_table_xml(name)
+                || is_main_dds(name)
+                || dds_sets::is_alpha_dds(name)
+                || crate::movie::is_movie_file(name))
     };
     let limit = |name: &str| {
         if is_main_dds(name) {
             Some(DDS_DX10_HEADER_BYTES)
         } else if dds_sets::is_alpha_dds(name) {
             Some(dds_sets::ALPHA_PREFIX_BYTES)
+        } else if crate::movie::is_movie_file(name) {
+            Some(crate::movie::MOVIE_HEADER_BYTES)
         } else {
             None
         }
@@ -1670,7 +1771,20 @@ fn check_pak(
                 );
             }
             for entry in entries {
-                if dds_sets::is_alpha_dds(&entry.name) {
+                if crate::movie::is_movie_file(&entry.name) {
+                    let total = movie_sizes
+                        .get(entry.name.as_str())
+                        .copied()
+                        .unwrap_or(entry.data.len() as u64);
+                    check_movie_header_bytes(
+                        collector,
+                        &entry.name.clone(),
+                        &entry.data,
+                        total,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if dds_sets::is_alpha_dds(&entry.name) {
                     dds.observe_header(
                         &entry.name.clone(),
                         &entry.data,

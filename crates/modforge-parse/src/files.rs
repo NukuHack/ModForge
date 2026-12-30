@@ -238,6 +238,7 @@ fn kind_of(inner: &str) -> &'static str {
         }
         "ogg" | "wav" | "mp3" | "fsb" | "bank" => "Audio",
         "bk2" | "mp4" | "webm" | "usm" => "Video",
+        "gfx" => "Scaleform movie",
         "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => "Mesh",
         "anm" | "caf" | "dba" => "Animation",
         "tbl" => "Binary table",

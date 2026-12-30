@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…還有 {0} 行 — 下方 Raw file 樹顯示全部。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform 影片 (.gfx) — 僅頭部，未解碼</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 影片 (.bk2) — 僅頭部，未解碼</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>頭部問題</Cell>
+	</Row>
 </Table>

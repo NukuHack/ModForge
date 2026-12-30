@@ -84,7 +84,7 @@ bespoke editors must beat that to justify themselves.
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Browser raw file section covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |
-| Parse `.gfx` / `.bk2` (binary payloads) | M | Read-only metadata first |
+| Parse `.gfx` / `.bk2` (binary payloads): read-only header metadata landed 2026-12-30 (Files preview + `--validate` header check; GUIDE). Remaining: any decoding/playback, if ever | M | 🎮🖥️ Real .gfx/.bk2 eyeballed; decoding needs its own justification |
 | Model export MVP: static `.cgf` (+ `.cgfm` companion) → GLB / Open in Blender via an external converter (detail below) | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
 | Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |

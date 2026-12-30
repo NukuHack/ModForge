@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…und {0} weitere Zeile(n) — der Raw-file-Baum unten zeigt alle.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform-Film (.gfx) — nur Kopf, nicht dekodiert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink-2-Video (.bk2) — nur Kopf, nicht dekodiert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Kopfprobleme</Cell>
+	</Row>
 </Table>

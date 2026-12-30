@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…et {0} ligne(s) de plus — l'arbre Raw file ci-dessous les montre toutes.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Film Scaleform (.gfx) — en-tête seulement, non décodé</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Vidéo Bink 2 (.bk2) — en-tête seulement, non décodée</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Problèmes d'en-tête</Cell>
+	</Row>
 </Table>

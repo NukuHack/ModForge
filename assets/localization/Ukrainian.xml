@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…і ще {0} рядків — дерево Raw file нижче показує всі.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Фільм Scaleform (.gfx) — лише заголовок, без декодування</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Відео Bink 2 (.bk2) — лише заголовок, без декодування</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Проблеми заголовка</Cell>
+	</Row>
 </Table>

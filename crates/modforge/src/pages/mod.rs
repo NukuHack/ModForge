@@ -953,6 +953,9 @@ pub struct FileDetail {
     /// built hex-only must not serve a normal raw section
     /// for the same file, or vice versa.
     pub hex_only: bool,
+    /// `.gfx` / `.bk2` header metadata (read-only; the
+    /// preview stays the hex dump below it).
+    pub movie: Option<modforge_core::movie::MovieMeta>,
 }
 
 /// A clone/extract write parked behind the overwrite

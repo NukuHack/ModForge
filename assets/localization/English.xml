@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…and {0} more row(s) — the Raw file tree below shows all of them.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform movie (.gfx) — header only, not decoded</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 video (.bk2) — header only, not decoded</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Header problems</Cell>
+	</Row>
 </Table>

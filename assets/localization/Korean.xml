@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…외 {0}행 — 아래 Raw file 트리에 모두 표시됩니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform 무비 (.gfx) — 헤더만, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 비디오 (.bk2) — 헤더만, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>헤더 문제</Cell>
+	</Row>
 </Table>

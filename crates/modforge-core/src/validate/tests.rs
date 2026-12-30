@@ -894,6 +894,7 @@ fn const_enum_names_are_byte_identical() {
             "localization-patch-mismatch",
             "shadowed-pak-entry",
             "invalid-cfg-comment",
+            "invalid-movie-header",
         ]
     );
     assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
@@ -1418,5 +1419,86 @@ fn template_rows_and_missing_lua_entry_point() {
         !kinds(&report).contains(&FindingKind::MissingLuaEntryPoint),
         "{:?}",
         report.findings
+    );
+}
+
+#[test]
+fn validate_flags_invalid_movie_headers_loose_and_pak() {
+    let dir = temp("validate-movies").join("mymod");
+    manifest(&dir, "mymod");
+    // Corrupt loose .gfx (wrong signature) and a valid
+    // loose .bk2 header (44-byte header + frame index).
+    write(&dir.join("Data/Libs/UI/hud.gfx"), b"NOPE not a movie");
+    let mut bk2 = Vec::new();
+    bk2.extend_from_slice(b"KB2j");
+    for value in [0u32, 1, 10, 1, 320, 240, 30, 1, 0, 0] {
+        bk2.extend_from_slice(&value.to_le_bytes());
+    }
+    bk2.resize(44 + 8 + 10, 0);
+    let total = bk2.len() as u32;
+    bk2[4..8].copy_from_slice(&(total - 8).to_le_bytes());
+    write(&dir.join("Data/Video/intro.bk2"), &bk2);
+    // Corrupt packed .bk2 (truncated) and valid packed
+    // .gfx: declared length must be checked against the
+    // pak index size, not the read prefix.
+    let mut gfx = b"GFX\x0a".to_vec();
+    gfx.extend_from_slice(&0u32.to_le_bytes());
+    // RECT 2000x1000 twips at 12 field bits + rate/count.
+    let mut bits: Vec<bool> = Vec::new();
+    let mut push = |value: u32, count: usize| {
+        for i in (0..count).rev() {
+            bits.push((value >> i) & 1 == 1);
+        }
+    };
+    push(12, 5);
+    push(0, 12);
+    push(2000, 12);
+    push(0, 12);
+    push(1000, 12);
+    while !bits.len().is_multiple_of(8) {
+        bits.push(false);
+    }
+    gfx.extend(
+        bits.chunks(8)
+            .map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | u8::from(*b))),
+    );
+    gfx.extend_from_slice(&(30u16 << 8).to_le_bytes());
+    gfx.extend_from_slice(&1u16.to_le_bytes());
+    let gfx_len = gfx.len() as u32;
+    gfx[4..8].copy_from_slice(&gfx_len.to_le_bytes());
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[
+            ("Video/broken.bk2".to_owned(), b"KB2j".to_vec()),
+            ("Libs/UI/ok.gfx".to_owned(), gfx),
+        ],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let movies: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidMovieHeader)
+        .collect();
+    assert_eq!(movies.len(), 2, "{:?}", report.findings);
+    assert!(
+        movies
+            .iter()
+            .any(|f| f.path.contains("hud.gfx") && f.detail.contains("not GFX/CFX")),
+        "{movies:?}"
+    );
+    assert!(
+        movies
+            .iter()
+            .any(|f| f.path.contains("broken.bk2") && f.detail.contains("truncated header")),
+        "{movies:?}"
+    );
+    assert_eq!(
+        FindingKind::InvalidMovieHeader.severity(),
+        Severity::Warning
+    );
+    assert_eq!(
+        FindingKind::InvalidMovieHeader.name(),
+        "invalid-movie-header"
     );
 }

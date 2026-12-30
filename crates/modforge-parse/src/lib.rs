@@ -44,6 +44,7 @@ pub mod lua;
 pub mod lua_api;
 pub mod material;
 pub mod mods;
+pub mod movie;
 pub mod pak;
 pub mod paths;
 pub mod props;

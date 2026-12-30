@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…e altre {0} righe — l'albero Raw file sotto le mostra tutte.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Filmato Scaleform (.gfx) — solo intestazione, non decodificato</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Video Bink 2 (.bk2) — solo intestazione, non decodificato</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Problemi intestazione</Cell>
+	</Row>
 </Table>

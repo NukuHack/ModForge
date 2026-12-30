@@ -1242,6 +1242,7 @@ impl App {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files
             && !self.scene_detail_ui(ui, target, entry)
+            && !self.movie_detail_ui(ui, target, entry)
         {
             self.typed_preview_ui(ui, target, entry);
         }
@@ -1560,6 +1561,41 @@ impl App {
         };
         let source = self.current_source();
         self.goto(kind, identity, source, LoadPolicy::Never);
+    }
+
+    /// Read-only `.gfx` / `.bk2` header metadata in the
+    /// Files detail: format/version, stage or dimensions,
+    /// frame rate/count/duration, audio tracks, and named
+    /// header problems. Nothing is decoded; the hex dump
+    /// stays in the raw section below. Returns false for
+    /// non-movie files.
+    fn movie_detail_ui(&self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) -> bool {
+        if !modforge_core::movie::is_movie_file(&entry.inner) {
+            return false;
+        }
+        let Some(detail) = &self.files_state(target).detail else {
+            muted_small(ui, "Loading preview…");
+            return true;
+        };
+        let Some(movie) = &detail.movie else {
+            // Detail landed without metadata (unreadable
+            // file): the raw section's note says why.
+            return true;
+        };
+        ui.label(
+            egui::RichText::new(self.t(match movie.kind {
+                modforge_core::movie::MovieKind::Gfx => "ui_movie_gfx",
+                modforge_core::movie::MovieKind::Bk2 => "ui_movie_bk2",
+            }))
+            .strong()
+            .color(ACCENT),
+        );
+        for line in &movie.lines {
+            muted_small(ui, line.clone());
+        }
+        let problems_title = self.t("ui_movie_problems");
+        warning_line(ui, &problems_title, &movie.problems);
+        true
     }
 
     /// File action row: save/copy for XML, Open in …
@@ -3889,6 +3925,7 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
         show_raw: false,
         text: None,
         hex_only,
+        movie: None,
     };
     if hex_only {
         // Lua raw section: hex of the saved file, paged
@@ -3903,6 +3940,33 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
         return note(preview);
     }
     if entry.size > PREVIEW_CAP {
+        // Movies over the cap still get header metadata
+        // from a 4 KiB prefix (a .bk2 is routinely bigger
+        // than the preview cap); hex pages in below it.
+        if modforge_core::movie::is_movie_file(&entry.inner) {
+            return match read_indexed_prefix(entry, modforge_core::movie::MOVIE_HEADER_BYTES) {
+                Ok(bytes) => {
+                    let movie =
+                        modforge_core::movie::movie_metadata(&entry.inner, &bytes, entry.size);
+                    let shown = bytes.len().min(512);
+                    FileDetail {
+                        preview: FilePreview::Hex {
+                            loaded: shown,
+                            text: hex_dump(&bytes[..shown]),
+                        },
+                        xml: None,
+                        novel: Vec::new(),
+                        saved_text: None,
+                        dirty: false,
+                        show_raw: false,
+                        text: None,
+                        hex_only,
+                        movie,
+                    }
+                }
+                Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
+            };
+        }
         // Binary files still page in as hex; text/XML over
         // the cap stays a note (clone/extract work either way).
         let preview = match read_indexed_prefix(entry, 512) {
@@ -3968,6 +4032,7 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
                 show_raw: false,
                 text: None,
                 hex_only,
+                movie: modforge_core::movie::movie_metadata(&entry.inner, &bytes, entry.size),
             }
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),

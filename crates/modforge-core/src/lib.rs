@@ -47,7 +47,8 @@ pub mod validate;
 // historical core path.
 pub use modforge_parse::{
     adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, inventory,
-    language, localization, log, lua, lua_api, material, pak, props, skin, storm, tex, util, xml,
+    language, localization, log, lua, lua_api, material, movie, pak, props, skin, storm, tex, util,
+    xml,
 };
 
 pub use error::{Error, Result};

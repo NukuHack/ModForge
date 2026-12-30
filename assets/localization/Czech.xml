@@ -1595,4 +1595,19 @@
 		<Cell/>
 		<Cell>…a dalších {0} řádků — strom Raw file níže ukazuje všechny.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Film Scaleform (.gfx) — pouze hlavička, nedekódováno</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Video Bink 2 (.bk2) — pouze hlavička, nedekódováno</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Problémy hlavičky</Cell>
+	</Row>
 </Table>
