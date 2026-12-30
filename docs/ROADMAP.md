@@ -16,7 +16,7 @@ TODOs — don't start them without the gate.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| PTF converter: full-file override → patched table with only differing rows/attrs (Warbox "Save Patch" is the reference; modding.wiki PTF guide) | M | 🎮 Converted mod loads *and applies*; delete-all-rows question answered first (below) |
+| 🎮 Validate the shipped PTF converter in game (below) | S | Converted mod loads *and applies*; delete-all-rows question answered |
 | Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 
 Order matters: checker → converter → binary writer. Each step is
@@ -42,10 +42,18 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   checks too; GUIDE). GUI surface shipped 2026-12-21 (Check mod folder + import summary, read-only). Fix offer shipped core + `--fix-ptf` + GUI Check-mod-folder button (exact entries, backups; desktop eyeball owed): drop the `.tbl`,
   optionally clean dummy empty-id rows, re-pack; show exact
   entries first, never rewrite silently.
-- Converter open question: can a patch express deleting every row
-  (the exclusivity-removal case), or is a zero-row patch ignored?
-  Check the PTF guide / official tools before promising conversion
-  for delete-all mods.
+- Converter shipped (core + `--convert-ptf` + Check-mod-folder
+  convert offer; GUIDE): whole differing rows only (Warbox "Save
+  Patch" entries-differ shape; attribute-level patch semantics
+  undocumented in every source checked — Warbox README, official
+  wiki mirror, community guides — so never emitted). Removal of
+  vanilla rows is likewise undocumented: keep-full by default
+  with removed rows named, `--removals drop|refuse` explicit.
+  Converter open question stays: can a patch express deleting
+  every row (the exclusivity-removal case), or is a zero-row
+  patch ignored? Until answered in game, delete-all tables keep
+  their full override with a named warning under every policy
+  except `refuse`.
 - Mitigation already shipped: export generates no 0-byte `.tbl`
   shadow for vanilla-named tables and a loose one no longer packs
   (patch tables keep the shadow pending validation 2).
@@ -54,7 +62,12 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   the 0-byte `.tbl` beside `__<mod>` patch tables needed, or dead
   weight export can stop emitting? (3) Does the dummy empty-id row
   alone break loading? (4) Do other vanilla tables crash the same
-  way, or only ones without a vanilla `.tbl` counterpart?
+  way, or only ones without a vanilla `.tbl` counterpart? (5) A
+  `--convert-ptf`-converted mod loads *and its patch rows apply*
+  (changed + new rows visible in game); (6) delete-all: does a
+  zero-row `__<mod>` patch delete every vanilla row or get
+  ignored (test on perk2perk_exclusivity with a throwaway mod —
+  the converter refuses to guess this until answered)?
 
 ## Tier 2 — Headless CLI
 

@@ -823,6 +823,37 @@ pub fn dedupe_lines<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<&'a Stri
     lines.filter(|line| seen.insert(line.as_str())).collect()
 }
 
+/// Which offer the Check-mod-folder modal button picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModCheckAction {
+    #[default]
+    None,
+    Fix,
+    Convert,
+}
+
+/// PTF conversion offer inside the check modal: the exact
+/// dry-run plan lines plus the user's removals choice.
+/// Applying re-plans on the worker (folder may have
+/// changed, and the checkbox changes the plan), so the
+/// lines are a preview, never the applied plan itself.
+pub struct ConvertOffer {
+    pub game_dir: String,
+    pub lines: Vec<String>,
+    pub actionable: usize,
+    /// `--removals drop` spelling: convert tables that
+    /// remove vanilla rows anyway. Delete-all tables stay
+    /// whole regardless (core enforces).
+    pub drop_removals: bool,
+}
+
+/// Fix and/or convert offers for one checked folder.
+pub struct ModCheckOffer {
+    pub folder: PathBuf,
+    pub fix_entries: Vec<String>,
+    pub convert: Option<ConvertOffer>,
+}
+
 pub enum Modal {
     Confirm {
         title: String,
@@ -833,13 +864,15 @@ pub enum Modal {
         title: String,
         body: String,
     },
-    /// Check mod folder report; `fix` carries the folder and
-    /// the exact fixable entries (PTF fix offer) when any —
-    /// confirming applies them with originals backed up.
+    /// Check mod folder report; `offer` carries the PTF fix
+    /// entries and/or the PTF conversion plan computed on
+    /// the check worker — the modal buttons pick which one
+    /// runs, originals backed up either way.
     ModCheck {
         title: String,
         body: String,
-        fix: Option<(PathBuf, Vec<String>)>,
+        offer: Option<ModCheckOffer>,
+        action: ModCheckAction,
     },
     AddToMod {
         // Owned snapshot: the modal outlives the frame that opened

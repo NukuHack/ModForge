@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>これらをマージ対象に選択</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>{0} 件のテーブルを変換（元ファイルはバックアップ済み）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>バニラ行を削除するテーブルも変換する（削除行は戻ります。全削除テーブルは常に全体のまま）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>テーブル全体の上書きをパッチテーブルに変換：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>{0} 件の修正を適用（元ファイルはバックアップ済み）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>修正可能な項目：</Cell>
+	</Row>
 </Table>

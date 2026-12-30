@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>将这些选入合并</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>转换 {0} 张表（已备份原文件）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>仍转换删除原版行的表（被删行会恢复；删全部的表始终保持整表）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>将整表覆盖转换为补丁表：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>应用 {0} 项修复（已备份原文件）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>可修复的条目：</Cell>
+	</Row>
 </Table>

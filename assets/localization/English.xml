@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Select these for merge</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Convert {0} table(s) (originals backed up)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Convert tables that remove vanilla rows anyway (removed rows come back; delete-all tables always stay whole)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Convert whole-table overrides to patch tables:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Apply {0} fix(es) (originals backed up)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Fixable entries:</Cell>
+	</Row>
 </Table>

@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Vybrat tyto pro sloučení</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Převést {0} tabulek (originály zálohovány)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Převést i tabulky odstraňující řádky vanilly (odstraněné řádky se vrátí; tabulky mažící vše zůstávají celé)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Převést přepsání celých tabulek na záplatové tabulky:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Použít {0} oprav (originály zálohovány)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Opravitelné položky:</Cell>
+	</Row>
 </Table>

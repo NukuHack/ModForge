@@ -2,9 +2,9 @@
 //! Settings, …) and the per-kind Browser state they share.
 
 use crate::app::{
-    open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, FilesTarget, GameRunningGate,
-    IncompleteLoadGate, JobMsg, LangTypeFilter, Modal, Page, UnloadTarget, ACCENT, DANGER, MUTED,
-    SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, ConvertOffer, FilesTarget,
+    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, ModCheckOffer, Modal, Page,
+    UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;

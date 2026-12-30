@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>將這些選入合併</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>轉換 {0} 張表（已備份原檔案）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>仍轉換刪除原版列的表（被刪列會恢復；刪全部的表始終保持整表）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>將整表覆寫轉換為修補表：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>套用 {0} 項修復（已備份原檔案）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>可修復的條目：</Cell>
+	</Row>
 </Table>

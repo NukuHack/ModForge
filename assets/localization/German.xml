@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Diese zum Zusammenführen auswählen</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>{0} Tabelle(n) umwandeln (Originale gesichert)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Tabellen, die Vanilla-Zeilen entfernen, trotzdem umwandeln (entfernte Zeilen kommen zurück; Alles-löschen-Tabellen bleiben ganz)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Ganz-Tabellen-Overrides in Patch-Tabellen umwandeln:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>{0} Reparatur(en) anwenden (Originale gesichert)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Reparierbare Einträge:</Cell>
+	</Row>
 </Table>

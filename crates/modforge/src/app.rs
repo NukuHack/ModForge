@@ -2780,6 +2780,68 @@ impl App {
         });
     }
 
+    /// Apply the PTF conversion offer from the check modal:
+    /// re-plan on the worker with the modal's removals
+    /// choice, back originals up, report applied/kept-full
+    /// in a follow-up modal. Same core as
+    /// `--convert-ptf --apply`; delete-all tables stay
+    /// whole under either removals choice.
+    pub(super) fn apply_ptf_convert_offer(
+        &mut self,
+        folder: PathBuf,
+        game_dir: String,
+        drop_removals: bool,
+    ) {
+        let config_dir = modforge_core::paths::config_dir();
+        self.spawn_job("ui_loading", move |tx| {
+            let body = (|| -> Result<String, String> {
+                use modforge_core::ptf_convert::{RemovalPolicy, TableAction};
+                let removals = if drop_removals {
+                    RemovalPolicy::DropRemovals
+                } else {
+                    RemovalPolicy::KeepFull
+                };
+                let plan = modforge_core::ptf_convert::plan_convert_ptf(
+                    &folder,
+                    Path::new(&game_dir),
+                    removals,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut lines = plan.describe_lines();
+                if !plan.has_work() {
+                    lines.push("Nothing to convert.".to_owned());
+                    return Ok(lines.join("\n"));
+                }
+                let backup = modforge_core::ptf_fix::backup_dir_for_kind(
+                    &config_dir,
+                    &folder,
+                    "ptf-convert",
+                );
+                let outcome =
+                    modforge_core::ptf_convert::apply_convert_ptf(&folder, &plan, &backup)
+                        .map_err(|e| e.to_string())?;
+                lines.extend(outcome.applied.iter().map(|l| format!("did {l}")));
+                lines.extend(
+                    plan.tables
+                        .iter()
+                        .filter(|t| matches!(t.action, TableAction::KeepFull { .. }))
+                        .map(modforge_core::ptf_convert::TableConversion::describe),
+                );
+                lines.extend(outcome.warnings.iter().map(|w| format!("warning: {w}")));
+                lines.push(outcome.validation);
+                lines.push(format!("Originals backed up in {}", backup.display()));
+                lines.push("Run Check mod folder again to verify.".to_owned());
+                Ok(lines.join("\n"))
+            })()
+            .unwrap_or_else(|e| format!("Conversion failed: {e}"));
+            let _ = tx.send(JobMsg::ModCheckDone(
+                "PTF conversion".to_owned(),
+                body,
+                None,
+            ));
+        });
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             // Busy clears on JobDone/Failed, not on the first
@@ -2844,11 +2906,16 @@ impl App {
                     };
                     self.show_message_modal(title, body);
                 }
-                JobMsg::ModCheckDone(title, body, fix) => {
+                JobMsg::ModCheckDone(title, body, offer) => {
                     if self.modal.is_some() {
                         self.success(format!("{title}: {body}"));
                     } else {
-                        self.modal = Some(Modal::ModCheck { title, body, fix });
+                        self.modal = Some(Modal::ModCheck {
+                            title,
+                            body,
+                            offer,
+                            action: ModCheckAction::None,
+                        });
                     }
                 }
                 JobMsg::ModContentLoaded { loaded, then } => {

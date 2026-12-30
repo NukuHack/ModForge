@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Sélectionner pour la fusion</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Convertir {0} table(s) (originaux sauvegardés)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Convertir quand même les tables supprimant des lignes vanilla (les lignes supprimées reviennent ; les tables tout-supprimer restent entières)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Convertir les remplacements de tables entières en tables patch :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Appliquer {0} correction(s) (originaux sauvegardés)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Entrées réparables :</Cell>
+	</Row>
 </Table>

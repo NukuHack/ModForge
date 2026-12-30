@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Вибрати для об'єднання</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Перетворити таблиць: {0} (оригінали збережено)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Перетворювати й таблиці, що видаляють ванільні рядки (видалені рядки повернуться; таблиці, що видаляють усе, завжди лишаються цілими)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Перетворити заміни цілих таблиць на патч-таблиці:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Застосувати виправлень: {0} (оригінали збережено)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Виправні записи:</Cell>
+	</Row>
 </Table>

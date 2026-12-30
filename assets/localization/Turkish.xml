@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Bunları birleştirme için seç</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>{0} tabloyu dönüştür (özgünler yedeklendi)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Vanilla satırlarını kaldıran tabloları yine de dönüştür (kaldırılan satırlar geri gelir; her şeyi silen tablolar hep bütün kalır)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Tüm tablo geçersiz kılmalarını yama tablolarına dönüştür:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>{0} düzeltmeyi uygula (özgünler yedeklendi)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Düzeltilebilir girdiler:</Cell>
+	</Row>
 </Table>

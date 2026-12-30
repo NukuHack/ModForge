@@ -1,8 +1,8 @@
 //! Modal dialogs and confirm-action dispatch.
 
 use super::{
-    open_in_browser, App, BundleIds, CloseState, ConfirmAction, GameRunningGate, JobMsg, Modal,
-    PendingDiscard, MUTED, SURFACE,
+    open_in_browser, App, BundleIds, CloseState, ConfirmAction, GameRunningGate, JobMsg,
+    ModCheckAction, Modal, PendingDiscard, MUTED, SURFACE,
 };
 
 impl App {
@@ -116,35 +116,72 @@ impl App {
                             close = true;
                         }
                     }
-                    Modal::ModCheck { title, body, fix } => {
+                    Modal::ModCheck {
+                        title,
+                        body,
+                        offer,
+                        action,
+                    } => {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
+                        // Headings/labels resolved before the
+                        // scroll closure borrows the offer.
+                        let fix_heading = self.t("ui_ptf_fixable_entries");
+                        let convert_heading = self.t("ui_ptf_convert_heading");
+                        let drop_label = self.t("ui_ptf_convert_drop_removals");
                         Self::modal_scroll(ui, "modal_mod_check", 300.0, |ui| {
                             ui.label(body.as_str());
-                            if let Some((_, entries)) = fix {
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new("Fixable entries:").strong());
-                                for entry in entries {
-                                    ui.label(format!("• {entry}"));
+                            if let Some(offer) = offer {
+                                if !offer.fix_entries.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(&fix_heading).strong());
+                                    for entry in &offer.fix_entries {
+                                        ui.label(format!("• {entry}"));
+                                    }
+                                }
+                                if let Some(convert) = &mut offer.convert {
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(&convert_heading).strong());
+                                    for line in &convert.lines {
+                                        ui.label(line.as_str());
+                                    }
+                                    ui.checkbox(&mut convert.drop_removals, &drop_label);
                                 }
                             }
                         });
                         ui.add_space(14.0);
-                        match fix {
-                            Some((_, entries)) => {
-                                let label = format!(
-                                    "Fix {} entr{} (originals backed up)",
-                                    entries.len(),
-                                    if entries.len() == 1 { "y" } else { "ies" }
-                                );
-                                close = self.modal_action(ui, &label, || confirmed = true);
-                            }
-                            None => {
-                                if ui.button("OK").clicked() {
-                                    close = true;
+                        // One row, buttons only for offers that
+                        // exist; the row shape is fixed for the
+                        // life of the modal (no layout shift).
+                        ui.horizontal(|ui| {
+                            if let Some(offer) = offer {
+                                if !offer.fix_entries.is_empty() {
+                                    let label = self.tf(
+                                        "ui_ptf_fix_button",
+                                        &[&offer.fix_entries.len().to_string()],
+                                    );
+                                    if ui.button(label).clicked() {
+                                        *action = ModCheckAction::Fix;
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                }
+                                if let Some(convert) = &offer.convert {
+                                    let label = self.tf(
+                                        "ui_ptf_convert_button",
+                                        &[&convert.actionable.to_string()],
+                                    );
+                                    if ui.button(label).clicked() {
+                                        *action = ModCheckAction::Convert;
+                                        confirmed = true;
+                                        close = true;
+                                    }
                                 }
                             }
-                        }
+                            if ui.button(self.t("ui_close")).clicked() {
+                                close = true;
+                            }
+                        });
                     }
                     Modal::AddToMod { selected, .. } => {
                         ui.heading(self.t("ui_add_to_mod_title"));
@@ -327,9 +364,21 @@ impl App {
             Modal::LargeModLoad { mods, action, .. } => {
                 self.confirm_large_load(&mods, action);
             }
-            Modal::ModCheck { fix, .. } => {
-                if let Some((folder, _)) = fix {
-                    self.apply_ptf_fix_offer(folder);
+            Modal::ModCheck { offer, action, .. } => {
+                if let Some(offer) = offer {
+                    match action {
+                        ModCheckAction::Fix => self.apply_ptf_fix_offer(offer.folder),
+                        ModCheckAction::Convert => {
+                            if let Some(convert) = offer.convert {
+                                self.apply_ptf_convert_offer(
+                                    offer.folder,
+                                    convert.game_dir,
+                                    convert.drop_removals,
+                                );
+                            }
+                        }
+                        ModCheckAction::None => {}
+                    }
                 }
             }
         }

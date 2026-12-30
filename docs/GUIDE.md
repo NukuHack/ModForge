@@ -1508,6 +1508,37 @@ commands: 0 clean or warnings/info only, 1 on any error finding (or
 an unscannable folder), 2 on usage errors. `--json` prints the same
 findings machine-readably (severity, kind, path, origin, message).
 
+**PTF converter** (`--convert-ptf`, and the convert offer in the
+Check-mod-folder modal): a vanilla-named whole-table XML override
+becomes `<table>__<modid>.xml` holding only the rows that differ
+from the base game (Warbox "Save Patch" shape; whole differing
+rows, never attribute-level patches — no source documents those
+semantics). Loose and pak tables, registry identity (composite
+keys included) with a guid/id/name generic fallback, unknown row
+children carried verbatim, dummy empty-id rows dropped and
+counted, a row-identical override dropped and named, the 0-byte
+vanilla `.tbl` crash shadow dropped with it and the 0-byte patch
+shadow generated, non-table XML and localisation patches
+untouched. Dry-run plan first (exact files, changed/new/removed/
+dummy counts, warnings); apply re-checks source fingerprints,
+backs originals up, writes `ptf-conversion.txt` provenance,
+re-runs the checker and rolls back on any failure or newly
+introduced checker error. **Deletions are never guessed:** a
+patch table has no known way to express removing a vanilla row,
+so a table that removes rows stays a full override with the
+removed rows named (`--removals keep-full`, the default), converts
+anyway only on explicit `--removals drop` (removed rows come
+back, warned), or refuses the whole conversion
+(`--removals refuse`). A table deleting *every* vanilla row
+(dummy rows do not count — the perk-exclusivity shape) always
+stays whole except under `refuse`: whether a zero-row patch
+deletes everything or is ignored is still unanswered in game.
+Binary sibling `.tbl`, an existing patch of the same name,
+differing duplicate rows, foreign rows and unparseable XML also
+keep the table whole with the reason named; exit 1 whenever any
+table was kept whole. 🎮 In-game validation owed: a converted mod
+loads *and applies*, and the delete-all question.
+
 ## Command line
 
 The same binary is a texture converter CLI:
@@ -1556,6 +1587,21 @@ ModForge --fix-ptf <mod-folder> [--apply] [--json]
                                          # dry-run unless --apply, which
                                          # backs originals up under
                                          # config Backups/ptf-fix/ first
+ModForge --convert-ptf <mod-folder> [--vanilla <path>]
+                       [--apply|--dry-run] [--json]
+                       [--removals keep-full|drop|refuse]
+                                         # whole-table XML overrides ->
+                                         # <table>__<modid>.xml patch
+                                         # tables, only rows differing
+                                         # from vanilla (game folder,
+                                         # Data/, Tables.pak or extracted
+                                         # tree; default: configured game
+                                         # dir); dry-run unless --apply
+                                         # (backups under config
+                                         # Backups/ptf-convert/, checker
+                                         # re-run, rollback on failure,
+                                         # ptf-conversion.txt provenance);
+                                         # exit 1 if any table kept whole
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
                                          # later: --diff snap.json (exit 1 on
                                          # new parse failures)
@@ -1669,7 +1715,7 @@ tried by hand; the logic underneath is tested.
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
 | Headless `--export <mod-id>` / `--export-preset <name>` (`--json` report; presets in config-dir `export-presets.json` via `--save/--list/--delete-export-preset`, unknown keys preserved, malformed file errors naming it): same core `export_mod_full` as the GUI Export button (byte-identical folder vs the manual manifest/config/packing sequence, test-pinned), version bump only when exported paks changed and never on first export, game-running/incomplete-load refusals unless explicitly allowed, duplicate-modid folders refuse naming both | Tested (core + CLI parse + synthetic end-to-end) |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel) | Tested (fixture folders/paks per class); GUI not screenshot-verified |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel); PTF converter `--convert-ptf` + convert offer in the same modal (dry-run plan, whole differing rows, removals keep-full/drop/refuse, delete-all always kept whole, backups + checker re-run + rollback, provenance file) | Tested (fixture folders/paks per class; converter: changed/new/removed/delete-all/identical/duplicate/dummy, loose+pak, case variants, rollback); GUI not screenshot-verified; converted mod applying in game 🎮 owed |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
 | `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |

@@ -8,8 +8,8 @@ use super::{
     load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
     muted_small, open_in_file_manager, page_header, primary_button, search_field, section_label,
     text_buffer_ui, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
-    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
+    ConvertOffer, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModCheckOffer,
+    ModData, ModForm, ModItem, Modal, Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -683,26 +683,67 @@ impl App {
             .filter(|f| f.is_dir())
             .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
         let title = format!("Mod check — {}", m.title());
+        let game_dir = forge.user_config.game_dir.clone();
         // Worker thread: the checker walks loose files, reads
         // pak central directories and decompresses table XML —
         // on the click it froze the frame for a large mod.
         self.spawn_job("ui_loading", move |tx| {
-            let (body, fix) = match modforge_core::validate::validate_mod_folder(&folder) {
+            let (body, offer) = match modforge_core::validate::validate_mod_folder(&folder) {
                 Ok(report) => {
                     // Exact fixable entries ride along: the
                     // modal offers the fix, never applies it
                     // silently (same plan as --fix-ptf).
-                    let plan = modforge_core::ptf_fix::plan_ptf_fix(&folder)
-                        .unwrap_or_default();
-                    let fix = (!plan.is_empty()).then(|| {
-                        (
-                            folder.clone(),
-                            plan.iter()
-                                .map(modforge_core::ptf_fix::PtfFixAction::describe)
-                                .collect(),
-                        )
+                    let fix_entries: Vec<String> =
+                        modforge_core::ptf_fix::plan_ptf_fix(&folder)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(modforge_core::ptf_fix::PtfFixAction::describe)
+                            .collect();
+                    // PTF conversion dry-run against the
+                    // configured game dir (same plan as
+                    // --convert-ptf): exact tables, counts and
+                    // kept-full reasons in the modal. A plan
+                    // failure is named in the body only when
+                    // the checker actually saw whole-table
+                    // overrides to convert.
+                    let mut body = report.to_text();
+                    let convert = if game_dir.trim().is_empty() {
+                        None
+                    } else {
+                        match modforge_core::ptf_convert::plan_convert_ptf(
+                            &folder,
+                            std::path::Path::new(&game_dir),
+                            modforge_core::ptf_convert::RemovalPolicy::KeepFull,
+                        ) {
+                            Ok(plan) if !plan.tables.is_empty() => Some(ConvertOffer {
+                                game_dir: game_dir.clone(),
+                                lines: plan.describe_lines(),
+                                actionable: plan.actionable(),
+                                drop_removals: false,
+                            }),
+                            Ok(_) => None,
+                            Err(e) => {
+                                if report.findings.iter().any(|f| {
+                                    f.kind
+                                        == modforge_core::validate::FindingKind::VanillaTableOverride
+                                }) {
+                                    let _ = write!(
+                                        body,
+                                        "\nPTF conversion unavailable: {e}\n"
+                                    );
+                                }
+                                None
+                            }
+                        }
+                    };
+                    let offer = (!fix_entries.is_empty() || convert.is_some()).then(|| {
+                        ModCheckOffer {
+                            folder: folder.clone(),
+                            fix_entries,
+                            convert,
+                        }
                     });
-                    (report.to_text(), fix)
+                    (body, offer)
                 }
                 Err(e) => (
                     format!(
@@ -712,7 +753,7 @@ impl App {
                     None,
                 ),
             };
-            let _ = tx.send(JobMsg::ModCheckDone(title, body, fix));
+            let _ = tx.send(JobMsg::ModCheckDone(title, body, offer));
         });
     }
 

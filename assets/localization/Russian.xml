@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Выбрать для объединения</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Преобразовать таблиц: {0} (оригиналы сохранены)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Преобразовывать и таблицы, удаляющие ванильные строки (удалённые строки вернутся; таблицы, удаляющие всё, всегда остаются целыми)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Преобразовать замены целых таблиц в патч-таблицы:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Применить исправлений: {0} (оригиналы сохранены)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Исправимые записи:</Cell>
+	</Row>
 </Table>

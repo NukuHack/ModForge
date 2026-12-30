@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Vybrať tieto na zlúčenie</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Previesť {0} tabuliek (originály zálohované)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Previesť aj tabuľky odstraňujúce riadky vanilly (odstránené riadky sa vrátia; tabuľky mažúce všetko zostávajú celé)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Previesť prepísania celých tabuliek na záplatové tabuľky:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Použiť {0} opráv (originály zálohované)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Opraviteľné položky:</Cell>
+	</Row>
 </Table>

@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Ezek kijelölése összevonáshoz</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>{0} tábla átalakítása (eredetik mentve)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>A vanilla sorokat törlő táblák átalakítása is (a törölt sorok visszatérnek; a mindent törlő táblák mindig egészek maradnak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Teljes tábla felülírások átalakítása patch táblákká:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>{0} javítás alkalmazása (eredetik mentve)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Javítható bejegyzések:</Cell>
+	</Row>
 </Table>

@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>Wybierz te do scalenia</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Konwertuj {0} tabel (oryginały zapisane)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Konwertuj także tabele usuwające wiersze vanilli (usunięte wiersze wrócą; tabele usuwające wszystko zawsze zostają całe)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Konwertuj nadpisania całych tabel na tabele łatkowe:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Zastosuj {0} poprawek (oryginały zapisane)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Wpisy do naprawy:</Cell>
+	</Row>
 </Table>

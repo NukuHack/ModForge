@@ -1630,4 +1630,29 @@
 		<Cell/>
 		<Cell>병합 대상으로 선택</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>테이블 {0}개 변환 (원본 백업됨)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>바닐라 행을 제거하는 테이블도 변환 (제거된 행은 돌아오며, 전체 삭제 테이블은 항상 그대로 유지)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>전체 테이블 덮어쓰기를 패치 테이블로 변환:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>수정 {0}개 적용 (원본 백업됨)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>수정 가능한 항목:</Cell>
+	</Row>
 </Table>
