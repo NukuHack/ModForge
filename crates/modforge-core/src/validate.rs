@@ -348,6 +348,12 @@ pub enum FindingKind {
     /// CryEngine cfg syntax, the game logs an error per
     /// line and ignores it. Save rewrites them as `;`.
     InvalidCfgComment,
+    /// Native `.asi`/DLL binary shipped in a data mod:
+    /// inert inside a pak or mod folder (ASI plugins load
+    /// only beside the loader in `Bin/<build>/`, KCSE DLLs
+    /// only under `KCSE/Plugins/`), and game-version
+    /// fragile wherever it does load.
+    NativeBinary,
     /// `.gfx` / `.bk2` whose header cannot describe a movie
     /// (wrong signature, truncated, declared length mismatch,
     /// zero dimensions/frame rate, unknown revision, audio
@@ -383,6 +389,7 @@ impl FindingKind {
             | Self::ShadowedPakEntry
             | Self::MissingLuaEntryPoint
             | Self::InvalidCfgComment
+            | Self::NativeBinary
             | Self::InvalidMovieHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -473,6 +480,12 @@ impl FindingKind {
             Self::InvalidCfgComment => {
                 "invalid cfg comment marker(s): the game logs an error and ignores \
                  those lines; ModForge rewrites them as ';' on save"
+            }
+            Self::NativeBinary => {
+                "native .asi/DLL binary in a data mod: nothing loads it from a pak or mod folder \
+                 (ASI plugins belong beside the loader in Bin/<build>/, KCSE DLLs under \
+                 KCSE/Plugins/); native mods hook game internals, so expect breakage after \
+                 game patches and suspect them first on crashes"
             }
             Self::InvalidMovieHeader => {
                 "movie header is invalid; the game may not play this .gfx/.bk2 \
@@ -1282,6 +1295,16 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 .or_default()
                 .insert(rel.clone());
         }
+        if let Some(kind) = crate::native_mod::classify_native_path(&rel)
+            && kind != crate::native_mod::NativeKind::KcsePlugin
+        {
+            collector.push(
+                FindingKind::NativeBinary,
+                rel.clone(),
+                Origin::Loose,
+                format!("{} ({})", kind.label(), kind.name()),
+            );
+        }
         let Some(inner) = strip_data_prefix(&rel) else {
             // Not table data; may still define localisation keys.
             check_localization_file(
@@ -1719,6 +1742,18 @@ fn check_pak(
             Origin::Pak(pak_rel.to_owned()),
             report.mod_id.as_deref(),
         );
+        if let Some(kind) = crate::native_mod::classify_native_path(inner) {
+            collector.push(
+                FindingKind::NativeBinary,
+                inner.clone(),
+                Origin::Pak(pak_rel.to_owned()),
+                format!(
+                    "{} ({}) inside a pak; native code never loads from a pak",
+                    kind.label(),
+                    kind.name()
+                ),
+            );
+        }
         scan.observe_lua(inner);
         scan.pak_inner_paths
             .entry(inner.replace('\\', "/").to_lowercase())

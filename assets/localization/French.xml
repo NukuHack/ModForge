@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>Export du modèle en GLB…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Mods natifs (ASI)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Reconnaissance uniquement : ModForge ne construit, n'injecte ni n'exécute jamais de code natif. Les mods natifs s'accrochent aux internes du jeu, cassent après les patchs et sont les premiers suspects en cas de crash.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Aucun trouvé dans Bin/, la racine du jeu ou Mods/*/KCSE/Plugins/.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Désactiver</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Activer</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>Modifier l'INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Le renommage est le mécanisme de désactivation : le chargeur ne prend que la vraie extension .asi/.dll. Le contenu est intact et le fichier renommé est sa propre sauvegarde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Commentaires et ordre préservés ; l'enregistrement sauvegarde d'abord l'original en &lt;nom&gt;.ini.modforge.bak.</Cell>
+	</Row>
 </Table>

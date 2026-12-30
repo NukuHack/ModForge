@@ -123,6 +123,38 @@ and the action does not proceed. CLI spelling: `--allow-large-mod`.
 Identical warning toasts show once per page visit; leaving and
 returning shows them again.
 
+**Native (ASI) mods** (button on this page) lists the other half of
+KCD2 modding — native code — recognition only: ModForge never builds,
+injects, hooks or executes it. The scan (on the click, never at
+startup) covers the game root, `Bin/<build>/` and its `plugins/` /
+`scripts/` subfolders (where an Ultimate ASI Loader proxy DLL such as
+`dinput8.dll` loads every `.asi` beside it), mod roots, and
+`Mods/<mod>/KCSE/Plugins/` (KCSE DLLs), pairing same-stem `.ini`
+configs. Each entry says whether anything loads it from where it sits;
+warnings name a missing loader, a plugin no loader covers, multiple
+loaders, duplicate plugin names, enabled+disabled copies, and inert
+binaries in mod folders. **Disable/Enable** renames `.asi` ⇄
+`.asi.disabled` after a confirm naming the exact paths (the loader
+only picks up the real extension; the renamed file is its own
+backup); **Edit INI** edits the config text with comments/order
+preserved, backing the original up to `<name>.ini.modforge.bak`.
+Native mods hook game internals: expect breakage after game patches,
+and suspect them first on crashes (disable all, retest, re-enable one
+by one). Headless: `--native-mods [--json]`,
+`--native-disable/--native-enable <path> [--apply]`,
+`--native-ini-set <ini> <section> <key> <value> [--apply]`, and
+`--native-install <archive.zip> [--apply]` — the last plans exact
+destinations only when the archive layout is unambiguous (root
+`.asi`/INI/loader files to the unique `Bin/<build>/` holding
+`WHGame.dll`, `Bin/…` or `Mods/<mod>/KCSE/Plugins/…` trees, one
+wrapper folder stripped) and refuses whole, naming every problem
+entry, otherwise; it never overwrites an existing file. Layout
+references: [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools)
+and [DetourModKit](https://github.com/tkhquang/DetourModKit) (MIT;
+read for layout semantics, no code copied). A native binary shipped
+inside a data mod or pak is a `--validate` warning (`native-binary`):
+nothing loads it from there.
+
 ### Mod edit (opened from Mods)
 
 One mod's metadata (name, id, author, version, supported game versions — with an

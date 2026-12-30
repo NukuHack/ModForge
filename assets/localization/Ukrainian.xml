@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>Експорт моделі в GLB…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Нативні (ASI) моди</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Лише розпізнавання: ModForge ніколи не збирає, не впроваджує й не запускає нативний код. Нативні моди чіпляються за нутрощі гри, ламаються після патчів і першими підозрюються при вильотах.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Не знайдено в Bin/, корені гри або Mods/*/KCSE/Plugins/.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Вимкнути</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Увімкнути</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>Змінити INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Перейменування — механізм вимкнення: завантажувач бере лише справжнє розширення .asi/.dll. Вміст не чіпається, а перейменований файл — власна резервна копія.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Коментарі й порядок зберігаються; при збереженні оригінал спочатку копіюється в &lt;ім'я&gt;.ini.modforge.bak.</Cell>
+	</Row>
 </Table>

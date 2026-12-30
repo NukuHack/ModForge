@@ -2,7 +2,7 @@
 
 use super::{
     open_in_browser, App, BundleIds, CloseState, ConfirmAction, GameRunningGate, JobMsg,
-    ModCheckAction, Modal, PendingDiscard, MUTED, SURFACE,
+    ModCheckAction, Modal, NativeAction, PendingDiscard, MUTED, SURFACE,
 };
 
 impl App {
@@ -290,6 +290,81 @@ impl App {
                         let ok = self.t("ui_mod_export_as");
                         close = self.modal_action(ui, &ok, || confirmed = true);
                     }
+                    Modal::NativeMods { report, action } => {
+                        ui.heading(self.t("ui_native_mods_title"));
+                        ui.add_space(8.0);
+                        ui.label(self.t("ui_native_mods_note"));
+                        ui.add_space(8.0);
+                        let disable_label = self.t("ui_native_disable");
+                        let enable_label = self.t("ui_native_enable");
+                        let ini_label = self.t("ui_native_edit_ini");
+                        Self::modal_scroll(ui, "modal_native_mods", 320.0, |ui| {
+                            if report.entries.is_empty() {
+                                ui.label(self.t("ui_native_none"));
+                            }
+                            for entry in &report.entries {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!(
+                                        "{} [{}] {}",
+                                        if entry.kind.loads() { "loads" } else { "inert" },
+                                        entry.kind.name(),
+                                        entry.rel
+                                    ));
+                                    use modforge_core::native_mod::NativeKind as K;
+                                    let toggle = match entry.kind {
+                                        K::Asi | K::KcsePlugin => {
+                                            ui.button(&disable_label).clicked().then_some(false)
+                                        }
+                                        K::Disabled => {
+                                            ui.button(&enable_label).clicked().then_some(true)
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(enable) = toggle {
+                                        *action = NativeAction::Toggle {
+                                            path: entry.path.clone(),
+                                            enable,
+                                        };
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                    let ini = entry.ini.clone().or_else(|| {
+                                        (entry.kind == K::IniConfig).then(|| entry.path.clone())
+                                    });
+                                    if let Some(ini) = ini
+                                        && ui.button(&ini_label).clicked()
+                                    {
+                                        *action = NativeAction::EditIni(ini);
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                });
+                            }
+                            for warning in &report.warnings {
+                                ui.add_space(4.0);
+                                ui.label(format!("\u{26a0} {warning}"));
+                            }
+                        });
+                        ui.add_space(14.0);
+                        if ui.button(self.t("ui_close")).clicked() {
+                            close = true;
+                        }
+                    }
+                    Modal::NativeIni { path, text } => {
+                        ui.heading(format!("INI — {}", path.display()));
+                        ui.add_space(8.0);
+                        ui.label(self.t("ui_native_ini_note"));
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_native_ini", 320.0, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(text)
+                                    .desired_width(f32::INFINITY)
+                                    .code_editor(),
+                            );
+                        });
+                        let save_label = self.t("ui_settings_save");
+                        close = self.modal_action(ui, &save_label, || confirmed = true);
+                    }
                     Modal::LargeModLoad { body, .. } => {
                         ui.heading("Large mod");
                         ui.add_space(8.0);
@@ -361,6 +436,42 @@ impl App {
                 );
             }
             Modal::Message { .. } => {}
+            Modal::NativeMods { action, .. } => match action {
+                NativeAction::None => {}
+                NativeAction::Toggle { path, enable } => {
+                    match modforge_core::native_mod::plan_toggle(&path, enable) {
+                        Ok((from, to)) => {
+                            let title = self.t(if enable {
+                                "ui_native_enable"
+                            } else {
+                                "ui_native_disable"
+                            });
+                            let body = format!(
+                                "{} -> {}\n\n{}",
+                                from.display(),
+                                to.display(),
+                                self.t("ui_native_toggle_note")
+                            );
+                            self.confirm(title, body, ConfirmAction::NativeToggle { path, enable });
+                        }
+                        Err(e) => self.error(e.to_string()),
+                    }
+                }
+                NativeAction::EditIni(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.modal = Some(Modal::NativeIni { path, text });
+                    }
+                    Err(e) => self.error(format!("{}: {e}", path.display())),
+                },
+            },
+            Modal::NativeIni { path, text } => {
+                match modforge_core::native_mod::save_ini_text(&path, &text) {
+                    Ok(backup) => {
+                        self.success(format!("{} (backup {})", path.display(), backup.display()));
+                    }
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
             Modal::LargeModLoad { mods, action, .. } => {
                 self.confirm_large_load(&mods, action);
             }
@@ -569,6 +680,16 @@ impl App {
             }
             ConfirmAction::InstallAnyway(files) => {
                 self.install_archives(files, GameRunningGate::Confirmed);
+            }
+            ConfirmAction::NativeToggle { path, enable } => {
+                match modforge_core::native_mod::apply_toggle(&path, enable) {
+                    Ok(to) => self.success(format!(
+                        "{} {}",
+                        if enable { "Enabled" } else { "Disabled" },
+                        to.display()
+                    )),
+                    Err(e) => self.error(e.to_string()),
+                }
             }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on

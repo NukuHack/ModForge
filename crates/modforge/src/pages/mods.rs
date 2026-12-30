@@ -141,6 +141,13 @@ impl App {
             if ui.button(self.t("ui_mod_restore")).clicked() {
                 self.restore_pick();
             }
+            if ui
+                .button(self.t("ui_native_mods_title"))
+                .on_hover_text(self.t("ui_native_mods_note"))
+                .clicked()
+            {
+                self.open_native_mods();
+            }
             // Mods root derives from the configured game
             // directory (a mods-only workspace is its own
             // root); without one there is nothing to open.
@@ -413,6 +420,23 @@ impl App {
                 }
             }
             let _ = tx.send(JobMsg::Installed(placed, errors));
+        });
+    }
+
+    /// Native (ASI/DLL) mods in the game folder: shallow
+    /// scan of the loader/KCSE locations on the click
+    /// (never at startup), list + rename toggle + INI
+    /// edit in a modal. Nothing is executed.
+    pub(super) fn open_native_mods(&mut self) {
+        let game_dir = self.forge().user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            self.warn_key("ui_loadout_no_gamedir", &[]);
+            return;
+        }
+        let report = modforge_core::native_mod::scan_game_native(std::path::Path::new(&game_dir));
+        self.modal = Some(Modal::NativeMods {
+            report,
+            action: crate::app::NativeAction::None,
         });
     }
 

@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>모델을 GLB로 내보내는 중…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>네이티브 (ASI) 모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>인식 전용: ModForge는 네이티브 코드를 빌드, 주입, 실행하지 않습니다. 네이티브 모드는 게임 내부에 후킹하며 패치 후 깨지고 충돌 시 첫 번째 용의자입니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Bin/, 게임 루트, Mods/*/KCSE/Plugins/에서 찾지 못했습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>비활성화</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>활성화</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI 편집</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>이름 변경이 비활성화 메커니즘입니다: 로더는 실제 .asi/.dll 확장자만 가져옵니다. 내용은 그대로이며 이름이 바뀐 파일이 자체 백업입니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>주석과 순서가 보존됩니다. 저장 시 원본이 먼저 &lt;이름&gt;.ini.modforge.bak으로 백업됩니다.</Cell>
+	</Row>
 </Table>

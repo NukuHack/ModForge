@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>正在将模型导出为 GLB…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>原生 (ASI) 模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>仅识别：ModForge 从不构建、注入或运行原生代码。原生模组会挂钩游戏内部，游戏更新后容易失效，崩溃时先怀疑它们。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>在 Bin/、游戏根目录或 Mods/*/KCSE/Plugins/ 中未找到。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>禁用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>启用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>编辑 INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>重命名即禁用机制：加载器只拾取真正的 .asi/.dll 扩展名。文件内容不变，重命名后的文件就是它自己的备份。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>注释和顺序会保留；保存前原文件备份为 &lt;名称&gt;.ini.modforge.bak。</Cell>
+	</Row>
 </Table>

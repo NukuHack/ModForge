@@ -894,6 +894,7 @@ fn const_enum_names_are_byte_identical() {
             "localization-patch-mismatch",
             "shadowed-pak-entry",
             "invalid-cfg-comment",
+            "native-binary",
             "invalid-movie-header",
         ]
     );
@@ -1501,4 +1502,26 @@ fn validate_flags_invalid_movie_headers_loose_and_pak() {
         FindingKind::InvalidMovieHeader.name(),
         "invalid-movie-header"
     );
+}
+
+#[test]
+fn validate_flags_native_binaries() {
+    let dir = temp("validate-native").join("natmod");
+    manifest(&dir, "natmod");
+    write(&dir.join("Stray.asi"), b"asi");
+    write(&dir.join("KCSE/Plugins/ok.dll"), b"dll");
+    write_pak(
+        &dir.join("Data/natmod.pak"),
+        &[("Libs/Hidden.dll".to_owned(), b"dll".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let native: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::NativeBinary)
+        .collect();
+    assert_eq!(native.len(), 2, "{:?}", report.findings);
+    assert!(native.iter().any(|f| f.path == "Stray.asi"));
+    assert!(native.iter().any(|f| f.path == "Libs/Hidden.dll"));
 }

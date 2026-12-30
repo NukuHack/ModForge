@@ -99,6 +99,11 @@ How the pieces fit together:
   [KCD2 Blender Toolkit](https://github.com/LuneMods/KCD2-Blender-Toolkit)
   folder is detect-only (its converter is found in the tools folder;
   the toolkit itself is not copied or invoked as an add-on).
+- Native (ASI) mod recognition and the Sound/Animation Framework
+  authoring checks follow the layouts documented by
+  [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools) and
+  [DetourModKit](https://github.com/tkhquang/DetourModKit) (MIT;
+  read for semantics, no code copied, runtimes never ported).
 - Texture codecs: [rusty_dds](https://github.com/Remade-With-Rust/rusty_dds).
   All bundled dependencies: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 

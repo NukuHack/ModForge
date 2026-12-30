@@ -1132,3 +1132,142 @@ pub fn export_glb_cli(
         Err(e) => runtime_error(&e.to_string()),
     }
 }
+
+/// `--native-mods [--json]`: native (ASI/DLL) mods in the
+/// configured game folder, recognition only.
+pub fn native_mods_cli(json: bool) -> std::process::ExitCode {
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let report = modforge_core::native_mod::scan_game_native(std::path::Path::new(&game_dir));
+    if json {
+        let entries: Vec<serde_json::Value> = report
+            .entries
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "path": e.rel,
+                    "kind": e.kind.name(),
+                    "loads": e.kind.loads(),
+                    "size": e.size,
+                    "ini": e.ini.as_ref().map(|p| p.display().to_string()),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"entries": entries, "warnings": report.warnings})
+        );
+    } else {
+        print!("{}", report.to_text());
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--native-disable/--native-enable <path> [--apply]`:
+/// exact rename plan; the rename is the disable.
+pub fn native_toggle_cli(
+    path: &std::path::Path,
+    enable: bool,
+    apply: bool,
+) -> std::process::ExitCode {
+    match modforge_core::native_mod::plan_toggle(path, enable) {
+        Ok((from, to)) => {
+            println!(
+                "{} {} -> {}",
+                if enable { "enable" } else { "disable" },
+                from.display(),
+                to.display()
+            );
+            if !apply {
+                println!(
+                    "dry-run; re-run with --apply to rename (the renamed file is its own backup)"
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            match std::fs::rename(&from, &to) {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) => runtime_error(&e.to_string()),
+            }
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--native-ini-set <ini> <section> <key> <value> [--apply]`.
+pub fn native_ini_set_cli(
+    path: &std::path::Path,
+    section: &str,
+    key: &str,
+    value: &str,
+    apply: bool,
+) -> std::process::ExitCode {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return runtime_error(&format!("{}: {e}", path.display())),
+    };
+    let new_text = modforge_core::native_mod::set_ini_value(&text, section, key, value);
+    println!("[{section}] {key} = {value}  in {}", path.display());
+    if !apply {
+        println!("dry-run; re-run with --apply (original backed up to <name>.ini.modforge.bak, comments preserved)");
+        return std::process::ExitCode::SUCCESS;
+    }
+    match modforge_core::native_mod::save_ini_text(path, &new_text) {
+        Ok(backup) => {
+            println!("written; backup {}", backup.display());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--native-install <archive.zip> [--apply]`: exact
+/// destinations first; ambiguous layouts refuse whole.
+pub fn native_install_cli(archive: &std::path::Path, apply: bool) -> std::process::ExitCode {
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let names = match modforge_core::native_mod::zip_entry_names(archive) {
+        Ok(names) => names,
+        Err(e) => {
+            return runtime_error(&format!(
+                "{}: {e} (native install reads zip-like archives; other formats are recognition-only)",
+                archive.display()
+            ));
+        }
+    };
+    let steps = match modforge_core::native_mod::plan_native_archive(
+        &names,
+        std::path::Path::new(&game_dir),
+    ) {
+        Ok(steps) => steps,
+        Err(problems) => {
+            eprintln!("refusing native install of {}:", archive.display());
+            for problem in &problems {
+                eprintln!("  {problem}");
+            }
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    for step in &steps {
+        println!(
+            "{} -> {} [{}]",
+            step.entry,
+            step.dest.display(),
+            step.kind.name()
+        );
+    }
+    if !apply {
+        println!("dry-run; re-run with --apply to install exactly these files (never overwrites)");
+        return std::process::ExitCode::SUCCESS;
+    }
+    match modforge_core::native_mod::apply_native_archive(archive, &steps) {
+        Ok(written) => {
+            println!("installed {} file(s)", written.len());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

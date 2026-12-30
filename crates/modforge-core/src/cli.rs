@@ -76,6 +76,33 @@ pub enum Command {
         folder: PathBuf,
         json: bool,
     },
+    /// List native (ASI/DLL) mods in the configured game
+    /// folder. Recognition only.
+    NativeMods {
+        json: bool,
+    },
+    /// Rename one `.asi`/DLL off (`enable: false`) or back
+    /// on. Dry-run plan unless `--apply`.
+    NativeToggle {
+        path: PathBuf,
+        enable: bool,
+        apply: bool,
+    },
+    /// Set one INI config value, comments preserved.
+    /// Dry-run (prints the new line) unless `--apply`.
+    NativeIniSet {
+        path: PathBuf,
+        section: String,
+        key: String,
+        value: String,
+        apply: bool,
+    },
+    /// Plan (or with `--apply`, perform) installing a
+    /// native-mod archive whose layout is unambiguous.
+    NativeInstall {
+        archive: PathBuf,
+        apply: bool,
+    },
     Repack {
         input: PathBuf,
         choice: Option<crate::archive::RepackChoice>,
@@ -286,6 +313,24 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
+        Some("--native-mods") => {
+            json_flag(&args[1..], "--native-mods").map(|json| Command::NativeMods { json })
+        }
+        Some("--native-disable") => parse_native_toggle(&args[1..], false),
+        Some("--native-enable") => parse_native_toggle(&args[1..], true),
+        Some("--native-ini-set") => parse_native_ini_set(&args[1..]),
+        Some("--native-install") => {
+            let usage = "usage: ModForge --native-install <archive.zip> [--apply]";
+            let (positional, flags) =
+                parse_flags(&args[1..], "--native-install", usage, &["--apply"])?;
+            match positional.as_slice() {
+                [archive] => Ok(Command::NativeInstall {
+                    archive: PathBuf::from(archive),
+                    apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
         Some("--set") => parse_set(&args[1..]),
         // --extract-rar is intercepted by the binary before
         // parse_args (args_os, so non-UTF8 paths survive).
@@ -767,3 +812,36 @@ fn parse_tex_convert(args: &[String], direction: KcdDirection) -> Result<TexComm
 
 #[cfg(test)]
 mod tests;
+
+fn parse_native_toggle(args: &[String], enable: bool) -> Result<Command, String> {
+    let cmd = if enable {
+        "--native-enable"
+    } else {
+        "--native-disable"
+    };
+    let usage = format!("usage: ModForge {cmd} <path-to-.asi> [--apply]");
+    let (positional, flags) = parse_flags(args, cmd, &usage, &["--apply"])?;
+    match positional.as_slice() {
+        [path] => Ok(Command::NativeToggle {
+            path: PathBuf::from(path),
+            enable,
+            apply: flags[0],
+        }),
+        _ => Err(usage),
+    }
+}
+
+fn parse_native_ini_set(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --native-ini-set <config.ini> <section> <key> <value> [--apply]";
+    let (positional, flags) = parse_flags(args, "--native-ini-set", usage, &["--apply"])?;
+    match positional.as_slice() {
+        [path, section, key, value] => Ok(Command::NativeIniSet {
+            path: PathBuf::from(path),
+            section: section.clone(),
+            key: key.clone(),
+            value: value.clone(),
+            apply: flags[0],
+        }),
+        _ => Err(usage.into()),
+    }
+}

@@ -916,6 +916,19 @@ pub enum Modal {
     /// sizes + RAM implication, confirm is "I know what
     /// I'm doing", cancel leaves mods at metadata level
     /// and the triggering action does not proceed.
+    /// Native (ASI/DLL) mods found in the game folder:
+    /// layout list with per-entry enable/disable (rename,
+    /// confirmed) and INI edit. Recognition only.
+    NativeMods {
+        report: modforge_core::native_mod::NativeReport,
+        action: NativeAction,
+    },
+    /// INI config text editor (comments preserved because
+    /// the text itself is edited; save backs up first).
+    NativeIni {
+        path: PathBuf,
+        text: String,
+    },
     LargeModLoad {
         body: String,
         /// (mod id, pak bytes) confirmed by this popup.
@@ -946,6 +959,14 @@ pub enum LargeLoadAction {
     LoadOnly {
         index: usize,
     },
+}
+
+/// What the native-mods modal was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeAction {
+    None,
+    Toggle { path: PathBuf, enable: bool },
+    EditIni(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -987,6 +1008,12 @@ pub enum ConfirmAction {
     /// index afterwards when the destination is its source.
     ReplaceTexture {
         reload_after: bool,
+    },
+    /// Rename one native binary on/off (exact paths were
+    /// named in the confirm body).
+    NativeToggle {
+        path: PathBuf,
+        enable: bool,
     },
 }
 

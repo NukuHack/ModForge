@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>Modell exportálása GLB-be…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Natív (ASI) modok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Csak felismerés: a ModForge sosem épít, injektál vagy futtat natív kódot. A natív modok a játék belsejébe akaszkodnak, játékfrissítés után eltörnek, összeomláskor ők az első gyanúsítottak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Nincs találat a Bin/, a játék gyökere vagy a Mods/*/KCSE/Plugins/ alatt.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Letiltás</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Engedélyezés</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI szerkesztése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Az átnevezés a letiltás mechanizmusa: a betöltő csak a valódi .asi/.dll kiterjesztést veszi fel. A fájl tartalma érintetlen, az átnevezett fájl a saját biztonsági másolata.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>A megjegyzések és a sorrend megmaradnak; mentéskor az eredeti előbb &lt;név&gt;.ini.modforge.bak néven mentődik.</Cell>
+	</Row>
 </Table>

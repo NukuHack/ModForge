@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>Modell wird als GLB exportiert…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Native (ASI)-Mods</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Nur Erkennung: ModForge baut, injiziert oder führt niemals nativen Code aus. Native Mods haken sich in Spielinternas ein, brechen nach Spiel-Patches und sind bei Abstürzen die ersten Verdächtigen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Keine in Bin/, dem Spielverzeichnis oder Mods/*/KCSE/Plugins/ gefunden.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Deaktivieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Aktivieren</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI bearbeiten</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Die Umbenennung ist der Deaktivierungsmechanismus: Der Loader nimmt nur die echte .asi/.dll-Endung. Der Inhalt bleibt unberührt und die umbenannte Datei ist ihr eigenes Backup.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Kommentare und Reihenfolge bleiben; beim Speichern wird das Original zuerst als &lt;Name&gt;.ini.modforge.bak gesichert.</Cell>
+	</Row>
 </Table>

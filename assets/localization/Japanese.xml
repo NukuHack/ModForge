@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>モデルをGLBにエクスポート中…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>ネイティブ (ASI) MOD</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>認識のみ：ModForge はネイティブコードを構築・注入・実行しません。ネイティブ MOD はゲーム内部にフックし、パッチ後に壊れ、クラッシュ時の第一容疑者です。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Bin/、ゲームルート、Mods/*/KCSE/Plugins/ に見つかりません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>無効化</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>有効化</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI を編集</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>リネームが無効化の仕組みです：ローダーは本物の .asi/.dll 拡張子だけを拾います。内容は不変で、リネーム後のファイルがそのままバックアップです。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>コメントと順序は保持されます。保存前に元ファイルが &lt;名前&gt;.ini.modforge.bak にバックアップされます。</Cell>
+	</Row>
 </Table>

@@ -1695,4 +1695,44 @@
 		<Cell/>
 		<Cell>Exportování modelu do GLB…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Nativní (ASI) mody</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Pouze rozpoznání: ModForge nikdy nesestavuje, neinjektuje ani nespouští nativní kód. Nativní mody se napojují na vnitřek hry, po aktualizacích hry se lámou a při pádech jsou prvními podezřelými.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Nic nenalezeno v Bin/, kořenu hry ani Mods/*/KCSE/Plugins/.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Zakázat</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Povolit</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>Upravit INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Přejmenování je mechanismus zakázání: zavaděč bere jen skutečnou příponu .asi/.dll. Obsah souboru se nemění a přejmenovaný soubor je svou vlastní zálohou.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Komentáře a pořadí zůstanou; před uložením se originál zálohuje jako &lt;název&gt;.ini.modforge.bak.</Cell>
+	</Row>
 </Table>
