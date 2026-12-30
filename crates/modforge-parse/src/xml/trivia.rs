@@ -403,6 +403,48 @@ impl TriviaElement {
         }
     }
 
+    /// Whether the semantic projection equals `node`,
+    /// without building it (the GenericXml load check on
+    /// large documents: building the projection was a
+    /// third full tree allocation).
+    #[must_use]
+    pub fn projection_eq(&self, node: &XmlNode) -> bool {
+        if self.tag != node.tag || self.attrs.len() != node.attrs.len() {
+            return false;
+        }
+        for (attr, (name, value)) in self.attrs.iter().zip(&node.attrs) {
+            if attr.name != *name {
+                return false;
+            }
+            let raw = &attr.raw_value;
+            let matches = if raw.contains('&') || raw.contains(['\t', '\n', '\r']) {
+                attr.value() == *value
+            } else {
+                raw == value
+            };
+            if !matches {
+                return false;
+            }
+        }
+        // Direct text, trimmed, equals the model's text.
+        let mut text = String::new();
+        let mut element_children = 0usize;
+        for child in &self.children {
+            match child {
+                TriviaNode::Text(raw) => text.push_str(&decode_entities(raw, false)),
+                TriviaNode::CData(raw) => text.push_str(cdata_content(raw)),
+                TriviaNode::Element(_) => element_children += 1,
+                _ => {}
+            }
+        }
+        if text.trim() != node.text || element_children != node.children.len() {
+            return false;
+        }
+        self.element_children()
+            .zip(&node.children)
+            .all(|(child, node_child)| child.projection_eq(node_child))
+    }
+
     #[must_use]
     pub fn tag(&self) -> &str {
         &self.tag
@@ -751,12 +793,16 @@ impl TriviaDoc {
     /// Unedited, byte-identical to the parsed input.
     #[must_use]
     pub fn render_bytes(&self) -> Vec<u8> {
-        let text = self.render();
+        // The BOM char leads the rendered text; encode it
+        // as the byte-order mark it came from.
+        self.encode_rendered(&self.render())
+    }
+    /// Encode an already-rendered string in this
+    /// document's encoding (the BOM char leads it).
+    pub(crate) fn encode_rendered(&self, text: &str) -> Vec<u8> {
         match self.encoding {
-            TriviaEncoding::Utf8 => text.into_bytes(),
+            TriviaEncoding::Utf8 => text.as_bytes().to_vec(),
             TriviaEncoding::Utf16Le | TriviaEncoding::Utf16Be => {
-                // The BOM char leads the rendered text; encode
-                // it as the byte-order mark it came from.
                 let mut out = Vec::with_capacity(text.len() * 2);
                 for unit in text.encode_utf16() {
                     let bytes = match self.encoding {
@@ -1390,9 +1436,9 @@ fn node_hash(node: &XmlNode, hash: &mut u64) {
 }
 
 fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
-    if baseline == current {
-        return;
-    }
+    // No deep-equality early-out here: callers skip exact
+    // matches, and the child trim below handles equality
+    // in one walk instead of two.
     if element.tag != current.tag {
         // Projection tags come from a parse or a form field;
         // an invalid one keeps the old tag rather than
@@ -1421,9 +1467,6 @@ fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNo
     if baseline.text != current.text {
         element.set_text(&current.text);
     }
-    if baseline.children == current.children {
-        return;
-    }
     if !current.children.is_empty() {
         element.ensure_paired();
     }
@@ -1433,47 +1476,77 @@ fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNo
 fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
     let base = &baseline.children;
     let cur = &current.children;
+    // Trim the unchanged prefix/suffix first: the common
+    // edit (one row in a huge table) then matches a
+    // one-element middle instead of hashing every sibling.
+    let shared = base.len().min(cur.len());
+    let mut prefix = 0usize;
+    while prefix < shared && base[prefix] == cur[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < shared - prefix && base[base.len() - 1 - suffix] == cur[cur.len() - 1 - suffix] {
+        suffix += 1;
+    }
+    let base_mid = prefix..base.len() - suffix;
+    let cur_mid = prefix..cur.len() - suffix;
+    if base_mid.is_empty() && cur_mid.is_empty() {
+        return;
+    }
     // Match current children to baseline children:
     // 1. deep-equal subtrees (unchanged, possibly moved),
     // 2. same tag + same key attribute (edited row),
     // 3. same tag in order.
     let mut pair_for_cur: Vec<Option<usize>> = vec![None; cur.len()];
+    let mut exact_for_cur: Vec<bool> = vec![false; cur.len()];
     let mut base_taken = vec![false; base.len()];
+    for index in 0..prefix {
+        pair_for_cur[index] = Some(index);
+        exact_for_cur[index] = true;
+        base_taken[index] = true;
+    }
+    for offset in 0..suffix {
+        let base_index = base.len() - 1 - offset;
+        let cur_index = cur.len() - 1 - offset;
+        pair_for_cur[cur_index] = Some(base_index);
+        exact_for_cur[cur_index] = true;
+        base_taken[base_index] = true;
+    }
     let mut by_hash: HashMap<u64, VecDeque<usize>> = HashMap::new();
-    for (index, child) in base.iter().enumerate() {
+    for index in base_mid.clone() {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        node_hash(child, &mut hash);
+        node_hash(&base[index], &mut hash);
         by_hash.entry(hash).or_default().push_back(index);
     }
-    for (cur_index, child) in cur.iter().enumerate() {
+    for cur_index in cur_mid.clone() {
+        let child = &cur[cur_index];
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         node_hash(child, &mut hash);
-        if let Some(candidates) = by_hash.get_mut(&hash) {
-            // Verify deep equality (hash collisions and
-            // duplicate subtrees both land here).
-            if let Some(at) = candidates
+        if let Some(candidates) = by_hash.get_mut(&hash)
+            && let Some(at) = candidates
                 .iter()
                 .position(|&base_index| !base_taken[base_index] && &base[base_index] == child)
-            {
-                let base_index = candidates.remove(at).expect("position found");
-                pair_for_cur[cur_index] = Some(base_index);
-                base_taken[base_index] = true;
-            }
+        {
+            let base_index = candidates.remove(at).expect("position found");
+            pair_for_cur[cur_index] = Some(base_index);
+            exact_for_cur[cur_index] = true;
+            base_taken[base_index] = true;
         }
     }
     for pass in 0..2 {
-        for (cur_index, child) in cur.iter().enumerate() {
+        for cur_index in cur_mid.clone() {
             if pair_for_cur[cur_index].is_some() {
                 continue;
             }
-            let found = base.iter().enumerate().find(|(base_index, candidate)| {
-                !base_taken[*base_index]
-                    && candidate.tag == child.tag
+            let child = &cur[cur_index];
+            let found = base_mid.clone().find(|&base_index| {
+                !base_taken[base_index]
+                    && base[base_index].tag == child.tag
                     && (pass == 1
-                        || (key_attr(candidate).is_some()
-                            && key_attr(candidate) == key_attr(child)))
+                        || (key_attr(&base[base_index]).is_some()
+                            && key_attr(&base[base_index]) == key_attr(child)))
             });
-            if let Some((base_index, _)) = found {
+            if let Some(base_index) = found {
                 pair_for_cur[cur_index] = Some(base_index);
                 base_taken[base_index] = true;
             }
@@ -1491,6 +1564,9 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
         .map(|(index, _)| index)
         .collect();
     for (cur_index, pair) in pair_for_cur.iter().enumerate() {
+        if exact_for_cur[cur_index] {
+            continue;
+        }
         if let Some(base_index) = pair
             && let Some(&position) = element_positions.get(*base_index)
             && let Some(child_element) = element.children[position].as_element_mut()
@@ -1499,8 +1575,15 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
         }
     }
 
-    let matched_in_order: Vec<usize> = pair_for_cur.iter().filter_map(|pair| *pair).collect();
-    let moved = matched_in_order.windows(2).any(|pair| pair[0] > pair[1]);
+    let mut previous: Option<usize> = None;
+    let moved = pair_for_cur
+        .iter()
+        .filter_map(|pair| *pair)
+        .any(|base_index| {
+            let out_of_order = previous.is_some_and(|prev| prev > base_index);
+            previous = Some(base_index);
+            out_of_order
+        });
     if moved {
         rebuild_children(element, base, cur, &pair_for_cur, &base_taken);
         return;
@@ -1515,18 +1598,19 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
     }
     // Element ordinals of matched baseline children after
     // removal, for locating insertion points.
-    let ordinal_of_base: HashMap<usize, usize> = (0..base.len())
-        .filter(|i| base_taken[*i])
-        .enumerate()
-        .map(|(ordinal, base_index)| (base_index, ordinal))
-        .collect();
+    let mut ordinal_of_base: Vec<usize> = vec![usize::MAX; base.len()];
+    for (ordinal, base_index) in (0..base.len()).filter(|i| base_taken[*i]).enumerate() {
+        ordinal_of_base[base_index] = ordinal;
+    }
     let mut inserted_before = 0usize;
     // Ordinal (among current element nodes) of the last
-    // placed current sibling, matched or inserted.
-    let mut placed_ordinal: Option<usize> = None;
-    for (cur_index, pair) in pair_for_cur.iter().enumerate() {
+    // placed current sibling, matched or inserted. The
+    // trimmed prefix is already placed, in order.
+    let mut placed_ordinal: Option<usize> = prefix.checked_sub(1);
+    for cur_index in cur_mid {
+        let pair = &pair_for_cur[cur_index];
         if let Some(base_index) = pair {
-            placed_ordinal = Some(ordinal_of_base[base_index] + inserted_before);
+            placed_ordinal = Some(ordinal_of_base[*base_index] + inserted_before);
             continue;
         }
         let node = TriviaNode::Element(TriviaElement::from_xml_node(&cur[cur_index]));

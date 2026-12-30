@@ -81,6 +81,13 @@ fn shape_corpus_byte_identity_and_projection() {
         // Semantic identity with the existing model.
         if let Some(semantic) = super::super::parse_str(source) {
             let expected = super::super::clean_node(&semantic);
+            assert!(
+                doc.root().unwrap().projection_eq(&expected),
+                "{name}: projection_eq disagrees with to_xml_node"
+            );
+            let mut mutated = expected.clone();
+            mutated.tag.push('x');
+            assert!(!doc.root().unwrap().projection_eq(&mutated), "{name}");
             assert_eq!(
                 doc.root().unwrap().to_xml_node(),
                 expected,
