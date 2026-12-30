@@ -1080,7 +1080,7 @@ fn recipe_children(
 pub fn plan_recipe(
     spec: &RecipeSpec,
     target: &ModData,
-    known_items: Option<&[ModItem]>,
+    known_items: Option<&[&ModItem]>,
     template: Option<&RecipeTemplate>,
 ) -> RecipePlan {
     let mut issues: Vec<RecipeIssue> = Vec::new();
@@ -1199,7 +1199,7 @@ pub fn plan_recipe(
     }
 
     // ── Reference validation against the loaded pool ──
-    let known: &[ModItem] = known_items.unwrap_or(&[]);
+    let known: &[&ModItem] = known_items.unwrap_or(&[]);
     if known.is_empty() {
         issues.push(RecipeIssue::warning(
             "ingredient/product references are unverified: no item pool is loaded (load base-game data to check them)".into(),
@@ -1792,7 +1792,7 @@ fn restore_tree(folder: &Path, backup: &Path, backed_up: &[PathBuf]) -> Result<(
 pub fn apply_to_folder(
     folder: &Path,
     spec: &RecipeSpec,
-    known_items: Option<&[ModItem]>,
+    known_items: Option<&[&ModItem]>,
     template: Option<&RecipeTemplate>,
     config_dir: &Path,
     dry_run: bool,

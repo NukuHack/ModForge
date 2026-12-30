@@ -1612,10 +1612,11 @@ pub fn blacksmith_recipe_cli(
         }
         None => None,
     };
-    let known = if pool.is_empty() {
+    let pool_refs: Vec<&modforge_core::model::ModItem> = pool.iter().collect();
+    let known = if pool_refs.is_empty() {
         None
     } else {
-        Some(pool.as_slice())
+        Some(pool_refs.as_slice())
     };
     let config_dir = modforge_core::paths::config_dir();
     let done = match modforge_core::blacksmith_recipe::apply_to_folder(

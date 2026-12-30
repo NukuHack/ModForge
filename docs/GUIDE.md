@@ -1508,6 +1508,16 @@ options. Applying validates the generated bundle (rows present once,
 cross-references resolve, English keys defined, rows round-trip through
 the table writer) and restores the mod untouched if that check fails.
 
+In the app, the **Recipe builder** page is the guided form: target mod,
+vanilla template picker (from the loaded base-game items — opening the
+page loads nothing; without them, manual item ids still work and the
+minimal shape is generated with its warning), name/description/tab/
+workpiece/skill/icon, ingredient and product rows with a picker over the
+loaded items, live validation list and plan preview, and **Build into
+mod**. Building edits the target mod in memory (a metadata-only target
+full-loads at that deliberate click); export writes the bundle like any
+other edit.
+
 Headless, the same build is `--blacksmith-recipe <mod-folder> <spec.json>
 [--dry-run] [--json]` (Command line below). The spec is one JSON object —
 unknown keys are named errors, never silently dropped:

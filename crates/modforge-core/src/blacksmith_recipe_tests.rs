@@ -88,7 +88,12 @@ fn json_spec_round_trips_and_names_unknown_keys() {
 
 #[test]
 fn plan_generates_whole_bundle_with_patch_paths() {
-    let plan = plan_recipe(&spec(), &target(), Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec(),
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(!plan.has_errors(), "{:?}", plan.issues);
     let classes: Vec<&str> = plan.rows.iter().map(|r| r.item.entry.class).collect();
     assert_eq!(
@@ -156,7 +161,12 @@ fn plan_errors_name_collisions_and_invalid_refs() {
         item: IRON.into(),
         amount: NonZeroU32::MIN,
     });
-    let plan = plan_recipe(&bad, &target, Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &bad,
+        &target,
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     let errors: Vec<&str> = plan.errors().map(|e| e.message.as_str()).collect();
     assert!(
         errors
@@ -195,7 +205,12 @@ fn localization_all_scope_and_overrides() {
     spec.localization_scope = LocalizationScope::All;
     spec.localization
         .insert("German".into(), ("Gildenschwert".into(), String::new()));
-    let plan = plan_recipe(&spec, &target(), Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec,
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(!plan.has_errors(), "{:?}", plan.issues);
     // Two keys in every valid language.
     assert_eq!(plan.localization.len(), Language::valid().count() * 2);
@@ -208,7 +223,12 @@ fn localization_all_scope_and_overrides() {
     // Unknown language is a named error.
     spec.localization
         .insert("Klingon".into(), ("x".into(), "y".into()));
-    let plan = plan_recipe(&spec, &target(), Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec,
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(
         plan.errors().any(|e| e.message.contains("Klingon")),
         "{:?}",
@@ -320,7 +340,12 @@ fn template_clones_vanilla_shapes_and_substitutes_ids() {
     assert_eq!(cloned.ingredients[0].amount.get(), 3);
     assert_eq!(cloned.products[0].threshold, 10);
 
-    let plan = plan_recipe(&spec(), &target(), Some(&known_pool()), Some(&template));
+    let plan = plan_recipe(
+        &spec(),
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        Some(&template),
+    );
     assert!(!plan.has_errors(), "{:?}", plan.issues);
     // perk_recipe rides along only because the template has one.
     assert_eq!(plan.rows.len(), 5);
@@ -358,7 +383,12 @@ fn template_clones_vanilla_shapes_and_substitutes_ids() {
 #[test]
 fn apply_plan_adds_bundle_and_provenance() {
     let mut target = target();
-    let plan = plan_recipe(&spec(), &target, Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec(),
+        &target,
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     let applied = apply_plan(&mut target, &plan).unwrap();
     assert_eq!(applied.rows_added, 4);
     assert_eq!(target.items.len(), 4);
@@ -370,7 +400,12 @@ fn apply_plan_adds_bundle_and_provenance() {
         .iter()
         .any(|e| e.dest == "blacksmith-recipe-provenance.txt"));
     // Building the same recipe again now collides by name.
-    let plan2 = plan_recipe(&spec(), &target, Some(&known_pool()), None);
+    let plan2 = plan_recipe(
+        &spec(),
+        &target,
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(plan2.has_errors(), "{:?}", plan2.issues);
 }
 
@@ -378,7 +413,12 @@ fn apply_plan_adds_bundle_and_provenance() {
 fn apply_plan_refuses_metadata_mod() {
     let mut target = target();
     target.load_level = crate::model::ModLoadLevel::Metadata;
-    let plan = plan_recipe(&spec(), &target, Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec(),
+        &target,
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     let err = apply_plan(&mut target, &plan).unwrap_err();
     assert!(err.to_string().contains("not loaded"), "{err}");
     assert!(target.items.is_empty());
@@ -393,7 +433,12 @@ fn extra_attrs_win_but_cannot_override_identity() {
     spec.extra_attrs
         .document
         .insert("Price".into(), "500".into());
-    let plan = plan_recipe(&spec, &target(), Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec,
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(!plan.has_errors(), "{:?}", plan.issues);
     assert_eq!(
         plan.rows[0].item.attr_string("CustomFlag").as_deref(),
@@ -407,7 +452,12 @@ fn extra_attrs_win_but_cannot_override_identity() {
     spec.extra_attrs
         .recipe
         .insert("Id".into(), "r_other".into());
-    let plan = plan_recipe(&spec, &target(), Some(&known_pool()), None);
+    let plan = plan_recipe(
+        &spec,
+        &target(),
+        Some(&known_pool().iter().collect::<Vec<_>>()),
+        None,
+    );
     assert!(
         plan.errors().any(|e| e.message.contains("extra_attrs")),
         "{:?}",

@@ -35,6 +35,7 @@ mod loadouts;
 mod materials;
 mod merge;
 mod mods;
+mod recipe;
 mod scripts;
 mod settings;
 mod skin;
@@ -42,6 +43,7 @@ mod textures;
 mod widgets;
 
 use files::{RawActions, RawSection, RowRawRequest, RowResolve};
+pub use recipe::RecipeState;
 
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button,
@@ -2002,6 +2004,7 @@ impl App {
             Page::Conflicts => self.conflicts_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
+            Page::RecipeBuilder => self.recipe_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Browser => self.browser_page(ui),

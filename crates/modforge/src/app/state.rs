@@ -53,6 +53,10 @@ pub enum Page {
     Skin,
     #[name = "ui_merge"]
     Merge,
+    /// Blacksmith recipe-builder wizard (guided bundle
+    /// generation into a target mod).
+    #[name = "ui_recipe_builder"]
+    RecipeBuilder,
     #[name = "ui_config"]
     Config,
     #[name = "ui_settings"]
