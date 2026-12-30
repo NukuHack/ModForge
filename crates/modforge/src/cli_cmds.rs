@@ -20,7 +20,7 @@ fn runtime_error(msg: &str) -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
-fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig) {
+pub fn load_config() -> (std::path::PathBuf, modforge_core::user_config::UserConfig) {
     let path = modforge_core::user_config::UserConfig::path_in(&modforge_core::paths::config_dir());
     let config = modforge_core::user_config::UserConfig::load(&path);
     (path, config)
@@ -278,6 +278,7 @@ pub fn export_plan_cli(
     mod_id: &str,
     single_data_pak: bool,
     allow_large_mod: bool,
+    pak_split_mib: Option<u64>,
 ) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
@@ -312,6 +313,11 @@ pub fn export_plan_cli(
         modforge_core::services::ExportOptions {
             allow_incomplete_load: false,
             single_data_pak,
+            pak_split_limit: match pak_split_mib {
+                Some(0) => None,
+                Some(mib) => Some(mib * 1024 * 1024),
+                None => config.pak_split_limit_bytes(),
+            },
         },
     );
     println!("Export plan for {} (dry-run, nothing written):", m.id);
@@ -470,6 +476,7 @@ pub fn export_preset_cli(name: &str, json: bool) -> std::process::ExitCode {
         modforge_core::services::ExportOptions {
             allow_incomplete_load: preset.allow_incomplete_load,
             single_data_pak: false,
+            pak_split_limit: None,
         },
     )
 }

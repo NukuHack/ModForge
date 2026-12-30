@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>Crear paquete INI inicial en SoundFramework/ (nunca sobrescribe); Check mod folder lo valida.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Límite de división de pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = desactivado. Los pak Data grandes se exportan como name-part0.pak, name-part1.pak, ...; los pak de localización no se dividen.</Cell>
+	</Row>
 </Table>

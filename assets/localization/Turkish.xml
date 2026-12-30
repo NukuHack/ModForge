@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>SoundFramework/ içinde başlangıç INI paketi oluştur (asla üzerine yazmaz); Check mod folder doğrular.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak bölme sınırı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = kapalı. Büyük Data pak'ları name-part0.pak, name-part1.pak vb. olarak dışa aktarılır; yerelleştirme pak'ları bölünmez.</Cell>
+	</Row>
 </Table>

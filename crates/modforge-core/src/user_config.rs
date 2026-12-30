@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub enum SetSettingError {
     UnknownKey { key: String },
     InvalidBool { value: String },
+    InvalidNumber { value: String },
     UnknownLanguage { value: String },
 }
 
@@ -27,6 +28,9 @@ impl std::fmt::Display for SetSettingError {
             }
             SetSettingError::InvalidBool { value } => {
                 write!(f, "expected true/false, got '{value}'")
+            }
+            SetSettingError::InvalidNumber { value } => {
+                write!(f, "expected a whole number 0..=4096, got '{value}'")
             }
             SetSettingError::UnknownLanguage { value } => {
                 write!(
@@ -87,6 +91,10 @@ macro_rules! define_user_config {
             /// for Open in Blender; empty = auto-discover.
             pub blender_path: String,
             pub language: Language,
+            /// Export pak split limit in MiB (0 = off, the
+            /// default). Data paks larger than this export
+            /// as `<name>-part0.pak`... (GUIDE Export).
+            pub pak_split_limit_mib: u64,
             $(#[doc = $doc] pub $field: bool,)*
             /// Format version read from disk (never downgraded on save:
             /// a newer ModForge's file stays stamped as its own).
@@ -104,6 +112,7 @@ macro_rules! define_user_config {
                     converter_path: String::new(),
                     blender_path: String::new(),
                     language: Language::ENGLISH,
+                    pak_split_limit_mib: 0,
                     $($field: $default,)*
                     version: 1,
                     extra: Vec::new(),
@@ -135,6 +144,7 @@ macro_rules! define_setting_keys {
             ("converterPath", "path (empty = auto-discover)"),
             ("blenderPath", "path (empty = auto-discover)"),
             ("language", "ISO code or name, e.g. en, hu, English"),
+            ("pakSplitLimitMiB", "MiB 0..=4096, 0 = pak splitting off"),
             $(($key, "true/false"),)*
         ];
     };
@@ -197,6 +207,11 @@ impl UserConfig {
         if let Some(v) = get_str("blenderPath") {
             cfg.blender_path = v;
         }
+        cfg.pak_split_limit_mib = obj
+            .get("pakSplitLimitMiB")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .min(4096);
         if let Some(code) = get_str("language") {
             cfg.language = Language::from_any(&code).unwrap_or(Language::ENGLISH);
         }
@@ -223,6 +238,7 @@ impl UserConfig {
                         | "converterPath"
                         | "blenderPath"
                         | "language"
+                        | "pakSplitLimitMiB"
                 ) && !known.contains(&k.as_str())
             })
             .map(|(k, v)| (k.clone(), v.to_string()))
@@ -243,6 +259,7 @@ impl UserConfig {
         obj.insert("converterPath".into(), self.converter_path.clone().into());
         obj.insert("blenderPath".into(), self.blender_path.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
+        obj.insert("pakSplitLimitMiB".into(), self.pak_split_limit_mib.into());
         for (key, value) in self.bool_fields() {
             obj.insert(key.into(), value.into());
         }
@@ -266,6 +283,7 @@ impl UserConfig {
             ("converterPath", self.converter_path.clone()),
             ("blenderPath", self.blender_path.clone()),
             ("language", self.language.iso_code().to_owned()),
+            ("pakSplitLimitMiB", self.pak_split_limit_mib.to_string()),
         ];
         out.extend(
             self.bool_fields()
@@ -337,6 +355,17 @@ impl UserConfig {
                 value.clone_into(&mut self.blender_path);
                 "blenderPath"
             }
+            "paksplitlimitmib" => {
+                self.pak_split_limit_mib = value
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n <= 4096)
+                    .ok_or_else(|| SetSettingError::InvalidNumber {
+                        value: value.to_owned(),
+                    })?;
+                "pakSplitLimitMiB"
+            }
             "language" => {
                 self.language = Language::from_any(value.trim()).ok_or_else(|| {
                     SetSettingError::UnknownLanguage {
@@ -373,6 +402,12 @@ impl UserConfig {
             .find(|(k, _)| *k == canonical)
             .unwrap_or((canonical, String::new()));
         Ok(format!("{canonical}={current}"))
+    }
+
+    /// Pak split limit as bytes (`None` = off).
+    #[must_use]
+    pub fn pak_split_limit_bytes(&self) -> Option<u64> {
+        (self.pak_split_limit_mib > 0).then(|| self.pak_split_limit_mib * 1024 * 1024)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

@@ -45,8 +45,8 @@ mod tex_cli;
 use cli_cmds::{
     anim_patch_cli, conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli,
     export_glb_cli, export_plan_cli, export_preset_cli, fix_ptf_cli, list_export_presets_cli,
-    list_mods_cli, log_cli_error, native_ini_set_cli, native_install_cli, native_mods_cli,
-    native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
+    list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
+    native_mods_cli, native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
     scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, validate_cli,
 };
 
@@ -151,7 +151,8 @@ fn main() -> std::process::ExitCode {
             mod_id,
             single_data_pak,
             allow_large_mod,
-        }) => return export_plan_cli(&mod_id, single_data_pak, allow_large_mod),
+            pak_split_mib,
+        }) => return export_plan_cli(&mod_id, single_data_pak, allow_large_mod, pak_split_mib),
         Ok(Command::Export {
             mod_id,
             json,
@@ -159,7 +160,14 @@ fn main() -> std::process::ExitCode {
             allow_game_running,
             single_data_pak,
             allow_large_mod,
+            pak_split_mib,
         }) => {
+            // Flag wins over the setting; 0 = off either way.
+            let pak_split_limit = match pak_split_mib {
+                Some(0) => None,
+                Some(mib) => Some(mib * 1024 * 1024),
+                None => load_config().1.pak_split_limit_bytes(),
+            };
             return export_cli(
                 &mod_id,
                 json,
@@ -168,6 +176,7 @@ fn main() -> std::process::ExitCode {
                 modforge_core::services::ExportOptions {
                     allow_incomplete_load,
                     single_data_pak,
+                    pak_split_limit,
                 },
             );
         }
@@ -259,11 +268,11 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
-                 ModForge --export-plan MODID [--single-data-pak]\n                               \
+                 ModForge --export-plan MODID [--single-data-pak] [--pak-split-mib N]\n                               \
                  print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
                  ModForge --export MODID [--json] [--allow-incomplete-load]\n                               \
-                               [--allow-game-running] [--single-data-pak]\n                               \
+                               [--allow-game-running] [--single-data-pak] [--pak-split-mib N]\n                               \
                                export that mod exactly like the GUI Export\n                               \
                                button (manifest, mod.cfg, paks, version\n                               \
                                bump); refuses while the game runs or the\n                               \

@@ -400,3 +400,23 @@ fn scan_filter_shows() {
     filter.grep = Some("tex".into());
     assert!(filter.shows(&failure("a/TEX.dds")));
 }
+
+#[test]
+fn export_pak_split_flag() {
+    assert!(matches!(
+        parse_args(&argv(&["--export", "m", "--pak-split-mib", "64"])),
+        Ok(Command::Export {
+            pak_split_mib: Some(64),
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--export-plan", "m", "--pak-split-mib=0"])),
+        Ok(Command::ExportPlan {
+            pak_split_mib: Some(0),
+            ..
+        })
+    ));
+    parse_args(&argv(&["--export", "m", "--pak-split-mib", "9999"])).unwrap_err();
+    parse_args(&argv(&["--export", "m", "--pak-split-mib"])).unwrap_err();
+}

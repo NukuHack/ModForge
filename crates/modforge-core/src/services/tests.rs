@@ -1,6 +1,6 @@
 //! Tests for `mod` (split out of `mod.rs` for readability).
 
-use super::export::prune_stale_exported_paks;
+use super::export::{prune_stale_exported_paks, split_oversize_data_paks};
 use super::items::output_file_in;
 use super::*;
 use crate::language::Language;
@@ -1248,6 +1248,7 @@ fn export_refuses_incomplete_load_unless_confirmed() {
         ExportOptions {
             allow_incomplete_load: true,
             single_data_pak: false,
+            pak_split_limit: None,
         },
     )
     .unwrap();
@@ -2832,6 +2833,7 @@ fn export_single_data_pak_consolidates_and_prunes() {
     let options = ExportOptions {
         allow_incomplete_load: false,
         single_data_pak: true,
+        pak_split_limit: None,
     };
     let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, options);
     let write_names: Vec<String> = plan
@@ -3064,6 +3066,7 @@ fn export_as_after_source_deleted_matches_pre_delete() {
     let single = ExportOptions {
         allow_incomplete_load: false,
         single_data_pak: true,
+        pak_split_limit: None,
     };
     let single_dest = dir.join("single/rich_mod");
     export_mod_as(&m, game.to_str().unwrap(), &config, &single_dest, single).unwrap();
@@ -3582,4 +3585,81 @@ fn count_items_in_root_matches_read_and_dedupe() {
         let expected = dedupe_items(items).len();
         assert_eq!(count_items_in_root(&root, &path), expected, "{name} {xml}");
     }
+}
+
+#[test]
+fn pak_split_parts_deterministic_and_oversize_named() {
+    let (dir, game) = game_fixture("export-pak-split");
+    let config = dir.join("config");
+    let folder = game.join("Mods/my_mod");
+    let data = folder.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    // Stored (incompressible-ish) entries: 3 x 4000 bytes
+    // + one 9000-byte entry over a 6000 limit.
+    let blob = |seed: u8, n: usize| -> Vec<u8> {
+        (0..n).map(|i| seed.wrapping_add((i % 251) as u8)).collect()
+    };
+    let pak = data.join("my_mod.pak");
+    crate::pak::write_pak(
+        &pak,
+        &[
+            ("Libs/b.ogg".to_owned(), blob(2, 4000)),
+            ("Libs/a.ogg".to_owned(), blob(1, 4000)),
+            ("Libs/big.ogg".to_owned(), blob(3, 9000)),
+            ("Libs/c.ogg".to_owned(), blob(4, 4000)),
+        ],
+    )
+    .unwrap();
+    let m = my_mod();
+    let mut exported = vec![pak.clone()];
+    let mut warnings = Vec::new();
+    split_oversize_data_paks(&m, &folder, &config, 6000, &mut exported, &mut warnings).unwrap();
+    assert!(!pak.exists(), "unsplit pak replaced");
+    let names: Vec<String> = exported
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "my_mod-part0.pak",
+            "my_mod-part1.pak",
+            "my_mod-part2.pak",
+            "my_mod-part3.pak"
+        ],
+        "{warnings:?}"
+    );
+    // Deterministic entry order a, b, big, c.
+    let first = read_entries(&exported[0]).unwrap();
+    assert_eq!(first[0].name, "Libs/a.ogg");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("Libs/big.ogg") && w.contains("over")),
+        "{warnings:?}"
+    );
+    // A foreign part file is never clobbered.
+    let pak2 = data.join("other.pak");
+    crate::pak::write_pak(
+        &pak2,
+        &[
+            ("Libs/a.ogg".to_owned(), blob(1, 4000)),
+            ("Libs/b.ogg".to_owned(), blob(2, 4000)),
+        ],
+    )
+    .unwrap();
+    std::fs::write(data.join("other-part0.pak"), b"foreign").unwrap();
+    let mut exported = vec![pak2.clone()];
+    let mut warnings = Vec::new();
+    split_oversize_data_paks(&m, &folder, &config, 6000, &mut exported, &mut warnings).unwrap();
+    assert!(pak2.exists(), "unsplit kept when part would clobber");
+    assert_eq!(
+        std::fs::read(data.join("other-part0.pak")).unwrap(),
+        b"foreign"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("refusing")),
+        "{warnings:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

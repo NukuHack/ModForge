@@ -2623,6 +2623,7 @@ fn pak_merge_exports_exactly_one_data_pak() {
         crate::services::ExportOptions {
             allow_incomplete_load: false,
             single_data_pak: true,
+            pak_split_limit: None,
         },
         Some(crate::services::MergePrefiles {
             copies: &out.copies,

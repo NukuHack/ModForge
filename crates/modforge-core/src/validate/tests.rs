@@ -896,6 +896,7 @@ fn const_enum_names_are_byte_identical() {
             "invalid-cfg-comment",
             "sound-pack-problem",
             "animation-patch-problem",
+            "incomplete-pak-split",
             "native-binary",
             "invalid-movie-header",
         ]
@@ -1552,6 +1553,44 @@ fn validate_checks_framework_authoring() {
             .findings
             .iter()
             .any(|f| f.kind == FindingKind::AnimationPatchProblem),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn validate_warns_incomplete_pak_split() {
+    let dir = temp("validate-split").join("splitmod");
+    manifest(&dir, "splitmod");
+    // Gap (no part1) + unsplit beside parts.
+    for name in ["splitmod-part0.pak", "splitmod-part2.pak", "splitmod.pak"] {
+        write_pak(
+            &dir.join("Data").join(name),
+            &[("Libs/a.txt".to_owned(), b"x".to_vec())],
+        )
+        .unwrap();
+    }
+    let report = validate_mod_folder(&dir).unwrap();
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::IncompletePakSplit)
+        .expect("split finding");
+    assert!(finding.detail.contains("contiguous"), "{}", finding.detail);
+    assert!(finding.detail.contains("unsplit"), "{}", finding.detail);
+    // Complete set alone: no split finding.
+    std::fs::remove_file(dir.join("Data/splitmod.pak")).unwrap();
+    std::fs::rename(
+        dir.join("Data/splitmod-part2.pak"),
+        dir.join("Data/splitmod-part1.pak"),
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::IncompletePakSplit),
         "{:?}",
         report.findings
     );

@@ -255,6 +255,27 @@ the game disables mods whose `supports` does not match. The
 warning never blocks saving or exporting (`--validate` reports it
 as a warning too, not an error).
 
+**Pak size splitting** (opt-in, off by default): Settings **Pak
+split limit** (`pakSplitLimitMiB`, `--set pakSplitLimitMiB=64`;
+`--export`/`--export-plan --pak-split-mib N` overrides per run,
+`0` = off) caps exported **Data** pak size. A Data pak over the
+limit exports as `<stem>-part0.pak`, `-part1`, … instead of
+`<stem>.pak` (the vanilla game's own `IPL_Characters-part0.pak`
+shape); entries pack deterministically (inner-name order,
+greedy by size), the index zero-pads at 10+ parts so the game's
+lexicographic pak order stays part order, and the manifest is
+untouched (it never listed paks). Localisation paks never split
+(language naming), merge/pak-merge single-Data-pak export never
+splits (combining the two refuses by name), and a single entry
+larger than the limit ships alone in its part with a named
+warning — it cannot be split further. A part file that already
+exists but was not exported by ModForge last time is never
+overwritten: that pak stays unsplit, warned. Re-exporting with
+splitting off prunes the recorded parts (and vice versa).
+`--validate` warns `incomplete-pak-split` on a gap, mixed index
+widths, or the unsplit pak shipping beside its parts. Whether
+split parts load in game is 🎮 to confirm on a real install.
+
 ### Loadouts
 
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff

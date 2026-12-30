@@ -1185,6 +1185,7 @@ impl App {
         }
         let config_dir = forge.config_dir.clone();
         let game_dir = forge.user_config.game_dir.clone();
+        let pak_split_limit = forge.user_config.pak_split_limit_bytes();
         self.spawn_job("ui_loading", move |tx| {
             let outcome = export_mod_as(
                 &m,
@@ -1194,6 +1195,7 @@ impl App {
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak: false,
+                    pak_split_limit,
                 },
             );
             let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
@@ -1235,6 +1237,7 @@ impl App {
             return;
         }
         let config_dir = forge.config_dir.clone();
+        let pak_split_setting = forge.user_config.pak_split_limit_bytes();
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -1255,6 +1258,13 @@ impl App {
         let single_data_pak = prefiles
             .as_ref()
             .is_some_and(|pending| pending.single_data_pak);
+        // Merge single-pak export never splits (the two
+        // contradict); a normal export follows the setting.
+        let pak_split_limit = if single_data_pak {
+            None
+        } else {
+            pak_split_setting
+        };
         self.spawn_job("ui_loading", move |tx| {
             // One core call owns manifest/config/packing/
             // version bump/post-merge check, so headless
@@ -1266,6 +1276,7 @@ impl App {
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak,
+                    pak_split_limit,
                 },
                 prefiles
                     .as_ref()

@@ -79,7 +79,7 @@ lifecycle doesn't.
 | Item | Effort | Gate / done means |
 |---|---|---|
 | Copy `modding_eula.txt` into new mods, if the game requires it | S | 🎮 Confirm requirement first |
-| Pak size splitting on export (configurable limit, `name-part0.pak`…; kcd-toolkit PAK Builder does this) | M | 🎮 Split paks load in game |
+| Pak size splitting on export: landed 2026-12-30 (GUIDE Export) — opt-in setting + `--pak-split-mib`, Data paks only, deterministic `-part<N>` (zero-padded 10+), oversize entry named, foreign part never clobbered, validate `incomplete-pak-split`; kcd-toolkit PAK Builder precedent | M | 🎮 Split paks load in game |
 
 ## Tier 3 — Editors and coverage
 

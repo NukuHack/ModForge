@@ -1184,6 +1184,7 @@ impl App {
                         modforge_core::services::ExportOptions {
                             allow_incomplete_load: false,
                             single_data_pak,
+                            pak_split_limit: None,
                         },
                     )
                     .map(|exported| exported.outcome);
@@ -1880,6 +1881,7 @@ impl App {
                         modforge_core::services::ExportOptions {
                             allow_incomplete_load: false,
                             single_data_pak: kind == MergePlanKind::Pak,
+                            pak_split_limit: None,
                         },
                     )
                     .map(Box::new);

@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>Vytvoří startovní INI balíček v SoundFramework/ (nikdy nepřepíše existující); Check mod folder ho ověří.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Limit dělení paků</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = vypnuto. Větší Data paky se exportují jako name-part0.pak, name-part1.pak atd.; lokalizační paky se nedělí.</Cell>
+	</Row>
 </Table>

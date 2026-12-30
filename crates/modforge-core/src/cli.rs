@@ -27,6 +27,7 @@ pub enum Command {
         mod_id: String,
         single_data_pak: bool,
         allow_large_mod: bool,
+        pak_split_mib: Option<u64>,
     },
     Export {
         mod_id: String,
@@ -35,6 +36,7 @@ pub enum Command {
         allow_game_running: bool,
         single_data_pak: bool,
         allow_large_mod: bool,
+        pak_split_mib: Option<u64>,
     },
     ExportPreset {
         name: String,
@@ -291,9 +293,10 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--scan-paks") => parse_scan(&args[1..]),
         Some("--export-plan") => {
             let usage =
-                "usage: ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod]";
+                "usage: ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod] [--pak-split-mib N]";
+            let (rest, pak_split_mib) = extract_pak_split(&args[1..], usage)?;
             let (positional, flags) = parse_flags(
-                &args[1..],
+                &rest,
                 "--export-plan",
                 usage,
                 &["--single-data-pak", "--allow-large-mod"],
@@ -303,6 +306,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
                     mod_id: mod_id.clone(),
                     single_data_pak: flags[0],
                     allow_large_mod: flags[1],
+                    pak_split_mib,
                 }),
                 _ => Err(usage.into()),
             }
@@ -414,10 +418,51 @@ fn parse_flags(
 /// [--allow-game-running] [--single-data-pak]`: the two allow flags are the
 /// headless spelling of the GUI's preview/game-running
 /// confirmations — never implied.
+/// Pull `--pak-split-mib N` / `--pak-split-mib=N` out of
+/// export args (the bool-flag parser cannot carry a
+/// value). `None` = follow the setting; `Some(0)` = off.
+fn extract_pak_split(args: &[String], usage: &str) -> Result<(Vec<String>, Option<u64>), String> {
+    let mut rest = Vec::new();
+    let mut split = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == "--pak-split-mib" {
+            Some(
+                iter.next()
+                    .ok_or_else(|| format!("error: --pak-split-mib needs a value\n{usage}"))?
+                    .clone(),
+            )
+        } else {
+            arg.strip_prefix("--pak-split-mib=").map(str::to_owned)
+        };
+        match value {
+            Some(value) => {
+                if split.is_some() {
+                    return Err(format!("error: duplicate --pak-split-mib\n{usage}"));
+                }
+                split = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| *n <= 4096)
+                        .ok_or_else(|| {
+                            format!(
+                                "error: --pak-split-mib expects 0..=4096, got '{value}'\n{usage}"
+                            )
+                        })?,
+                );
+            }
+            None => rest.push(arg.clone()),
+        }
+    }
+    Ok((rest, split))
+}
+
 fn parse_export(args: &[String]) -> Result<Command, String> {
-    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak] [--allow-large-mod]";
+    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak] [--allow-large-mod] [--pak-split-mib N]";
+    let (args, pak_split_mib) = extract_pak_split(args, usage)?;
     let (positional, flags) = parse_flags(
-        args,
+        &args,
         "--export",
         usage,
         &[
@@ -436,6 +481,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             allow_game_running: flags[2],
             single_data_pak: flags[3],
             allow_large_mod: flags[4],
+            pak_split_mib,
         }),
         _ => Err(usage.to_owned()),
     }

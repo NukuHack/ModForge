@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>SoundFramework/ にスターター INI パックを作成（上書きなし）。Check mod folder で検証できます。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak 分割上限</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = オフ。大きい Data pak は name-part0.pak、name-part1.pak などとして書き出されます。ローカライズ pak は分割されません。</Cell>
+	</Row>
 </Table>

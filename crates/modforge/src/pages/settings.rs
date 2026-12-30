@@ -244,6 +244,15 @@ impl App {
                         }
                         ui.end_row();
                     }
+                    ui.label(self.t("ui_pak_split_limit"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.pak_split_limit_mib)
+                            .range(0..=4096)
+                            .suffix(" MiB"),
+                    )
+                    .on_hover_text(self.t("ui_pak_split_limit_note"));
+                    ui.label("");
+                    ui.end_row();
                 });
         });
         match load_action {

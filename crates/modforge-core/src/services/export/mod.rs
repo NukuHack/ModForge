@@ -1896,6 +1896,15 @@ pub fn export_plan_with_options(
     writes.sort();
     writes.dedup();
     let mut warnings = sources.warnings;
+    if let Some(limit) = options.pak_split_limit.filter(|n| *n > 0) {
+        warnings.push(format!(
+            "Data paks over {} MiB will export as <name>-part0.pak, -part1, ... (exact parts depend on compressed sizes)",
+            limit / (1024 * 1024)
+        ));
+    }
+    if options.single_data_pak && options.pak_split_limit.is_some() {
+        warnings.push("pak splitting + single-Data-pak contradict; export will refuse".to_owned());
+    }
     if mod_data.is_metadata() {
         warnings.push(format!(
             "mod '{}' is not loaded into memory; export will refuse{}",
@@ -1931,6 +1940,14 @@ pub struct ExportOptions {
     /// pak is kept with a warning, never silently dropped).
     /// Pak merge exports this way automatically.
     pub single_data_pak: bool,
+    /// Opt-in Data-pak size limit in bytes: a Data pak
+    /// larger than this exports as `<stem>-part0.pak`,
+    /// `-part1`, ... (index zero-padded when 10+ parts,
+    /// so lexicographic pak order stays part order).
+    /// `None` (default) never splits. Localisation paks
+    /// are not split (language naming semantics), and
+    /// combining with `single_data_pak` is refused.
+    pub pak_split_limit: Option<u64>,
 }
 
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
@@ -1965,6 +1982,11 @@ pub fn export_mod_with_options(
             mod_data.skipped_pak_entries,
             if mod_data.skipped_pak_entries == 1 { "y" } else { "ies" }
         )));
+    }
+    if options.single_data_pak && options.pak_split_limit.is_some() {
+        return Err(Error::msg(
+            "pak splitting and single-Data-pak export contradict each other (one pak vs many); disable one",
+        ));
     }
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
@@ -2102,6 +2124,9 @@ pub fn export_mod_with_options(
                 }
                 std::fs::write(&target, &entry.data)?;
             }
+        }
+        if let Some(limit) = options.pak_split_limit.filter(|n| *n > 0) {
+            split_oversize_data_paks(mod_data, &folder, config_dir, limit, exported, warnings)?;
         }
         prune_stale_exported_paks(
             mod_data,
@@ -2420,6 +2445,132 @@ fn record_lines(paks: &[PathBuf], folder: &Path) -> Vec<String> {
     paks.iter()
         .filter_map(|p| crate::util::rel_slash(p, folder))
         .collect()
+}
+
+/// Split exported Data paks over `limit` bytes into
+/// `<stem>-part<N>.pak` parts. Entries keep a
+/// deterministic order (inner name, case-insensitive then
+/// exact) and greedy-pack by uncompressed size plus a
+/// per-entry overhead estimate, so parts stay at or under
+/// the limit conservatively; a single entry larger than
+/// the limit ships alone in its part with a named warning
+/// (it cannot be split further), as does a part that
+/// still compresses over the limit. The manifest is
+/// untouched (it never listed paks); the game opens Data
+/// paks lexicographically, which is part order because
+/// the index is zero-padded when there are 10+ parts.
+/// Localisation paks never split. A part destination that
+/// exists but was not exported by ModForge last time is
+/// never clobbered: that pak stays unsplit, warned.
+pub(super) fn split_oversize_data_paks(
+    mod_data: &ModData,
+    folder: &Path,
+    config_dir: &Path,
+    limit: u64,
+    exported: &mut Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let previous = read_exported_paks_record(&exported_paks_record(config_dir, &mod_data.id));
+    let previous_lower: Vec<String> = previous.iter().map(|r| r.to_ascii_lowercase()).collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for pak in exported.drain(..) {
+        let is_data = pak
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case("Data"));
+        let size = std::fs::metadata(&pak).map_or(0, |m| m.len());
+        if !is_data || size <= limit {
+            out.push(pak);
+            continue;
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = read_entries(&pak)?
+            .into_iter()
+            .map(|e| (e.name, e.data))
+            .collect();
+        entries.sort_by(|a, b| {
+            a.0.to_ascii_lowercase()
+                .cmp(&b.0.to_ascii_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        // Greedy parts by estimated stored size.
+        let mut parts: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
+        let mut current: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut current_size: u64 = 0;
+        for (name, data) in entries {
+            let entry_size = data.len() as u64 + 128;
+            if entry_size > limit {
+                warnings.push(format!(
+                    "entry {name} is {} bytes, over the {limit}-byte pak split limit; it ships alone in its part",
+                    data.len()
+                ));
+            }
+            if !current.is_empty() && current_size + entry_size > limit {
+                parts.push(std::mem::take(&mut current));
+                current_size = 0;
+            }
+            current_size += entry_size;
+            current.push((name, data));
+        }
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        if parts.len() < 2 {
+            // Compressed over, estimated under (stored
+            // media): splitting would not shrink it.
+            warnings.push(format!(
+                "{} is {size} bytes, over the {limit}-byte split limit, but its entries pack into one part; left unsplit",
+                pak.display()
+            ));
+            out.push(pak);
+            continue;
+        }
+        let stem = pak
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let width = if parts.len() >= 10 { 2 } else { 1 };
+        let dests: Vec<PathBuf> = (0..parts.len())
+            .map(|i| pak.with_file_name(format!("{stem}-part{i:0width$}.pak")))
+            .collect();
+        let clobber = dests.iter().find(|dest| {
+            dest.exists()
+                && !previous_lower.contains(
+                    &crate::util::rel_slash(dest, folder)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                )
+                && !same_path(dest, &pak)
+        });
+        if let Some(dest) = clobber {
+            warnings.push(format!(
+                "{} not split: {} already exists and was not exported by ModForge last time; refusing to overwrite it",
+                pak.display(),
+                dest.display()
+            ));
+            out.push(pak);
+            continue;
+        }
+        for (dest, part) in dests.iter().zip(&parts) {
+            write_pak(dest, part)?;
+            let part_size = std::fs::metadata(dest).map_or(0, |m| m.len());
+            if part_size > limit {
+                warnings.push(format!(
+                    "split part {} is {part_size} bytes, still over the {limit}-byte limit (incompressible entries)",
+                    dest.display()
+                ));
+            }
+        }
+        std::fs::remove_file(&pak)?;
+        warnings.push(format!(
+            "{} split into {} parts ({}-part0.pak ...)",
+            pak.display(),
+            dests.len(),
+            stem
+        ));
+        out.extend(dests);
+    }
+    *exported = out;
+    Ok(())
 }
 
 /// Paks `ModForge` itself exported last time but not this time are stale

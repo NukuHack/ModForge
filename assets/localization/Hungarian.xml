@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>Kezdő INI csomag létrehozása a SoundFramework/ alatt (sosem ír felül); a Check mod folder ellenőrzi.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak-felosztási korlát</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = ki. A nagyobb Data pakok name-part0.pak, name-part1.pak stb. néven exportálódnak; a lokalizációs pakok nem oszlanak.</Cell>
+	</Row>
 </Table>

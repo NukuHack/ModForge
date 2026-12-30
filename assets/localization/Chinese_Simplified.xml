@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>在 SoundFramework/ 中创建起始 INI 包（从不覆盖现有包）；检查模组文件夹会验证它。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak 分割上限</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = 关闭。较大的 Data pak 将导出为 name-part0.pak、name-part1.pak 等；本地化 pak 不分割。</Cell>
+	</Row>
 </Table>

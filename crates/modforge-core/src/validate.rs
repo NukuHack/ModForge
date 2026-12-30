@@ -358,6 +358,11 @@ pub enum FindingKind {
     /// controllerdefs / patch `.adb` shape, suffix or
     /// Mode (named in the detail).
     AnimationPatchProblem,
+    /// Split Data-pak set (`<stem>-part<N>.pak`) is
+    /// incomplete or inconsistent: missing part0, a gap,
+    /// mixed index widths, or the unsplit `<stem>.pak`
+    /// shipping beside its parts (detail names it).
+    IncompletePakSplit,
     /// Native `.asi`/DLL binary shipped in a data mod:
     /// inert inside a pak or mod folder (ASI plugins load
     /// only beside the loader in `Bin/<build>/`, KCSE DLLs
@@ -400,6 +405,7 @@ impl FindingKind {
             | Self::MissingLuaEntryPoint
             | Self::InvalidCfgComment
             | Self::NativeBinary
+            | Self::IncompletePakSplit
             | Self::SoundPackProblem
             | Self::AnimationPatchProblem
             | Self::InvalidMovieHeader => Severity::Warning,
@@ -500,6 +506,10 @@ impl FindingKind {
             Self::AnimationPatchProblem => {
                 "Animation Framework patch problem (detail names the element); \
                  the framework logs what it merged in KCD2_AnimationFramework.log"
+            }
+            Self::IncompletePakSplit => {
+                "split pak set incomplete/inconsistent; re-export with pak splitting \
+                 or ship the unsplit pak alone — a missing part silently loses its entries"
             }
             Self::NativeBinary => {
                 "native .asi/DLL binary in a data mod: nothing loads it from a pak or mod folder \
@@ -1502,6 +1512,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
     }
 
+    check_pak_split_sets(&mut collector, &data_pak_names);
     if data_pak_names.len() > 1 {
         collector.push(
             FindingKind::MultipleDataPaks,
@@ -1988,3 +1999,68 @@ fn check_pak(
 
 #[cfg(test)]
 mod tests;
+
+/// `<stem>-part<N>.pak` sets among Data paks: indices
+/// must start at 0, be contiguous, share one width, and
+/// the unsplit `<stem>.pak` must not ship beside parts.
+fn check_pak_split_sets(collector: &mut Collector, data_pak_names: &[String]) {
+    let mut sets: BTreeMap<String, Vec<(u64, usize, String)>> = BTreeMap::new();
+    let mut unsplit: BTreeSet<String> = BTreeSet::new();
+    for rel in data_pak_names {
+        let file = rel.rsplit('/').next().unwrap_or(rel);
+        let Some(stem) = file
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .filter(|_| ends_with_ignore_case(file, ".pak"))
+        else {
+            continue;
+        };
+        match stem.rsplit_once("-part") {
+            Some((base, index))
+                if !base.is_empty()
+                    && !index.is_empty()
+                    && index.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                if let Ok(n) = index.parse::<u64>() {
+                    sets.entry(base.to_ascii_lowercase()).or_default().push((
+                        n,
+                        index.len(),
+                        rel.clone(),
+                    ));
+                }
+            }
+            _ => {
+                unsplit.insert(stem.to_ascii_lowercase());
+            }
+        }
+    }
+    for (base, mut parts) in sets {
+        parts.sort();
+        let indices: Vec<u64> = parts.iter().map(|(n, _, _)| *n).collect();
+        let expected: Vec<u64> = (0..parts.len() as u64).collect();
+        let widths: BTreeSet<usize> = parts.iter().map(|(_, w, _)| *w).collect();
+        let mut problems = Vec::new();
+        if indices != expected {
+            problems.push(format!(
+                "part indices {indices:?}, expected 0..{} contiguous",
+                parts.len()
+            ));
+        }
+        if widths.len() > 1 {
+            problems.push("mixed part index widths break lexicographic load order".to_owned());
+        }
+        if unsplit.contains(&base) {
+            problems.push(format!(
+                "unsplit {base}.pak ships beside its parts (duplicate/shadowed entries)"
+            ));
+        }
+        if !problems.is_empty() {
+            collector.push(
+                FindingKind::IncompletePakSplit,
+                format!("Data/{base}-part*.pak"),
+                Origin::Loose,
+                problems.join("; "),
+            );
+        }
+    }
+}

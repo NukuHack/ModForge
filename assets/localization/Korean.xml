@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>SoundFramework/에 시작 INI 팩 생성(덮어쓰지 않음). Check mod folder로 검증합니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak 분할 한도</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = 끔. 큰 Data pak은 name-part0.pak, name-part1.pak 등으로 내보냅니다. 현지화 pak은 나누지 않습니다.</Cell>
+	</Row>
 </Table>

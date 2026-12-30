@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>Starter-INI-Pack in SoundFramework/ erstellen (überschreibt nie); Check mod folder validiert es.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak-Split-Limit</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = aus. Größere Data-Paks exportieren als name-part0.pak, name-part1.pak, ...; Lokalisierungs-Paks werden nicht geteilt.</Cell>
+	</Row>
 </Table>

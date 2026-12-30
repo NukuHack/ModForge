@@ -1745,4 +1745,14 @@
 		<Cell/>
 		<Cell>Створити стартовий INI-пакет у SoundFramework/ (ніколи не перезаписує); Check mod folder його перевірить.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Ліміт розділення pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = вимкнено. Великі Data pak експортуються як name-part0.pak, name-part1.pak тощо; пакети локалізації не діляться.</Cell>
+	</Row>
 </Table>
