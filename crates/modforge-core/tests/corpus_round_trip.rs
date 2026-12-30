@@ -1,12 +1,16 @@
 //! Corpus round-trip harness (perfect round-trip stages
-//! 1-2): parse -> serialize -> parse must be a semantic
+//! 1-3): parse -> serialize -> parse must be a semantic
 //! identity for every parseable entry, with byte diffs and
 //! lossy shapes counted instead of hidden. Stage 2 adds
 //! the trivia tree: every entry it accepts must render
 //! byte-identical with a matching semantic projection;
 //! entries only the forgiving loader accepts (invalid
 //! `--` in comments and friends) count as trivia fallback,
-//! never as silent passes.
+//! never as silent passes. Stage 3 adds the typed models
+//! (.mtl/.adb/Prefab/.cdf/blend/commands incl. rootless
+//! fragments): a trivia-carrying typed model must
+//! serialize unedited byte-identical, and typed fallback
+//! is counted per format by name.
 //!
 //! The synthetic test always runs (harness logic in CI).
 //! The real-corpus test is ignored and reads archives from
@@ -29,6 +33,7 @@ use modforge_core::adb::AnimDb;
 use modforge_core::cfg::CfgDocument;
 use modforge_core::entities::EntityDef;
 use modforge_core::files::GenericXml;
+use modforge_core::formats::{BlendSpace, CharacterDefinition, CommandList, Prefab};
 use modforge_core::material::MaterialFile;
 use modforge_core::xml::lossy_shapes;
 use modforge_core::xml::trivia::TriviaDoc;
@@ -50,6 +55,7 @@ const XML_EXTS: &[&str] = &[
     "comb",
     "chrparams",
     "cdf",
+    "prefab",
     "animevents",
     "xsd",
 ];
@@ -71,6 +77,10 @@ struct Stats {
     /// parser refuses by name (fallback to semantic model).
     trivia_identical: usize,
     trivia_fallback: usize,
+    /// Stage-3 typed format -> (trivia-carried entries
+    /// serializing byte-identical, canonical-fallback
+    /// entries). Fallback is named, never a silent pass.
+    typed_trivia: BTreeMap<String, (usize, usize)>,
     failures: Vec<String>,
 }
 
@@ -105,6 +115,12 @@ impl Stats {
             "trivia byte_identical={} fallback={}",
             self.trivia_identical, self.trivia_fallback
         );
+        for (format, (identical, fallback)) in &self.typed_trivia {
+            let _ = writeln!(
+                out,
+                "typed {format}: trivia_byte_identical={identical} fallback={fallback}"
+            );
+        }
         for (shape, count) in &self.lossy {
             let _ = writeln!(out, "lossy {shape}: {count} entries");
         }
@@ -144,6 +160,41 @@ const fn shape_category(shape: &modforge_core::xml::LossyShape) -> &'static str 
     }
 }
 
+/// Stage-3 typed check: semantic identity always, byte
+/// identity required when the model carries trivia,
+/// fallback counted by format name.
+fn check_typed(
+    origin: &str,
+    format: &str,
+    preserves_trivia: bool,
+    serialized: &[u8],
+    original: &[u8],
+    semantic_ok: bool,
+    stats: &mut Stats,
+) {
+    {
+        let slot = stats.typed_trivia.entry(format.to_owned()).or_default();
+        if preserves_trivia && serialized == original {
+            slot.0 += 1;
+        } else if !preserves_trivia {
+            slot.1 += 1;
+        }
+    }
+    if preserves_trivia && serialized != original {
+        stats.fail(
+            origin,
+            &format!("typed {format} trivia serialize not byte-identical"),
+        );
+    }
+    if !semantic_ok {
+        let ext = ext_of(origin);
+        if let Some(per_ext) = stats.per_ext.get_mut(&ext) {
+            per_ext.2 += 1;
+        }
+        stats.fail(origin, &format!("typed {format} round-trip differs"));
+    }
+}
+
 /// One entry: the round-trip identity for its kind. Returns
 /// nothing; counts and failures land in `stats`.
 fn check_entry(origin: &str, name: &str, bytes: &[u8], stats: &mut Stats) {
@@ -162,6 +213,20 @@ fn check_entry(origin: &str, name: &str, bytes: &[u8], stats: &mut Stats) {
                 .or_default() += 1;
         }
         let Some(doc) = GenericXml::parse(bytes) else {
+            // Rootless command fragments are not documents;
+            // the typed model is their round-trip check.
+            if let Some(commands) = CommandList::parse(bytes).filter(|c| c.rootless) {
+                check_typed(
+                    origin,
+                    "commands-fragment",
+                    commands.preserves_trivia(),
+                    &commands.serialize_bytes(),
+                    bytes,
+                    CommandList::parse(&commands.serialize_bytes()).as_ref() == Some(&commands),
+                    stats,
+                );
+                return;
+            }
             stats.per_ext.get_mut(&ext).expect("slot").3 += 1;
             return;
         };
@@ -204,29 +269,96 @@ fn check_entry(origin: &str, name: &str, bytes: &[u8], stats: &mut Stats) {
         // the typed projection.
         match ext.as_str() {
             "mtl" => match MaterialFile::parse(bytes) {
-                Some(file) => {
-                    let again = MaterialFile::parse(file.serialize().as_bytes());
-                    if again.as_ref() != Some(&file) {
-                        stats.per_ext.get_mut(&ext).expect("slot").2 += 1;
-                        stats.fail(origin, "typed .mtl round-trip differs");
-                    }
-                }
+                Some(file) => check_typed(
+                    origin,
+                    "mtl",
+                    file.preserves_trivia(),
+                    &file.serialize_bytes(),
+                    bytes,
+                    MaterialFile::parse(&file.serialize_bytes()).as_ref() == Some(&file),
+                    stats,
+                ),
                 None => {
                     stats.per_ext.get_mut(&ext).expect("slot").3 += 1;
                 }
             },
             "adb" => match AnimDb::parse(bytes) {
-                Some(db) => {
-                    let again = AnimDb::parse(db.serialize().as_bytes());
-                    if again.as_ref() != Some(&db) {
-                        stats.per_ext.get_mut(&ext).expect("slot").2 += 1;
-                        stats.fail(origin, "typed .adb round-trip differs");
-                    }
-                }
+                Some(db) => check_typed(
+                    origin,
+                    "adb",
+                    db.preserves_trivia(),
+                    &db.serialize_bytes(),
+                    bytes,
+                    AnimDb::parse(&db.serialize_bytes()).as_ref() == Some(&db),
+                    stats,
+                ),
                 None => {
                     stats.per_ext.get_mut(&ext).expect("slot").3 += 1;
                 }
             },
+            "cdf" => {
+                if let Some(cdf) = CharacterDefinition::parse(bytes) {
+                    check_typed(
+                        origin,
+                        "cdf",
+                        cdf.preserves_trivia(),
+                        &cdf.serialize_bytes(),
+                        bytes,
+                        CharacterDefinition::parse(&cdf.serialize_bytes()).as_ref() == Some(&cdf),
+                        stats,
+                    );
+                }
+            }
+            "bspace" | "comb" => {
+                if let Some(blend) = BlendSpace::parse(bytes) {
+                    check_typed(
+                        origin,
+                        "blend",
+                        blend.preserves_trivia(),
+                        &blend.serialize_bytes(),
+                        bytes,
+                        BlendSpace::parse(&blend.serialize_bytes()).as_ref() == Some(&blend),
+                        stats,
+                    );
+                }
+            }
+            "prefab" => {
+                if let Some(prefab) = Prefab::parse(bytes) {
+                    check_typed(
+                        origin,
+                        "prefab",
+                        prefab.preserves_trivia(),
+                        &prefab.serialize_bytes(),
+                        bytes,
+                        Prefab::parse(&prefab.serialize_bytes()).as_ref() == Some(&prefab),
+                        stats,
+                    );
+                }
+            }
+            "xml" => {
+                // Prefab/Commands roots ride .xml names.
+                if let Some(prefab) = Prefab::parse(bytes) {
+                    check_typed(
+                        origin,
+                        "prefab",
+                        prefab.preserves_trivia(),
+                        &prefab.serialize_bytes(),
+                        bytes,
+                        Prefab::parse(&prefab.serialize_bytes()).as_ref() == Some(&prefab),
+                        stats,
+                    );
+                } else if let Some(commands) = CommandList::parse(bytes).filter(|c| !c.rootless) {
+                    check_typed(
+                        origin,
+                        "commands",
+                        commands.preserves_trivia(),
+                        &commands.serialize_bytes(),
+                        bytes,
+                        CommandList::parse(&commands.serialize_bytes()).as_ref() == Some(&commands),
+                        stats,
+                    );
+                }
+            }
             "ent" => {
                 if let Some(text) = modforge_core::xml::decode_bytes(bytes) {
                     match EntityDef::parse(&text, name.to_owned(), None, None) {
@@ -404,6 +536,36 @@ fn synthetic_corpus_round_trip() {
                 b"<!-- a -- b --><root/>".to_vec(),
             ),
             ("broken.xml".to_owned(), b"<a><b></a>".to_vec()),
+            // Stage-3 typed formats, one trivia-carried
+            // entry each plus a named .mtl fallback.
+            (
+                "Animations/db.adb".to_owned(),
+                b"<AnimDB><!-- c --><FragmentList><Door><Fragment GUID=\"g\"/></Door></FragmentList></AnimDB>".to_vec(),
+            ),
+            (
+                "hero.cdf".to_owned(),
+                b"<CharacterDefinition><!-- c --><Model File=\"h.chr\"/></CharacterDefinition>".to_vec(),
+            ),
+            (
+                "walk.bspace".to_owned(),
+                b"<ParaGroup><!-- c --><Dimensions><Param Name=\"s\"/></Dimensions></ParaGroup>".to_vec(),
+            ),
+            (
+                "house.prefab".to_owned(),
+                b"<Prefab Id=\"h\"><!-- c --><Objects><Object Name=\"o\"/></Objects></Prefab>".to_vec(),
+            ),
+            (
+                "cmds.xml".to_owned(),
+                b"<Commands><!-- c --><Wait seconds=\"1\"/></Commands>".to_vec(),
+            ),
+            (
+                "fragment.xml".to_owned(),
+                b"<Wait seconds=\"1\"/>\n<!-- pause -->\n<Console command=\"x\"/>\n".to_vec(),
+            ),
+            (
+                "fallback.mtl".to_owned(),
+                b"<!-- a -- b --><Material Shader=\"Illum\"/>".to_vec(),
+            ),
             ("mesh.cgf".to_owned(), vec![0u8; 16]),
         ],
     )
@@ -418,10 +580,22 @@ fn synthetic_corpus_round_trip() {
     assert!(stats.lossy.contains_key("comments"), "{report}");
     assert!(stats.lossy.contains_key("crlf"), "{report}");
     // Trivia: nested perk.xml, x.mtl, Area.ent, shapes,
-    // utf16 and crlf render byte-identical; fallback.xml
-    // is the one named refusal.
-    assert_eq!(stats.trivia_identical, 6, "{report}");
-    assert_eq!(stats.trivia_fallback, 1, "{report}");
+    // utf16, crlf and the stage-3 typed entries (adb, cdf,
+    // bspace, prefab, cmds) render byte-identical;
+    // fallback.xml and fallback.mtl are the named refusals.
+    // The rootless fragment is not a document and counts
+    // only in the typed stats below.
+    assert_eq!(stats.trivia_identical, 11, "{report}");
+    assert_eq!(stats.trivia_fallback, 2, "{report}");
+    // Stage-3 typed stats: every format carried trivia
+    // except the named .mtl fallback.
+    assert_eq!(stats.typed_trivia["mtl"], (1, 1), "{report}");
+    assert_eq!(stats.typed_trivia["adb"], (1, 0), "{report}");
+    assert_eq!(stats.typed_trivia["cdf"], (1, 0), "{report}");
+    assert_eq!(stats.typed_trivia["blend"], (1, 0), "{report}");
+    assert_eq!(stats.typed_trivia["prefab"], (1, 0), "{report}");
+    assert_eq!(stats.typed_trivia["commands"], (1, 0), "{report}");
+    assert_eq!(stats.typed_trivia["commands-fragment"], (1, 0), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

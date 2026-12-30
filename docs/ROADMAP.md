@@ -667,8 +667,8 @@ STORM). Two bars, in order:
    normalize; untouched regions must not.
 
 Current state (stage 1 landed 2026-12-20; stage 2 foundation +
-generic XML editor migrated 2026-12-30; stage 3 in progress
-2026-12-30, `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands done): the shared
+generic XML editor migrated 2026-12-30; stage 3 done
+2026-12-30, `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands): the shared
 trivia-preserving XML tree (`xml::trivia` in the parse crate)
 owns every byte — ordered element/text/CDATA/comment/PI/doctype/
 declaration nodes, attribute order/quoting/spacing, whitespace,
@@ -755,7 +755,9 @@ JSON/cfg get the same treatment at smaller scale (ordered keys,
 raw tokens).
 
 Verification: `crates/modforge-core/tests/corpus_round_trip.rs`
-(synthetic corpus always in CI; real corpus ignored, run with
+(synthetic corpus always in CI, incl. stage-3 typed
+trivia byte-identity vs named fallback per format; real
+corpus ignored, run with
 `MODFORGE_CORPUS_DIR=<archives> cargo test -p modforge-core
 --test corpus_round_trip -- --ignored --nocapture`, nested
 paks recursed). First real run 2026-12-20 over the uploaded
@@ -788,8 +790,9 @@ fuzz target + seeded truncation/flip/generated-edit tests;
 generic XML raw editor migrated end-to-end as first consumer,
 renderer unification for typed formats rides stages 3-4);
 (3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — **done 2026-12-30**;
-(4) Skald/GameXml/table/localization/manifest; (5) animation
-JSON; corpus diff report each stage.
+(4) Skald/GameXml/table/localization/manifest — deferred,
+not started; (5) animation JSON — deferred, not started;
+corpus diff report each stage.
 
 > **Footnote — XML comments are their own sub-item, not a detail
 > byte fidelity gets for free.** Parsers currently drop them, and
@@ -812,7 +815,9 @@ JSON; corpus diff report each stage.
 > fallback); (c) editor/merge attachment rules + lossy-shape
 > warnings until (b) lands (warnings done stage 1; editor rules
 > documented on `xml::trivia` and live in the generic XML editor
-> 2026-12-30; merge attachment still open for stages 3-4). Until
+> 2026-12-30; `.adb` merge attachment done stage 3 — deleted
+> entries' comments kept in place, moves carry — other
+> formats ride stage 4). Until
 > a format migrates, a save that drops comments must say so —
 > never silently.
 
