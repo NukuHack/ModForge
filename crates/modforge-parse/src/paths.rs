@@ -88,9 +88,9 @@ pub fn has_child_dir_ci(folder: &std::path::Path, name: &str) -> bool {
 /// decides what ModForge *writes*.
 #[must_use]
 pub fn canonical_inner_path(inner: &str) -> String {
-    // (parent segment lowercased, segment lowercased) ->
-    // canonical; "" parent = pak root. Context matters: a
-    // bare `tables/` folder is not `Libs/Tables`.
+    // (parent segment, segment) -> canonical, both matched
+    // case-insensitively; "" parent = pak root. Context
+    // matters: a bare `tables/` folder is not `Libs/Tables`.
     const SEGMENTS: &[(&str, &str, &str)] = &[
         ("", "libs", "Libs"),
         ("", "scripts", "Scripts"),
@@ -121,63 +121,90 @@ pub fn canonical_inner_path(inner: &str) -> String {
         ("mannequin", "adb", "ADB"),
         ("localization", "dialog", "Dialog"),
     ];
-    let normalized = inner.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    let dir_count = parts.len().saturating_sub(1);
-    let mut out: Vec<String> = Vec::with_capacity(parts.len());
-    for (i, part) in parts.iter().enumerate() {
-        if i >= dir_count {
-            out.push((*part).to_owned());
-            continue;
+    // Parent identity as the old lowercased-parent compare
+    // saw it, without allocating for the ASCII common case.
+    // A non-ASCII parent still goes through full Unicode
+    // lowercasing (`tur\u{212a}ish` is the Turkish folder:
+    // KELVIN SIGN lowercases to `k`), exactly as before.
+    const fn parent_is(parent_lower: &str, want: &str) -> bool {
+        // `want` is always ASCII, so this is the old
+        // `lowercased_parent == want` for ASCII parents and
+        // for already-lowercased non-ASCII ones alike.
+        parent_lower.eq_ignore_ascii_case(want)
+    }
+    // One pass, one allocation: segments split on either
+    // separator (the old shape replaced `\\`, collected the
+    // parts, lowercased every parent and built a Vec<String>
+    // to join — ~2 allocations per segment for one result).
+    let mut out = String::with_capacity(inner.len() + 8);
+    let mut parts = inner.split(['/', '\\']).peekable();
+    let mut parent = "";
+    let mut first = true;
+    while let Some(part) = parts.next() {
+        if !first {
+            out.push('/');
         }
-        let parent = if i == 0 {
-            String::new()
+        first = false;
+        // The last segment is the file name: verbatim.
+        if parts.peek().is_none() {
+            out.push_str(part);
+            break;
+        }
+        let parent_lower: std::borrow::Cow<'_, str> = if parent.is_ascii() {
+            std::borrow::Cow::Borrowed(parent)
         } else {
-            parts[i - 1].to_lowercase()
+            std::borrow::Cow::Owned(parent.to_lowercase())
         };
-        let canonical: Option<String> = SEGMENTS
+        let canonical: Option<std::borrow::Cow<'_, str>> = SEGMENTS
             .iter()
-            .find(|(p, lower, _)| *p == parent && part.eq_ignore_ascii_case(lower))
-            .map(|(_, _, canonical)| (*canonical).to_owned())
+            .find(|(p, lower, _)| parent_is(&parent_lower, p) && part.eq_ignore_ascii_case(lower))
+            .map(|(_, _, canonical)| std::borrow::Cow::Borrowed(*canonical))
             .or_else(|| {
                 // A localization folder under any parent
                 // (`Data/localization/…`, nested copies).
                 part.eq_ignore_ascii_case("localization")
-                    .then(|| "Localization".to_owned())
+                    .then_some(std::borrow::Cow::Borrowed("Localization"))
             })
             .or_else(|| {
                 // Localization/<Language>/Dialog and
                 // Localization/<Language>_xml/…: the language
                 // identity canonicalizes (`english_xml` ->
                 // `English_xml`) however it was authored.
-                (parent == "localization")
-                    .then(|| {
-                        let (stem, suffix) = match part
-                            .get(part.len().saturating_sub(4)..)
-                            .filter(|tail| tail.eq_ignore_ascii_case("_xml"))
-                        {
-                            Some(_) => (&part[..part.len() - 4], "_xml"),
-                            None => (*part, ""),
-                        };
-                        Language::from_any(stem).map(|l| format!("{}{suffix}", l.pak_stem()))
-                    })
-                    .flatten()
+                parent_is(&parent_lower, "localization").then(|| {
+                    let (stem, suffix) = match part
+                        .get(part.len().saturating_sub(4)..)
+                        .filter(|tail| tail.eq_ignore_ascii_case("_xml"))
+                    {
+                        Some(_) => (&part[..part.len() - 4], "_xml"),
+                        None => (part, ""),
+                    };
+                    Language::from_any(stem)
+                        .map(|l| std::borrow::Cow::Owned(format!("{}{suffix}", l.pak_stem())))
+                })?
             })
             .or_else(|| {
                 // Dialog directly under a language folder.
-                Language::valid()
-                    .any(|l| {
-                        l.pak_stem().eq_ignore_ascii_case(&parent)
-                            || parent
-                                .strip_suffix("_xml")
-                                .is_some_and(|stem| l.pak_stem().eq_ignore_ascii_case(stem))
-                    })
-                    .then(|| "Dialog".to_owned())
-                    .filter(|_| part.eq_ignore_ascii_case("dialog"))
+                // ASCII parents borrow the original casing,
+                // so the `_xml` strip is case-insensitive
+                // (the old parent was fully lowercased).
+                let parent_stem = match parent_lower
+                    .get(parent_lower.len().saturating_sub(4)..)
+                    .filter(|tail| tail.eq_ignore_ascii_case("_xml"))
+                {
+                    Some(_) => &parent_lower[..parent_lower.len() - 4],
+                    None => &parent_lower,
+                };
+                (part.eq_ignore_ascii_case("dialog")
+                    && Language::valid().any(|l| {
+                        parent_is(&parent_lower, l.pak_stem())
+                            || parent_is(parent_stem, l.pak_stem())
+                    }))
+                .then_some(std::borrow::Cow::Borrowed("Dialog"))
             });
-        out.push(canonical.unwrap_or_else(|| (*part).to_owned()));
+        out.push_str(canonical.as_deref().unwrap_or(part));
+        parent = part;
     }
-    out.join("/")
+    out
 }
 
 /// Canonical stem for a vanilla pak (`tables` -> `Tables`,
