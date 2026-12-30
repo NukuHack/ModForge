@@ -304,7 +304,7 @@ and the detail pane scroll independently:
 | Items | table rows, bundles, related | row fields, relations |
 | Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
 | Localization | localisation keys per language | key/value, related rows |
-| Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG |
+| Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG/TGA/TIFF, replace in place |
 | Audio | `.ogg`/`.wav` tracks + `.bank` containers | player + waveform (banks listed, not playable) |
 | Materials | `.mtl` files | typed material editor |
 | ADB | `.adb` files | typed Mannequin editor |
@@ -557,7 +557,10 @@ alpha companion is reported (the colour main is previewed; an
 alpha-only set previews the alpha). **Channel** isolates
 RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
 and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
-**Save as PNG…** converts the assembled texture.
+**Save as PNG… / TGA… / TIFF…** converts the assembled
+texture through the tex engine (gloss merged into alpha;
+TIFF keeps BC5 normal float packing, PNG 16-bit, TGA 8-bit),
+from pak or loose alike.
 **Replace…** imports a PNG/TGA/TIFF/JPEG over the selected
 set: BC encode by format profile (destination suffix —
 `_dif` BC7 sRGB, `_ddna` BC5, `_id` RGBA8, … — with a manual
@@ -846,8 +849,8 @@ prompt), and zip entries compressed with anything but deflate/store cannot be re
 
 One page, two directions. **Exporter:** the game's split textures
 (`x.dds` + `x.dds.1…N` mip levels + `x.dds.a` alpha) assembled into TIFF — or
-PNG with the format toggle — or one complete DDS, normal-map Z reconstruction,
-gloss merge/separate. **Importer:** the reverse, TIFF/PNG back into a split
+PNG/TGA with the format toggle — or one complete DDS, normal-map Z reconstruction,
+gloss merge/separate. **Importer:** the reverse, PNG/TGA/TIFF/JPEG back into a split
 DDS set, format profile picked from the file-name suffix (`_dif` BC7 sRGB,
 `_ddna` BC5, `_id` bit-exact), packed normal maps unpacked, alpha/gloss split
 back out to the `.a` companion, or one combined DDS instead of split parts.
@@ -1593,7 +1596,7 @@ tried by hand; the logic underneath is tested.
 | Feature | Status |
 |---|---|
 | Split DDS assembly (`.1…N`), alpha companion (`.a`), BC1/BC3/BC5/BC7/RGBA8 | Tested |
-| Texture Exporter/Importer one page: DDS→TIFF/PNG toggle, reverse TIFF/PNG→split DDS (profile by suffix, normal unpack, gloss split-out) | Tested |
+| Texture Exporter/Importer one page: DDS→TIFF/PNG/TGA toggle, reverse PNG/TGA/TIFF/JPEG→split DDS (profile by suffix, normal unpack, gloss split-out) | Tested |
 | Normal-map Z reconstruction, float TIFF | Tested – verify against a real normal map |
 | ID maps stay bit-exact, raw DDS output, delete sources | Tested |
 | Batch / recursive conversion with per-file error reporting | Tested |
@@ -1615,7 +1618,7 @@ tried by hand; the logic underneath is tested.
 | Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, navigation funnel (relations/Open in editor/Show in Files/history), row-kind raw anchor, Ctrl+F/arrow/Enter keyboard, one count/status/empty wording shape; kind switches keep loaded data and dirty edits | Tested (render/isolation/goto/history smoke), Manual (page) |
 | Audio | Browse/play .ogg/.wav from the game install (Data + Localization voiceover), mod folders, folders or single paks; .bank containers listed/cloneable, not playable: search path/source, clone into mod (voiceover to Localization/, rest to Data/) / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
-| Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |
+| Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG/TGA/TIFF, replace in place, whole-set clone/extract | Tested (assembly), Manual (page) |
 | ADB | Browse/edit `.adb` animation databases from game Data paks, folders or single paks: search path/group/animation, edit root/group/fragment/layer/blend attributes, clone into mod; loose files save in place, pak entries Save as… a loose copy | Tested (parser/collect), Manual (page) |
 | Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |

@@ -1682,7 +1682,7 @@ impl App {
                 ),
                 _ => (ChannelView::Rgba, 0, 0, None, egui::Vec2::ZERO, None),
             };
-        let mut save_png = false;
+        let mut save_format: Option<modforge_core::tex::convert::ImageFormat> = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(self.t("ui_tex_channel"));
             for view in ChannelView::ALL {
@@ -1753,11 +1753,23 @@ impl App {
                 zoom = Some((percent / 100.0).clamp(0.05, 16.0));
             }
             ui.separator();
-            if ui
-                .add_enabled(has_preview, egui::Button::new("Save as PNG…"))
-                .clicked()
-            {
-                save_png = true;
+            for (format, label) in [
+                (modforge_core::tex::convert::ImageFormat::Png, "Save as PNG…"),
+                (modforge_core::tex::convert::ImageFormat::Tga, "TGA…"),
+                (
+                    modforge_core::tex::convert::ImageFormat::Tiff,
+                    "TIFF…",
+                ),
+            ] {
+                if ui
+                    .add_enabled(has_preview, egui::Button::new(label))
+                    .on_hover_text(
+                        "Convert the assembled set (gloss merged into alpha; TIFF keeps normal float packing)",
+                    )
+                    .clicked()
+                {
+                    save_format = Some(format);
+                }
             }
         });
         // Fixed-height viewport: checkerboard + image,
@@ -1857,8 +1869,8 @@ impl App {
             preview.pan = pan;
             preview.nearest = nearest;
         }
-        if save_png {
-            self.save_texture_png(target, entry);
+        if let Some(format) = save_format {
+            self.save_texture_as(target, entry, format);
         }
     }
 
@@ -2443,9 +2455,16 @@ impl App {
         });
     }
 
-    /// Convert the selected texture to a PNG file (decoded
-    /// fresh; the preview cache keeps only the GPU texture).
-    fn save_texture_png(&self, target: FilesTarget, entry: &IndexedFile) {
+    /// Convert the selected texture to a PNG/TGA/TIFF file
+    /// through the tex engine (assembled set, gloss merged
+    /// into alpha, normal float packing for TIFF/PNG), so a
+    /// pak texture exports exactly like the converter page.
+    fn save_texture_as(
+        &self,
+        target: FilesTarget,
+        entry: &IndexedFile,
+        format: modforge_core::tex::convert::ImageFormat,
+    ) {
         let stem = entry
             .inner
             .rsplit('/')
@@ -2457,36 +2476,24 @@ impl App {
             .split(".tif")
             .next()
             .unwrap_or("texture");
+        let ext = format.extension();
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name(format!("{stem}.png"))
-            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{stem}.{ext}"))
+            .add_filter(ext.to_ascii_uppercase(), &[ext])
             .save_file()
         else {
             return;
         };
-        // Decode + encode + write on a worker: a 4K texture
+        // Assemble + encode + write on a worker: a 4K texture
         // must not freeze the click frame.
         let set = clone_set(&self.files_state(target).entries, entry);
+        let inner = entry.inner.clone();
         let tx = self.tx.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            use image::ImageEncoder as _;
             let result = (|| -> Result<String, String> {
-                let (mips, _) = decode_texture_set(set)?;
-                let rgba = mips
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| "Preview unavailable: no mip levels".to_owned())?;
-                let mut buf = Vec::new();
-                image::codecs::png::PngEncoder::new(&mut buf)
-                    .write_image(
-                        &rgba.pixels,
-                        rgba.width,
-                        rgba.height,
-                        image::ExtendedColorType::Rgba8,
-                    )
-                    .map_err(|e| format!("Cannot encode PNG: {e}"))?;
-                std::fs::write(&path, buf)
+                let bytes = export_texture_set(&set, &inner, format)?;
+                std::fs::write(&path, bytes)
                     .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
                 Ok(format!("Saved {}", path.display()))
             })();
@@ -3277,6 +3284,87 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
     }
+}
+
+/// Assemble a texture set's colour (and alpha companion)
+/// DDS from its indexed parts. Alpha-only sets return the
+/// companion as the colour. Raster textures error here —
+/// they have no DDS to assemble.
+fn assemble_texture_dds(
+    set: &[IndexedFile],
+) -> Result<(modforge_core::tex::Dds, Option<modforge_core::tex::Dds>), String> {
+    use modforge_core::tex::set::{part_kind, PartKind};
+    let mut color_main = None;
+    let mut alpha_main = None;
+    let mut color_chunks: Vec<(u32, &IndexedFile)> = Vec::new();
+    let mut alpha_chunks: Vec<(u32, &IndexedFile)> = Vec::new();
+    for member in set {
+        match part_kind(&member.inner) {
+            Some((_, PartKind::Main)) => color_main = Some(member),
+            Some((_, PartKind::AlphaMain)) => alpha_main = Some(member),
+            Some((_, PartKind::Colour(n))) => color_chunks.push((n, member)),
+            Some((_, PartKind::Alpha(n))) => alpha_chunks.push((n, member)),
+            _ => {}
+        }
+    }
+    let assemble = |main: &IndexedFile,
+                    chunks: &mut Vec<(u32, &IndexedFile)>,
+                    trimmed: bool|
+     -> Result<modforge_core::tex::Dds, String> {
+        chunks.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let main_bytes = read_indexed(main).map_err(|e| e.to_string())?;
+        let mut chunk_bytes = Vec::with_capacity(chunks.len());
+        for (_, chunk) in chunks.iter() {
+            chunk_bytes.push(read_indexed(chunk).map_err(|e| e.to_string())?);
+        }
+        modforge_core::tex::kcd::assemble_parts(main_bytes, trimmed, &chunk_bytes)
+            .map_err(|e| e.to_string())
+    };
+    match color_main {
+        Some(main) => {
+            let color = assemble(main, &mut color_chunks, false)?;
+            let alpha = match alpha_main {
+                Some(alpha) => Some(assemble(alpha, &mut alpha_chunks, true)?),
+                None => None,
+            };
+            Ok((color, alpha))
+        }
+        None => match alpha_main {
+            Some(main) => Ok((assemble(main, &mut alpha_chunks, true)?, None)),
+            None => Err("no main .dds (or .dds.a) in this split set".to_owned()),
+        },
+    }
+}
+
+/// Export one texture set to image bytes (detail Save-as
+/// and bulk export share this): DDS sets through the tex
+/// engine's exporter, raster textures re-encoded plainly.
+fn export_texture_set(
+    set: &[IndexedFile],
+    inner: &str,
+    format: modforge_core::tex::convert::ImageFormat,
+) -> Result<Vec<u8>, String> {
+    if set.len() == 1 && !modforge_core::files::is_split_dds_member(&set[0].inner) {
+        let bytes = read_indexed(&set[0]).map_err(|e| e.to_string())?;
+        let rgba = modforge_core::tex::codec::decode_raster(&bytes).map_err(|e| e.to_string())?;
+        return modforge_core::tex::convert::encode_raster(&rgba, format)
+            .map_err(|e| e.to_string());
+    }
+    let (color, alpha) = assemble_texture_dds(set)?;
+    let is_id = inner
+        .rsplit('/')
+        .next()
+        .unwrap_or(inner)
+        .to_ascii_lowercase()
+        .contains("_id.dds");
+    let outputs =
+        modforge_core::tex::convert::encode_export(&color, alpha.as_ref(), is_id, format, false)
+            .map_err(|e| e.to_string())?;
+    outputs
+        .into_iter()
+        .find(|(suffix, _)| suffix.is_empty())
+        .map(|(_, bytes)| bytes)
+        .ok_or_else(|| "export produced no image".to_owned())
 }
 
 /// Decode the selected texture, assembling its split-DDS

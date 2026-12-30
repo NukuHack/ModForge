@@ -15,8 +15,8 @@ const HELP: &str = "\
 ModForge tex - Kingdom Come: Deliverance texture converter
 
 USAGE:
-  ModForge tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF/PNG
-  ModForge tex import <input> [options]    reverse: TIFF/PNG to a KCD split .dds set
+  ModForge tex convert <input> [options]   convert a KCD texture (split .dds + .1..N + .a) to TIFF/PNG/TGA
+  ModForge tex import <input> [options]    reverse: PNG/TGA/TIFF/JPEG to a KCD split .dds set
   ModForge tex info <file.dds>             show format, size, mip count and companion files
   ModForge tex --version | --help
 
@@ -25,6 +25,7 @@ OPTIONS (convert):
   -o, --output P   output .tif file (single input) or output folder (default: next to the input)
   -r, --recursive  also convert sub-folders (output keeps the folder layout)
       --png        export PNG instead of TIFF (normals: 16-bit PNG)
+      --tga        export TGA instead of TIFF (8-bit; normals lose float precision)
       --raw        convert: also write the combined, complete .dds
                    import: write one combined .dds instead of split parts
       --gloss      convert: write the alpha/gloss texture as <name>_alpha.tif instead of merging it

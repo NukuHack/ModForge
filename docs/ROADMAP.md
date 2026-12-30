@@ -123,8 +123,11 @@ Still missing from the original page sketch:
   encode-then-confirm plan naming every write/overwrite/
   stale removal, originals backed up first, pak/base-game
   sources clone-then-replace into the chosen mod (never
-  written over). Remaining from this bullet: convert/export
-  beyond PNG (TGA/TIFF) in place. 🎮 replaced texture loads
+  written over). Convert/export beyond PNG landed same day:
+  detail Save as PNG/TGA/TIFF through the shared exporter
+  (gloss merge, normal float packing), TGA on the converter
+  page and `tex convert --tga`, TGA/JPEG import everywhere.
+  🎮 replaced texture loads
   in game; BC4/BC7 encode quality vs `rc.exe` still the
   in-game comparison below.
 - Compare vanilla vs mod version side by side (dimensions/format/

@@ -15,6 +15,9 @@ pub mod kcd;
 pub mod replace;
 pub mod set;
 
+/// Assembled DDS type (GUI export/compare hold one).
+pub use rusty_dds::Dds;
+
 use std::fmt;
 
 #[derive(Debug)]
@@ -79,7 +82,7 @@ pub enum TexOutcome {
 /// (`output` is the output folder, `None` = beside the input;
 /// `recursive` descends), a file converts singly (`output`
 /// with a direction-appropriate extension — `.dds` importing,
-/// `.tif`/`.tiff`/`.png` exporting — is the output file, any
+/// `.tif`/`.tiff`/`.png`/`.tga` exporting — is the output file, any
 /// other `output` is its folder, `None` = beside the input).
 /// `opts.output` is overwritten for single files; batch
 /// ignores it. A missing input is an error, never empty success.
@@ -114,6 +117,7 @@ pub fn run(
                     e.eq_ignore_ascii_case("tif")
                         || e.eq_ignore_ascii_case("tiff")
                         || e.eq_ignore_ascii_case("png")
+                        || e.eq_ignore_ascii_case("tga")
                 }
             }) =>
         {

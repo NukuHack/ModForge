@@ -29,6 +29,7 @@ pub enum ImageFormat {
     #[default]
     Tiff,
     Png,
+    Tga,
 }
 
 impl ImageFormat {
@@ -37,6 +38,7 @@ impl ImageFormat {
         match self {
             ImageFormat::Tiff => "tif",
             ImageFormat::Png => "png",
+            ImageFormat::Tga => "tga",
         }
     }
 }
@@ -99,6 +101,33 @@ fn encode_png_rgba_f32(w: u32, h: u32, pixels: &[f32]) -> Result<Vec<u8>> {
     encode_png::<image::Rgba<u16>>(w, h, &px16)
 }
 
+fn encode_tga(w: u32, h: u32, pixels: &[u8], color: image::ExtendedColorType) -> Result<Vec<u8>> {
+    use image::ImageEncoder as _;
+    let mut buf = Vec::new();
+    image::codecs::tga::TgaEncoder::new(&mut buf)
+        .write_image(pixels, w, h, color)
+        .map_err(|e| TexError::msg(e.to_string()))?;
+    Ok(buf)
+}
+
+/// Encode plain RGBA8 as PNG/TGA/TIFF (raster-texture
+/// export; DDS sets go through [`encode_export`] so normal
+/// float packing and gloss merging survive).
+pub fn encode_raster(rgba: &crate::tex::codec::Rgba, format: ImageFormat) -> Result<Vec<u8>> {
+    match format {
+        ImageFormat::Tiff => encode_tiff(|e| {
+            Ok(e.write_image::<colortype::RGBA8>(rgba.width, rgba.height, &rgba.pixels)?)
+        }),
+        ImageFormat::Png => encode_png::<image::Rgba<u8>>(rgba.width, rgba.height, &rgba.pixels),
+        ImageFormat::Tga => encode_tga(
+            rgba.width,
+            rgba.height,
+            &rgba.pixels,
+            image::ExtendedColorType::Rgba8,
+        ),
+    }
+}
+
 /// Folder outputs land in: the explicit dir, a single file's parent,
 /// or beside the input.
 fn output_dir(opts: &Options, input: &Path) -> PathBuf {
@@ -141,6 +170,89 @@ fn normal_to_float_rgba(rgba_f32: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Encode an assembled DDS set as editable image(s):
+/// `("", bytes)` plus `("_alpha", bytes)` when the gloss
+/// companion is separated instead of merged into alpha.
+/// BC5 normals keep the reference float packing (TIFF
+/// float, PNG 16-bit; TGA is 8-bit, so normals exported as
+/// TGA lose precision — TIFF/PNG are the round-trip forms).
+/// Shared by the file converter and Browser Textures
+/// Save-as, so a pak texture exports exactly like a loose
+/// one.
+pub fn encode_export(
+    color: &Dds,
+    alpha: Option<&Dds>,
+    is_id: bool,
+    format: ImageFormat,
+    separate_gloss: bool,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    // some formats (R8, float, BC6H…) have no DecodeContent but still
+    // decode through the 8-bit path; only normals need the distinction
+    let is_normal = matches!(
+        color.decode_content(),
+        Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
+    );
+    // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
+    let id0 = SubresourceId::new(0, 0, 0);
+    let (w, h) = {
+        let (w, h, _) = color.mip_dimensions(0)?;
+        (w, h)
+    };
+    let alpha8 = match alpha {
+        Some(a) => Some(alpha_plane(a, w, h)?),
+        None => None,
+    };
+    let mut outputs: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    if let (Some(a8), true) = (&alpha8, separate_gloss) {
+        let bytes = match format {
+            ImageFormat::Tiff => encode_tiff(|e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?,
+            ImageFormat::Png => encode_png::<image::Luma<u8>>(w, h, a8)?,
+            ImageFormat::Tga => encode_tga(w, h, a8, image::ExtendedColorType::L8)?,
+        };
+        outputs.push(("_alpha", bytes));
+    }
+    let merge_alpha = if separate_gloss {
+        None
+    } else {
+        alpha8.as_deref()
+    };
+    let bytes = if is_normal && !is_id {
+        let f = color.decode_rgba_f32(id0)?;
+        let mut px = normal_to_float_rgba(&f.pixels);
+        if let Some(a) = merge_alpha {
+            for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+                px[3] = f32::from(*v) / 255.0;
+            }
+        }
+        match format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?
+            }
+            ImageFormat::Png => encode_png_rgba_f32(w, h, &px)?,
+            ImageFormat::Tga => {
+                let px8: Vec<u8> = px.iter().map(|v| float_to_u8(*v)).collect();
+                encode_tga(w, h, &px8, image::ExtendedColorType::Rgba8)?
+            }
+        }
+    } else {
+        let mut img = crate::tex::codec::decode_dds_obj(color)?;
+        if let Some(a) = merge_alpha {
+            for (px, v) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+                px[3] = *v;
+            }
+        }
+        match format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?
+            }
+            ImageFormat::Png => encode_png::<image::Rgba<u8>>(w, h, &img.pixels)?,
+            ImageFormat::Tga => encode_tga(w, h, &img.pixels, image::ExtendedColorType::Rgba8)?,
+        }
+    };
+    outputs.push(("", bytes));
+    Ok(outputs)
+}
+
 pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let tex: KcdTexture = kcd::load(input)?;
     let name = stem(input);
@@ -178,40 +290,6 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         outputs.push((target, bytes));
     }
 
-    // decode colour
-    // some formats (R8, float, BC6H…) have no DecodeContent but still
-    // decode through the 8-bit path; only normals need the distinction
-    let is_normal = matches!(
-        tex.color.decode_content(),
-        Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
-    );
-    // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
-    let id0 = SubresourceId::new(0, 0, 0);
-    let (w, h) = {
-        let (w, h, _) = tex.color.mip_dimensions(0)?;
-        (w, h)
-    };
-
-    let alpha8 = match &tex.alpha {
-        Some(a) => Some(alpha_plane(a, w, h)?),
-        None => None,
-    };
-
-    // separate gloss
-    if let (Some(a8), true) = (&alpha8, opts.separate_gloss) {
-        let p = dir.join(format!("{name}_alpha.{}", opts.format.extension()));
-        let bytes = match opts.format {
-            ImageFormat::Tiff => encode_tiff(|e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?,
-            ImageFormat::Png => encode_png::<image::Luma<u8>>(w, h, a8)?,
-        };
-        outputs.push((p, bytes));
-    }
-    let merge_alpha = if opts.separate_gloss {
-        None
-    } else {
-        alpha8.as_deref()
-    };
-
     let out_path = single_file.map_or_else(
         || dir.join(format!("{name}.{}", opts.format.extension())),
         Path::to_path_buf,
@@ -221,35 +299,19 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             "output file is the input texture; refusing to overwrite it",
         ));
     }
-    if is_normal && !is_id {
-        let f = tex.color.decode_rgba_f32(id0)?;
-        let mut px = normal_to_float_rgba(&f.pixels);
-        if let Some(a) = merge_alpha {
-            for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
-                px[3] = f32::from(*v) / 255.0;
-            }
-        }
-        let bytes = match opts.format {
-            ImageFormat::Tiff => {
-                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?
-            }
-            ImageFormat::Png => encode_png_rgba_f32(w, h, &px)?,
+    for (suffix, bytes) in encode_export(
+        &tex.color,
+        tex.alpha.as_ref(),
+        is_id,
+        opts.format,
+        opts.separate_gloss,
+    )? {
+        let path = if suffix.is_empty() {
+            out_path.clone()
+        } else {
+            dir.join(format!("{name}{suffix}.{}", opts.format.extension()))
         };
-        outputs.push((out_path, bytes));
-    } else {
-        let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
-        if let Some(a) = merge_alpha {
-            for (px, v) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a) {
-                px[3] = *v;
-            }
-        }
-        let bytes = match opts.format {
-            ImageFormat::Tiff => {
-                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?
-            }
-            ImageFormat::Png => encode_png::<image::Rgba<u8>>(w, h, &img.pixels)?,
-        };
-        outputs.push((out_path, bytes));
+        outputs.push((path, bytes));
     }
 
     // All encodes succeeded: write (each atomic, so a crash

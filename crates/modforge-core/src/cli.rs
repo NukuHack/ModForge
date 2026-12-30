@@ -587,6 +587,7 @@ fn parse_tex_convert(args: &[String], direction: KcdDirection) -> Result<TexComm
             "--gloss" => opts.separate_gloss = true,
             "--delete" => opts.delete_sources = true,
             "--png" => opts.format = crate::tex::convert::ImageFormat::Png,
+            "--tga" => opts.format = crate::tex::convert::ImageFormat::Tga,
             s if s.starts_with('-') => {
                 return Err(format!("error: unknown option '{s}'"));
             }
