@@ -155,6 +155,27 @@ read for layout semantics, no code copied). A native binary shipped
 inside a data mod or pak is a `--validate` warning (`native-binary`):
 nothing loads it from there.
 
+**HotPak feeding (dev only, opt-in)** — Settings toggle, off by
+default. [KCD2Tools HotPak](https://github.com/tkhquang/KCD2Tools/tree/main/HotPak)
+is an upstream dev tool, still in development ("Do not use it in
+normal play"): it watches the paks in `Paks=` in `KCD2_HotPak.ini`
+beside `KCD2_HotPak.asi`, and mounts a rebuilt pak over the installed
+one in the running game. ModForge never mounts anything; it only
+feeds it. **Detect HotPak** (explicit click, never at startup) scans
+the game root, `Bin/<build>/` and `plugins/`/`scripts/` for the ASI
+(`.asi.disabled` counts as installed-but-off), shows the current raw
+`Paks=` value and the tail of `KCD2_HotPak.log` beside it verbatim
+(the reload status, in upstream's words), and links out to the
+project. Enter an exported pak path (Copy path copies it for manual
+INI edits) and **Point Paks= at this pak** rewrites the whole `Paks=`
+value to that one pak after a confirm naming the old value, backing
+the INI up to `.modforge.bak`; saving the INI is what applies it in
+the running game. Whole-value replace is deliberate: the upstream
+README does not document the `Paks=` list separator, so ModForge
+never appends with a guessed one — other watched paks are named in
+the confirm and survive in the backup. Headless: `--hotpak [--json]`
+and `--hotpak-point <exported.pak> [--apply]` (dry-run default).
+
 ### Mod edit (opened from Mods)
 
 One mod's metadata (name, id, author, version, supported game versions — with an

@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Eltávolítva a mod_order.txt fájlból (nincs ebben az összeállításban, most letiltva): {0}. Az előző fájl mod_order.txt.bak néven megmaradt.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Útvonal másolása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak etetés (csak fejlesztés)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Csak fejlesztés: a KCD2Tools HotPak észlelése és Paks= figyelési konfigurációjának egy exportált pakra irányítása a futó játékban való hot-reloadhoz. A upstream még fejlesztés alatt áll — normál játékban ne használd.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (csak fejlesztés)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Fejlesztői eszköz, upstream még fejlesztés alatt — normál játékban ne használd. A ModForge csak a Paks= értékét irányítja az exportált pakodra; a csatolás/újratöltés a HotPak dolga. Az INI mentése alkalmazza a futó játékban.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak észlelése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak oldal megnyitása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Még nincs ellenőrizve — az észlelés átvizsgálja a játék mappáját (gyökér, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>A HotPak nem található a játék mappájában.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Exportált pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Pak útvonala másolva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks= erre a pakra irányítása</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Felülírja a Paks= értéket itt: {0}?
+
+Jelenlegi érték: {1}
+Új érték (teljesen lecserélve): {2}
+
+Az előző INI .modforge.bak néven biztonsági másolatot kap. Az INI mentése alkalmazza a futó játékban (fejlesztői eszköz — nem normál játékra).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>A HotPak Paks= most erre mutat: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Előző Paks= érték: {0}</Cell>
+	</Row>
 </Table>

@@ -44,10 +44,11 @@ mod tex_cli;
 
 use cli_cmds::{
     anim_patch_cli, conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli,
-    export_glb_cli, export_plan_cli, export_preset_cli, fix_ptf_cli, list_export_presets_cli,
-    list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
-    native_mods_cli, native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
-    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, validate_cli,
+    export_glb_cli, export_plan_cli, export_preset_cli, fix_ptf_cli, hotpak_cli, hotpak_point_cli,
+    list_export_presets_cli, list_mods_cli, load_config, log_cli_error, native_ini_set_cli,
+    native_install_cli, native_mods_cli, native_toggle_cli, print_scan_help, repack_cli,
+    save_export_preset_cli, scaffold_sound_pack_cli, scan_paks, set_setting, show_settings,
+    validate_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -232,6 +233,8 @@ fn main() -> std::process::ExitCode {
             );
         }
         Ok(Command::NativeMods { json }) => return native_mods_cli(json),
+        Ok(Command::HotPak { json }) => return hotpak_cli(json),
+        Ok(Command::HotPakPoint { pak, apply }) => return hotpak_point_cli(&pak, apply),
         Ok(Command::NativeToggle {
             path,
             enable,
@@ -316,6 +319,12 @@ fn main() -> std::process::ExitCode {
                                companions/material/textures resolve from\n                               \
                                --objectdir (game/Data/mod folder), else the\n                               \
                                model's folder; overwrite never implied\n  \
+                 ModForge --hotpak [--json]\n                               \
+                               detect KCD2Tools HotPak (dev tool) + Paks=\n                               \
+                               and log tail in the game folder\n  \
+                 ModForge --hotpak-point <exported.pak> [--apply]\n                               \
+                               point HotPak Paks= at one pak (whole-value\n                               \
+                               replace, backup); dry-run unless --apply\n  \
                  ModForge --native-mods [--json]\n                               \
                                list native (ASI/DLL) mods in the game folder\n                               \
                                (recognition only; never runs them)\n  \

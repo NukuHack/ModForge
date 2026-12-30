@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Eliminado de mod_order.txt (no está en esta configuración, ahora desactivado): {0}. Archivo anterior guardado como mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Copiar ruta</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Alimentación HotPak (solo dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Solo dev: detectar KCD2Tools HotPak y apuntar su configuración de vigilancia Paks= a un pak exportado, para recarga en caliente en el juego en ejecución. Upstream sigue en desarrollo: no usar en juego normal.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (solo dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Herramienta de desarrollo, upstream sigue en desarrollo: no usar en juego normal. ModForge solo apunta Paks= a tu pak exportado; montar/recargar sigue siendo de HotPak. Guardar el INI lo aplica en el juego en ejecución.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Detectar HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Abrir página de HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Aún sin comprobar: Detectar escanea la carpeta del juego (raíz, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak no encontrado en la carpeta del juego.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Pak exportado:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Ruta del pak copiada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Apuntar Paks= a este pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>¿Reescribir Paks= en {0}?
+
+Valor actual: {1}
+Nuevo valor (reemplazado por completo): {2}
+
+El INI anterior se guarda como .modforge.bak. Guardar el INI lo aplica en el juego en ejecución (herramienta dev: no para juego normal).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>Paks= de HotPak ahora apunta a {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Valor Paks= anterior: {0}</Cell>
+	</Row>
 </Table>

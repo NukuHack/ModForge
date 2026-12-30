@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Odobraté z mod_order.txt (nie je v tejto zostave, teraz zakázané): {0}. Predchádzajúci súbor uložený ako mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Kopírovať cestu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Kŕmenie HotPak (len vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Len vývoj: detegovať KCD2Tools HotPak a nasmerovať jeho sledovaciu konfiguráciu Paks= na exportovaný pak pre hot-reload v bežiacej hre. Upstream je stále vo vývoji — nepoužívajte pri normálnom hraní.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (len vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Vývojársky nástroj, upstream stále vo vývoji — nepoužívajte pri normálnom hraní. ModForge len nasmeruje Paks= na váš exportovaný pak; pripojenie/znovunačítanie zostáva na HotPak. Uloženie INI to použije v bežiacej hre.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Detegovať HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Otvoriť stránku HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Zatiaľ neskontrolované — Detekcia prehľadá priečinok hry (koreň, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak v priečinku hry nenájdený.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Exportovaný pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Cesta k paku skopírovaná</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Nasmerovať Paks= na tento pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Prepísať Paks= v {0}?
+
+Aktuálna hodnota: {1}
+Nová hodnota (celá nahradená): {2}
+
+Predchádzajúci INI sa zálohuje ako .modforge.bak. Uloženie INI to použije v bežiacej hre (vývojársky nástroj — nie pre normálne hranie).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= teraz ukazuje na {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Predchádzajúca hodnota Paks=: {0}</Cell>
+	</Row>
 </Table>

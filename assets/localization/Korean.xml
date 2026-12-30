@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>mod_order.txt에서 제거됨(이 구성에 없어 비활성화됨): {0}. 이전 파일은 mod_order.txt.bak으로 보관되었습니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>경로 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak 연동(개발 전용)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>개발 전용: KCD2Tools HotPak을 감지하고 Paks= 감시 설정을 내보낸 pak으로 지정해 실행 중인 게임에서 핫 리로드합니다. 업스트림은 아직 개발 중입니다 — 일반 플레이에서는 사용하지 마세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak(개발 전용)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>개발 도구이며 업스트림은 아직 개발 중입니다 — 일반 플레이에서는 사용하지 마세요. ModForge는 Paks=를 내보낸 pak으로 지정할 뿐이며, 마운트/리로드 는 HotPak의 역할입니다. INI를 저장하면 실행 중인 게임에 적용됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak 감지</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak 페이지 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>아직 확인 안 됨 — 감지는 게임 폴더(루트, Bin/, plugins/, scripts/)를 스캔합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>게임 폴더에서 HotPak을 찾을 수 없습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>내보낸 pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>pak 경로 복사됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks=를 이 pak으로 지정</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>{0}의 Paks=를 다시 쓸까요?
+
+현재 값: {1}
+새 값(전체 교체): {2}
+
+이전 INI는 .modforge.bak으로 백업됩니다. INI를 저장하면 실행 중인 게임에 적용됩니다(개발 도구 — 일반 플레이용 아님).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks=가 이제 {0}을(를) 가리킵니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>이전 Paks= 값: {0}</Cell>
+	</Row>
 </Table>

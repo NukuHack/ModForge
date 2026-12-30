@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Удалено из mod_order.txt (нет в этой сборке, теперь отключено): {0}. Предыдущий файл сохранён как mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Копировать путь</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Подача в HotPak (только разработка)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Только разработка: обнаружить KCD2Tools HotPak и направить его конфигурацию наблюдения Paks= на экспортированный pak для горячей перезагрузки в запущенной игре. Апстрим ещё в разработке — не используйте в обычной игре.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (только разработка)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Инструмент разработки, апстрим ещё в разработке — не используйте в обычной игре. ModForge только направляет Paks= на ваш экспортированный pak; монтирование/перезагрузка остаются за HotPak. Сохранение INI применяет это в запущенной игре.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Обнаружить HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Открыть страницу HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Ещё не проверено — обнаружение сканирует папку игры (корень, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak не найден в папке игры.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Экспортированный pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Путь к pak скопирован</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Направить Paks= на этот pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Перезаписать Paks= в {0}?
+
+Текущее значение: {1}
+Новое значение (заменено целиком): {2}
+
+Предыдущий INI сохраняется как .modforge.bak. Сохранение INI применяет это в запущенной игре (инструмент разработки — не для обычной игры).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= теперь указывает на {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Предыдущее значение Paks=: {0}</Cell>
+	</Row>
 </Table>

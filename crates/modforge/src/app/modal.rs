@@ -695,6 +695,27 @@ impl App {
                     Err(e) => self.error(e.to_string()),
                 }
             }
+            ConfirmAction::HotPakPoint { ini, pak } => {
+                match modforge_core::hotpak::point_paks(&ini, &pak) {
+                    Ok((previous, backup)) => {
+                        self.success_key("ui_hotpak_pointed", &[&pak.display().to_string()]);
+                        if let Some(previous) = previous.filter(|v| !v.is_empty()) {
+                            self.info_key("ui_hotpak_previous", &[&previous]);
+                        }
+                        if let Some(backup) = backup {
+                            self.info(format!("Backup: {}", backup.display()));
+                        }
+                        // Refresh the cached detection so the
+                        // Settings section shows the new value.
+                        if !self.settings.game_dir.is_empty() {
+                            self.hotpak_found = Some(modforge_core::hotpak::detect_hotpak(
+                                std::path::Path::new(&self.settings.game_dir),
+                            ));
+                        }
+                    }
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on
                 // next frame in ui().

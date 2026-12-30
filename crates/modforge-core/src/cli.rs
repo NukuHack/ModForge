@@ -105,6 +105,18 @@ pub enum Command {
         archive: PathBuf,
         apply: bool,
     },
+    /// Detect KCD2Tools HotPak (dev tool) in the game
+    /// folder: ASI/INI/log + current `Paks=` value.
+    HotPak {
+        json: bool,
+    },
+    /// Point HotPak's `Paks=` at one exported pak
+    /// (whole-value replace, backup). Dry-run unless
+    /// `--apply`.
+    HotPakPoint {
+        pak: PathBuf,
+        apply: bool,
+    },
     /// Scaffold `SoundFramework/<modid>_sounds.ini` in a
     /// mod folder. Dry-run unless `--apply`.
     ScaffoldSoundPack {
@@ -347,6 +359,19 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             match positional.as_slice() {
                 [archive] => Ok(Command::NativeInstall {
                     archive: PathBuf::from(archive),
+                    apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
+        Some("--hotpak") => json_flag(&args[1..], "--hotpak").map(|json| Command::HotPak { json }),
+        Some("--hotpak-point") => {
+            let usage = "usage: ModForge --hotpak-point <exported.pak> [--apply]";
+            let (positional, flags) =
+                parse_flags(&args[1..], "--hotpak-point", usage, &["--apply"])?;
+            match positional.as_slice() {
+                [pak] => Ok(Command::HotPakPoint {
+                    pak: PathBuf::from(pak),
                     apply: flags[0],
                 }),
                 _ => Err(usage.into()),

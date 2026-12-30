@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Retiré de mod_order.txt (absent de cette configuration, maintenant désactivé) : {0}. Fichier précédent conservé sous mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Copier le chemin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Alimentation HotPak (dev uniquement)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Dev uniquement : détecter KCD2Tools HotPak et pointer sa configuration de surveillance Paks= vers un pak exporté, pour rechargement à chaud dans le jeu en cours. L'amont est encore en développement — ne pas utiliser en jeu normal.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (dev uniquement)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Outil de développement, encore en développement en amont — ne pas utiliser en jeu normal. ModForge pointe seulement Paks= vers votre pak exporté ; le montage/rechargement reste celui de HotPak. Enregistrer l'INI l'applique dans le jeu en cours.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Détecter HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Ouvrir la page HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Pas encore vérifié — Détecter analyse le dossier du jeu (racine, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak introuvable dans le dossier du jeu.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Pak exporté :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Chemin du pak copié</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Pointer Paks= vers ce pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Réécrire Paks= dans {0} ?
+
+Valeur actuelle : {1}
+Nouvelle valeur (remplacée entièrement) : {2}
+
+L'INI précédent est sauvegardé en .modforge.bak. Enregistrer l'INI l'applique dans le jeu en cours (outil dev — pas pour le jeu normal).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>Paks= de HotPak pointe maintenant vers {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Valeur Paks= précédente : {0}</Cell>
+	</Row>
 </Table>

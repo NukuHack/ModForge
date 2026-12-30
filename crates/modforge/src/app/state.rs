@@ -1015,6 +1015,12 @@ pub enum ConfirmAction {
         path: PathBuf,
         enable: bool,
     },
+    /// Point HotPak's `Paks=` at one pak (old value named
+    /// in the confirm body; INI backed up on write).
+    HotPakPoint {
+        ini: PathBuf,
+        pak: PathBuf,
+    },
 }
 
 /// lives here (not in `ConfirmAction`) because it can carry a

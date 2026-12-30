@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>mod_order.txt dosyasından kaldırıldı (bu yapılandırmada yok, artık devre dışı): {0}. Önceki dosya mod_order.txt.bak olarak saklandı.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Yolu kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak besleme (yalnızca geliştirme)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Yalnızca geliştirme: KCD2Tools HotPak'i algıla ve Paks= izleme yapılandırmasını dışa aktarılan bir pak'e yönlendirerek çalışan oyunda sıcak yeniden yükleme yap. Upstream hâlâ geliştirme aşamasında — normal oyunda kullanmayın.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (yalnızca geliştirme)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Geliştirme aracı, upstream hâlâ geliştirme aşamasında — normal oyunda kullanmayın. ModForge yalnızca Paks= değerini dışa aktarılan pak'inize yönlendirir; bağlama/yeniden yükleme HotPak'in işidir. INI'yi kaydetmek çalışan oyunda uygular.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak'i algıla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak sayfasını aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Henüz denetlenmedi — Algıla, oyun klasörünü tarar (kök, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>Oyun klasöründe HotPak bulunamadı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Dışa aktarılan pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Pak yolu kopyalandı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks= değerini bu pak'e yönlendir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>{0} içindeki Paks= yeniden yazılsın mı?
+
+Geçerli değer: {1}
+Yeni değer (tamamı değiştirilir): {2}
+
+Önceki INI .modforge.bak olarak yedeklenir. INI'yi kaydetmek çalışan oyunda uygular (geliştirme aracı — normal oyun için değil).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= artık {0} konumunu gösteriyor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Önceki Paks= değeri: {0}</Cell>
+	</Row>
 </Table>

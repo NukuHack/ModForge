@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Usunięto z mod_order.txt (brak w tym zestawie, teraz wyłączone): {0}. Poprzedni plik zachowano jako mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Kopiuj ścieżkę</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Zasilanie HotPak (tylko dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Tylko dev: wykryj KCD2Tools HotPak i skieruj jego konfigurację obserwacji Paks= na wyeksportowany pak, aby przeładowywać na gorąco w działającej grze. Upstream jest nadal w rozwoju — nie używaj w normalnej grze.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (tylko dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Narzędzie deweloperskie, upstream nadal w rozwoju — nie używaj w normalnej grze. ModForge tylko kieruje Paks= na twój wyeksportowany pak; montowanie/przeładowanie zostaje po stronie HotPak. Zapisanie INI stosuje to w działającej grze.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Wykryj HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Otwórz stronę HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Jeszcze nie sprawdzono — Wykryj skanuje folder gry (korzeń, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>Nie znaleziono HotPak w folderze gry.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Wyeksportowany pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Skopiowano ścieżkę paka</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Skieruj Paks= na ten pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Przepisać Paks= w {0}?
+
+Obecna wartość: {1}
+Nowa wartość (całość zastąpiona): {2}
+
+Poprzedni INI zostanie zapisany jako .modforge.bak. Zapisanie INI stosuje to w działającej grze (narzędzie dev — nie do normalnej gry).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= wskazuje teraz na {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Poprzednia wartość Paks=: {0}</Cell>
+	</Row>
 </Table>

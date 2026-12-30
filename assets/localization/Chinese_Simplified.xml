@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>已从 mod_order.txt 中移除（不在此配置中，现已禁用）：{0}。原文件保留为 mod_order.txt.bak。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>复制路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak 供给（仅开发）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>仅开发：检测 KCD2Tools HotPak，并将其 Paks= 监视配置指向导出的 pak，以便在运行的游戏中热重载。上游仍在开发中——请勿在正常游玩中使用。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak（仅开发）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>开发工具，上游仍在开发中——请勿在正常游玩中使用。ModForge 只将 Paks= 指向你导出的 pak；挂载/重载仍由 HotPak 负责。保存 INI 即可在运行的游戏中生效。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>检测 HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>打开 HotPak 页面</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>尚未检查——检测会扫描游戏文件夹（根目录、Bin/、plugins/、scripts/）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>在游戏文件夹中未找到 HotPak。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>导出的 pak：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>已复制 pak 路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>将 Paks= 指向此 pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>重写 {0} 中的 Paks=？
+
+当前值：{1}
+新值（整体替换）：{2}
+
+之前的 INI 将备份为 .modforge.bak。保存 INI 即可在运行的游戏中生效（开发工具——不用于正常游玩）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= 现在指向 {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>之前的 Paks= 值：{0}</Cell>
+	</Row>
 </Table>

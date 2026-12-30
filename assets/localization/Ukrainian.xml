@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Видалено з mod_order.txt (немає в цій збірці, тепер вимкнено): {0}. Попередній файл збережено як mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Копіювати шлях</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Подача в HotPak (лише розробка)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Лише розробка: виявити KCD2Tools HotPak і спрямувати його конфігурацію спостереження Paks= на експортований pak для гарячого перезавантаження в запущеній грі. Апстрім ще в розробці — не використовуйте у звичайній грі.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (лише розробка)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Інструмент розробки, апстрім ще в розробці — не використовуйте у звичайній грі. ModForge лише спрямовує Paks= на ваш експортований pak; монтування/перезавантаження лишаються за HotPak. Збереження INI застосовує це в запущеній грі.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Виявити HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Відкрити сторінку HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Ще не перевірено — виявлення сканує теку гри (корінь, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak не знайдено в теці гри.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Експортований pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Шлях до pak скопійовано</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Спрямувати Paks= на цей pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Перезаписати Paks= у {0}?
+
+Поточне значення: {1}
+Нове значення (замінено повністю): {2}
+
+Попередній INI зберігається як .modforge.bak. Збереження INI застосовує це в запущеній грі (інструмент розробки — не для звичайної гри).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= тепер вказує на {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Попереднє значення Paks=: {0}</Cell>
+	</Row>
 </Table>

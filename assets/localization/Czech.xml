@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>Odebráno z mod_order.txt (není v této sestavě, nyní zakázáno): {0}. Předchozí soubor uložen jako mod_order.txt.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Kopírovat cestu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Krmení HotPak (jen pro vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Jen pro vývoj: detekovat KCD2Tools HotPak a nasměrovat jeho sledovací konfiguraci Paks= na exportovaný pak pro hot-reload v běžící hře. Upstream je stále ve vývoji — nepoužívejte při normálním hraní.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (jen pro vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Vývojářský nástroj, upstream stále ve vývoji — nepoužívejte při normálním hraní. ModForge jen nasměruje Paks= na váš exportovaný pak; připojení/znovunačtení zůstává na HotPak. Uložení INI to použije v běžící hře.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Detekovat HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Otevřít stránku HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Zatím nezkontrolováno — Detekce prohledá složku hry (kořen, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak ve složce hry nenalezen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Exportovaný pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Cesta k paku zkopírována</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Nasměrovat Paks= na tento pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Přepsat Paks= v {0}?
+
+Aktuální hodnota: {1}
+Nová hodnota (celá nahrazena): {2}
+
+Předchozí INI se zálohuje jako .modforge.bak. Uložení INI to použije v běžící hře (vývojářský nástroj — ne pro normální hraní).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= nyní ukazuje na {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Předchozí hodnota Paks=: {0}</Cell>
+	</Row>
 </Table>

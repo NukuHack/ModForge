@@ -1770,4 +1770,84 @@
 		<Cell/>
 		<Cell>mod_order.txt から削除しました（この構成に含まれず、無効になりました）：{0}。以前のファイルは mod_order.txt.bak として保持されています。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>パスをコピー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak 連携（開発専用）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>開発専用：KCD2Tools HotPak を検出し、その Paks= 監視設定をエクスポートした pak に向けて、実行中のゲームでホットリロードします。アップストリームは開発中です。通常プレイでは使用しないでください。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak（開発専用）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>開発ツールで、アップストリームは開発中です。通常プレイでは使用しないでください。ModForge は Paks= をエクスポートした pak に向けるだけです。マウント/リロードは HotPak が行います。INI を保存すると実行中のゲームに適用されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak を検出</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak ページを開く</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>未確認 — 検出はゲームフォルダー（ルート、Bin/、plugins/、scripts/）をスキャンします。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>ゲームフォルダーに HotPak が見つかりません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>エクスポートした pak：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>pak パスをコピーしました</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks= をこの pak に向ける</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>{0} の Paks= を書き換えますか？
+
+現在の値：{1}
+新しい値（全体を置換）：{2}
+
+以前の INI は .modforge.bak としてバックアップされます。INI を保存すると実行中のゲームに適用されます（開発ツール — 通常プレイ用ではありません）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= は {0} を指しています</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>以前の Paks= 値：{0}</Cell>
+	</Row>
 </Table>

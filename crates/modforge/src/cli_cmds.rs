@@ -1372,3 +1372,105 @@ pub fn anim_patch_cli(
         Err(e) => runtime_error(&e.to_string()),
     }
 }
+
+/// `--hotpak [--json]`: detect KCD2Tools HotPak (dev-only
+/// upstream tool) in the configured game folder.
+pub fn hotpak_cli(json: bool) -> std::process::ExitCode {
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let found = modforge_core::hotpak::detect_hotpak(std::path::Path::new(&game_dir));
+    if json {
+        let installs: Vec<serde_json::Value> = found
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "asi": f.asi.display().to_string(),
+                    "disabled": f.disabled,
+                    "ini": f.ini.as_ref().map(|p| p.display().to_string()),
+                    "paks": f.paks_value,
+                    "log": f.log.as_ref().map(|p| p.display().to_string()),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::json!({ "hotpak": installs }));
+    } else if found.is_empty() {
+        println!(
+            "HotPak not found in {game_dir} (dev tool, still in development upstream; \
+             do not use in normal play). Get it from {}",
+            modforge_core::hotpak::HOTPAK_URL
+        );
+    } else {
+        for f in &found {
+            println!(
+                "HotPak{}: {}\n  ini: {}\n  Paks={}\n  log: {}",
+                if f.disabled { " (disabled)" } else { "" },
+                f.asi.display(),
+                f.ini.as_ref().map_or_else(
+                    || format!("{} (missing)", f.ini_path().display()),
+                    |p| p.display().to_string()
+                ),
+                f.paks_value.as_deref().unwrap_or("(unset)"),
+                f.log
+                    .as_ref()
+                    .map_or_else(|| "(none yet)".to_owned(), |p| p.display().to_string()),
+            );
+            if let Some(log) = &f.log
+                && let Some(tail) = modforge_core::hotpak::log_tail(log, 5)
+            {
+                for line in tail {
+                    println!("  log| {line}");
+                }
+            }
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--hotpak-point <exported.pak> [--apply]`: point the
+/// detected HotPak's `Paks=` at one pak. Whole-value
+/// replace (upstream list separator unproven), previous
+/// value named, INI backed up. Dry-run unless `--apply`.
+pub fn hotpak_point_cli(pak: &std::path::Path, apply: bool) -> std::process::ExitCode {
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let found = modforge_core::hotpak::detect_hotpak(std::path::Path::new(&game_dir));
+    let Some(install) = found.iter().find(|f| !f.disabled).or_else(|| found.first()) else {
+        return runtime_error(&format!(
+            "HotPak not found in {game_dir}; nothing to point (dev tool: {})",
+            modforge_core::hotpak::HOTPAK_URL
+        ));
+    };
+    if install.disabled {
+        println!(
+            "warning: {} is renamed off (.asi.disabled); pointing its INI anyway",
+            install.asi.display()
+        );
+    }
+    let ini = install.ini_path();
+    println!(
+        "Paks= in {}: {:?} -> {:?}",
+        ini.display(),
+        install.paks_value.as_deref().unwrap_or("(unset)"),
+        pak.display().to_string()
+    );
+    if !apply {
+        println!("dry-run; re-run with --apply to write (previous INI backed up as .modforge.bak)");
+        return std::process::ExitCode::SUCCESS;
+    }
+    match modforge_core::hotpak::point_paks(&ini, pak) {
+        Ok((previous, backup)) => {
+            println!(
+                "pointed at {}; previous Paks={:?}{}",
+                pak.display(),
+                previous.as_deref().unwrap_or("(unset)"),
+                backup.map_or_else(String::new, |b| format!("; backup {}", b.display()))
+            );
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

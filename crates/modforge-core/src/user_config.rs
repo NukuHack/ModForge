@@ -72,6 +72,8 @@ macro_rules! for_each_bool_field {
                 "Collect game-Data `.adb` animation databases at startup (ADB page), independent of `auto_load_game_data`.";
             load_textures, "loadTextures", false,
                 "Index game-Data textures at startup (Browser Textures kind; own index, independent of Files), independent of `auto_load_game_data`. Replaces the old load-icons settings row (icons themselves always load now).";
+            hotpak_feeding, "hotpakFeeding", false,
+                "Dev only: detect KCD2Tools HotPak and offer to point its Paks= watch config at an exported pak. Off by default; runtime mounting stays HotPak's.";
             copy_modding_eula, "copyModdingEula", true,
                 "Copy modding_eula.txt from the game/tools install into a new mod on first save, when found (never fabricated)."
         }

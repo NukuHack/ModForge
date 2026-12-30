@@ -259,6 +259,12 @@ impl App {
                         .on_hover_text(self.t("ui_copy_modding_eula_note"));
                     ui.label("");
                     ui.end_row();
+                    ui.label("");
+                    let hotpak_label = self.t("ui_hotpak_feeding");
+                    ui.checkbox(&mut self.settings.hotpak_feeding, hotpak_label)
+                        .on_hover_text(self.t("ui_hotpak_feeding_note"));
+                    ui.label("");
+                    ui.end_row();
                 });
         });
         match load_action {
@@ -339,8 +345,110 @@ impl App {
                 self.success("Log path copied".to_owned());
             }
         });
+        if self.settings.hotpak_feeding {
+            ui.add_space(12.0);
+            self.hotpak_section(ui);
+        }
         ui.add_space(12.0);
         self.settings_update_and_usage(ui);
+    }
+
+    /// HotPak feeding (dev only, opt-in): detect the
+    /// upstream tool on an explicit click, show its
+    /// `Paks=` value and log tail, and point `Paks=` at an
+    /// exported pak after a confirm naming the old value.
+    /// Runtime mounting stays HotPak's.
+    pub(super) fn hotpak_section(&mut self, ui: &mut egui::Ui) {
+        let title = self.t("ui_hotpak_title");
+        card(ui, &title, |ui| {
+            ui.label(self.t("ui_hotpak_note"));
+            ui.horizontal(|ui| {
+                if ui.button(self.t("ui_hotpak_detect")).clicked() {
+                    let game_dir = self.settings.game_dir.clone();
+                    self.hotpak_found = Some(modforge_core::hotpak::detect_hotpak(
+                        std::path::Path::new(&game_dir),
+                    ));
+                }
+                if ui.button(self.t("ui_hotpak_open")).clicked() {
+                    crate::app::open_in_browser(modforge_core::hotpak::HOTPAK_URL);
+                }
+            });
+            match &self.hotpak_found {
+                None => {
+                    muted_label(ui, self.t("ui_hotpak_unchecked"));
+                }
+                Some(found) if found.is_empty() => {
+                    ui.label(self.t("ui_hotpak_none"));
+                }
+                Some(found) => {
+                    for install in found {
+                        ui.label(format!(
+                            "{}{}",
+                            install.asi.display(),
+                            if install.disabled {
+                                " (.asi.disabled)"
+                            } else {
+                                ""
+                            }
+                        ));
+                        muted_label(
+                            ui,
+                            format!(
+                                "Paks={}",
+                                install.paks_value.as_deref().unwrap_or("(unset)")
+                            ),
+                        );
+                        if let Some(log) = &install.log
+                            && let Some(tail) = modforge_core::hotpak::log_tail(log, 5)
+                        {
+                            for line in tail {
+                                ui.label(egui::RichText::new(line).monospace().color(MUTED));
+                            }
+                        }
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label(self.t("ui_hotpak_pak"));
+                wide_text(ui, &mut self.hotpak_pak, "…/Mods/<modid>/Data/<modid>.pak");
+                if ui.button(self.t("ui_copy_path")).clicked() {
+                    ui.ctx().copy_text(self.hotpak_pak.clone());
+                    self.success_key("ui_hotpak_copied", &[]);
+                }
+            });
+            let install = self.hotpak_found.as_ref().and_then(|found| {
+                found
+                    .iter()
+                    .find(|f| !f.disabled)
+                    .or_else(|| found.first())
+                    .cloned()
+            });
+            let can_point = install.is_some() && !self.hotpak_pak.trim().is_empty();
+            if ui
+                .add_enabled(can_point, egui::Button::new(self.t("ui_hotpak_point")))
+                .clicked()
+                && let Some(install) = install
+            {
+                let pak = std::path::PathBuf::from(self.hotpak_pak.trim());
+                let body = self.tf(
+                    "ui_hotpak_point_confirm",
+                    &[
+                        &install.ini_path().display().to_string(),
+                        install.paks_value.as_deref().unwrap_or("(unset)"),
+                        &pak.display().to_string(),
+                    ],
+                );
+                let title = self.t("ui_hotpak_point");
+                self.confirm(
+                    title,
+                    body,
+                    ConfirmAction::HotPakPoint {
+                        ini: install.ini_path(),
+                        pak,
+                    },
+                );
+            }
+        });
     }
 
     /// Update-check opt-out + Trash/Backups disk usage. Both read

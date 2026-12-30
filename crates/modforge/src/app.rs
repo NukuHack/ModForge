@@ -288,6 +288,12 @@ pub struct App {
     /// overlap caching.
     pub conflict_report_gen: u64,
     pub conflict_text: String,
+    /// HotPak detection result, only after the explicit
+    /// Detect click in Settings (never scanned at startup);
+    /// `None` = not checked yet.
+    pub hotpak_found: Option<Vec<modforge_core::hotpak::HotPakInstall>>,
+    /// Exported pak path to point HotPak's `Paks=` at.
+    pub hotpak_pak: String,
 }
 
 macro_rules! toast_methods {
@@ -444,6 +450,8 @@ impl App {
             conflict_report: None,
             conflict_report_gen: 0,
             conflict_text: String::new(),
+            hotpak_found: None,
+            hotpak_pak: String::new(),
         }
     }
 

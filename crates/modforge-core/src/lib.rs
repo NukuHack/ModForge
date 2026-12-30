@@ -30,6 +30,7 @@ pub mod eula;
 pub mod export_presets;
 pub mod framework_authoring;
 pub mod game_process;
+pub mod hotpak;
 pub mod mod_merge;
 pub mod model;
 pub mod model_export;
