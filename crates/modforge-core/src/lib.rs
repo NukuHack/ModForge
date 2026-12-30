@@ -32,6 +32,7 @@ pub mod mod_merge;
 pub mod model;
 pub mod mods;
 pub mod paths;
+pub mod ptf_convert;
 pub mod ptf_fix;
 pub mod recovery;
 pub mod relations;
