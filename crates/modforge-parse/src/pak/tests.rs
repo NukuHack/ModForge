@@ -206,10 +206,22 @@ fn safe_join_windows_names() {
         "Data /x.txt",
         "C:evil",
         "file:stream",
+        // Superscript reserved variants and the dotless-ı
+        // uppercase-to-I alias stay rejected.
+        "com\u{b9}.txt",
+        "lpt\u{b3}",
+        "con\u{131}n$",
     ] {
         assert!(safe_join(base, bad).is_none(), "{bad} must be rejected");
     }
-    for good in ["console.txt", "com10.txt", "lpt.txt", "Data/x.pak", "a.b/c"] {
+    for good in [
+        "console.txt",
+        "com10.txt",
+        "lpt.txt",
+        "Data/x.pak",
+        "a.b/c",
+        "con\u{17f}.txt",
+    ] {
         assert!(safe_join(base, good).is_some(), "{good} must be allowed");
     }
 }

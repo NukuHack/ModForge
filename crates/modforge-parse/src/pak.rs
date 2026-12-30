@@ -749,7 +749,7 @@ fn write_pak_inner(
     // validate + dedupe (case-insensitive: the game FS is too)
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in entries {
-        let normalized = name.replace('\\', "/");
+        let normalized = normalized(name);
         if normalized.starts_with('/')
             || normalized.split('/').any(|c| c == ".." || c.contains(':'))
             || normalized.is_empty()
@@ -877,7 +877,11 @@ pub fn unpack_archive(
 /// `..` escapes. Returns None for unsafe or empty names.
 #[must_use]
 pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
-    let normalized = entry.replace('\\', "/");
+    // Borrowed when no backslash needs normalizing: the
+    // archive Guard already normalized once and hands the
+    // result here, so re-replacing allocated per entry for
+    // an identical string (normalize-once, remaining half).
+    let normalized = normalized(entry);
     let mut out = base.to_path_buf();
     let mut any = false;
     for part in normalized.split('/') {
@@ -905,9 +909,18 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
                     .split('.')
                     .next()
                     .unwrap_or("")
-                    .trim_end_matches([' ', '.'])
-                    .to_uppercase();
-                if RESERVED.contains(&stem.as_str()) {
+                    .trim_end_matches([' ', '.']);
+                // ASCII stems compare in place; a
+                // non-ASCII stem (superscript variants
+                // included) keeps the full
+                // Unicode uppercase — dotless `ı` uppercases
+                // to `I`, so `conın$` is still CONIN$.
+                let reserved = if stem.is_ascii() {
+                    RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
+                } else {
+                    RESERVED.contains(&stem.to_uppercase().as_str())
+                };
+                if reserved {
                     return None;
                 }
                 out.push(part);
