@@ -857,14 +857,19 @@ blocking switch-back/save/save-as/clone/extract/copy until fixed). This is
 also the whole-file text view under the Items/Storm/Localization row kinds
 and the Entities tab (`.ent` XML); Lua and cfg are already text editors, and
 Textures/Audio are binary. Shapes
-outside the known registry are flagged, never rejected. Round-trip is
-semantic, like the other typed parsers — but never silent: when the
-original has shapes a reserialize drops or moves (comments, processing
-instructions, DOCTYPE, CDATA, mixed text, BOM/UTF-16/CRLF, a non-`us-ascii`
-declaration, …) the detail pane lists them under **Edited save will
-drop/move**, and a save/clone/copy that reserializes repeats them in its
-message. An unedited Save as…/Clone/Extract writes the raw bytes
-verbatim, shapes and all. The same warning shows in the Materials, ADB,
+outside the known registry are flagged, never rejected. This editor
+is on the trivia-preserving XML tree (round-trip stage 2): an edited
+save patches only your edits into the original document — comments,
+processing instructions, DOCTYPE, CDATA, mixed text, interleaved
+unknown elements, layout, attribute quoting, declaration encoding,
+BOM, CRLF and UTF-16 survive in position, and deleting an element
+leaves its comments behind rather than dropping them. Only shapes
+the strict tree refuses but the forgiving loader tolerates (invalid
+`--` inside a comment, `]]>` in text, …) fall back to a canonical
+reserialize; then the detail pane lists what drops/moves under
+**Edited save will drop/move** and the save/clone/copy message
+repeats it, never silent. An unedited Save as…/Clone/Extract writes
+the raw bytes verbatim either way. The same warning shows in the Materials, ADB,
 `.ent` and cfg editors. Manifest, table and localization regeneration
 warns too: an edited manifest save names what it drops, and the export
 preview (and the export result) lists lossy shapes in existing

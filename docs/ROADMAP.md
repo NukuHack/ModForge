@@ -666,13 +666,28 @@ STORM). Two bars, in order:
    that, not `0.0000001192093`), entity spelling. Edited regions may
    normalize; untouched regions must not.
 
-Current state (stage 1 landed 2026-12-20): typed parsers (`.adb`,
-`.mtl`, `formats.rs`) and the generic XML editor round-trip
-*semantically* on known shapes — unknown elements/attributes are
-preserved, but comments, mixed text, and interleaved unknown
-children can move or vanish, and serialization emits canonical
-layout (tab indent, self-closing leaves, `us-ascii` declaration).
-That loss is no longer silent: `xml::lossy_shapes` detects it
+Current state (stage 1 landed 2026-12-20; stage 2 foundation +
+generic XML editor migrated 2026-12-30): the shared
+trivia-preserving XML tree (`xml::trivia` in the parse crate)
+owns every byte — ordered element/text/CDATA/comment/PI/doctype/
+declaration nodes, attribute order/quoting/spacing, whitespace,
+BOM/CRLF, UTF-16LE/BE and declaration-encoding spelling, entity
+spelling, self-closing vs paired — so unedited render is
+byte-identical by construction and edits normalize only the
+touched node; comment attachment rules are documented on the
+module (plain remove/move leave comments, `*_attached` carry
+them, projection sync keeps a deleted element's comments in
+place). The generic XML raw editor is the first consumer: form
+and text edits patch into the original bytes, its lossy warnings
+are gone for documents the tree accepts, and forgiving-loader-only
+shapes (invalid `--` in comments, `]]>` in text, `<` in attribute
+values, conditional-like markup) fall back to the canonical
+serializer with the stage-1 warnings. Typed parsers (`.adb`,
+`.mtl`, `formats.rs`) still round-trip *semantically* on known
+shapes — unknown elements/attributes preserved, comments/mixed
+text/interleaved unknowns can move or vanish, canonical layout
+(tab indent, self-closing leaves, `us-ascii` declaration) — until
+stages 3-4 move them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
 save/save-as/clone/extract/copy repeats it in its message;
@@ -753,10 +768,15 @@ re-serialization.
 Staged order: (1) lossy-shape detection + editor warnings and
 byte-exact Lua/`.ent`/cfg saves — **done 2026-12-20** (corpus
 harness included; manifest/table/localization warnings landed
-same day); (2) shared trivia-preserving XML
-tree + renderer unification; (3) `.mtl`/`.adb`/Prefab/`.cdf`/
-blend/commands on it; (4) Skald/GameXml/table/localization/
-manifest; (5) animation JSON; corpus diff report each stage.
+same day); (2) shared trivia-preserving XML tree + renderer
+unification — **tree done 2026-12-30** (corpus harness counts
+trivia byte-identity vs named fallback per entry; `xml_trivia`
+fuzz target + seeded truncation/flip/generated-edit tests;
+generic XML raw editor migrated end-to-end as first consumer,
+renderer unification for typed formats rides stages 3-4);
+(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it;
+(4) Skald/GameXml/table/localization/manifest; (5) animation
+JSON; corpus diff report each stage.
 
 > **Footnote — XML comments are their own sub-item, not a detail
 > byte fidelity gets for free.** Parsers currently drop them, and
@@ -771,10 +791,17 @@ manifest; (5) animation JSON; corpus diff report each stage.
 > the scale is known — done for the uploaded corpus (265 entries
 > with comments, 2026-12-20); (b) comments as ordered trivia
 > nodes in the shared XML tree, parse + write, with corpus/fuzz
-> round-trip tests for every position above; (c) editor/merge
-> attachment rules + lossy-shape warnings until (b) lands
-> (warnings done stage 1; merge attachment open). Until then, a
-> save that drops comments must say so — never silently.
+> round-trip tests for every position above — **done 2026-12-30**
+> (before/after root, inside elements, conditional-like and
+> invalid-`--` named errors, comment-vs-text ordering; adjacent
+> to attributes is impossible in well-formed XML — a comment
+> cannot sit inside a tag — so that position is the named-error
+> fallback); (c) editor/merge attachment rules + lossy-shape
+> warnings until (b) lands (warnings done stage 1; editor rules
+> documented on `xml::trivia` and live in the generic XML editor
+> 2026-12-30; merge attachment still open for stages 3-4). Until
+> a format migrates, a save that drops comments must say so —
+> never silently.
 
 Deliberately not planned: `.properties` config migration (churn
 until a key must change incompatibly — that change is the trigger,

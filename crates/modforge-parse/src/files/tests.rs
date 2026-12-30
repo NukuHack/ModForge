@@ -357,6 +357,55 @@ fn generic_xml_parse_str_detailed_errors() {
 }
 
 #[test]
+fn generic_xml_trivia_preserves_edited_save() {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<root>\r\n\t<!-- keep -->\r\n\t<row id='a'>before<unknown/>after</row>\r\n</root>\r\n";
+    let mut doc = GenericXml::parse(source.as_bytes()).unwrap();
+    assert!(doc.preserves_trivia());
+    assert!(doc.lossy.is_empty(), "{:?}", doc.lossy);
+    assert_eq!(doc.serialize(), source, "unedited save is byte-identical");
+    doc.root.children[0].set_attr("id", "b");
+    assert_eq!(doc.serialize(), source.replace("id='a'", "id='b'"));
+    // Delete the row: comment and layout stay.
+    doc.root.children.clear();
+    let rendered = doc.serialize();
+    assert!(rendered.contains("<!-- keep -->"), "{rendered}");
+    assert_eq!(GenericXml::parse_str(&rendered).unwrap().root, doc.root);
+}
+
+#[test]
+fn generic_xml_trivia_utf16_and_fallback() {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in "<root><!-- c --><a x=\"1\"/></root>".encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut doc = GenericXml::parse(&bytes).unwrap();
+    assert!(doc.preserves_trivia());
+    assert!(doc.lossy.is_empty(), "{:?}", doc.lossy);
+    assert_eq!(doc.serialize_bytes(), bytes);
+    doc.root.children[0].set_attr("x", "2");
+    let edited = doc.serialize_bytes();
+    assert!(edited.starts_with(&[0xFF, 0xFE]));
+    let back = GenericXml::parse(&edited).unwrap();
+    assert_eq!(back.root.children[0].attr("x"), Some("2"));
+    assert!(back.serialize().contains("<!-- c -->"));
+
+    // Forgiving-loader shape: canonical serializer + the
+    // old warnings, no trivia.
+    let fallback = GenericXml::parse_str("<!-- a -- b --><root/>").unwrap();
+    assert!(!fallback.preserves_trivia());
+    assert!(
+        fallback.lossy.iter().any(|w| w.contains("comment")),
+        "{:?}",
+        fallback.lossy
+    );
+    // Text-mode parse keeps the user's exact text.
+    let detailed = GenericXml::parse_str_detailed("<root><!-- mine --><a/></root>").unwrap();
+    assert!(detailed.preserves_trivia());
+    assert!(detailed.lossy.is_empty());
+    assert_eq!(detailed.serialize(), "<root><!-- mine --><a/></root>");
+}
+
+#[test]
 fn texture_set_rows_collapse_parts_per_source() {
     let pak_a = PathBuf::from("Data/Textures.pak");
     let pak_b = PathBuf::from("Data/Other.pak");

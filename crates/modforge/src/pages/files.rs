@@ -3450,7 +3450,17 @@ impl App {
         let Some(text) = detail.xml.as_ref().map(GenericXml::serialize) else {
             return;
         };
-        let saved = match modforge_core::util::write_xml(&text, &path) {
+        // Trivia documents write their exact bytes (layout,
+        // comments, encoding preserved; no header injection
+        // or blank-line stripping). Fallback documents keep
+        // the canonical XML writer.
+        let written = match detail.xml.as_ref() {
+            Some(xml) if xml.preserves_trivia() => {
+                modforge_core::util::write_atomic(&path, &xml.serialize_bytes())
+            }
+            _ => modforge_core::util::write_xml(&text, &path),
+        };
+        let saved = match written {
             Ok(()) => {
                 detail.saved_text = Some(text);
                 detail.dirty = false;
@@ -3769,7 +3779,12 @@ impl App {
         // Unedited: raw bytes verbatim, no reserialize (a
         // reserialize drops comments/layout silently).
         let written = if detail.dirty {
-            modforge_core::util::write_xml(&text, &path)
+            match detail.xml.as_ref() {
+                Some(xml) if xml.preserves_trivia() => {
+                    modforge_core::util::write_atomic(&path, &xml.serialize_bytes())
+                }
+                _ => modforge_core::util::write_xml(&text, &path),
+            }
         } else {
             match read_indexed(&entry) {
                 Ok(bytes) => modforge_core::util::write_atomic(&path, &bytes),
@@ -3827,7 +3842,7 @@ impl App {
         {
             if detail_is_entry {
                 let lossy = xml.lossy.clone();
-                let bytes = xml.serialize().into_bytes();
+                let bytes = xml.serialize_bytes();
                 if !lossy.is_empty() {
                     self.warn(format!(
                         "Edited XML clone/extract reserializes — dropped/moved: {}",

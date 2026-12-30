@@ -756,18 +756,40 @@ pub fn write_preserving_set(
     Ok(true)
 }
 
-/// Generic XML document for the Files editor: any well-formed
-/// XML, verbatim attributes, unknown elements preserved.
-/// Round-trip is semantic; `lossy` names what an edited save
-/// drops/moves (comments, mixed text, …) so it is never
-/// silent. An unedited save-as/clone writes raw bytes.
-#[derive(Debug, Clone, PartialEq)]
+/// Generic XML document for the Files editor: any
+/// well-formed XML, verbatim attributes, unknown elements
+/// preserved.
+///
+/// Round-trip stage 2: when the trivia tree accepts the
+/// document (and its projection matches the semantic
+/// model), an edited save patches only the form/text edits
+/// into the original bytes — comments, mixed text,
+/// interleaved unknowns, layout, declaration encoding,
+/// BOM, CRLF and UTF-16 all survive in position, and
+/// `lossy` is empty. Shapes only the forgiving loader
+/// accepts (invalid `--` in a comment, `]]>` in text, …)
+/// fall back to the canonical serializer with the full
+/// lossy-shape warnings, exactly as before.
+#[derive(Debug, Clone)]
 pub struct GenericXml {
     pub has_declaration: bool,
     pub root: XmlNode,
-    /// Lossy shapes of the original bytes (see
-    /// [`crate::xml::lossy_shapes`]), as warning strings.
+    /// Lossy shapes an edited save drops/moves, as warning
+    /// strings; empty when the trivia tree carries the
+    /// document (see [`Self::preserves_trivia`]).
     pub lossy: Vec<String>,
+    /// Original document as a trivia tree, with the
+    /// projection it was parsed to; `None` on fallback.
+    trivia: Option<(crate::xml::trivia::TriviaDoc, XmlNode)>,
+}
+
+/// Semantic equality: same declaration presence and same
+/// projection. Original layout/trivia is not identity —
+/// an edited document equals its reparse.
+impl PartialEq for GenericXml {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration && self.root == other.root
+    }
 }
 
 impl GenericXml {
@@ -775,45 +797,113 @@ impl GenericXml {
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
         let mut doc = Self::parse_str(&text)?;
-        // From the original bytes, so BOM/UTF-16/CRLF count
-        // even though the decoded text no longer shows them.
-        doc.lossy = crate::xml::lossy_warnings(bytes);
+        // Re-read as bytes so UTF-16/BOM render back
+        // exactly; the text parse only proved the
+        // projection. Any mismatch falls back to the
+        // canonical serializer with warnings from the
+        // original bytes (BOM/UTF-16/CRLF included).
+        let byte_trivia = crate::xml::trivia::TriviaDoc::parse_bytes(bytes)
+            .ok()
+            .filter(|trivia| {
+                trivia
+                    .root()
+                    .is_some_and(|root| root.to_xml_node() == doc.root)
+            });
+        if let Some(trivia) = byte_trivia {
+            doc.trivia = Some((trivia, doc.root.clone()));
+        } else {
+            doc.trivia = None;
+            doc.lossy = crate::xml::lossy_warnings(bytes);
+        }
         Some(doc)
     }
 
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
         let root = crate::xml::parse_str(text)?;
-        Some(GenericXml {
-            has_declaration: crate::xml::has_declaration(text),
-            root: crate::xml::clean_node(&root),
-            lossy: crate::xml::lossy_warnings(text.as_bytes()),
-        })
+        Some(Self::from_root(text, root, None))
     }
 
     /// Text-editor parse: detailed errors (line/column)
     /// instead of the loader's bare `None`.
     pub fn parse_str_detailed(text: &str) -> std::result::Result<Self, crate::xml::XmlParseError> {
         let (root, shapes) = crate::xml::parse_str_detailed_lossy(text)?;
-        Ok(GenericXml {
+        Ok(Self::from_root(text, root, Some(&shapes)))
+    }
+
+    fn from_root(text: &str, root: XmlNode, shapes: Option<&[crate::xml::LossyShape]>) -> Self {
+        let root = crate::xml::clean_node_owned(root);
+        // Trivia carries the document only when it parses
+        // and projects to exactly this model; anything else
+        // keeps the old serializer + warnings (no silent
+        // behaviour change for forgiving-loader shapes).
+        let trivia = crate::xml::trivia::TriviaDoc::parse_str(text)
+            .ok()
+            .filter(|doc| {
+                doc.root()
+                    .is_some_and(|trivia_root| trivia_root.to_xml_node() == root)
+            })
+            .map(|doc| (doc, root.clone()));
+        let lossy = if trivia.is_some() {
+            Vec::new()
+        } else {
+            match shapes {
+                Some(shapes) => shapes
+                    .iter()
+                    .filter(|shape| {
+                        !matches!(
+                            shape,
+                            crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
+                        )
+                    })
+                    .map(crate::xml::LossyShape::describe)
+                    .collect(),
+                None => crate::xml::lossy_warnings(text.as_bytes()),
+            }
+        };
+        GenericXml {
             has_declaration: crate::xml::has_declaration(text),
-            root: crate::xml::clean_node(&root),
-            lossy: shapes
-                .iter()
-                .filter(|shape| {
-                    !matches!(
-                        shape,
-                        crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
-                    )
-                })
-                .map(crate::xml::LossyShape::describe)
-                .collect(),
-        })
+            root,
+            lossy,
+            trivia,
+        }
+    }
+
+    /// Whether an edited save preserves the original
+    /// document's trivia (comments/layout/encoding) instead
+    /// of reserializing canonically.
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
     }
 
     #[must_use]
     pub fn serialize(&self) -> String {
-        crate::formats::serialize_root(&self.root, self.has_declaration)
+        match &self.trivia {
+            Some((doc, baseline)) if *baseline == self.root => doc.render(),
+            Some((doc, baseline)) => {
+                let mut patched = doc.clone();
+                patched.sync_from_projection(baseline, &self.root);
+                patched.render()
+            }
+            None => crate::formats::serialize_root(&self.root, self.has_declaration),
+        }
+    }
+
+    /// Bytes an edited save/clone writes: the trivia render
+    /// in the original encoding/BOM, or the canonical
+    /// serializer's UTF-8 on fallback.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        match &self.trivia {
+            Some((doc, baseline)) if *baseline == self.root => doc.render_bytes(),
+            Some((doc, baseline)) => {
+                let mut patched = doc.clone();
+                patched.sync_from_projection(baseline, &self.root);
+                patched.render_bytes()
+            }
+            None => self.serialize().into_bytes(),
+        }
     }
 
     /// Novel shapes vs the known-shape registry; empty for
