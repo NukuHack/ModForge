@@ -12,7 +12,11 @@
 //! mixed text, interleaved unknowns, declaration encoding,
 //! BOM/CRLF/UTF-16 preserved, fragments keep fragment form —
 //! and forgiving-loader-only shapes fall back to the
-//! canonical serializer. Animation JSON is stage 5.
+//! canonical serializer. Stage 4: Skald databases and
+//! GameXml registry documents carry exact backings (no
+//! stored baseline tree; the model is the document
+//! projection, derived trivia-first so large graphs do
+//! not deep-clone). Animation JSON is stage 5.
 
 use crate::xml::trivia::TypedTrivia;
 use crate::xml::{clean_node, has_declaration, XmlNode};
@@ -951,20 +955,74 @@ impl CharacterDefinition {
 /// Typed as root + sections + entries with verbatim attributes;
 /// `novel_shapes()` flags child/row shapes beyond the full-game
 /// audit the registry was built from (2026-12-16).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct GameXml {
     pub has_declaration: bool,
     pub root: XmlNode,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for GameXml {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration && self.root == other.root
+    }
 }
 
 impl GameXml {
+    /// Bare model, no backing (canonical serialize).
+    #[must_use]
+    pub const fn new(has_declaration: bool, root: XmlNode) -> Self {
+        GameXml {
+            has_declaration,
+            root,
+            trivia: None,
+        }
+    }
+    /// Trivia-first parse (stage 4): the model root is
+    /// the document's own projection, so a large graph
+    /// is built once beside the trivia tree — no
+    /// semantic parse + clean clone + baseline clone.
+    /// Forgiving-loader-only shapes fall back to the
+    /// semantic parse and canonical serialize.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if let Some(trivia) = TypedTrivia::parse_bytes_exact(bytes) {
+            let root = trivia.projection()?;
+            known_game_xml(&root.tag)?;
+            return Some(GameXml {
+                has_declaration: trivia.doc().has_declaration(),
+                root,
+                trivia: Some(trivia),
+            });
+        }
+        let text = crate::xml::decode_bytes(bytes)?;
+        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        if let Some(trivia) = TypedTrivia::parse_str_exact(text) {
+            let root = trivia.projection()?;
+            known_game_xml(&root.tag)?;
+            return Some(GameXml {
+                has_declaration: trivia.doc().has_declaration(),
+                root,
+                trivia: Some(trivia),
+            });
+        }
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+    }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
         known_game_xml(&root.tag)?;
         Some(GameXml {
             has_declaration,
             root: clean_node(root),
+            trivia: None,
         })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
     }
     /// Entry count: grandchildren across sections (rows), or
     /// sections when there are none.
@@ -987,7 +1045,28 @@ impl GameXml {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
         serialize_root(&self.root, self.has_declaration)
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        let trivia = self.trivia.as_ref()?;
+        if self.has_declaration != trivia.doc().has_declaration() {
+            return None;
+        }
+        trivia.render_exact(&self.root, |text| {
+            crate::xml::parse_str(text).is_some_and(|root| {
+                known_game_xml(&root.tag).is_some() && clean_node(&root) == self.root
+            })
+        })
     }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
@@ -1097,39 +1176,110 @@ use game_xml_registry::GAME_XML_REGISTRY;
 /// vertices, edges and responses without modelling every node
 /// type. `novel_shapes()` flags unknown entry kinds/sections
 /// beyond the Quest sample set.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SkaldDatabase {
     pub has_declaration: bool,
     pub attrs: Vec<(String, String)>,
     pub skald_attrs: Vec<(String, String)>,
     pub entries: Vec<Element>,
     pub extra_children: Vec<XmlNode>,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for SkaldDatabase {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration
+            && self.attrs == other.attrs
+            && self.skald_attrs == other.skald_attrs
+            && self.entries == other.entries
+            && self.extra_children == other.extra_children
+    }
 }
 
 impl SkaldDatabase {
+    /// Trivia-first parse (stage 4), like [`GameXml::parse`]:
+    /// entries move out of the document projection, no
+    /// deep clone beside the trivia tree at graph scale.
+    /// Forgiving-loader-only shapes fall back semantic +
+    /// canonical.
+    #[must_use]
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if let Some(trivia) = TypedTrivia::parse_bytes_exact(bytes) {
+            let root = trivia.projection()?;
+            let mut db = Self::from_root_owned(root, trivia.doc().has_declaration())?;
+            db.trivia = Some(trivia);
+            return Some(db);
+        }
+        let text = crate::xml::decode_bytes(bytes)?;
+        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        if let Some(trivia) = TypedTrivia::parse_str_exact(text) {
+            let root = trivia.projection()?;
+            let mut db = Self::from_root_owned(root, trivia.doc().has_declaration())?;
+            db.trivia = Some(trivia);
+            return Some(db);
+        }
+        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+    }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        Self::from_root_owned(clean_node(root), has_declaration)
+    }
+    /// Owned-root construction: children move into
+    /// entries/extras (cleaned in place), extras in
+    /// `from_root` order — non-`<Skald>` children in
+    /// document order, then any second `<Skald>` subtree
+    /// (preserved and flagged novel, never dropped).
+    fn from_root_owned(root: XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Database" {
             return None;
         }
-        let mut skald_iter = root.children.iter().filter(|c| c.tag == "Skald");
-        let skald = skald_iter.next()?;
-        let mut extra_children: Vec<XmlNode> = root
-            .children
-            .iter()
-            .filter(|c| c.tag != "Skald")
-            .map(clean_node)
-            .collect();
-        // A second <Skald> subtree is preserved (and flagged
-        // novel), not silently dropped.
-        extra_children.extend(skald_iter.map(clean_node));
+        let XmlNode {
+            attrs, children, ..
+        } = root;
+        let mut children = children.into_iter();
+        let mut extra_children: Vec<XmlNode> = Vec::new();
+        let mut extra_skald: Vec<XmlNode> = Vec::new();
+        let mut skald: Option<XmlNode> = None;
+        for child in &mut children {
+            if child.tag == "Skald" && skald.is_none() {
+                skald = Some(child);
+            } else if child.tag == "Skald" {
+                extra_skald.push(child);
+            } else {
+                extra_children.push(child);
+            }
+        }
+        let skald = skald?;
+        extra_children.extend(extra_skald);
         Some(SkaldDatabase {
             has_declaration,
-            attrs: root.attrs.clone(),
-            skald_attrs: skald.attrs.clone(),
-            entries: skald.children.iter().map(clean_node).collect(),
+            attrs,
+            skald_attrs: skald.attrs,
+            entries: skald.children,
             extra_children,
+            trivia: None,
         })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    /// Typed projection in document shape (extras after
+    /// the first `<Skald>`; the trivia diff sync keeps
+    /// them in their authored positions).
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        let mut skald = XmlNode::new("Skald");
+        skald.attrs.clone_from(&self.skald_attrs);
+        skald.children.clone_from(&self.entries);
+        let mut root = XmlNode::new("Database");
+        root.attrs.clone_from(&self.attrs);
+        root.children.push(skald);
+        root.children.extend(self.extra_children.iter().cloned());
+        root
     }
     /// Entry count from a borrowed root (see
     /// [`BlendSpace::animation_count_in_root`]): first
@@ -1147,6 +1297,142 @@ impl SkaldDatabase {
 
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        let trivia = self.trivia.as_ref()?;
+        if self.has_declaration != trivia.doc().has_declaration() {
+            return None;
+        }
+        if self.matches_doc(trivia) {
+            return Some(trivia.render_unedited());
+        }
+        // Current projection in authored document order:
+        // extras keep their positions (the model's
+        // extras-after-Skald order is a projection
+        // artifact, not a move the user made). Doc extras
+        // match model extras by exact projection, then
+        // leftover pairs in order (an edited extra keeps
+        // its place); added extras append.
+        let mut current = XmlNode::new("Database");
+        current.attrs.clone_from(&self.attrs);
+        let mut skald_node = Some(XmlNode::new("Skald"));
+        if let Some(node) = &mut skald_node {
+            node.attrs.clone_from(&self.skald_attrs);
+            node.children.clone_from(&self.entries);
+        }
+        if let Some(root) = trivia.doc().root() {
+            // Root/<Skald> text has no model slot: carry
+            // the authored text so diff sync does not
+            // delete it on an edited save.
+            root.text_content().trim().clone_into(&mut current.text);
+            // Exact matches first; leftover model extras
+            // then pair into unmatched doc positions in
+            // order (edited/added extra keeps a place),
+            // remaining added extras append.
+            let doc_children: Vec<&crate::xml::trivia::TriviaElement> =
+                root.element_children().collect();
+            let mut used = vec![false; self.extra_children.len()];
+            let mut exact: Vec<Option<usize>> = vec![None; doc_children.len()];
+            let mut skald_seen = false;
+            for (pos, child) in doc_children.iter().enumerate() {
+                if child.tag() == "Skald" && !skald_seen {
+                    skald_seen = true;
+                    continue;
+                }
+                if let Some(i) = self
+                    .extra_children
+                    .iter()
+                    .enumerate()
+                    .find(|(i, extra)| !used[*i] && child.projection_eq(extra))
+                    .map(|(i, _)| i)
+                {
+                    used[i] = true;
+                    exact[pos] = Some(i);
+                }
+            }
+            let mut leftover = self
+                .extra_children
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !used[*i])
+                .map(|(_, extra)| extra);
+            let mut skald_placed = false;
+            for (pos, child) in doc_children.iter().enumerate() {
+                if child.tag() == "Skald" && !skald_placed {
+                    if let Some(mut node) = skald_node.take() {
+                        child.text_content().trim().clone_into(&mut node.text);
+                        current.children.push(node);
+                    }
+                    skald_placed = true;
+                } else if let Some(i) = exact[pos] {
+                    current.children.push(self.extra_children[i].clone());
+                } else if let Some(extra) = leftover.next() {
+                    current.children.push(extra.clone());
+                }
+            }
+            if let Some(node) = skald_node.take() {
+                current.children.push(node);
+            }
+            current.children.extend(leftover.cloned());
+        } else {
+            current = self.to_node();
+        }
+        trivia.render_exact(&current, |text| {
+            crate::xml::parse_str(text)
+                .and_then(|root| Self::from_root(&root, has_declaration(text)))
+                .is_some_and(|again| again == *self)
+        })
+    }
+    /// Allocation-free unedited check against the trivia
+    /// document (entries/extras compared by projection,
+    /// extras in `from_root` order).
+    fn matches_doc(&self, trivia: &TypedTrivia) -> bool {
+        let Some(root) = trivia.doc().root() else {
+            return false;
+        };
+        if root.tag() != "Database" || !attrs_match(root, &self.attrs) {
+            return false;
+        }
+        let mut skald = None;
+        let mut extras: Vec<&crate::xml::trivia::TriviaElement> = Vec::new();
+        let mut extra_skald: Vec<&crate::xml::trivia::TriviaElement> = Vec::new();
+        for child in root.element_children() {
+            if child.tag() == "Skald" && skald.is_none() {
+                skald = Some(child);
+            } else if child.tag() == "Skald" {
+                extra_skald.push(child);
+            } else {
+                extras.push(child);
+            }
+        }
+        extras.extend(extra_skald);
+        let Some(skald) = skald else {
+            return false;
+        };
+        attrs_match(skald, &self.skald_attrs)
+            && skald.element_children().count() == self.entries.len()
+            && skald
+                .element_children()
+                .zip(&self.entries)
+                .all(|(element, entry)| element.projection_eq(entry))
+            && extras.len() == self.extra_children.len()
+            && extras
+                .iter()
+                .zip(&self.extra_children)
+                .all(|(element, extra)| element.projection_eq(extra))
+    }
+    fn serialize_canonical(&self) -> String {
         let mut out = String::new();
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
@@ -1197,6 +1483,17 @@ impl SkaldDatabase {
         }
         out.finish()
     }
+}
+
+/// Decoded attribute equality against a trivia element
+/// (order included, like the model).
+fn attrs_match(element: &crate::xml::trivia::TriviaElement, attrs: &[(String, String)]) -> bool {
+    element.attrs().len() == attrs.len()
+        && element
+            .attrs()
+            .iter()
+            .zip(attrs)
+            .all(|(attr, (name, value))| attr.name() == name && attr.value() == *value)
 }
 
 mod skald_sections;

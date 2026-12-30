@@ -290,4 +290,81 @@ fn main() {
         modforge_core::localization::render_table(&entries).len()
     });
     let _ = std::fs::remove_dir_all(&loc_dir);
+
+    // Large Skald + GameXml (stage 4): 20k entries,
+    // trivia-first parse (model = document projection,
+    // no baseline clone), unedited/edited serialize.
+    let mut skald = String::from("<Database Name=\"perf\">\n<Skald>\n");
+    for row in 0..rows {
+        if row % 10 == 0 {
+            let _ = writeln!(skald, "<!-- group {} -->", row / 10);
+        }
+        let _ = writeln!(
+            skald,
+            "<Quest name=\"q{row}\"><Nodes><Node id=\"{row}\" /></Nodes></Quest>"
+        );
+    }
+    skald.push_str("</Skald>\n</Database>\n");
+    println!("synthetic skald: {rows} entries, {} bytes", skald.len());
+    bench("skald parse (trivia-first)", 10, || {
+        modforge_core::formats::SkaldDatabase::parse(skald.as_bytes())
+            .expect("skald parse")
+            .entries
+            .len()
+    });
+    let mut db = modforge_core::formats::SkaldDatabase::parse(skald.as_bytes()).expect("skald");
+    assert!(db.preserves_trivia());
+    bench("skald unedited serialize (trivia)", 20, || {
+        db.serialize().len()
+    });
+    let mut toggle = false;
+    bench("skald edited serialize (trivia, one entry)", 20, || {
+        toggle = !toggle;
+        db.entries[10_000].set_attr("name", if toggle { "x" } else { "y" });
+        db.serialize().len()
+    });
+    let canonical = modforge_core::formats::SkaldDatabase::from_root(
+        &modforge_core::xml::parse_str(&skald).expect("skald root"),
+        false,
+    )
+    .expect("skald canonical");
+    bench("skald serialize (canonical)", 20, || {
+        canonical.serialize().len()
+    });
+
+    let mut game_xml = String::from("<BehaviorTrees>\n");
+    for row in 0..rows {
+        let _ = writeln!(
+            game_xml,
+            "<BehaviorTree name=\"t{row}\"><Root id=\"{row}\" /></BehaviorTree>"
+        );
+    }
+    game_xml.push_str("</BehaviorTrees>\n");
+    println!("synthetic gamexml: {rows} rows, {} bytes", game_xml.len());
+    bench("gamexml parse (trivia-first)", 10, || {
+        modforge_core::formats::GameXml::parse(game_xml.as_bytes())
+            .expect("gamexml parse")
+            .root
+            .children
+            .len()
+    });
+    let mut doc = modforge_core::formats::GameXml::parse(game_xml.as_bytes()).expect("gamexml");
+    assert!(doc.preserves_trivia());
+    bench("gamexml unedited serialize (trivia)", 20, || {
+        doc.serialize().len()
+    });
+    let mut toggle = false;
+    bench("gamexml edited serialize (trivia, one row)", 20, || {
+        toggle = !toggle;
+        doc.root.children[10_000].set_attr("name", if toggle { "x" } else { "y" });
+        doc.serialize().len()
+    });
+    let canonical = modforge_core::formats::GameXml::from_root(
+        &modforge_core::xml::parse_str(&game_xml).expect("gamexml root"),
+        false,
+    )
+    .expect("gamexml canonical");
+    bench("gamexml serialize (canonical)", 20, || {
+        canonical.serialize().len()
+    });
 }

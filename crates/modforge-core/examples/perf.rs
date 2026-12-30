@@ -117,10 +117,8 @@ fn main() {
 
     // XML render: 10k rows through the shared tab renderer
     // (escape_xml_into: no per-attribute allocation).
-    let doc = modforge_core::formats::GameXml {
-        has_declaration: false,
-        root: modforge_core::xml::parse_str(&xml).unwrap(),
-    };
+    let doc =
+        modforge_core::formats::GameXml::new(false, modforge_core::xml::parse_str(&xml).unwrap());
     let t = Instant::now();
     let mut bytes = 0;
     for _ in 0..20 {

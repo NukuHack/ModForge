@@ -902,6 +902,9 @@ file splitting across patch tables) plus forgiving-loader-only shapes
 fall back to the canonical writer. STORM documents patch the same way
 (`<conditions>` stays `<conditions>`). Localization patches the
 same way when a single source table contributed the language.
+Skald databases and GameXml-registry documents carry exact
+backings too: ordered children/text and unknown sections stay
+in position on an edited save, unedited is byte-identical.
 An edited manifest save patches known fields into the original
 document the same way (comments, formatting, declaration encoding
 and unknown fields/elements survive; the text-mode seed shows the

@@ -377,3 +377,47 @@ fn blend_and_commands_trivia_edited_save() {
         Some(fallback)
     );
 }
+
+#[test]
+fn game_xml_trivia_patches_original() {
+    // Stage 4: comments, mixed text, unknown child in
+    // position and CRLF survive; only the edited attr
+    // changes. Unedited is byte-identical.
+    let source = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\r\n<!-- trees -->\r\n<BehaviorTrees>\r\n\t<BehaviorTree name=\"a\">text<Root id=\"1\" /></BehaviorTree>\r\n\t<UnknownSection keep=\"yes\" />\r\n\t<BehaviorTree name=\"b\"><Root id=\"2\" /></BehaviorTree>\r\n</BehaviorTrees>\r\n";
+    let mut doc = GameXml::parse(source.as_bytes()).unwrap();
+    assert!(doc.preserves_trivia());
+    assert_eq!(doc.serialize_bytes(), source.as_bytes());
+    assert_eq!(doc.entry_count(), 2);
+    doc.root.children[0].set_attr("name", "a2");
+    assert_eq!(doc.serialize(), source.replace("name=\"a\"", "name=\"a2\""));
+    // Forgiving-loader-only shape: semantic model,
+    // canonical serialize, no backing.
+    let forgiving = "<BehaviorTrees><!-- a -- b --><BehaviorTree name=\"a\" /></BehaviorTrees>";
+    let doc = GameXml::parse(forgiving.as_bytes()).unwrap();
+    assert!(!doc.preserves_trivia());
+    assert!(doc.serialize().contains("BehaviorTree"));
+    assert!(GameXml::parse(b"<Nope />").is_none());
+}
+
+#[test]
+fn skald_trivia_patches_original() {
+    // Stage 4: extra child before <Skald>, a second
+    // <Skald>, comments and entry order survive; only
+    // the edited entry attr changes.
+    let source = "<Database Name=\"quests\">\n<!-- graph -->\n<ExtraBefore />\n<Skald>\n<Quest name=\"q1\"><Nodes><Node id=\"1\" /></Nodes></Quest>\n<Dialog name=\"d1\" />\n</Skald>\n<Skald><Quest name=\"second\" /></Skald>\n</Database>\n";
+    let mut db = SkaldDatabase::parse(source.as_bytes()).unwrap();
+    assert!(db.preserves_trivia());
+    assert_eq!(db.entries.len(), 2);
+    assert_eq!(db.extra_children.len(), 2);
+    assert_eq!(db.serialize_bytes(), source.as_bytes());
+    db.entries[0].set_attr("name", "q1_edited");
+    assert_eq!(
+        db.serialize(),
+        source.replace("name=\"q1\"", "name=\"q1_edited\"")
+    );
+    // Borrowed count agrees, wrong shapes decline.
+    let root = crate::xml::parse_str(source).unwrap();
+    assert_eq!(SkaldDatabase::entry_count_in_root(&root), Some(2));
+    assert!(SkaldDatabase::parse(b"<Database />").is_none());
+    assert!(SkaldDatabase::parse(b"<Nope />").is_none());
+}

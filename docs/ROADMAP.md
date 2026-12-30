@@ -708,9 +708,10 @@ merged languages regenerate canonical with warnings.
 Manifest is on the tree too (stage 4): edited save patches
 known fields into the original document (comments/formatting/
 encoding + unknowns survive), semantic drops named.
-Remaining typed parsers (Skald/GameXml, stage 4)
-still round-trip *semantically*
-on known shapes until stage 4 moves them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
+Skald/GameXml are on the tree too (stage 4): exact backings,
+trivia-first parse (model = document projection, no baseline
+clone at graph scale), unknown sections in position.
+No typed parser remains semantic-only. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
 save/save-as/clone/extract/copy repeats it in its message;
@@ -752,7 +753,7 @@ Per-format gaps to close:
 | `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
 | Prefab / `.cdf` / blend / commands | Done 2026-12-30 (typed models + scene fields via trivia; rootless command fragments keep fragment form) |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
-| Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
+| Skald / GameXml registry | Done 2026-12-30 (stage 4, exact backings, trivia-first parse without baseline clone; forgiving-loader-only shapes canonical) |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
 | Localization XML | Done 2026-12-30 (stage 4, single-source languages patch only edited rows; multi-file merged keys regenerate canonical + warnings; unedited pak byte-preserved) |
 | Manifest | Done 2026-12-30 (stage 4, edited save patches the original document; duplicate known fields / dropped version attrs / non-bool modifies_level named; forgiving-loader-only shapes canonical + warnings) |
