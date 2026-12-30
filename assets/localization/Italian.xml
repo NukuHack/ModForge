@@ -1535,4 +1535,29 @@
 		<Cell/>
 		<Cell>Combinata</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>Confronta</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>Affiancate</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>Lampeggio</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>Cursore</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>Mostra l'altra</Cell>
+	</Row>
 </Table>

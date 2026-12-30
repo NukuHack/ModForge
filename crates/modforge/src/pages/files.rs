@@ -1670,6 +1670,46 @@ impl App {
             ));
             preview.view_dirty = false;
         }
+        // Compare texture re-uploads with the same
+        // channel/mip/nearest as the preview.
+        if let Some(compare) = &mut self.browser.texture_compare
+            && entry.location_eq(&compare.location)
+            && compare.view_dirty
+            && let Some(preview) = &self.browser.texture_preview
+            && let Some(rgba) = compare.shown(preview.mip)
+        {
+            let pixels = preview.channel.apply(&rgba.pixels);
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width as usize, rgba.height as usize],
+                &pixels,
+            );
+            let options = if preview.nearest {
+                egui::TextureOptions::NEAREST
+            } else {
+                egui::TextureOptions::LINEAR
+            };
+            compare.handle = Some(ui.ctx().load_texture(
+                format!("browser-tex-compare-{}", compare.location),
+                image,
+                options,
+            ));
+            compare.view_dirty = false;
+        }
+        let compare_active = self
+            .browser
+            .texture_compare
+            .as_ref()
+            .is_some_and(|c| entry.location_eq(&c.location) && c.handle.is_some());
+        let compare_pending = self
+            .browser
+            .texture_compare_pending
+            .as_deref()
+            .is_some_and(|l| entry.location_eq(l));
+        let (mut compare_mode, mut compare_slider, mut blink_other) =
+            match &self.browser.texture_compare {
+                Some(c) if entry.location_eq(&c.location) => (c.mode, c.slider, c.blink_other),
+                _ => (crate::app::CompareMode::SideBySide, 0.5, false),
+            };
         let (mut channel, mut mip, mip_count, mut zoom, mut pan, note) =
             match &self.browser.texture_preview {
                 Some(preview) if entry.location_eq(&preview.location) => (
@@ -1683,6 +1723,7 @@ impl App {
                 _ => (ChannelView::Rgba, 0, 0, None, egui::Vec2::ZERO, None),
             };
         let mut save_format: Option<modforge_core::tex::convert::ImageFormat> = None;
+        let mut compare_clicked = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(self.t("ui_tex_channel"));
             for view in ChannelView::ALL {
@@ -1771,6 +1812,46 @@ impl App {
                     save_format = Some(format);
                 }
             }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    has_preview && self.busy.is_none(),
+                    egui::Button::selectable(
+                        compare_active || compare_pending,
+                        self.t("ui_tex_compare"),
+                    ),
+                )
+                .on_hover_text(
+                    "Compare with the other source's version (mod vs vanilla; deliberate click collects its index)",
+                )
+                .clicked()
+            {
+                compare_clicked = true;
+            }
+            for (mode, key) in [
+                (crate::app::CompareMode::SideBySide, "ui_tex_compare_side"),
+                (crate::app::CompareMode::Blink, "ui_tex_compare_blink"),
+                (crate::app::CompareMode::Slider, "ui_tex_compare_slider"),
+            ] {
+                if ui
+                    .add_enabled(
+                        compare_active,
+                        egui::Button::selectable(compare_mode == mode, self.t(key)),
+                    )
+                    .clicked()
+                {
+                    compare_mode = mode;
+                }
+            }
+            if ui
+                .add_enabled(
+                    compare_active && compare_mode == crate::app::CompareMode::Blink,
+                    egui::Button::selectable(blink_other, self.t("ui_tex_compare_other")),
+                )
+                .clicked()
+            {
+                blink_other = !blink_other;
+            }
         });
         // Fixed-height viewport: checkerboard + image,
         // drag to pan, scroll to zoom.
@@ -1800,46 +1881,139 @@ impl App {
                     zoom = Some((scale * (1.0 + scroll * 0.001)).clamp(0.05, 16.0));
                 }
             }
+            let compare = self
+                .browser
+                .texture_compare
+                .as_ref()
+                .filter(|c| entry.location_eq(&c.location))
+                .and_then(|c| c.handle.as_ref().zip(c.shown(mip)).map(|(h, r)| (c, h, r)));
             if response.dragged() {
-                pan += response.drag_delta();
+                if compare.is_some() && compare_mode == crate::app::CompareMode::Slider {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        compare_slider =
+                            ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+                    }
+                } else {
+                    pan += response.drag_delta();
+                }
             }
-            let img_size = tex_size * scale;
             // Keep some of the image inside the viewport.
+            let img_size = tex_size * scale;
             let limit = (img_size + rect.size()) / 2.0;
             pan.x = pan.x.clamp(-limit.x, limit.x);
             pan.y = pan.y.clamp(-limit.y, limit.y);
-            let img_rect = egui::Rect::from_center_size(rect.center() + pan, img_size);
-            let painter = ui.painter_at(rect);
-            // Checkerboard under the visible image area.
-            let visible = img_rect.intersect(rect);
-            if visible.is_positive() {
-                const CELL: f32 = 16.0;
-                let light = egui::Color32::from_gray(96);
-                let dark = egui::Color32::from_gray(64);
-                painter.rect_filled(visible, 0.0, dark);
-                let x0 = ((visible.left() - img_rect.left()) / CELL).floor() as i64;
-                let x1 = ((visible.right() - img_rect.left()) / CELL).ceil() as i64;
-                let y0 = ((visible.top() - img_rect.top()) / CELL).floor() as i64;
-                let y1 = ((visible.bottom() - img_rect.top()) / CELL).ceil() as i64;
-                for cy in y0..y1 {
-                    for cx in x0..x1 {
-                        if (cx + cy).rem_euclid(2) == 0 {
-                            let cell = egui::Rect::from_min_size(
-                                img_rect.min + egui::vec2(cx as f32 * CELL, cy as f32 * CELL),
-                                egui::vec2(CELL, CELL),
-                            )
-                            .intersect(visible);
-                            painter.rect_filled(cell, 0.0, light);
+            match compare {
+                Some((compare_state, other_handle, other_rgba)) => {
+                    let other_size = egui::vec2(
+                        other_rgba.width.max(1) as f32,
+                        other_rgba.height.max(1) as f32,
+                    );
+                    match compare_mode {
+                        crate::app::CompareMode::SideBySide => {
+                            let half = egui::vec2(rect.width() / 2.0, rect.height());
+                            let left = egui::Rect::from_min_size(rect.min, half);
+                            let right =
+                                egui::Rect::from_min_size(rect.min + egui::vec2(half.x, 0.0), half);
+                            let fit_in = |r: egui::Rect, size: egui::Vec2| {
+                                (r.width() / size.x).min(r.height() / size.y).min(4.0)
+                            };
+                            draw_texture_in_rect(
+                                ui,
+                                left,
+                                left.center(),
+                                handle,
+                                tex_size,
+                                zoom.unwrap_or_else(|| fit_in(left, tex_size)),
+                                pan,
+                            );
+                            draw_texture_in_rect(
+                                ui,
+                                right,
+                                right.center(),
+                                other_handle,
+                                other_size,
+                                zoom.unwrap_or_else(|| fit_in(right, other_size)),
+                                pan,
+                            );
+                            let painter = ui.painter_at(rect);
+                            painter.line_segment(
+                                [rect.center_top(), rect.center_bottom()],
+                                egui::Stroke::new(1.0, MUTED),
+                            );
+                            painter.text(
+                                left.left_top() + egui::vec2(6.0, 4.0),
+                                egui::Align2::LEFT_TOP,
+                                "This",
+                                egui::FontId::proportional(12.0),
+                                ACCENT,
+                            );
+                            painter.text(
+                                right.left_top() + egui::vec2(6.0, 4.0),
+                                egui::Align2::LEFT_TOP,
+                                &compare_state.other_label,
+                                egui::FontId::proportional(12.0),
+                                ACCENT,
+                            );
+                        }
+                        crate::app::CompareMode::Blink => {
+                            if blink_other {
+                                draw_texture_in_rect(
+                                    ui,
+                                    rect,
+                                    rect.center(),
+                                    other_handle,
+                                    other_size,
+                                    scale,
+                                    pan,
+                                );
+                            } else {
+                                draw_texture_in_rect(
+                                    ui,
+                                    rect,
+                                    rect.center(),
+                                    handle,
+                                    tex_size,
+                                    scale,
+                                    pan,
+                                );
+                            }
+                        }
+                        crate::app::CompareMode::Slider => {
+                            draw_texture_in_rect(
+                                ui,
+                                rect,
+                                rect.center(),
+                                handle,
+                                tex_size,
+                                scale,
+                                pan,
+                            );
+                            let divider = rect.left() + compare_slider * rect.width();
+                            let clip = egui::Rect::from_min_max(
+                                rect.min,
+                                egui::pos2(divider, rect.bottom()),
+                            );
+                            draw_texture_in_rect(
+                                ui,
+                                clip,
+                                rect.center(),
+                                other_handle,
+                                other_size,
+                                scale,
+                                pan,
+                            );
+                            ui.painter_at(rect).line_segment(
+                                [
+                                    egui::pos2(divider, rect.top()),
+                                    egui::pos2(divider, rect.bottom()),
+                                ],
+                                egui::Stroke::new(2.0, ACCENT),
+                            );
                         }
                     }
                 }
+                None => draw_texture_in_rect(ui, rect, rect.center(), handle, tex_size, scale, pan),
             }
-            painter.image(
-                handle.id(),
-                img_rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
             if response.hovered() {
                 response.on_hover_text("Drag to pan · scroll to zoom");
             }
@@ -1853,6 +2027,26 @@ impl App {
             // Reserve the note line so the sections below
             // do not jump when the decode lands.
             muted_small(ui, " ");
+        }
+        if compare_active
+            && let Some(compare) = &self.browser.texture_compare
+            && entry.location_eq(&compare.location)
+        {
+            let delta = compare.other_total as i64 - compare.current_total as i64;
+            muted_small(
+                ui,
+                format!(
+                    "Compare {}: {} · set size {} vs this {} ({}{})",
+                    compare.other_label,
+                    compare.note,
+                    modforge_core::util::human_bytes(compare.other_total),
+                    modforge_core::util::human_bytes(compare.current_total),
+                    if delta >= 0 { "+" } else { "−" },
+                    modforge_core::util::human_bytes(delta.unsigned_abs()),
+                ),
+            );
+        } else if compare_pending {
+            muted_small(ui, "Collecting the other source for compare…");
         }
         // Write view state back; a channel/mip change (or
         // crossing into pixel-zoom) re-uploads next frame.
@@ -1868,9 +2062,149 @@ impl App {
             preview.zoom = zoom;
             preview.pan = pan;
             preview.nearest = nearest;
+            if preview.view_dirty
+                && let Some(compare) = &mut self.browser.texture_compare
+                && entry.location_eq(&compare.location)
+            {
+                compare.view_dirty = true;
+            }
+        }
+        if let Some(compare) = &mut self.browser.texture_compare
+            && entry.location_eq(&compare.location)
+        {
+            compare.mode = compare_mode;
+            compare.slider = compare_slider;
+            compare.blink_other = blink_other;
+        }
+        if compare_clicked {
+            self.texture_compare_toggle(target, entry);
         }
         if let Some(format) = save_format {
             self.save_texture_as(target, entry, format);
+        }
+    }
+
+    /// Compare toggle: decode the other source's version
+    /// of this texture (mod ↔ vanilla; base-game textures
+    /// compare against the Clone-into-mod destination).
+    /// The click is the deliberate load: the other index is
+    /// collected on a worker and cached, or reused from the
+    /// Files kind / a previous compare. Nothing autoloads.
+    fn texture_compare_toggle(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        if self
+            .browser
+            .texture_compare
+            .as_ref()
+            .is_some_and(|c| entry.location_eq(&c.location))
+            || self
+                .browser
+                .texture_compare_pending
+                .as_deref()
+                .is_some_and(|l| entry.location_eq(l))
+        {
+            self.browser.texture_compare = None;
+            self.browser.texture_compare_pending = None;
+            return;
+        }
+        let loaded_source = self
+            .files_state(target)
+            .loaded_source
+            .clone()
+            .unwrap_or_else(|| {
+                self.browser.kinds[BrowserKind::Textures]
+                    .list
+                    .pointed
+                    .clone()
+            });
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let game_dir = forge.user_config.game_dir.clone();
+        let (other_source, other_root, other_label) = match &loaded_source {
+            PageSource::Mod(_) | PageSource::Custom(_) => (
+                PageSource::BaseGame,
+                modforge_core::paths::data_dir(&game_dir),
+                "vanilla (base game)".to_owned(),
+            ),
+            PageSource::BaseGame => {
+                let Some(mod_index) = self.files_state(target).clone_mod else {
+                    self.error(
+                        "Choose a destination mod in Clone into mod to compare against it."
+                            .to_owned(),
+                    );
+                    return;
+                };
+                let Some(m) = forge.mods.get(mod_index) else {
+                    self.error("Destination mod no longer exists.".to_owned());
+                    return;
+                };
+                (
+                    PageSource::Mod(mod_index),
+                    mod_folder(&game_dir, &m.id),
+                    format!("mod {}", m.id),
+                )
+            }
+        };
+        if game_dir.trim().is_empty() {
+            self.warn("No game directory configured (Settings).".to_owned());
+            return;
+        }
+        let base_inner = modforge_core::tex::set::part_kind(&entry.inner)
+            .map_or_else(|| entry.inner.clone(), |(base, _)| base.to_owned());
+        let current_total: u64 = clone_set(&self.files_state(target).entries, entry)
+            .iter()
+            .map(|member| member.size)
+            .sum();
+        let location = entry.location();
+        // Reuse an already-loaded index for the other source
+        // (Files kind, or the cached compare index) instead
+        // of re-walking its paks.
+        let cached_entries: Option<std::sync::Arc<Vec<IndexedFile>>> =
+            if self.files.loaded_source.as_ref() == Some(&other_source) {
+                Some(std::sync::Arc::new(self.files.entries.clone()))
+            } else if self
+                .browser
+                .texture_compare_index
+                .as_ref()
+                .is_some_and(|(source, _)| *source == other_source)
+            {
+                self.browser
+                    .texture_compare_index
+                    .as_ref()
+                    .map(|(_, entries)| std::sync::Arc::clone(entries))
+            } else {
+                None
+            };
+        self.browser.texture_compare_pending = Some(location.clone());
+        let spawned = self.spawn_job("ui_loading", move |tx| {
+            let (entries, cache) = if let Some(entries) = cached_entries {
+                (entries, None)
+            } else {
+                let (entries, _skipped) = collect_file_index(&other_root);
+                let entries = std::sync::Arc::new(entries);
+                let cache = Some((other_source, std::sync::Arc::clone(&entries)));
+                (entries, cache)
+            };
+            let set = modforge_core::files::find_texture_set(&entries, &base_inner);
+            let other_total: u64 = set.iter().map(|member| member.size).sum();
+            let result = if set.is_empty() {
+                Err(format!(
+                    "No {base_inner} in {other_label} to compare against."
+                ))
+            } else {
+                decode_texture_set(set)
+            };
+            let _ = tx.send(JobMsg::TextureCompareLoaded(
+                location,
+                other_label,
+                current_total,
+                other_total,
+                result,
+                cache,
+            ));
+        });
+        if !spawned {
+            self.browser.texture_compare_pending = None;
         }
     }
 
@@ -3284,6 +3618,55 @@ fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDetail {
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
     }
+}
+
+/// Draw one texture centred in `rect` over a checkerboard
+/// (alpha reads as transparency), clipped to `rect` — the
+/// preview viewport and every compare mode share it.
+fn draw_texture_in_rect(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    center: egui::Pos2,
+    handle: &egui::TextureHandle,
+    tex_size: egui::Vec2,
+    scale: f32,
+    pan: egui::Vec2,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let img_size = tex_size * scale;
+    let img_rect = egui::Rect::from_center_size(center + pan, img_size);
+    let painter = ui.painter_at(rect);
+    let visible = img_rect.intersect(rect);
+    if visible.is_positive() {
+        const CELL: f32 = 16.0;
+        let light = egui::Color32::from_gray(96);
+        let dark = egui::Color32::from_gray(64);
+        painter.rect_filled(visible, 0.0, dark);
+        let x0 = ((visible.left() - img_rect.left()) / CELL).floor() as i64;
+        let x1 = ((visible.right() - img_rect.left()) / CELL).ceil() as i64;
+        let y0 = ((visible.top() - img_rect.top()) / CELL).floor() as i64;
+        let y1 = ((visible.bottom() - img_rect.top()) / CELL).ceil() as i64;
+        for cy in y0..y1 {
+            for cx in x0..x1 {
+                if (cx + cy).rem_euclid(2) == 0 {
+                    let cell = egui::Rect::from_min_size(
+                        img_rect.min + egui::vec2(cx as f32 * CELL, cy as f32 * CELL),
+                        egui::vec2(CELL, CELL),
+                    )
+                    .intersect(visible);
+                    painter.rect_filled(cell, 0.0, light);
+                }
+            }
+        }
+    }
+    painter.image(
+        handle.id(),
+        img_rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
 }
 
 /// Assemble a texture set's colour (and alpha companion)

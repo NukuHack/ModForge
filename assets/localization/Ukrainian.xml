@@ -1535,4 +1535,29 @@
 		<Cell/>
 		<Cell>Об'єднана</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>Порівняти</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>Поруч</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>Блимання</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>Повзунок</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>Показати іншу</Cell>
+	</Row>
 </Table>

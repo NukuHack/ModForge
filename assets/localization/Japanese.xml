@@ -1535,4 +1535,29 @@
 		<Cell/>
 		<Cell>結合</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>比較</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>並べて表示</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>ブリンク</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>スライダー</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>他方を表示</Cell>
+	</Row>
 </Table>

@@ -385,3 +385,72 @@ fn texture_set_rows_collapse_parts_per_source() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].representative, 2);
 }
+
+#[test]
+fn find_texture_set_prefers_loose_then_last_pak() {
+    let entry = |pak: Option<PathBuf>, inner: &str, loose: Option<PathBuf>| {
+        IndexedFile::from_parts(pak, "src".to_owned(), inner.to_owned(), 10, loose)
+    };
+    let pak_a = PathBuf::from("Data/A.pak");
+    let pak_b = PathBuf::from("Data/B.pak");
+    let entries = vec![
+        entry(Some(pak_a.clone()), "tex/x.dds", None),
+        entry(Some(pak_a), "tex/x.dds.1", None),
+        entry(Some(pak_b.clone()), "TEX/X.DDS", None),
+        entry(Some(pak_b), "TEX/X.DDS.1", None),
+        entry(
+            None,
+            "other/x.dds",
+            Some(PathBuf::from("mod/Data/other/x.dds")),
+        ),
+    ];
+    // Last pak main wins when no loose override exists.
+    let set = find_texture_set(&entries, "tex/x.dds");
+    assert_eq!(set.len(), 2);
+    assert_eq!(set[0].inner, "TEX/X.DDS");
+    // Loose override beats paks; other folder never matches.
+    let mut entries = entries;
+    entries.push(entry(
+        None,
+        "tex/x.dds",
+        Some(PathBuf::from("mod/Data/tex/x.dds")),
+    ));
+    let set = find_texture_set(&entries, "tex/x.dds.2");
+    assert_eq!(set.len(), 1);
+    assert!(set[0].loose.is_some());
+    assert!(find_texture_set(&entries, "tex/missing.dds").is_empty());
+    // Raster namesake matches by stem.
+    let entries = vec![entry(
+        None,
+        "tex/y.tif",
+        Some(PathBuf::from("mod/Data/tex/y.tif")),
+    )];
+    assert_eq!(find_texture_set(&entries, "tex/y.dds").len(), 1);
+}
+
+#[test]
+fn texture_sets_group_filtered_rows_once() {
+    let pak = PathBuf::from("Data/Textures.pak");
+    let entry = |inner: &str| {
+        IndexedFile::from_parts(
+            Some(pak.clone()),
+            "src".to_owned(),
+            inner.to_owned(),
+            10,
+            None,
+        )
+    };
+    let entries = vec![
+        entry("tex/x.dds.1"),
+        entry("tex/y.dds"),
+        entry("tex/x.dds"),
+        entry("tex/x.dds.a"),
+        entry("tex/z.tif"),
+    ];
+    let all: Vec<usize> = (0..entries.len()).collect();
+    let sets = texture_sets(&entries, &all);
+    assert_eq!(sets.len(), 3);
+    assert_eq!(sets[0].len(), 3);
+    assert_eq!(sets[1].len(), 1);
+    assert_eq!(sets[2][0].inner, "tex/z.tif");
+}

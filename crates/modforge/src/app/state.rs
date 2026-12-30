@@ -530,6 +530,16 @@ pub struct BrowserState {
     /// Location a DDS decode is running for (worker thread);
     /// stale results for a deselected texture are dropped.
     pub texture_pending: Option<String>,
+    /// Vanilla-vs-mod compare for the selected texture
+    /// (one, like the preview cache it mirrors).
+    pub texture_compare: Option<TextureCompare>,
+    /// Location a compare decode/index is running for.
+    pub texture_compare_pending: Option<String>,
+    /// Other source's file index, cached for compare
+    /// (collecting base-game Data per click would re-walk
+    /// every pak; one index, replaced when source changes).
+    pub texture_compare_index: Option<(PageSource, std::sync::Arc<Vec<IndexedFile>>)>,
+
     /// Navigation-funnel selection waiting for its kind to
     /// load for its source (relation / editor jump / Show
     /// in Files / history restore). One slot: a new goto
@@ -659,6 +669,9 @@ impl Default for BrowserState {
             last_item_kind: BrowserKind::Items,
             texture_preview: None,
             texture_pending: None,
+            texture_compare: None,
+            texture_compare_pending: None,
+            texture_compare_index: None,
             pending_selection: None,
             row_raw: None,
             list_visible: None,
@@ -710,6 +723,42 @@ impl TexturePreview {
     pub fn shown(&self) -> Option<&Rgba> {
         self.mips
             .get(self.mip.min(self.mips.len().saturating_sub(1)))
+    }
+}
+
+/// How the compare texture shares the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompareMode {
+    #[default]
+    SideBySide,
+    Blink,
+    Slider,
+}
+
+/// The other source's version of the selected texture,
+/// decoded like the preview (all mips; channel/mip/zoom
+/// controls apply to both).
+pub struct TextureCompare {
+    pub location: String,
+    /// "vanilla (base game)" / "mod <id>".
+    pub other_label: String,
+    pub handle: Option<egui::TextureHandle>,
+    pub mips: Vec<Rgba>,
+    pub note: String,
+    /// Total set bytes, both sides, for the size diff.
+    pub other_total: u64,
+    pub current_total: u64,
+    pub mode: CompareMode,
+    /// Slider divider position, 0..=1 of viewport width.
+    pub slider: f32,
+    /// Blink shows the other texture while true.
+    pub blink_other: bool,
+    pub view_dirty: bool,
+}
+
+impl TextureCompare {
+    pub fn shown(&self, mip: usize) -> Option<&Rgba> {
+        self.mips.get(mip.min(self.mips.len().saturating_sub(1)))
     }
 }
 

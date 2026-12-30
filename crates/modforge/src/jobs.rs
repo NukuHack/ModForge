@@ -242,6 +242,20 @@ pub enum JobMsg {
     /// Texture worker progress (done, total) for the
     /// detail pane; cleared on JobDone.
     TextureJobProgress(usize, usize),
+    /// Compare decode done: (location, other label,
+    /// current set bytes, other set bytes + decode result,
+    /// other source index to cache when it was collected).
+    TextureCompareLoaded(
+        String,
+        String,
+        u64,
+        u64,
+        Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
+        Option<(
+            crate::pages::PageSource,
+            std::sync::Arc<Vec<modforge_core::files::IndexedFile>>,
+        )>,
+    ),
     /// Materials page: collect .mtl from a folder/pak/game
     /// Data. Last field: fingerprint of the dirty state the
     /// user confirmed discarding at spawn (`None` = clean or

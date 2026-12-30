@@ -561,6 +561,16 @@ and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
 texture through the tex engine (gloss merged into alpha;
 TIFF keeps BC5 normal float packing, PNG 16-bit, TGA 8-bit),
 from pak or loose alike.
+**Compare** decodes the other source's version of the
+selected texture — a mod texture against vanilla, a
+base-game texture against the Clone-into-mod destination —
+side by side, blink (Show other toggles), or slider (drag
+the divider), with the same channel/mip/zoom controls on
+both and a diff line naming the other set's
+format/dimensions/mips and set-size delta. The click
+collects the other source's index on a worker (cached, or
+reused from the Files kind); nothing loads by itself, and
+a texture absent from the other source says so.
 **Replace…** imports a PNG/TGA/TIFF/JPEG over the selected
 set: BC encode by format profile (destination suffix —
 `_dif` BC7 sRGB, `_ddna` BC5, `_id` RGBA8, … — with a manual

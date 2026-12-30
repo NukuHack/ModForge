@@ -600,6 +600,101 @@ pub fn texture_set_rows(entries: &[IndexedFile], indices: &[usize]) -> Vec<Textu
     rows
 }
 
+/// Stem of a texture inner path for cross-source matching:
+/// `tex/x.dds.1`/`tex/x.tif` -> `tex/x`.
+fn texture_stem(inner: &str) -> &str {
+    if let Some((base, _)) = crate::tex::set::part_kind(inner) {
+        return &base[..base.len() - 4]; // ".dds", any casing
+    }
+    for ext in [".tiff", ".tif"] {
+        if crate::util::ends_with_ignore_case(inner, ext) {
+            return &inner[..inner.len() - ext.len()];
+        }
+    }
+    inner
+}
+
+/// Find the texture set for `base_inner` (`tex/x.dds`) in
+/// another source's index (compare vanilla vs mod): same
+/// stem case-insensitively, loose main preferred over pak
+/// mains (a loose override is what the game loads), then
+/// the last pak main (lexicographic pak order, last wins),
+/// then alpha-only/raster. Empty when absent — never a
+/// same-stem texture from another folder.
+#[must_use]
+pub fn find_texture_set(entries: &[IndexedFile], base_inner: &str) -> Vec<IndexedFile> {
+    use crate::tex::set::PartKind;
+    let stem = texture_stem(base_inner);
+    let mut best: Option<(u8, usize)> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if !is_texture_file(&entry.inner) || !texture_stem(&entry.inner).eq_ignore_ascii_case(stem)
+        {
+            continue;
+        }
+        let rank = match crate::tex::set::part_kind(&entry.inner) {
+            Some((_, PartKind::Main)) if entry.loose.is_some() => 0,
+            Some((_, PartKind::Main)) => 1,
+            Some((_, PartKind::AlphaMain)) => 2,
+            Some(_) => 3,
+            None => 4, // raster .tif/.tiff
+        };
+        // Lower rank wins; within a rank the later entry
+        // wins (pak load order).
+        if best.is_none_or(|(best_rank, _)| rank <= best_rank) {
+            best = Some((rank, index));
+        }
+    }
+    match best {
+        Some((_, index)) => clone_set(entries, &entries[index]),
+        None => Vec::new(),
+    }
+}
+
+/// Group filtered index rows into whole texture sets, one
+/// pass: members of a set (same source + base, as
+/// [`texture_set_rows`]) stay together in first-occurrence
+/// order, raster textures are singletons. Bulk export
+/// groups once instead of `clone_set`-scanning the index
+/// per set. Members absent from `indices` are absent from
+/// the set (a search that filtered parts out yields a
+/// partial set, which export then reports, never pads).
+#[must_use]
+pub fn texture_sets(entries: &[IndexedFile], indices: &[usize]) -> Vec<Vec<IndexedFile>> {
+    use std::collections::HashMap;
+    let mut sets: Vec<Vec<IndexedFile>> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    for &idx in indices {
+        let entry = &entries[idx];
+        let key = match crate::tex::set::part_kind(&entry.inner) {
+            Some((base, _)) => {
+                let origin = match (&entry.pak, &entry.loose) {
+                    (Some(pak), _) => format!("pak:{}", pak.display()),
+                    (None, Some(loose)) => format!(
+                        "loose:{}",
+                        loose
+                            .parent()
+                            .map_or_else(String::new, |p| p.display().to_string())
+                    ),
+                    (None, None) => format!("source:{}", entry.source),
+                };
+                format!("{origin}\0{}", base.to_ascii_lowercase())
+            }
+            None => format!(
+                "file:{}\0{}",
+                entry.source,
+                entry.inner.to_ascii_lowercase()
+            ),
+        };
+        if let Some(&row) = by_key.get(&key) {
+            sets[row].push(entry.clone());
+        } else {
+            by_key.insert(key, sets.len());
+            sets.push(vec![entry.clone()]);
+        }
+    }
+    sets
+}
+
 /// Whether two indexed files are members of the same
 /// split-DDS set (same source, same base) — the row
 /// highlight mapping when selection landed on a part.

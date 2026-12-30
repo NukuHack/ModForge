@@ -2982,6 +2982,56 @@ impl App {
                 JobMsg::TextureJobProgress(done, total) => {
                     self.texture_job_progress = Some((done, total));
                 }
+                JobMsg::TextureCompareLoaded(
+                    location,
+                    other_label,
+                    current_total,
+                    other_total,
+                    result,
+                    index,
+                ) => {
+                    if let Some(index) = index {
+                        self.browser.texture_compare_index = Some(index);
+                    }
+                    if self.browser.texture_compare_pending.as_deref() == Some(location.as_str()) {
+                        self.browser.texture_compare_pending = None;
+                        match result {
+                            Ok((mips, note)) => {
+                                let (channel, mip) = self.browser.texture_preview.as_ref().map_or(
+                                    (modforge_core::tex::codec::ChannelView::Rgba, 0),
+                                    |p| (p.channel, p.mip),
+                                );
+                                let handle =
+                                    mips.get(mip.min(mips.len().saturating_sub(1))).map(|rgba| {
+                                        let pixels = channel.apply(&rgba.pixels);
+                                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                                            [rgba.width as usize, rgba.height as usize],
+                                            &pixels,
+                                        );
+                                        ctx.load_texture(
+                                            format!("browser-tex-compare-{location}"),
+                                            image,
+                                            egui::TextureOptions::LINEAR,
+                                        )
+                                    });
+                                self.browser.texture_compare = Some(TextureCompare {
+                                    location,
+                                    other_label,
+                                    handle,
+                                    mips,
+                                    note,
+                                    other_total,
+                                    current_total,
+                                    mode: CompareMode::SideBySide,
+                                    slider: 0.5,
+                                    blink_other: false,
+                                    view_dirty: false,
+                                });
+                            }
+                            Err(msg) => self.error(msg),
+                        }
+                    }
+                }
                 JobMsg::MaterialsLoaded(token, label, entries, skipped, discard) => {
                     self.on_materials_loaded(token, label, entries, skipped, discard.as_deref());
                 }
@@ -3642,6 +3692,8 @@ impl App {
             if target.is_textures() {
                 self.browser.texture_preview = None;
                 self.browser.texture_pending = None;
+                self.browser.texture_compare = None;
+                self.browser.texture_compare_pending = None;
             }
             // Selections reading this index follow
             // row identity across the reload.
