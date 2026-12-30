@@ -146,6 +146,39 @@ fn top_level_shapes() {
     parse_args(&argv(&["--repack", "a.zip", "b.zip"])).unwrap_err();
     parse_args(&argv(&["--repack", "a.pak", "--backup", "--replace"])).unwrap_err();
     parse_args(&argv(&["--repack", "a.pak", "--force"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--convert-ptf", "Mods/x"])),
+        Ok(Command::ConvertPtf {
+            apply: false,
+            json: false,
+            vanilla: None,
+            removals: crate::ptf_convert::RemovalPolicy::KeepFull,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--convert-ptf",
+            "--vanilla",
+            "game",
+            "Mods/x",
+            "--apply",
+            "--json",
+            "--removals",
+            "drop",
+        ])),
+        Ok(Command::ConvertPtf {
+            apply: true,
+            json: true,
+            removals: crate::ptf_convert::RemovalPolicy::DropRemovals,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--convert-ptf"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--apply", "--dry-run"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--removals", "yolo"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--vanilla"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--force"])).unwrap_err();
     parse_args(&argv(&["--fix-ptf"])).unwrap_err();
     parse_args(&argv(&["--export-preset"])).unwrap_err();
     parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();

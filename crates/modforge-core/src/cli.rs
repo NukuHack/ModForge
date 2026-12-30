@@ -63,6 +63,15 @@ pub enum Command {
         apply: bool,
         json: bool,
     },
+    ConvertPtf {
+        folder: PathBuf,
+        /// Vanilla source override; `None` = configured
+        /// game dir.
+        vanilla: Option<PathBuf>,
+        apply: bool,
+        json: bool,
+        removals: crate::ptf_convert::RemovalPolicy,
+    },
     Validate {
         folder: PathBuf,
         json: bool,
@@ -256,6 +265,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             json_flag(&args[1..], "--conflicts").map(|json| Command::Conflicts { json })
         }
         Some("--fix-ptf") => parse_fix_ptf(&args[1..]),
+        Some("--convert-ptf") => parse_convert_ptf(&args[1..]),
         Some("--repack") => parse_repack(&args[1..]),
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
@@ -371,6 +381,78 @@ fn parse_fix_ptf(args: &[String]) -> Result<Command, String> {
             json: flags[1],
         }),
         _ => Err(usage.into()),
+    }
+}
+
+/// `--convert-ptf <folder> [--vanilla <path>] [--apply]
+/// [--dry-run] [--json] [--removals keep-full|drop|refuse]`:
+/// dry-run plan by default (like `--fix-ptf`); `--apply` is
+/// the explicit go-ahead and conflicts with `--dry-run`.
+/// `--removals` is the headless spelling of the GUI choice
+/// for tables removing vanilla rows a patch cannot express
+/// deleting; delete-all keeps its full override under
+/// every policy except `refuse`.
+fn parse_convert_ptf(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --convert-ptf <mod-folder> [--vanilla <game-folder|Data|Tables.pak|extracted>] [--apply|--dry-run] [--json] [--removals keep-full|drop|refuse]";
+    let mut folder: Option<PathBuf> = None;
+    let mut vanilla: Option<PathBuf> = None;
+    let mut removals = crate::ptf_convert::RemovalPolicy::KeepFull;
+    let (mut apply, mut dry_run, mut json) = (false, false, false);
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let set_bool = |slot: &mut bool| -> Result<(), String> {
+            if std::mem::replace(slot, true) {
+                Err(format!("error: {arg} given twice"))
+            } else {
+                Ok(())
+            }
+        };
+        match arg.as_str() {
+            "--apply" => set_bool(&mut apply)?,
+            "--dry-run" => set_bool(&mut dry_run)?,
+            "--json" => set_bool(&mut json)?,
+            "--vanilla" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| format!("error: --vanilla needs a path\n{usage}"))?;
+                if vanilla.replace(PathBuf::from(value)).is_some() {
+                    return Err("error: --vanilla given twice".into());
+                }
+            }
+            "--removals" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| format!("error: --removals needs a policy\n{usage}"))?;
+                removals = crate::ptf_convert::RemovalPolicy::parse(value).ok_or_else(|| {
+                    format!(
+                        "error: unknown --removals policy '{value}' (keep-full, drop, refuse)\n{usage}"
+                    )
+                })?;
+            }
+            other if other.starts_with("--") => {
+                return Err(format!(
+                    "error: unknown --convert-ptf option '{other}'\n{usage}"
+                ));
+            }
+            other => {
+                if folder.replace(PathBuf::from(other)).is_some() {
+                    return Err(usage.into());
+                }
+            }
+        }
+    }
+    if apply && dry_run {
+        return Err(format!("error: --apply and --dry-run conflict\n{usage}"));
+    }
+    match folder {
+        Some(folder) => Ok(Command::ConvertPtf {
+            folder,
+            vanilla,
+            apply,
+            json,
+            removals,
+        }),
+        None => Err(usage.into()),
     }
 }
 

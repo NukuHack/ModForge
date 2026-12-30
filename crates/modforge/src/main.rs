@@ -43,9 +43,10 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    conflicts_cli, delete_export_preset_cli, export_cli, export_plan_cli, export_preset_cli,
-    fix_ptf_cli, list_export_presets_cli, list_mods_cli, log_cli_error, print_scan_help,
-    repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings, validate_cli,
+    conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli, export_plan_cli,
+    export_preset_cli, fix_ptf_cli, list_export_presets_cli, list_mods_cli, log_cli_error,
+    print_scan_help, repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings,
+    validate_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -190,6 +191,13 @@ fn main() -> std::process::ExitCode {
             apply,
             json,
         }) => return fix_ptf_cli(&folder, apply, json),
+        Ok(Command::ConvertPtf {
+            folder,
+            vanilla,
+            apply,
+            json,
+            removals,
+        }) => return convert_ptf_cli(&folder, vanilla.as_deref(), apply, json, removals),
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
@@ -219,6 +227,20 @@ fn main() -> std::process::ExitCode {
                                (0-byte vanilla .tbl crash risk, whole-table\n                               \
                                overrides), table XML well-formedness; exit 1\n                               \
                                on errors, 0 when clean or warnings only\n                               \
+                 ModForge --fix-ptf <mod-folder> [--apply] [--json]\n                               \
+                               plan/apply the safe PTF fixes (drop 0-byte\n                               \
+                               vanilla .tbl crashers, clean dummy rows);\n                               \
+                               dry-run unless --apply, originals backed up\n  \
+                 ModForge --convert-ptf <mod-folder> [--vanilla <path>]\n                               \
+                               [--apply|--dry-run] [--json]\n                               \
+                               [--removals keep-full|drop|refuse]\n                               \
+                               convert whole-table XML overrides to\n                               \
+                               <table>__<modid>.xml patch tables with only\n                               \
+                               rows differing from vanilla (default vanilla:\n                               \
+                               configured game dir); dry-run unless --apply;\n                               \
+                               tables removing vanilla rows stay whole\n                               \
+                               unless --removals drop, delete-all always\n                               \
+                               stays whole; exit 1 if any table kept whole\n  \
                  ModForge --repack <archive> [--backup|--replace|--suffixed]\n                               \
                                rewrite a .pak/.zip/.7z/.rar/.tar/.tar.gz archive\n                               \
                                as a .pak beside it with ModForge compression\n                               \

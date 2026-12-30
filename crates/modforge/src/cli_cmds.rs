@@ -647,6 +647,147 @@ pub fn fix_ptf_cli(folder: &std::path::Path, apply: bool, json: bool) -> std::pr
     }
 }
 
+/// `--convert-ptf <folder> [--vanilla <path>] [--apply]
+/// [--json] [--removals …]`: dry-run plan by default; the
+/// vanilla source defaults to the configured game dir.
+/// Exit 1 when tables were kept full for a reason the user
+/// must see (removals/delete-all/guards) even on a
+/// successful apply of the rest — scripts must not read a
+/// partial conversion as complete.
+pub fn convert_ptf_cli(
+    folder: &std::path::Path,
+    vanilla: Option<&std::path::Path>,
+    apply: bool,
+    json: bool,
+    removals: modforge_core::ptf_convert::RemovalPolicy,
+) -> std::process::ExitCode {
+    use modforge_core::ptf_convert::{apply_convert_ptf, plan_convert_ptf, TableAction};
+    let vanilla_path;
+    let vanilla = if let Some(path) = vanilla {
+        path
+    } else {
+        let (_, config) = load_config();
+        if config.game_dir.trim().is_empty() {
+            return runtime_error(
+                    "no vanilla source: pass --vanilla <game-folder|Data|Tables.pak|extracted> or configure the game dir (see --settings)",
+                );
+        }
+        vanilla_path = std::path::PathBuf::from(config.game_dir);
+        &vanilla_path
+    };
+    let plan = match plan_convert_ptf(folder, vanilla, removals) {
+        Ok(plan) => plan,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let kept: Vec<String> = plan
+        .tables
+        .iter()
+        .filter(|t| matches!(t.action, TableAction::KeepFull { .. }))
+        .map(modforge_core::ptf_convert::TableConversion::describe)
+        .collect();
+    if !apply {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "folder": folder.display().to_string(),
+                    "mod_id": plan.mod_id,
+                    "vanilla_source": plan.vanilla_source,
+                    "removals": plan.removals.as_str(),
+                    "plan": plan.describe_lines(),
+                    "actionable": plan.actionable(),
+                    "kept_full": kept,
+                    "applied": false,
+                })
+            );
+        } else {
+            for line in plan.describe_lines() {
+                println!("{line}");
+            }
+            if plan.has_work() {
+                println!(
+                    "{} table(s) would change; re-run with --apply to convert (originals backed up, checker re-run, rollback on failure)",
+                    plan.actionable()
+                );
+            } else {
+                println!("Nothing to convert.");
+            }
+        }
+        return if kept.is_empty() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
+    if !plan.has_work() {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "folder": folder.display().to_string(),
+                    "plan": plan.describe_lines(),
+                    "applied": [],
+                    "kept_full": kept,
+                })
+            );
+        } else {
+            for line in plan.describe_lines() {
+                println!("{line}");
+            }
+            println!("Nothing to convert.");
+        }
+        return if kept.is_empty() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
+    let backup_dir = modforge_core::ptf_fix::backup_dir_for_kind(
+        &modforge_core::paths::config_dir(),
+        folder,
+        "ptf-convert",
+    );
+    match apply_convert_ptf(folder, &plan, &backup_dir) {
+        Ok(outcome) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "folder": folder.display().to_string(),
+                        "applied": outcome.applied,
+                        "warnings": outcome.warnings,
+                        "kept_full": kept,
+                        "validation": outcome.validation,
+                        "backup": backup_dir.display().to_string(),
+                    })
+                );
+            } else {
+                for line in &outcome.applied {
+                    println!("did {line}");
+                }
+                for line in &kept {
+                    println!("{line}");
+                }
+                for warning in &outcome.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                println!("{}", outcome.validation);
+                println!("Originals backed up in {}", backup_dir.display());
+                println!(
+                    "Provenance: {}",
+                    folder.join("ptf-conversion.txt").display()
+                );
+            }
+            if kept.is_empty() {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            }
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
 fn configured_game_dir() -> Result<(std::path::PathBuf, String), std::process::ExitCode> {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
