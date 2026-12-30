@@ -24,6 +24,7 @@
 //! Linux/Windows/macOS, x64 and ARM64.
 
 pub mod audio;
+pub mod blacksmith_recipe;
 pub mod cli;
 pub mod conflicts;
 pub mod eula;

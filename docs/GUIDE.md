@@ -1470,6 +1470,52 @@ size + FNV-1a hash (streamed per entry — planning never holds a whole pak
 in RAM, and a corrupt/oversized entry fails planning with the strict
 read's verdict); output sorted, first source's casing kept.
 
+### Blacksmith recipe builder
+
+One guided spec generates the whole bundle a forgeable recipe needs, instead
+of five hand-kept tables drifting apart: a `Document` sketch row
+(`BlacksmithRecipeId` pointing at the recipe), a `BlacksmithRecipes` row
+(category tab, workpiece blank, minimum craftsmanship, ingredient and
+product children), a hidden teaching `perk` (never level-granted; the
+sketch teaches it), its `perk_script` row — plus `perk_recipe` when a
+vanilla template carries one — and the `ui_nm_recipe_<slug>` /
+`ui_in_recipe_<slug>` localisation rows the recipe's `UIName`/`UIDesc`
+name. Rows export as patch tables (`BlacksmithRecipes__<modid>.xml`,
+`item__<modid>.xml`, `perk__<modid>.xml`, `perk_script__<modid>.xml`), and
+a `blacksmith-recipe-provenance.txt` in the mod root names every generated
+row, file and key.
+
+Shapes are derived from the game data ModForge already knows — the table
+registry and, best of all, a **vanilla template**: picking a loaded vanilla
+recipe clones its rows shape-for-shape (unknown attributes and child
+elements preserved, only ids, references, ingredients, products and text
+keys substituted), so the generated rows match your game version's exact
+spelling. Without a template the registry-minimal shape is generated and
+the plan warns that it is unverified against vanilla. Either way the
+generated bundle still needs its in-game check: that the sketch teaches
+the recipe and the forge lists and crafts it.
+
+Every build starts as a **dry-run plan** naming each row, file and
+localisation key. Collisions (a recipe/document/perk id or localisation
+key the target mod or loaded pool already has) and ingredient/product ids
+missing from the loaded item pool are named errors and block the build;
+everything else — English-only localisation, a workpiece under an unusual
+tab, no template, unverified references when no item pool is loaded — is a
+warning. Localisation is English by default (other languages fall back to
+the English text or the key until translated); per-language name/
+description overrides and a copy-English-to-all-languages scope are spec
+options. Applying validates the generated bundle (rows present once,
+cross-references resolve, English keys defined, rows round-trip through
+the table writer) and restores the mod untouched if that check fails.
+
+*Technical:* core `blacksmith_recipe` — typed spec (zero-amount
+ingredients and out-of-range product thresholds are unrepresentable),
+template extraction from any loaded pool, plan/apply with snapshot
+rollback, and a headless folder apply (backup, normal export pipeline,
+folder checker, rollback on checker errors). The recipe-builder gap was
+noted against KCD2 Recipe Builder by jigsawpizzle; no part of its bundled
+catalogue is used — templates come from your loaded game data.
+
 ### Config (.cfg)
 
 Edit the game's `user.cfg`/`autoexec.cfg`, any `.cfg`, or the current mod's
