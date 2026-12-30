@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>显示另一张</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>批量导出已筛选…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>批量导出</Cell>
+	</Row>
 </Table>

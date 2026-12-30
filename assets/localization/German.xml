@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Andere zeigen</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Gefilterte massenhaft exportieren…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Massenexport</Cell>
+	</Row>
 </Table>

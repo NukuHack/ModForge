@@ -302,6 +302,9 @@ impl App {
             self.files_state(target).dirty(),
         );
         kind_status_line(ui, Some((status.as_str(), MUTED)));
+        if textures {
+            self.texture_bulk_row(ui, target, loaded, indices.len());
+        }
         let (mut select, enter) = if loaded {
             self.list_key_step(key, &indices, selected_rep, "files_list", 24.0, list_height)
         } else {
@@ -437,6 +440,147 @@ impl App {
                 self.browser.kinds[kind].raw_expanded = !expanded;
             }
         }
+    }
+
+    /// Bulk export row (Textures kind): every filtered
+    /// set to a chosen folder as PNG/TGA/TIFF, mirroring
+    /// inner paths. Existing files are skipped and named
+    /// in the report, never overwritten; failures continue
+    /// per file and the summary modal counts
+    /// exported/failed/skipped. Folder batch conversion
+    /// (both directions) stays on the KCD Texture
+    /// Exporter/Importer page.
+    fn texture_bulk_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        loaded: bool,
+        set_count: usize,
+    ) {
+        use modforge_core::tex::convert::ImageFormat;
+        let mut format = self.files_state(target).tex_export_format;
+        let mut clicked = false;
+        ui.horizontal_wrapped(|ui| {
+            let bulk_label = self.t("ui_tex_bulk_done");
+            combo_value(
+                ui,
+                "tex_bulk_format",
+                &bulk_label,
+                match format {
+                    ImageFormat::Png => "PNG",
+                    ImageFormat::Tga => "TGA",
+                    ImageFormat::Tiff => "TIFF",
+                },
+                &mut format,
+                [
+                    (ImageFormat::Png, "PNG"),
+                    (ImageFormat::Tga, "TGA"),
+                    (ImageFormat::Tiff, "TIFF"),
+                ],
+            );
+            if ui
+                .add_enabled(
+                    loaded && set_count > 0 && self.busy.is_none(),
+                    egui::Button::new(format!(
+                        "{} ({set_count})",
+                        self.t("ui_tex_bulk_export")
+                    )),
+                )
+                .on_hover_text(
+                    "Export every filtered texture set to a folder (existing files skipped, failures reported per file)",
+                )
+                .clicked()
+            {
+                clicked = true;
+            }
+            if let Some((done, total)) = self.texture_job_progress {
+                muted_small(ui, format!("{done}/{total}"));
+            }
+        });
+        self.files_state_mut(target).tex_export_format = format;
+        if !clicked {
+            return;
+        }
+        let Some(folder) = pick_folder() else {
+            return;
+        };
+        // Filtered entries (parts included) cloned for the
+        // worker; grouping into sets happens there, once.
+        let filtered: Vec<IndexedFile> = {
+            let state = self.files_state(target);
+            match &state.filter_cache {
+                Some((_, indices)) => indices
+                    .iter()
+                    .filter_map(|&i| state.entries.get(i).cloned())
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        if filtered.is_empty() {
+            return;
+        }
+        self.spawn_job("ui_loading", move |tx| {
+            let indices: Vec<usize> = (0..filtered.len()).collect();
+            let sets = modforge_core::files::texture_sets(&filtered, &indices);
+            let total = sets.len();
+            let (mut exported, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+            let mut lines: Vec<String> = Vec::new();
+            for (done, set) in sets.iter().enumerate() {
+                let _ = tx.send(JobMsg::TextureJobProgress(done, total));
+                let Some(rep) = set.first() else { continue };
+                let base_inner = modforge_core::tex::set::part_kind(&rep.inner)
+                    .map_or_else(|| rep.inner.clone(), |(base, _)| base.to_owned());
+                let stem = base_inner
+                    .rsplit_once('.')
+                    .map_or(base_inner.as_str(), |(stem, _)| stem);
+                let dest_inner = format!("{stem}.{}", format.extension());
+                let dest = match modforge_core::pak::check_write_under(
+                    &folder,
+                    &modforge_core::paths::canonical_inner_path(&dest_inner),
+                ) {
+                    Ok(dest) => dest,
+                    Err(e) => {
+                        failed += 1;
+                        lines.push(format!("FAIL  {base_inner}: {e}"));
+                        continue;
+                    }
+                };
+                if dest.exists() {
+                    skipped += 1;
+                    lines.push(format!("SKIP  {} (exists)", dest.display()));
+                    continue;
+                }
+                match export_texture_set(set, &rep.inner, format).and_then(|bytes| {
+                    modforge_core::util::write_atomic(&dest, &bytes).map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => exported += 1,
+                    Err(e) => {
+                        failed += 1;
+                        lines.push(format!("FAIL  {base_inner}: {e}"));
+                    }
+                }
+            }
+            let _ = tx.send(JobMsg::TextureJobProgress(total, total));
+            let mut body = format!(
+                "{exported} exported, {failed} failed, {skipped} skipped (existing) \
+                 of {total} filtered set(s) to {}",
+                folder.display()
+            );
+            const LINE_CAP: usize = 100;
+            for line in lines.iter().take(LINE_CAP) {
+                body.push('\n');
+                body.push_str(line);
+            }
+            if lines.len() > LINE_CAP {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    body,
+                    "\n… and {} more failure(s)/skip(s) not shown",
+                    lines.len() - LINE_CAP
+                );
+            }
+            let _ = tx.send(JobMsg::TextureBulkDone(body));
+        });
     }
 
     fn file_detail(

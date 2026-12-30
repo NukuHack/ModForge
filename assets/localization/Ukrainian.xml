@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Показати іншу</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Масовий експорт відфільтрованих…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Масовий експорт</Cell>
+	</Row>
 </Table>

@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Zobraziť druhú</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Hromadne exportovať filtrované…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Hromadný export</Cell>
+	</Row>
 </Table>

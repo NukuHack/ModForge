@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Másik mutatása</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Szűrtek tömeges exportálása…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Tömeges exportálás</Cell>
+	</Row>
 </Table>

@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>他方を表示</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>フィルター済みを一括エクスポート…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>一括エクスポート</Cell>
+	</Row>
 </Table>

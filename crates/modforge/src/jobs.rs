@@ -245,6 +245,9 @@ pub enum JobMsg {
     /// Compare decode done: (location, other label,
     /// current set bytes, other set bytes + decode result,
     /// other source index to cache when it was collected).
+    /// Bulk texture export finished: summary body for the
+    /// report modal (counts + per-file failures/skips).
+    TextureBulkDone(String),
     TextureCompareLoaded(
         String,
         String,

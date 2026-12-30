@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Mostra l'altra</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Esporta filtrate in blocco…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Esportazione in blocco</Cell>
+	</Row>
 </Table>

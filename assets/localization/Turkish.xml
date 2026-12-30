@@ -1560,4 +1560,14 @@
 		<Cell/>
 		<Cell>Diğerini göster</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Filtrelenenleri toplu dışa aktar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Toplu dışa aktarma</Cell>
+	</Row>
 </Table>

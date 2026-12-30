@@ -561,6 +561,15 @@ and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
 texture through the tex engine (gloss merged into alpha;
 TIFF keeps BC5 normal float packing, PNG 16-bit, TGA 8-bit),
 from pak or loose alike.
+**Bulk export filtered…** (above the list) exports every
+filtered set to a chosen folder as PNG/TGA/TIFF mirroring
+inner paths, on a worker with progress; existing files are
+skipped, failures continue per file, and the report modal
+counts exported/failed/skipped with each failure/skip
+named (first 100). A set whose parts the search filtered
+out fails by name rather than exporting a partial texture.
+Folder batch conversion in both directions stays on the
+KCD Texture Exporter/Importer page.
 **Compare** decodes the other source's version of the
 selected texture — a mod texture against vanilla, a
 base-game texture against the Clone-into-mod destination —

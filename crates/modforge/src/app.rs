@@ -2982,6 +2982,10 @@ impl App {
                 JobMsg::TextureJobProgress(done, total) => {
                     self.texture_job_progress = Some((done, total));
                 }
+                JobMsg::TextureBulkDone(body) => {
+                    let title = self.t("ui_tex_bulk_done");
+                    self.show_message_modal(title, body);
+                }
                 JobMsg::TextureCompareLoaded(
                     location,
                     other_label,

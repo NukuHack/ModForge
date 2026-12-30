@@ -1234,6 +1234,8 @@ pub struct FilesState {
     pub tex_profile: Option<modforge_core::image::FormatProfile>,
     pub tex_shape: modforge_core::tex::replace::SetShape,
     pub tex_separate_gloss: bool,
+    /// Textures bulk-export image format.
+    pub tex_export_format: modforge_core::tex::convert::ImageFormat,
     /// Add-attribute / add-element drafts keyed by element path.
     pub drafts: std::collections::HashMap<String, (String, String)>,
     /// Hex preview page size in KB (shared across files/clicks;
