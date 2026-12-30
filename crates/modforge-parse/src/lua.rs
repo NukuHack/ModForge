@@ -841,7 +841,8 @@ fn bare_completions(source: &str, prefix: &str) -> Vec<Completion> {
     }
     let mut items = group(
         crate::lua_api::api_tables()
-            .into_iter()
+            .iter()
+            .copied()
             .chain(crate::lua_api::STDLIB_TABLES.iter().copied()),
         |t| {
             if crate::lua_api::STDLIB_TABLES.contains(&t) {

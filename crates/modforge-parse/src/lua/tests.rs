@@ -151,16 +151,26 @@ fn complete_table_and_keyword_and_local() {
 #[test]
 fn complete_api_table_members() {
     let c = complete_at("System.Log").unwrap();
-    // ranked by usage: LogAlways (90) before Log (80); the exact
-    // typed word "Log" does not complete to itself
-    assert_eq!(inserts(&c), ["LogAlways"]);
+    // the exact typed word "Log" does not complete to itself;
+    // LogToConsole comes from the script_bind docs
+    assert_eq!(inserts(&c), ["LogAlways", "LogToConsole"]);
     assert_eq!(c.replace_start, "System.".len());
-    assert_eq!(c.items[0].detail, "System.LogAlways(message)");
+    // documented parameter name; manual summary survives the merge
+    assert_eq!(c.items[0].detail, "System.LogAlways(sText)");
+    assert!(c.items[0].summary.contains("game log"));
     assert!(c.items[0].takes_args);
 
+    // a table vanilla never calls, from script_bind only
+    let c = complete_at("QuestSystem.ActivateQ").unwrap();
+    assert_eq!(inserts(&c), ["ActivateQuest"]);
+    assert!(c.items[0].detail.starts_with("QuestSystem.ActivateQuest("));
+
+    // 134 documented System functions: the empty prefix ranks
+    // confirmed-by-usage first and caps at MAX_COMPLETIONS, so
+    // LogAlways needs a typed prefix (above) to surface.
     let c = complete_at("System.").unwrap();
+    assert_eq!(c.items.len(), 50);
     assert!(inserts(&c).contains(&"AddCCommand"));
-    assert!(inserts(&c).contains(&"LogAlways"));
 
     // case-insensitive prefix still matches
     let c = complete_at("System.loga").unwrap();
@@ -183,10 +193,10 @@ fn complete_unknown_receiver_methods_and_members() {
     let c = complete_at("thing:Reg").unwrap();
     assert!(inserts(&c).contains(&"RegisterEventSystemListener"));
 
-    // object-type methods extracted from vanilla colon calls
+    // object-type methods: vanilla colon form, documented parameters
     let c = complete_at("soul:AddBu").unwrap();
     assert_eq!(inserts(&c), ["AddBuff"]);
-    assert_eq!(c.items[0].detail, "soul:AddBuff(arg1)");
+    assert_eq!(c.items[0].detail, "soul:AddBuff(buff_id[, perk_id])");
 }
 
 #[test]
@@ -206,7 +216,7 @@ fn completion_cursor_mid_word_and_unicode() {
     let src = "System.LogAlways";
     let c = completions(src, "System.Log".len()).unwrap();
     assert_eq!(c.prefix, "Log");
-    assert_eq!(inserts(&c), ["LogAlways"]);
+    assert_eq!(inserts(&c), ["LogAlways", "LogToConsole"]);
 
     let src = "-- árvíztűrő\nSys";
     let c = complete_at(src).unwrap();
