@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>批次匯出</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>預製體編輯器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>角色定義 (.cdf) 編輯器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>展開一行可編輯其欄位；點擊引用可跳轉。其餘內容（包括未知元素/屬性）在下方 Raw file 部分的 Form 樹或 Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>下方已開啟 Text 模式 — 請在那裡完成；型別化欄位暫停，以免兩者衝突。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…還有 {0} 行 — 下方 Raw file 樹顯示全部。</Cell>
+	</Row>
 </Table>

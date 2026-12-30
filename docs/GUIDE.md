@@ -749,6 +749,22 @@ ModForge's own canonical output never warn, so a foreign mod warns once,
 on its first export. Unedited Lua, `.ent` and cfg saves are
 byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
 save over a non-UTF8 file is refused instead of mangling it.
+Prefab XML (`<Prefab>`) and `.cdf` character definitions get a typed
+detail above the raw section — the delta over the generic tree, not a
+second editor: object/attachment counts, one expandable row per object
+(name, type/entity class) or attachment (`AName`, type; the `.cdf`
+`<Model>` first), safe field edits in place (prefab `Name`/`Type`/
+`EntityClass`/`Id`/`Pos`/`Rotate`/`Scale`, attachment `Type`/`AName`/
+`Binding`/`Material`/`Flags`, model `File`/`Material` — only attributes
+the file already carries; non-numeric transforms warn inline), child
+sections listed, and model/material/texture references found in the row
+clickable to their Browser kind (relations never load). Scene warnings
+name the problem: a non-numeric transform, a duplicate attachment
+`AName`, a prefab with no objects, a `.cdf` with no `<Model>`. Rows cap
+at 100 shown (counts/warnings cover the whole file); everything else —
+unknown elements/attributes included — stays in the Raw file Form tree |
+Text below, and while Text mode is open the typed fields pause so the two
+never race. Save/Save as/Clone below carry typed edits like raw ones.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
 the edited text — only for the file the edits belong to; cloning a
@@ -1606,6 +1622,7 @@ tried by hand; the logic underneath is tested.
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
 | Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--export`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
+| Prefab / `.cdf` typed detail in Browser Files: object/attachment rows, safe in-place field edits (transform shape warned), clickable model/material/texture refs, scene warnings; generic Raw Form tree \| Text remains the whole-file editor | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
 
 ### Load order and conflicts
 

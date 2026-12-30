@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Esportazione in blocco</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Editor prefab</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Editor definizione personaggio (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Espandi una riga per modificarne i campi; fai clic su un riferimento per saltarci. Tutto il resto (elementi/attributi sconosciuti inclusi) è nella sezione Raw file sotto, albero Form o Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>La modalità Text è aperta sotto — finisci lì; i campi tipizzati sono in pausa per evitare conflitti.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…e altre {0} righe — l'albero Raw file sotto le mostra tutte.</Cell>
+	</Row>
 </Table>

@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Massenexport</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Prefab-Editor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Charakterdefinitions-Editor (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Zeile aufklappen, um Felder zu bearbeiten; Referenz anklicken, um zu springen. Alles andere (auch unbekannte Elemente/Attribute) steht unten im Raw-file-Abschnitt, Form-Baum oder Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Text-Modus ist unten offen — dort fertigstellen; typisierte Felder pausieren, damit nichts kollidiert.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…und {0} weitere Zeile(n) — der Raw-file-Baum unten zeigt alle.</Cell>
+	</Row>
 </Table>

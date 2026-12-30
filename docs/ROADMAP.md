@@ -80,7 +80,7 @@ bespoke editors must beat that to justify themselves.
 |---|---|---|
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
 | DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert landed as the Browser Textures kind, cross-links both ways, replace in place, compare and bulk export landed; list thumbnails remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
-| Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
+| Prefab / `.cdf` editors: landed 2026-12-30 as the typed delta over generic XML in Browser Files (object/attachment rows, safe field edits, clickable model/material/texture refs, scene warnings; GUIDE) — a separate kind did not beat the raw Form tree \| Text both already had. Remaining: GUI eyeball on real prefab/.cdf data | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors on the generic registry | M each | Only where generic editor is demonstrably painful |
 | Skald quest/dialog graph editor | L | Graph UX is its own project; Browser raw file section covers inspection meanwhile |
 | More `.xsd`-derived editors + schema validation beyond item.xsd | M | Schema-driven, not hand-written per file |

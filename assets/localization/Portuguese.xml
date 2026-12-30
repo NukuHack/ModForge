@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Exportação em lote</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Editor de prefab</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Editor de definição de personagem (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Expanda uma linha para editar os campos; clique numa referência para saltar para ela. Tudo o resto (incluindo elementos/atributos desconhecidos) está na secção Raw file abaixo, árvore Form ou Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>O modo Text está aberto abaixo — termine lá; os campos tipados pausam para nunca entrarem em conflito.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…e mais {0} linha(s) — a árvore Raw file abaixo mostra todas.</Cell>
+	</Row>
 </Table>

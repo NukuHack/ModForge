@@ -154,3 +154,120 @@ fn borrowed_counts_match_typed_models() {
         );
     }
 }
+
+#[test]
+fn scene_summary_prefab_rows_refs_and_warnings() {
+    let root = crate::xml::parse_str(
+        r#"<Prefab Id="p1" Future="kept"><Objects>
+          <Object Name="rock" Type="Brush" Pos="1,2,3" Rotate="0,0,0,1" Scale="2" Custom="x">
+            <Brush File="Objects/rock.cgf" Material="Objects/rock.mtl"/>
+            <Properties Texture="Objects/rock_dif.dds"/>
+          </Object>
+          <Object Name="spawner" Type="Entity" EntityClass="AnimalSpawner" Pos="here"/>
+        </Objects><Tags><Tag Name="t"/></Tags><Mystery><Thing/></Mystery></Prefab>"#,
+    )
+    .unwrap();
+    let summary = scene_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, SceneKind::Prefab);
+    assert_eq!(summary.title, "Prefab Id=p1");
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(
+        summary.counts,
+        [("objects".to_owned(), 2), ("tags".to_owned(), 1)]
+    );
+    // Root whitelist only: Future stays raw-tree territory.
+    assert_eq!(summary.root_fields.len(), 1);
+    let rock = &summary.rows[0];
+    assert_eq!(rock.path, [0, 0]);
+    assert_eq!(rock.label, "rock");
+    assert!(rock.fields.iter().any(|f| f.attr == "Pos" && f.numeric));
+    assert!(!rock.fields.iter().any(|f| f.attr == "Custom"));
+    let kinds: Vec<_> = rock
+        .refs
+        .iter()
+        .map(|r| (r.kind, r.value.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (SceneRefKind::Model, "Objects/rock.cgf"),
+            (SceneRefKind::Material, "Objects/rock.mtl"),
+            (SceneRefKind::Texture, "Objects/rock_dif.dds"),
+        ]
+    );
+    assert_eq!(
+        summary.warnings,
+        [r#"object spawner: Pos="here" is not a numeric vector"#]
+    );
+    // Limit bounds rows, not counts/warnings.
+    let limited = scene_summary(&root, 1).unwrap();
+    assert_eq!(limited.rows.len(), 1);
+    assert_eq!(limited.total_rows, 2);
+    assert_eq!(limited.warnings, summary.warnings);
+    // In-place edit through the row path; unknown shapes ride along.
+    let mut edited = root;
+    let object = scene_row_mut(&mut edited, &rock.path).unwrap();
+    object.set_attr("Pos", "4,5,6");
+    assert_eq!(edited.children[0].children[0].attr("Pos"), Some("4,5,6"));
+    assert_eq!(edited.attr("Future"), Some("kept"));
+    assert!(scene_row_mut(&mut edited, &[9, 9]).is_none());
+}
+
+#[test]
+fn scene_summary_cdf_model_attachments_and_duplicates() {
+    let root = crate::xml::parse_str(
+        r#"<CharacterDefinition>
+          <Model File="Objects/Characters/henry.chr"/>
+          <AttachmentList>
+            <Attachment Type="CA_SKIN" AName="body" Binding="Objects/Characters/body.skin" Material="body_mat"/>
+            <Attachment Type="CA_BONE" AName="body" Binding="Objects/hat.cgf"/>
+            <Attachment Type="CA_FACE" AName="face"/>
+          </AttachmentList>
+          <Modifiers><Element/></Modifiers>
+        </CharacterDefinition>"#,
+    )
+    .unwrap();
+    let summary = scene_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, SceneKind::CharacterDefinition);
+    assert_eq!(summary.total_rows, 4);
+    assert_eq!(
+        summary.counts,
+        [("attachments".to_owned(), 3), ("modifiers".to_owned(), 1)]
+    );
+    assert_eq!(summary.rows[0].label, "Model");
+    assert_eq!(summary.rows[0].path, [0]);
+    assert_eq!(summary.rows[0].refs[0].kind, SceneRefKind::Model);
+    let body = &summary.rows[1];
+    assert_eq!(body.path, [1, 0]);
+    assert_eq!(body.detail, "CA_SKIN");
+    assert!(
+        body.refs
+            .iter()
+            .any(|r| r.kind == SceneRefKind::Material && r.value == "body_mat"),
+        "bare material name still classifies: {:?}",
+        body.refs
+    );
+    assert_eq!(summary.warnings, [r#"duplicate attachment AName "body""#]);
+
+    let bare = crate::xml::parse_str("<CharacterDefinition/>").unwrap();
+    assert_eq!(
+        scene_summary(&bare, 10).unwrap().warnings,
+        ["character definition has no <Model>"]
+    );
+    let empty = crate::xml::parse_str(r#"<Prefab Id="x"/>"#).unwrap();
+    assert_eq!(
+        scene_summary(&empty, 10).unwrap().warnings,
+        ["prefab has no objects"]
+    );
+    assert!(scene_summary(&crate::xml::parse_str("<Nope/>").unwrap(), 10).is_none());
+}
+
+#[test]
+fn valid_transform_shapes() {
+    for ok in ["1", "1,2,3", "0 0 0 1", "-1.5,2e3,.5", " 1 , 2 "] {
+        assert!(valid_transform(ok), "{ok}");
+    }
+    for bad in ["", "here", "1,2,3,4,5", "1,,x", "NaN", "inf", "1;2"] {
+        assert!(!valid_transform(bad), "{bad}");
+    }
+}

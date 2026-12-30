@@ -567,6 +567,12 @@ fn novel_condition<'a>(value: &'a serde_json::Value, out: &mut crate::util::Shap
     }
 }
 
+mod scene;
+pub use scene::{
+    scene_row_mut, scene_summary, valid_transform, SceneField, SceneKind, SceneRef, SceneRefKind,
+    SceneRow, SceneSummary,
+};
+
 #[cfg(test)]
 mod tests;
 

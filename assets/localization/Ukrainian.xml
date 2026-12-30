@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Масовий експорт</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Редактор префабів</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Редактор визначення персонажа (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Розгорніть рядок, щоб змінити поля; клацніть посилання, щоб перейти. Усе інше (включно з невідомими елементами/атрибутами) — у розділі Raw file нижче, дерево Form або Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Нижче відкрито режим Text — завершіть там; типізовані поля на паузі, щоб не було гонок.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…і ще {0} рядків — дерево Raw file нижче показує всі.</Cell>
+	</Row>
 </Table>

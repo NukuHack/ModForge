@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Toplu dışa aktarma</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Prefab düzenleyici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Karakter tanımı (.cdf) düzenleyici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Alanlarını düzenlemek için satırı genişletin; başvuruya tıklayarak ona gidin. Geri kalan her şey (bilinmeyen öğeler/öznitelikler dahil) aşağıdaki Raw file bölümünde, Form ağacı veya Text içinde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Text modu aşağıda açık — orada bitirin; çakışmayı önlemek için türlendirilmiş alanlar duraklatıldı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…ve {0} satır daha — aşağıdaki Raw file ağacı hepsini gösterir.</Cell>
+	</Row>
 </Table>

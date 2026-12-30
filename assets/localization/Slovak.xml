@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Hromadný export</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Editor prefabov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Editor definície postavy (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Rozbaľte riadok na úpravu polí; kliknutím na odkaz naň prejdete. Všetko ostatné (vrátane neznámych prvkov/atribútov) je v sekcii Raw file nižšie, v strome Form alebo Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Nižšie je otvorený režim Text — dokončite úpravy tam; typované polia sú pozastavené, aby si nekonkurovali.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…a ďalších {0} riadkov — strom Raw file nižšie ukazuje všetky.</Cell>
+	</Row>
 </Table>

@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>一括エクスポート</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>プレハブエディター</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>キャラクター定義 (.cdf) エディター</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>行を展開するとフィールドを編集できます。参照をクリックするとジャンプします。それ以外（未知の要素/属性を含む）は下の Raw file セクションの Form ツリーまたは Text にあります。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>下で Text モードが開いています — そちらで完了してください。競合を避けるため型付きフィールドは一時停止中です。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…他に {0} 行 — 下の Raw file ツリーにすべて表示されます。</Cell>
+	</Row>
 </Table>

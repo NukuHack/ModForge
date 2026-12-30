@@ -1240,7 +1240,9 @@ impl App {
         let is_dds = modforge_core::files::is_split_dds_member(&entry.inner);
         if textures && modforge_core::files::is_texture_file(&entry.inner) {
             self.texture_preview_ui(ui, target, entry);
-        } else if self.browser.kind == BrowserKind::Files {
+        } else if self.browser.kind == BrowserKind::Files
+            && !self.scene_detail_ui(ui, target, entry)
+        {
             self.typed_preview_ui(ui, target, entry);
         }
         let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
@@ -1350,6 +1352,214 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Typed Prefab / `.cdf` detail in Files: the delta
+    /// over the generic XML tree below — named objects /
+    /// attachments, safe field edits in place in the same
+    /// DOM (same dirty/save/clone path, unknown shapes
+    /// untouched), and clickable model/material/texture
+    /// references. The raw section keeps the Form tree |
+    /// Text toggle for everything else. Returns false when
+    /// the loaded detail is not a scene document (or has
+    /// not landed yet and the name does not claim to be
+    /// one), so the caller falls back to the typed preview.
+    fn scene_detail_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        entry: &IndexedFile,
+    ) -> bool {
+        use modforge_core::formats::{scene_row_mut, scene_summary, SceneKind};
+        // A .cdf is a scene by extension even before the
+        // detail lands; a prefab is one only by root tag
+        // (its .xml name says nothing), so it waits for the
+        // parse instead of guessing.
+        let cdf_by_name = modforge_core::util::ends_with_ignore_case(&entry.inner, ".cdf");
+        let is_scene = self
+            .files_state(target)
+            .detail
+            .as_ref()
+            .and_then(|d| d.xml.as_ref())
+            .is_some_and(|xml| SceneKind::of_root(&xml.root).is_some());
+        if !is_scene {
+            if cdf_by_name && self.files_state(target).detail.is_none() {
+                muted_small(ui, "Loading preview…");
+                return true;
+            }
+            return false;
+        }
+        let (prefab_title, cdf_title, hint, text_mode_note) = (
+            self.t("ui_scene_prefab"),
+            self.t("ui_scene_cdf"),
+            self.t("ui_scene_hint"),
+            self.t("ui_scene_text_mode"),
+        );
+        // Take the detail out so field edits can borrow the
+        // DOM mutably while rows render; it goes back
+        // before any self call (goto) runs.
+        let Some(mut detail) = self.files_state_mut(target).detail.take() else {
+            return true;
+        };
+        let mut clicked_ref: Option<modforge_core::formats::SceneRef> = None;
+        let mut changed = false;
+        if let Some(xml) = &mut detail.xml
+            && let Some(summary) = scene_summary(&xml.root, 100)
+        {
+            ui.label(
+                egui::RichText::new(match summary.kind {
+                    SceneKind::Prefab => &prefab_title,
+                    SceneKind::CharacterDefinition => &cdf_title,
+                })
+                .strong()
+                .color(ACCENT),
+            );
+            muted_small(
+                ui,
+                format!(
+                    "{} · {}",
+                    summary.title,
+                    summary
+                        .counts
+                        .iter()
+                        .map(|(label, count)| format!("{count} {label}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ),
+            );
+            warning_line(ui, "Scene", &summary.warnings);
+            muted_small(ui, hint);
+            // Text mode below owns the document while its
+            // buffer exists (xml holds the last valid
+            // parse): typed fields pause so the two never
+            // race, refs and summary stay live.
+            let text_mode = detail.text.is_some();
+            if text_mode {
+                ui.label(
+                    egui::RichText::new(text_mode_note)
+                        .color(WARNING)
+                        .size(12.0),
+                );
+            }
+            if !text_mode {
+                for field in &summary.root_fields {
+                    changed |= scene_field_ui(ui, &mut xml.root, field);
+                }
+            }
+            for row in &summary.rows {
+                let header = if row.detail.is_empty() {
+                    row.label.clone()
+                } else {
+                    format!("{} — {}", row.label, row.detail)
+                };
+                egui::CollapsingHeader::new(header)
+                    .id_salt(("scene_row", &entry.inner, &row.path))
+                    .default_open(row.label == "Model")
+                    .show(ui, |ui| {
+                        if !text_mode && let Some(node) = scene_row_mut(&mut xml.root, &row.path) {
+                            for field in &row.fields {
+                                changed |= scene_field_ui(ui, node, field);
+                            }
+                        }
+                        if !row.child_sections.is_empty() {
+                            muted_small(
+                                ui,
+                                row.child_sections
+                                    .iter()
+                                    .map(|(tag, count)| {
+                                        if *count > 0 {
+                                            format!("<{tag}> ({count})")
+                                        } else {
+                                            format!("<{tag}>")
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            );
+                        }
+                        for reference in &row.refs {
+                            if related_row(
+                                ui,
+                                reference.kind.label(),
+                                &reference.value,
+                                &format!("<{} {}>", reference.element, reference.attr),
+                            ) {
+                                clicked_ref = Some(reference.clone());
+                            }
+                        }
+                    });
+            }
+            if summary.total_rows > summary.rows.len() {
+                muted_small(
+                    ui,
+                    self.tf(
+                        "ui_scene_more",
+                        &[&(summary.total_rows - summary.rows.len()).to_string()],
+                    ),
+                );
+            }
+        }
+        if changed && let Some(xml) = &detail.xml {
+            let text = xml.serialize();
+            detail.dirty = detail
+                .saved_text
+                .as_ref()
+                .is_some_and(|saved| text != *saved);
+            detail.preview = FilePreview::Text {
+                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+            };
+            detail.novel = xml.novel_shapes();
+        }
+        self.files_state_mut(target).detail = Some(detail);
+        if let Some(reference) = clicked_ref {
+            self.goto_scene_ref(&reference);
+        }
+        true
+    }
+
+    /// Scene reference click → goto, same targets as item
+    /// relations (material/texture kinds, Files for models
+    /// and everything else), from the current source, and
+    /// relations never load: an unloaded kind lands on its
+    /// Load button with the search preset.
+    fn goto_scene_ref(&mut self, reference: &modforge_core::formats::SceneRef) {
+        use crate::app::{GotoIdentity, LoadPolicy};
+        use modforge_core::formats::SceneRefKind;
+        let basename = reference
+            .value
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&reference.value)
+            .to_owned();
+        let (kind, identity) = match reference.kind {
+            SceneRefKind::Material => (
+                BrowserKind::Materials,
+                GotoIdentity::InnerContains(basename),
+            ),
+            SceneRefKind::Texture => {
+                let stem = [".dds", ".tiff", ".tif"]
+                    .into_iter()
+                    .find_map(|ext| {
+                        basename
+                            .get(..basename.len().saturating_sub(ext.len()))
+                            .filter(|_| {
+                                basename
+                                    .get(basename.len().saturating_sub(ext.len())..)
+                                    .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
+                            })
+                    })
+                    .unwrap_or(&basename)
+                    .to_owned();
+                (BrowserKind::Textures, GotoIdentity::InnerContains(stem))
+            }
+            SceneRefKind::Model | SceneRefKind::File => (
+                BrowserKind::Files,
+                GotoIdentity::InnerSuffix(reference.value.replace('\\', "/")),
+            ),
+        };
+        let source = self.current_source();
+        self.goto(kind, identity, source, LoadPolicy::Never);
     }
 
     /// File action row: save/copy for XML, Open in …
@@ -4183,6 +4393,37 @@ fn xml_summary_lines(kind: BrowserKind, root: &XmlNode) -> Vec<String> {
         }
     }
     lines
+}
+
+/// One typed scene field: fixed label column (layout never
+/// shifts while typing), the attribute edited in place.
+/// Transform fields warn inline while non-numeric — typing
+/// through intermediate states stays possible, the warning
+/// is the guard, like the summary's.
+fn scene_field_ui(
+    ui: &mut egui::Ui,
+    node: &mut XmlNode,
+    field: &modforge_core::formats::SceneField,
+) -> bool {
+    let Some((_, value)) = node.attrs.iter_mut().find(|(name, _)| *name == field.attr) else {
+        return false;
+    };
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_sized([110.0, 20.0], egui::Label::new(&field.attr));
+        let width = (ui.available_width() - 24.0).max(80.0);
+        if ui
+            .add(egui::TextEdit::singleline(value).desired_width(width))
+            .changed()
+        {
+            changed = true;
+        }
+        if field.numeric && !modforge_core::formats::valid_transform(value) {
+            ui.label(egui::RichText::new("⚠").color(WARNING))
+                .on_hover_text("Not a numeric vector (e.g. 1,2,3)");
+        }
+    });
+    changed
 }
 
 enum FileAction {

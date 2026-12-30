@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Bulk export</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Prefab editor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Character definition (.cdf) editor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Expand a row to edit its fields; click a reference to jump to it. Everything else (unknown elements/attributes included) is in the Raw file section below, Form tree or Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Text mode is open below — finish it there; typed fields pause so the two never race.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…and {0} more row(s) — the Raw file tree below shows all of them.</Cell>
+	</Row>
 </Table>

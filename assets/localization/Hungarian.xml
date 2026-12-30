@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Tömeges exportálás</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Prefab-szerkesztő</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Karakterdefiníció-szerkesztő (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Bonts ki egy sort a mezők szerkesztéséhez; kattints egy hivatkozásra az ugráshoz. Minden más (az ismeretlen elemek/attribútumok is) lent a Raw file részben van, Form fa vagy Text módban.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Lent nyitva van a Text mód — ott fejezd be; a típusos mezők szünetelnek, hogy ne ütközzenek.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…és további {0} sor — lent a Raw file fa mindet mutatja.</Cell>
+	</Row>
 </Table>

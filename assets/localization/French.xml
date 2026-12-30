@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Export en masse</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Éditeur de prefab</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Éditeur de définition de personnage (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Dépliez une ligne pour modifier ses champs ; cliquez une référence pour y aller. Tout le reste (éléments/attributs inconnus inclus) est dans la section Raw file ci-dessous, arbre Form ou Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Le mode Text est ouvert ci-dessous — terminez là ; les champs typés sont en pause pour éviter tout conflit.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…et {0} ligne(s) de plus — l'arbre Raw file ci-dessous les montre toutes.</Cell>
+	</Row>
 </Table>

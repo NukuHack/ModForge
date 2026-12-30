@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>批量导出</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>预制体编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>角色定义 (.cdf) 编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>展开一行可编辑其字段；点击引用可跳转。其余内容（包括未知元素/属性）在下方 Raw file 部分的 Form 树或 Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>下方已打开 Text 模式 — 请在那里完成；类型化字段暂停，以免两者冲突。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…还有 {0} 行 — 下方 Raw file 树显示全部。</Cell>
+	</Row>
 </Table>

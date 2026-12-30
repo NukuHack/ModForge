@@ -1570,4 +1570,29 @@
 		<Cell/>
 		<Cell>Eksport zbiorczy</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Edytor prefabów</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Edytor definicji postaci (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Rozwiń wiersz, aby edytować pola; kliknij odwołanie, aby do niego przejść. Cała reszta (w tym nieznane elementy/atrybuty) jest w sekcji Raw file poniżej, w drzewie Form lub Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Poniżej otwarty jest tryb Text — dokończ tam; pola typowane są wstrzymane, aby się nie gryzły.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…i {0} kolejnych wierszy — drzewo Raw file poniżej pokazuje wszystkie.</Cell>
+	</Row>
 </Table>
