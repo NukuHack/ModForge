@@ -631,7 +631,7 @@ impl PakWriteData<'_> {
 /// writer and read-back verification so both agree on what a
 /// correct pak contains.
 fn write_order<'a>(
-    entries: &'a [(String, PakWriteData<'a>)],
+    entries: &'a [(&'a str, PakWriteData<'a>)],
     verbatim: bool,
 ) -> Vec<(String, &'a PakWriteData<'a>)> {
     let mut sorted: Vec<(String, &PakWriteData<'_>)> = entries
@@ -656,19 +656,14 @@ fn write_order<'a>(
 /// before it replaces the previous pak or reaches the game.
 /// Decompression also validates each entry's CRC.
 pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .map(|(name, data)| (name.as_str(), PakWriteData::Bytes(data)))
         .collect();
-    verify_pak_inner(path, &staged, false)
+    verify_pak_ordered(path, &write_order(&staged, false))
 }
 
-fn verify_pak_inner(
-    path: &Path,
-    entries: &[(String, PakWriteData<'_>)],
-    verbatim: bool,
-) -> Result<()> {
-    let expected = write_order(entries, verbatim);
+fn verify_pak_ordered(path: &Path, expected: &[(String, &PakWriteData<'_>)]) -> Result<()> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)
         .map_err(|e| Error::msg(format!("pak verification failed: cannot reopen: {e}")))?;
     if zip.len() != expected.len() {
@@ -709,9 +704,23 @@ fn verify_pak_inner(
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .map(|(name, data)| (name.as_str(), PakWriteData::Bytes(data)))
+        .collect();
+    write_pak_inner(dest, &staged, false)
+}
+
+/// Write a pak from files on disk with canonical inner-path
+/// casing (like [`write_pak`]), streamed so the folder being
+/// packed is never held in RAM. Same atomic temp +
+/// read-back verification; a source file that changes
+/// mid-pack fails verification instead of shipping torn
+/// bytes.
+pub fn write_pak_files(dest: &Path, entries: &[(String, PathBuf)]) -> Result<()> {
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, path)| (name.as_str(), PakWriteData::File(path)))
         .collect();
     write_pak_inner(dest, &staged, false)
 }
@@ -725,16 +734,16 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 /// the re-pack writer: the output carries exactly the source
 /// archive's inner paths and contents.
 pub fn write_pak_verbatim_files(dest: &Path, entries: &[(String, PathBuf)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, path)| (name.clone(), PakWriteData::File(path)))
+        .map(|(name, path)| (name.as_str(), PakWriteData::File(path)))
         .collect();
     write_pak_inner(dest, &staged, true)
 }
 
 fn write_pak_inner(
     dest: &Path,
-    entries: &[(String, PakWriteData<'_>)],
+    entries: &[(&str, PakWriteData<'_>)],
     verbatim: bool,
 ) -> Result<()> {
     // validate + dedupe (case-insensitive: the game FS is too)
@@ -745,7 +754,9 @@ fn write_pak_inner(
             || normalized.split('/').any(|c| c == ".." || c.contains(':'))
             || normalized.is_empty()
         {
-            return Err(Error::UnsafePath { name: name.clone() });
+            return Err(Error::UnsafePath {
+                name: (*name).to_owned(),
+            });
         }
         if !seen.insert(normalized.to_lowercase()) {
             return Err(Error::msg(format!("duplicate pak entry: {name}")));
@@ -768,10 +779,14 @@ fn write_pak_inner(
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dest.with_extension(format!("pak.tmp-{}-{n}", std::process::id()));
     let result = (|| -> Result<()> {
+        // Canonicalize + sort once: verification used to
+        // recompute the whole write order (a canonical
+        // casing pass and sort per entry, twice per pack).
+        let order = write_order(entries, verbatim);
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
-        for (name, data) in write_order(entries, verbatim) {
-            zip.start_file(&name, zip_options_for(&name))?;
+        for (name, data) in &order {
+            zip.start_file(name, zip_options_for(name))?;
             data.write_to(&mut zip)?;
         }
         let file = zip.finish()?;
@@ -779,7 +794,7 @@ fn write_pak_inner(
         // Read back and verify before the atomic replace: a
         // truncated/corrupt pak must never become the final file
         // (the previous pak stays untouched on failure).
-        verify_pak_inner(&tmp, entries, verbatim)?;
+        verify_pak_ordered(&tmp, &order)?;
         crate::props::replace_file(&tmp, dest)
     })();
     result.inspect_err(|_| {
@@ -808,9 +823,11 @@ pub fn pack_folder(src: &Path, dest: &Path, filter: impl Fn(&str) -> bool) -> Re
         if !filter(&rel) {
             continue;
         }
-        entries.push((rel, std::fs::read(&file)?));
+        entries.push((rel, file));
     }
-    write_pak(dest, &entries)
+    // Streamed from disk: packing a folder used to read
+    // every file whole into RAM first.
+    write_pak_files(dest, &entries)
 }
 
 /// Unpack a zip/pak into `dest`. Entries that would escape `dest` are

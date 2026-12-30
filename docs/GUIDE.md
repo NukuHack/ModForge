@@ -862,7 +862,9 @@ through a folder — and without silently renaming inner paths to canonical casi
 *Technical:* paks are ZIP; writing is deflate level 9, streaming media
 (`.ogg`/`.bk2`/`.mp3`) stored uncompressed like the official tool, sorted entries,
 timestamps clamped to the ZIP epoch — deterministic output, same input → same
-bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
+bytes. Pack streams files from disk (the folder is never held in RAM)
+and a source changing mid-pack fails read-back verification instead of
+shipping torn bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
 paths, duplicate/case-colliding entries and zip bombs rejected before anything is
 written; size/entry caps apply), writes and read-back-verifies the new pak beside
 the output, and only then swaps it into place, so a failure leaves the original

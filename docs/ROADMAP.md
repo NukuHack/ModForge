@@ -515,9 +515,11 @@ the current path hurts, then a before/after number.
   are small, size wins.
 - Concrete hot spots found by audit (2026-12-17; line refs dropped
   2026-12-19 as they churn — grep the symbol), each 📊 before/after.
-  Remaining: pak write/pack/unpack/merge all-RAM by signature
-  (`pak.rs` — streaming variants exist in-file); typed
-  deep-clone just to count (`scan.rs`). Fixed 2026-12-21:
+  Remaining: pak unpack/merge-execute all-RAM by signature
+  (`pak.rs`; plan/pack/write stream since 2026-12-30 —
+  unpack keeps the strict all-or-nothing verdict, merge
+  execute holds the merged set it is about to write);
+  typed deep-clone just to count (`scan.rs`). Fixed 2026-12-21:
   scan/audit `read_entries_each` is two-phase (central-directory
   names first, local-header seek only for kept entries;
   synthetic 20k-binary pak 118.6 → 58.9 ms); icon DDS decode
