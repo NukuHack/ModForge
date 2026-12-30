@@ -518,8 +518,10 @@ the current path hurts, then a before/after number.
   Remaining: pak unpack/merge-execute all-RAM by signature
   (`pak.rs`; plan/pack/write stream since 2026-12-30 —
   unpack keeps the strict all-or-nothing verdict, merge
-  execute holds the merged set it is about to write);
-  typed deep-clone just to count (`scan.rs`). Fixed 2026-12-21:
+  execute holds the merged set it is about to write).
+  Fixed 2026-12-30: scan classification counts from the
+  borrowed DOM/JSON value and item identities alone, no
+  typed deep-clone just to count. Fixed 2026-12-21:
   scan/audit `read_entries_each` is two-phase (central-directory
   names first, local-header seek only for kept entries;
   synthetic 20k-binary pak 118.6 → 58.9 ms); icon DDS decode

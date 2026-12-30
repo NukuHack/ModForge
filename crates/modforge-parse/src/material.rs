@@ -209,6 +209,26 @@ impl MaterialFile {
         None
     }
 
+    /// [`Self::material_count`] from a borrowed root:
+    /// scan counting built the whole typed model just to
+    /// count. `None` for a wrong root, exactly like
+    /// [`Self::from_root`].
+    #[must_use]
+    pub fn material_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "Material" {
+            return None;
+        }
+        Some(
+            1 + root
+                .children
+                .iter()
+                .filter(|child| child.tag == "SubMaterials")
+                .flat_map(|child| child.children.iter())
+                .filter(|entry| entry.tag == "Material")
+                .count(),
+        )
+    }
+
     /// Material count including sub-materials.
     #[must_use]
     pub fn material_count(&self) -> usize {

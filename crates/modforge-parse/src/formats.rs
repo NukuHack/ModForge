@@ -128,6 +128,24 @@ impl BlendSpace {
     }
     /// Example animation names (`.bspace`) or referenced blend
     /// spaces (`.comb`).
+    /// [`Self::animation_names`] count straight from a
+    /// borrowed root: scan counting built (deep-cloned)
+    /// the whole typed model just to count. `None` for a
+    /// wrong root, exactly like [`Self::from_root`].
+    #[must_use]
+    pub fn animation_count_in_root(root: &XmlNode) -> Option<usize> {
+        if !matches!(root.tag.as_str(), "ParaGroup" | "CombinedBlendSpace") {
+            return None;
+        }
+        Some(
+            root.children
+                .iter()
+                .filter(|s| s.tag == "ExampleList" || s.tag == "BlendSpaces")
+                .flat_map(|s| s.children.iter())
+                .filter(|child| child.attr("AName").is_some())
+                .count(),
+        )
+    }
     #[must_use]
     pub fn animation_names(&self) -> Vec<&str> {
         let mut out = Vec::new();
@@ -249,6 +267,21 @@ impl Prefab {
         })
     }
     /// `<Object>` entries across `<Objects>` sections.
+    /// [`Self::objects`] count from a borrowed root (see
+    /// [`BlendSpace::animation_count_in_root`]).
+    #[must_use]
+    pub fn object_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "Prefab" {
+            return None;
+        }
+        Some(
+            root.children
+                .iter()
+                .filter(|s| s.tag == "Objects")
+                .map(|s| s.children.len())
+                .sum(),
+        )
+    }
     #[must_use]
     pub fn objects(&self) -> Vec<&XmlNode> {
         self.sections
@@ -387,6 +420,14 @@ impl CommandList {
             commands: root.children.iter().map(clean_node).collect(),
         })
     }
+    /// Command count from a borrowed `<Commands>` root
+    /// (see [`BlendSpace::animation_count_in_root`]). The
+    /// rootless-fragment shape still needs [`Self::parse`].
+    #[must_use]
+    pub fn command_count_in_root(root: &XmlNode) -> Option<usize> {
+        (root.tag == "Commands").then_some(root.children.len())
+    }
+
     #[must_use]
     pub fn serialize(&self) -> String {
         if self.rootless {
@@ -471,6 +512,14 @@ impl AnimJson {
                 .collect(),
         })
     }
+    /// Entry count from a borrowed JSON value: scan
+    /// counting cloned every entry and extra value just
+    /// to count. `None` exactly where [`Self::from_value`]
+    /// declines.
+    #[must_use]
+    pub fn entry_count_in_value(value: &serde_json::Value) -> Option<usize> {
+        Some(value.as_object()?.get("entries")?.as_array()?.len())
+    }
     #[must_use]
     pub fn novel_shapes(&self) -> Vec<String> {
         let mut out = crate::util::ShapeSet::new();
@@ -550,6 +599,21 @@ impl CharacterDefinition {
         })
     }
     /// `<Attachment>` entries across `<AttachmentList>` sections.
+    /// [`Self::attachments`] count from a borrowed root
+    /// (see [`BlendSpace::animation_count_in_root`]).
+    #[must_use]
+    pub fn attachment_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "CharacterDefinition" {
+            return None;
+        }
+        Some(
+            root.children
+                .iter()
+                .filter(|s| s.tag == "AttachmentList")
+                .map(|s| s.children.len())
+                .sum(),
+        )
+    }
     #[must_use]
     pub fn attachments(&self) -> Vec<&XmlNode> {
         self.sections
@@ -602,6 +666,14 @@ impl GameXml {
     }
     /// Entry count: grandchildren across sections (rows), or
     /// sections when there are none.
+    /// [`Self::entry_count`] from a borrowed root (see
+    /// [`BlendSpace::animation_count_in_root`]).
+    #[must_use]
+    pub fn entry_count_in_root(root: &XmlNode) -> Option<usize> {
+        known_game_xml(&root.tag)?;
+        let rows: usize = root.children.iter().map(|c| c.children.len()).sum();
+        Some(if rows == 0 { root.children.len() } else { rows })
+    }
     #[must_use]
     pub fn entry_count(&self) -> usize {
         let rows: usize = self.root.children.iter().map(|c| c.children.len()).sum();
@@ -757,6 +829,20 @@ impl SkaldDatabase {
             extra_children,
         })
     }
+    /// Entry count from a borrowed root (see
+    /// [`BlendSpace::animation_count_in_root`]): first
+    /// `<Skald>` child's children.
+    #[must_use]
+    pub fn entry_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "Database" {
+            return None;
+        }
+        root.children
+            .iter()
+            .find(|c| c.tag == "Skald")
+            .map(|skald| skald.children.len())
+    }
+
     #[must_use]
     pub fn serialize(&self) -> String {
         let mut out = String::new();

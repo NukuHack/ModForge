@@ -491,6 +491,53 @@ pub(super) fn dedupe_items(items: Vec<ModItem>) -> Vec<ModItem> {
         .collect()
 }
 
+/// Item count for scan classification: exactly
+/// `read_items_from_root(.., GenericItems::Include)`
+/// followed by `dedupe_items`, counted from identities
+/// alone — building every `ModItem` (attributes, tree
+/// children) just to count was the scan hot path on
+/// table files. Whole-file storm/file-handler roots
+/// count one (their identity is synthesized, never
+/// empty); empty-identity template rows count zero.
+pub(super) fn count_items_in_root(root: &XmlNode, source_path: &ItemPath) -> usize {
+    if let Some(entry) = ItemEntry::by_xml_obj_name(&root.tag) {
+        if entry.is_storm() || entry.is_file_handler() {
+            return 1;
+        }
+        return usize::from(!crate::model::empty_identity_id(&entry.id_of(root)));
+    }
+    if root.tag != "database"
+        && !crate::util::contains_ignore_case(source_path.inner(), "libs/tables/")
+        && !crate::util::contains_ignore_case(source_path.inner(), "libs/storm/")
+    {
+        return 0;
+    }
+    let file_stem = source_path
+        .inner()
+        .rsplit('/')
+        .next()
+        .unwrap_or_else(|| source_path.inner())
+        .trim_end_matches(".xml")
+        .split("__")
+        .next()
+        .unwrap_or("table")
+        .to_owned();
+    let mut seen: crate::util::FastSet<(&str, String)> = crate::util::FastSet::default();
+    for table in &root.children {
+        for element in &table.children {
+            let entry = match ItemEntry::by_xml_obj_name(&element.tag) {
+                Some(e) => e,
+                None => generic_entry(&element.tag, &table.tag, &file_stem, element),
+            };
+            let id = entry.id_of(element);
+            if entry.is_file_handler() || !crate::model::empty_identity_id(&id) {
+                seen.insert((entry.class, id));
+            }
+        }
+    }
+    seen.len()
+}
+
 /// Returns the empty-id template rows dropped.
 pub(super) fn read_items_from_root(
     root: &XmlNode,

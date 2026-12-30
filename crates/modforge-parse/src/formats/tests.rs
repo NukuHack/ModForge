@@ -89,3 +89,68 @@ fn anim_json_shapes() {
     );
     assert!(parse(br#"{"nope": []}"#).is_none());
 }
+
+#[test]
+fn borrowed_counts_match_typed_models() {
+    // Scan counting must agree with building the typed
+    // model, including wrong-root declines.
+    let docs = [
+        "<ParaGroup><ExampleList><Example AName=\"a\"/><Example/></ExampleList><BlendSpaces><BlendSpace AName=\"b\"/></BlendSpaces></ParaGroup>",
+        "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"b\"/><BlendSpace AName=\"c\"/></BlendSpaces></CombinedBlendSpace>",
+        "<Prefab Id=\"p\"><Objects><Object/><Object/></Objects><Tags><Tag/></Tags><Objects><Object/></Objects></Prefab>",
+        "<Commands><Wait seconds=\"1\"/><Console command=\"x\"/></Commands>",
+        "<CharacterDefinition><AttachmentList><Attachment/><Attachment/></AttachmentList><AttachmentList/></CharacterDefinition>",
+        "<Database><Skald><Quest/><Dialog/></Skald><Skald><Quest/></Skald></Database>",
+        "<Database><Other/></Database>",
+        "<ActionMaps><actionmap><action/><action/></actionmap><actionmap/></ActionMaps>",
+        "<ActionMaps/>",
+        "<Nope><Kid/></Nope>",
+    ];
+    for doc in docs {
+        let root = crate::xml::parse_str(doc).unwrap();
+        assert_eq!(
+            BlendSpace::animation_count_in_root(&root),
+            BlendSpace::from_root(&root, true).map(|f| f.animation_names().len()),
+            "{doc}"
+        );
+        assert_eq!(
+            Prefab::object_count_in_root(&root),
+            Prefab::from_root(&root, true).map(|f| f.objects().len()),
+            "{doc}"
+        );
+        assert_eq!(
+            CommandList::command_count_in_root(&root),
+            CommandList::from_root(&root, true).map(|f| f.commands.len()),
+            "{doc}"
+        );
+        assert_eq!(
+            CharacterDefinition::attachment_count_in_root(&root),
+            CharacterDefinition::from_root(&root, true).map(|f| f.attachments().len()),
+            "{doc}"
+        );
+        assert_eq!(
+            SkaldDatabase::entry_count_in_root(&root),
+            SkaldDatabase::from_root(&root, true).map(|f| f.entries.len()),
+            "{doc}"
+        );
+        assert_eq!(
+            GameXml::entry_count_in_root(&root),
+            GameXml::from_root(&root, true).map(|f| f.entry_count()),
+            "{doc}"
+        );
+    }
+    for json in [
+        r#"{"entries":[1,2,3],"extra":{"a":1}}"#,
+        r#"{"entries":[]}"#,
+        r#"{"other":[]}"#,
+        r#"{"entries":{}}"#,
+        r"[1,2]",
+    ] {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            AnimJson::entry_count_in_value(&value),
+            AnimJson::from_value(&value).map(|f| f.entries.len()),
+            "{json}"
+        );
+    }
+}

@@ -264,3 +264,15 @@ fn from_root_owned_matches_borrowed() {
         owned.serialize()
     );
 }
+
+#[test]
+fn fragment_count_in_root_matches_typed() {
+    let doc = r"<AnimDB><FragmentList><G><Fragment/><Fragment/><Odd/></G><H><Fragment/></H></FragmentList><FragmentBlendList><Blend><Variant><Fragment/></Variant><Variant><Fragment/><Fragment/></Variant><Odd/></Blend><Odd/></FragmentBlendList><Unknown/></AnimDB>";
+    let root = crate::xml::parse_str(doc).unwrap();
+    assert_eq!(
+        AnimDb::fragment_count_in_root(&root),
+        AnimDb::from_root(&root).map(|db| db.fragment_count())
+    );
+    let wrong = crate::xml::parse_str("<Nope/>").unwrap();
+    assert_eq!(AnimDb::fragment_count_in_root(&wrong), None);
+}

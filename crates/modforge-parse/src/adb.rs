@@ -324,6 +324,43 @@ impl AnimDb {
         })
     }
 
+    /// [`Self::fragment_count`] from a borrowed root:
+    /// scan counting built the whole typed model just to
+    /// count. `None` for a wrong root, exactly like
+    /// [`Self::from_root`].
+    #[must_use]
+    pub fn fragment_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "AnimDB" {
+            return None;
+        }
+        let mut count = 0usize;
+        for section in &root.children {
+            match section.tag.as_str() {
+                "FragmentList" => {
+                    count += section
+                        .children
+                        .iter()
+                        .flat_map(|group| group.children.iter())
+                        .filter(|child| child.tag == "Fragment")
+                        .count();
+                }
+                "FragmentBlendList" => {
+                    count += section
+                        .children
+                        .iter()
+                        .filter(|blend| blend.tag == "Blend")
+                        .flat_map(|blend| blend.children.iter())
+                        .filter(|variant| variant.tag == "Variant")
+                        .flat_map(|variant| variant.children.iter())
+                        .filter(|child| child.tag == "Fragment")
+                        .count();
+                }
+                _ => {}
+            }
+        }
+        Some(count)
+    }
+
     /// Total fragments: group variants plus blend-variant fragments.
     #[must_use]
     pub fn fragment_count(&self) -> usize {

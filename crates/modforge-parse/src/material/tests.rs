@@ -143,3 +143,15 @@ fn from_root_owned_matches_borrowed() {
         owned.serialize()
     );
 }
+
+#[test]
+fn material_count_in_root_matches_typed() {
+    let doc = r#"<Material><SubMaterials><Material Name="a"/><MaterialRef Name="r"/><Material Name="b"><SubMaterials><Material Name="nested"/></SubMaterials></Material></SubMaterials><SubMaterials><Material Name="c"/></SubMaterials></Material>"#;
+    let root = crate::xml::parse_str(doc).unwrap();
+    assert_eq!(
+        MaterialFile::material_count_in_root(&root),
+        MaterialFile::from_root(&root, false).map(|f| f.material_count())
+    );
+    let wrong = crate::xml::parse_str("<Nope/>").unwrap();
+    assert_eq!(MaterialFile::material_count_in_root(&wrong), None);
+}

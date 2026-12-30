@@ -3549,3 +3549,37 @@ fn template_rows_and_entry_lua_on_rename_export() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn count_items_in_root_matches_read_and_dedupe() {
+    use super::items::{count_items_in_root, dedupe_items, read_items_from_root, GenericItems};
+    let shapes: &[(&str, &str)] = &[
+        (
+            "Libs/Tables/perk.xml",
+            r#"<database><perks><perk perk_id="p1"/><perk perk_id="p1"/><perk perk_id="p2"/><perk perk_id=""/><perk/></perks></database>"#,
+        ),
+        (
+            "Libs/Tables/custom.xml",
+            r#"<database><things><thing guid="g1"/><thing guid="g1"/><thing thing_id="t1"/><thing name="n1"/><thing/></things></database>"#,
+        ),
+        (
+            "Libs/Config/profile.xml",
+            r#"<profile><bindings><bind key="a"/></bindings></profile>"#,
+        ),
+        (
+            "Libs/Tables/profile.xml",
+            r#"<profile><bindings><bind key="a"/><bind key="a"/><bind key="b"/></bindings></profile>"#,
+        ),
+        ("Libs/Tables/perk.xml", r#"<perk perk_id="solo"/>"#),
+        ("Libs/Tables/perk.xml", r"<perk/>"),
+        ("x.xml", r"<database/>"),
+    ];
+    for (name, xml) in shapes {
+        let root = crate::xml::parse_str(xml).unwrap();
+        let path = ItemPath::new(None, name);
+        let mut items = Vec::new();
+        read_items_from_root(&root, &path, &mut items, GenericItems::Include);
+        let expected = dedupe_items(items).len();
+        assert_eq!(count_items_in_root(&root, &path), expected, "{name} {xml}");
+    }
+}
