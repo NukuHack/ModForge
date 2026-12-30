@@ -48,6 +48,9 @@ pub struct Options {
     pub delete_sources: bool,
     pub output: Output,
     pub format: ImageFormat,
+    /// Manual import profile; `None` detects from the
+    /// destination texture name's suffix.
+    pub profile: Option<crate::image::FormatProfile>,
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -398,7 +401,7 @@ pub fn batch(
 
 // ── Importer: the exporter in reverse ────────────────────────────────────
 //
-// TIFF/PNG -> KCD split DDS set (`x.dds` + `x.dds.1..N` + `x.dds.a`):
+// PNG/TGA/TIFF/JPEG -> KCD split DDS set (`x.dds` + `x.dds.1..N` + `x.dds.a`):
 //  * format profile from the file name suffix (`_dif` BC7 sRGB, `_ddna`
 //    BC5, `_id` RGBA8 bit-exact, …), full mip chain;
 //  * normal maps: the exporter's packed float layout is unpacked back
@@ -422,29 +425,6 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
         // Cleanup only (see above).
         let _ = std::fs::remove_file(p);
     }
-}
-
-/// Write a complete DDS as a KCD split set at `base` (`x.dds`):
-/// disassembly is the typed set unit's ([`crate::tex::set::split_parts`]
-/// — header + smallest mips in the main file, larger mips in
-/// `.1`, `.2`, …; alpha companion magic-trimmed), this only
-/// writes the parts and clears stale ones past the new chain.
-fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf>> {
-    let parts = crate::tex::set::split_parts(bytes, alpha)?;
-    if let Some(parent) = base.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut written = Vec::with_capacity(parts.len());
-    for (suffix, data) in &parts {
-        let path = suffixed(base, suffix);
-        write_atomic(&path, data)?;
-        written.push(path);
-    }
-    // parts[0] is the main; the rest are .1..N in order.
-    remove_stale_parts(base, parts.len(), if alpha { "a" } else { "" });
-    Ok(written)
 }
 
 struct DecodedImage {
@@ -488,8 +468,13 @@ impl DecodedImage {
 fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     use image::GenericImageView as _;
     let bytes = std::fs::read(path)?;
-    let img = image::load_from_memory(&bytes)
-        .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
+    // TGA has no magic bytes to guess from; the extension decides.
+    let img = if has_ext(path, &["tga"]) {
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+    } else {
+        image::load_from_memory(&bytes)
+    }
+    .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
     let (width, height) = img.dimensions();
     let (img, floats) = match img {
         image::DynamicImage::ImageRgba32F(buf) => (None, Some(buf.into_raw())),
@@ -545,16 +530,51 @@ fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8
     out
 }
 
-/// Import one TIFF/PNG as a KCD texture. Options mirror the exporter:
-/// `separate_gloss` reads `<stem>_alpha.*` as the companion,
-/// `save_raw_dds` writes one combined `.dds` instead of the split set,
-/// `delete_sources` removes the input image(s) after success.
-pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
+/// One image encoded as a KCD texture set, not yet written:
+/// `(suffix, bytes)` parts (`""` main, `.1…N`, `.a`, `.1a…`)
+/// plus the facts a confirm/report needs. Splitting encode
+/// from write lets replace-in-place name every file before
+/// anything on disk changes.
+pub struct EncodedImport {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub width: u32,
+    pub height: u32,
+    pub profile: crate::image::FormatProfile,
+    /// Profile came from `Options::profile`, not suffix detection.
+    pub profile_manual: bool,
+    /// Encode target actually used (`BC7`, `RGBA8` for tiny…).
+    pub target_label: &'static str,
+    pub warnings: Vec<String>,
+    /// `<stem>_alpha.*` consumed as the gloss companion.
+    pub alpha_source: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for EncodedImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodedImport")
+            .field("files", &self.files.len())
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Encode one PNG/TGA/TIFF/JPEG image as a KCD texture set.
+/// `profile_name` is the destination texture file name whose
+/// suffix selects the profile when `opts.profile` is `None`
+/// (replace-in-place: the existing texture's name, not the
+/// picked image's). `save_raw_dds` = one combined `.dds`
+/// (+ trimmed `.a`) instead of the split set; either way a
+/// full mip chain is generated.
+pub fn encode_import(input: &Path, opts: &Options, profile_name: &str) -> Result<EncodedImport> {
     use crate::image::FormatProfile;
     use crate::tex::codec::{encode_dds, encode_dds_srgb, Target};
 
     let name = stem(input);
-    let profile = FormatProfile::detect(&format!("{name}.png"));
+    let profile = opts
+        .profile
+        .unwrap_or_else(|| FormatProfile::detect(profile_name));
     let mut decoded = decode_image_file(input)?;
     let (w, h) = (decoded.width, decoded.height);
     let floats = decoded.floats.take();
@@ -563,12 +583,24 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     if w == 0 || h == 0 {
         return Err(TexError::msg("image has zero size"));
     }
+    let mut warnings = Vec::new();
+    if !w.is_power_of_two() || !h.is_power_of_two() {
+        warnings.push(format!(
+            "Dimensions {w}×{h} are not power-of-two; the game may reject this texture."
+        ));
+    }
+    if w < 4 || h < 4 {
+        warnings.push("Texture is smaller than 4×4; written uncompressed (RGBA8).".into());
+    }
+    if w > 8192 || h > 8192 {
+        warnings.push(format!("Texture is very large ({w}×{h})."));
+    }
 
     // alpha/gloss companion source
     let mut alpha_plane: Option<Vec<u8>> = None;
     let mut alpha_source: Option<PathBuf> = None;
     if opts.separate_gloss {
-        for ext in ["tif", "tiff", "png"] {
+        for ext in ["tif", "tiff", "png", "tga"] {
             let candidate = input.with_file_name(format!("{name}_alpha.{ext}"));
             if candidate.is_file() {
                 let alpha_img = decode_image_file(&candidate)?;
@@ -632,20 +664,8 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     } else {
         encode_dds(&pixels, w, h, target, true)?
     };
-
-    let dir = output_dir(opts, input);
-    let base = match &opts.output {
-        Output::File(f) => f.clone(),
-        _ => dir.join(format!("{name}.dds")),
-    };
-    if same_path(&base, input) {
-        return Err(TexError::msg(
-            "output file is the input image; refusing to overwrite it",
-        ));
-    }
-    // Encode the alpha companion before writing anything:
-    // its failure used to leave the main texture (and stale
-    // parts already removed) as a partial import.
+    // Encode the alpha companion before producing any part:
+    // its failure must not leave a partial set anywhere.
     let alpha_dds = alpha_plane
         .map(|plane| {
             let rgba: Vec<u8> = plane.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
@@ -658,29 +678,77 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         })
         .transpose()?;
 
-    std::fs::create_dir_all(&dir)?;
-
-    let mut written = Vec::new();
-    if opts.save_raw_dds {
-        // one combined, unsplit .dds
-        write_atomic(&base, &encoded)?;
-        written.push(base.clone());
-        // stale split parts would shadow the combined file in the game
-        remove_stale_parts(&base, 1, "");
+    let mut files = if opts.save_raw_dds {
+        vec![(String::new(), encoded)]
     } else {
-        written.extend(write_split_dds(&encoded, &base, false)?);
-    }
-
+        crate::tex::set::split_parts(&encoded, false)?
+    };
     if let Some(alpha_dds) = alpha_dds {
         if opts.save_raw_dds {
-            let p = suffixed(&base, ".a");
-            write_atomic(&p, &alpha_dds[4.min(alpha_dds.len())..])?;
-            written.push(p);
+            files.push((
+                ".a".to_owned(),
+                alpha_dds[4.min(alpha_dds.len())..].to_vec(),
+            ));
         } else {
-            written.extend(write_split_dds(&alpha_dds, &base, true)?);
+            files.extend(crate::tex::set::split_parts(&alpha_dds, true)?);
         }
+    }
+    Ok(EncodedImport {
+        files,
+        width: w,
+        height: h,
+        profile,
+        profile_manual: opts.profile.is_some(),
+        target_label: FormatProfile::target_label(target),
+        warnings,
+        alpha_source,
+    })
+}
+
+/// Import one image as a KCD texture. Options mirror the exporter:
+/// `separate_gloss` reads `<stem>_alpha.*` as the companion,
+/// `save_raw_dds` writes one combined `.dds` instead of the split set,
+/// `delete_sources` removes the input image(s) after success.
+/// Stale split parts from a previous, larger texture are removed
+/// so they cannot corrupt the new chain.
+pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
+    let name = stem(input);
+    let dir = output_dir(opts, input);
+    let base = match &opts.output {
+        Output::File(f) => f.clone(),
+        _ => dir.join(format!("{name}.dds")),
+    };
+    if same_path(&base, input) {
+        return Err(TexError::msg(
+            "output file is the input image; refusing to overwrite it",
+        ));
+    }
+    // Profile by the destination name when an output file was
+    // named explicitly, else the input stem (same stem).
+    let profile_name = base
+        .file_name()
+        .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+    let encoded = encode_import(input, opts, &profile_name)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut written = Vec::with_capacity(encoded.files.len());
+    let mut colour_parts = 0usize;
+    let mut alpha_parts = 0usize;
+    for (suffix, bytes) in &encoded.files {
+        if suffix.ends_with('a') {
+            alpha_parts += 1;
+        } else {
+            colour_parts += 1;
+        }
+        let path = suffixed(&base, suffix);
+        write_atomic(&path, bytes)?;
+        written.push(path);
+    }
+    // Stale parts past the new chain (or a whole stale alpha
+    // companion) would shadow the new texture in the game.
+    remove_stale_parts(&base, colour_parts.max(1), "");
+    if alpha_parts > 0 {
+        remove_stale_parts(&base, alpha_parts, "a");
     } else {
-        // no companion anymore: remove a stale one
         let stale = suffixed(&base, ".a");
         if stale.exists() {
             // Stale split part cleanup; failure only leaves a
@@ -689,21 +757,22 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             remove_stale_parts(&base, 1, "a");
         }
     }
-
     if opts.delete_sources {
         delete_unkept(
             &written,
-            std::iter::once(input).chain(alpha_source.as_deref()),
+            std::iter::once(input).chain(encoded.alpha_source.as_deref()),
         );
     }
     Ok(written)
 }
 
-/// All importable images of a folder (`.tif`/`.tiff`/`.png`, minus
-/// `<stem>_alpha.*` companions, which are consumed by their colour map).
+/// All importable images of a folder (`.tif`/`.tiff`/`.png`/
+/// `.tga`/`.jpg`/`.jpeg`, minus `<stem>_alpha.*` companions,
+/// which are consumed by their colour map).
 pub fn collect_import_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     collect_matching(dir, recursive, |p| {
-        has_ext(p, &["tif", "tiff", "png"]) && !stem(p).to_ascii_lowercase().ends_with("_alpha")
+        has_ext(p, &["tif", "tiff", "png", "tga", "jpg", "jpeg"])
+            && !stem(p).to_ascii_lowercase().ends_with("_alpha")
     })
 }
 
@@ -721,7 +790,7 @@ pub fn import_batch(
         output_dir,
         opts,
         recursive,
-        "No .tif/.png files found",
+        "No .tif/.png/.tga/.jpg files found",
         import,
     )
 }

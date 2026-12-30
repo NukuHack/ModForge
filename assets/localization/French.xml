@@ -1490,4 +1490,49 @@
 		<Cell/>
 		<Cell>Ajuster</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>Remplacer…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>Remplacer dans le mod…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>Remplacer la texture ?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>Profil :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>Auto (par suffixe)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>Sortie :</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>Comme l'existante</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>Ensemble divisé</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>Combinée</Cell>
+	</Row>
 </Table>

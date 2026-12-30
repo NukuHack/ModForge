@@ -1490,4 +1490,49 @@
 		<Cell/>
 		<Cell>适应</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>替换…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>替换到模组…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>替换纹理？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>配置：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>自动（按后缀）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>输出：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>与现有相同</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>分割集</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>合并</Cell>
+	</Row>
 </Table>

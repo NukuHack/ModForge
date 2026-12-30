@@ -1490,4 +1490,49 @@
 		<Cell/>
 		<Cell>Fit</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>Replace…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>Replace into mod…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>Replace texture?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>Profile:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>Auto (by suffix)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>Output:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>Match existing</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>Split set</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>Combined</Cell>
+	</Row>
 </Table>

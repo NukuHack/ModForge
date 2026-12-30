@@ -21,6 +21,19 @@ pub enum FormatProfile {
 }
 
 impl FormatProfile {
+    /// Every profile, in table order (manual-override pickers).
+    pub const ALL: [Self; 9] = [
+        Self::Diffuse,
+        Self::Normal,
+        Self::Specular,
+        Self::Gloss,
+        Self::AmbientOcclusion,
+        Self::Emissive,
+        Self::Mask,
+        Self::Id,
+        Self::Unknown,
+    ];
+
     /// (profile, display name, target, sRGB, filename suffixes) in
     /// suffix-detection order (first match wins).
     #[rustfmt::skip]

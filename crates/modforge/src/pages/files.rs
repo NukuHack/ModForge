@@ -8,12 +8,12 @@
 //! the Load button, Settings Load now, or the startup toggle.
 
 use super::{
-    attr_rows, detail_column_ui, form_text_toggle, kind_count, kind_status_line, list_column_ui,
-    list_selectable, list_width, loading_placeholder, mod_folder, muted_label, muted_small,
-    pick_folder, related_row, search_field, text_buffer_ui, truncated_label, vscroll_rows,
-    warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget, ItemTextureRef, JobMsg,
-    MaterialTextureRef, PageSource, PathBuf, PendingFileWrite, TextBuffer, TextureRefsCache,
-    TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    attr_rows, combo_value, detail_column_ui, form_text_toggle, kind_count, kind_status_line,
+    list_column_ui, list_selectable, list_width, loading_placeholder, mod_folder, muted_label,
+    muted_small, pick_folder, related_row, search_field, text_buffer_ui, truncated_label,
+    vscroll_rows, warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget,
+    ItemTextureRef, JobMsg, MaterialTextureRef, PageSource, PathBuf, PendingFileWrite, TextBuffer,
+    TextureRefsCache, TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, same_texture_set,
@@ -1102,6 +1102,7 @@ impl App {
         let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
         self.handle_file_action(ui, target, entry, action.as_ref());
         if textures && modforge_core::files::is_texture_file(&entry.inner) {
+            self.texture_replace_ui(ui, target, entry);
             self.texture_used_by_ui(ui, entry);
         }
         let kind = self.browser.kind;
@@ -1859,6 +1860,207 @@ impl App {
         if save_png {
             self.save_texture_png(target, entry);
         }
+    }
+
+    /// Replace/import row (Textures kind): pick a
+    /// PNG/TGA/TIFF/JPEG, encode on a worker with the
+    /// profile (by destination suffix, manual override) and
+    /// output shape (match existing set by default), then
+    /// confirm a plan naming every write/overwrite/stale
+    /// removal/backup. Loose mod/custom textures replace in
+    /// place; pak entries and base-game textures are never
+    /// written over — they clone-then-replace into the
+    /// chosen mod (the Clone-into-mod selector above; a
+    /// mod's own pak texture defaults to that mod, landing
+    /// as a loose override in its Data).
+    fn texture_replace_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        use modforge_core::tex::replace::SetShape;
+        use modforge_core::tex::set::PartKind;
+        let set = clone_set(&self.files_state(target).entries, entry);
+        let existing_split = set.iter().any(|member| {
+            matches!(
+                modforge_core::tex::set::part_kind(&member.inner),
+                Some((_, PartKind::Colour(_)))
+            )
+        });
+        let base_inner = modforge_core::tex::set::part_kind(&entry.inner).map_or_else(
+            || {
+                // Raster .tif/.tiff: the DDS set takes its stem.
+                let stem = entry
+                    .inner
+                    .rsplit_once('.')
+                    .map_or(entry.inner.as_str(), |(stem, _)| stem);
+                format!("{stem}.dds")
+            },
+            |(base, _)| base.to_owned(),
+        );
+        let loaded_source = self
+            .files_state(target)
+            .loaded_source
+            .clone()
+            .unwrap_or_else(|| {
+                self.browser.kinds[BrowserKind::Textures]
+                    .list
+                    .pointed
+                    .clone()
+            });
+        let in_place = entry.loose.is_some() && loaded_source != PageSource::BaseGame;
+        let dest_mod = self
+            .files_state(target)
+            .clone_mod
+            .or_else(|| loaded_source.mod_index());
+        let (mut profile, mut shape, mut separate_gloss) = {
+            let state = self.files_state(target);
+            (state.tex_profile, state.tex_shape, state.tex_separate_gloss)
+        };
+        let mut replace_clicked = false;
+        ui.horizontal_wrapped(|ui| {
+            let auto = self.t("ui_tex_profile_auto");
+            let selected = profile.map_or(auto.as_str(), |p| p.display_name());
+            let profile_label = self.t("ui_tex_profile");
+            combo_value(
+                ui,
+                "tex_replace_profile",
+                &profile_label,
+                selected,
+                &mut profile,
+                std::iter::once((None, auto.as_str())).chain(
+                    modforge_core::image::FormatProfile::ALL
+                        .into_iter()
+                        .map(|p| (Some(p), p.display_name())),
+                ),
+            );
+            let (match_label, split_label, combined_label) = (
+                self.t("ui_tex_shape_match"),
+                self.t("ui_tex_shape_split"),
+                self.t("ui_tex_shape_combined"),
+            );
+            let shape_text = match shape {
+                SetShape::MatchExisting => match_label.as_str(),
+                SetShape::Split => split_label.as_str(),
+                SetShape::Combined => combined_label.as_str(),
+            };
+            let shape_label = self.t("ui_tex_output_shape");
+            combo_value(
+                ui,
+                "tex_replace_shape",
+                &shape_label,
+                shape_text,
+                &mut shape,
+                [
+                    (SetShape::MatchExisting, match_label.as_str()),
+                    (SetShape::Split, split_label.as_str()),
+                    (SetShape::Combined, combined_label.as_str()),
+                ],
+            );
+            ui.checkbox(&mut separate_gloss, self.t("ui_kcd_separate_gloss"));
+            let button_label = self.t(if in_place {
+                "ui_tex_replace"
+            } else {
+                "ui_tex_replace_into_mod"
+            });
+            let button = ui.add_enabled(
+                self.busy.is_none() && (in_place || dest_mod.is_some()),
+                egui::Button::new(button_label),
+            );
+            let button = if in_place {
+                button.on_hover_text(
+                    "Encode a PNG/TGA/TIFF/JPEG over this loose texture set (confirm names every file)",
+                )
+            } else if dest_mod.is_some() {
+                button.on_hover_text(
+                    "Pak/base-game texture: write the replacement as loose files into the chosen mod, never over the pak",
+                )
+            } else {
+                button.on_hover_text("Choose a destination mod in Clone into mod first")
+            };
+            replace_clicked = button.clicked();
+            if let Some((done, total)) = self.texture_job_progress {
+                muted_small(ui, format!("{done}/{total}"));
+            }
+        });
+        let state = self.files_state_mut(target);
+        state.tex_profile = profile;
+        state.tex_shape = shape;
+        state.tex_separate_gloss = separate_gloss;
+        if !replace_clicked {
+            return;
+        }
+        if self.files_state(target).dirty() {
+            self.error(
+                "Unsaved raw edits in this list — save or discard them before replacing a texture."
+                    .to_owned(),
+            );
+            return;
+        }
+        let Some(input) = rfd::FileDialog::new()
+            .add_filter("Image", &["png", "tga", "tif", "tiff", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        // Destination base + stale extras + reload decision.
+        let (dest_base, extra_removals, reload_after) = if in_place {
+            let loose = entry.loose.clone().expect("in_place means loose");
+            let file_name = base_inner.rsplit('/').next().unwrap_or(&base_inner);
+            let dest = loose
+                .parent()
+                .map_or_else(|| PathBuf::from(file_name), |dir| dir.join(file_name));
+            let extra = if modforge_core::files::is_split_dds_member(&entry.inner) {
+                Vec::new()
+            } else {
+                vec![loose]
+            };
+            (dest, extra, true)
+        } else {
+            let Some(mod_index) = dest_mod else {
+                return;
+            };
+            let Some(forge) = self.forge.as_ref() else {
+                return;
+            };
+            let Some(m) = forge.mods.get(mod_index) else {
+                self.error("Destination mod no longer exists.".to_owned());
+                return;
+            };
+            let base = modforge_core::paths::existing_child_ci(
+                &mod_folder(&forge.user_config.game_dir, &m.id),
+                "Data",
+            );
+            let dest = base.join(modforge_core::paths::canonical_inner_path(&base_inner));
+            let reload = loaded_source == PageSource::Mod(mod_index);
+            (dest, Vec::new(), reload)
+        };
+        let backup_dir = self
+            .forge
+            .as_ref()
+            .map_or_else(modforge_core::paths::config_dir, |f| f.config_dir.clone())
+            .join("Backups")
+            .join("texture-replace")
+            .join(
+                dest_base
+                    .file_stem()
+                    .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned()),
+            );
+        self.spawn_job("ui_loading", move |tx| {
+            let _ = tx.send(JobMsg::TextureJobProgress(0, 1));
+            let result = modforge_core::tex::replace::plan_replace(
+                &modforge_core::tex::replace::ReplaceRequest {
+                    input,
+                    dest_base,
+                    existing_split,
+                    shape,
+                    profile,
+                    separate_gloss,
+                    backup_dir,
+                    extra_removals,
+                },
+            )
+            .map(Box::new)
+            .map_err(|e| e.to_string());
+            let _ = tx.send(JobMsg::TextureJobProgress(1, 1));
+            let _ = tx.send(JobMsg::TextureReplacePlanned(result, reload_after));
+        });
     }
 
     /// Key of the reverse texture-reference indexes for

@@ -897,6 +897,12 @@ pub enum ConfirmAction {
     /// Clone/extract overwriting an existing file (payload
     /// parked in `App::pending_write`).
     OverwriteFile,
+    /// Texture replace confirmed (encoded plan parked in
+    /// `App::pending_texture_replace`); reload the Textures
+    /// index afterwards when the destination is its source.
+    ReplaceTexture {
+        reload_after: bool,
+    },
 }
 
 /// lives here (not in `ConfirmAction`) because it can carry a

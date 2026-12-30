@@ -479,6 +479,34 @@ impl App {
                 self.discard_confirmed = false;
             }
             ConfirmAction::OverwriteFile => self.run_pending_write(),
+            ConfirmAction::ReplaceTexture { reload_after } => {
+                if let Some(plan) = self.pending_texture_replace.take() {
+                    self.spawn_job("ui_loading", move |tx| {
+                        let result = modforge_core::tex::replace::apply_replace(&plan)
+                            .map(|outcome| {
+                                let mut msg = format!(
+                                    "Replaced {} ({} file(s) written",
+                                    plan.dest_base.display(),
+                                    outcome.written.len()
+                                );
+                                if !outcome.removed.is_empty() {
+                                    use std::fmt::Write as _;
+                                    let _ =
+                                        write!(msg, ", {} stale removed", outcome.removed.len());
+                                }
+                                msg.push(')');
+                                if let Some(dir) = &outcome.backup_dir {
+                                    use std::fmt::Write as _;
+                                    let _ =
+                                        write!(msg, "; originals backed up in {}", dir.display());
+                                }
+                                msg
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(JobMsg::TextureReplaced(result, reload_after));
+                    });
+                }
+            }
             ConfirmAction::ExportAnyway { index, incomplete } => {
                 self.start_export(index, GameRunningGate::Confirmed, incomplete);
             }

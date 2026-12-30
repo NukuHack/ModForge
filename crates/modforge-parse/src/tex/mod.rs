@@ -3,6 +3,7 @@
 //! * [`kcd`]     – Kingdom Come split-DDS loader (`x.dds`, `x.dds.1..N`, `x.dds.a`, `x.dds.1a..`)
 //! * [`convert`] – KCD texture -> TIFF / raw DDS pipeline (port of `KCDTextureExporter`)
 //! * [`codec`]   – plain DDS decode / encode helpers (icons, imports)
+//! * [`replace`] – replace-in-place plan/apply (encode, confirm, backup)
 //! * [`set`]     – typed split-set unit: part kinds,
 //!   header/format detection, diagnosis, disassembly
 //!
@@ -11,6 +12,7 @@
 pub mod codec;
 pub mod convert;
 pub mod kcd;
+pub mod replace;
 pub mod set;
 
 use std::fmt;

@@ -1228,6 +1228,12 @@ pub struct FilesState {
     pub texture_total_cache: Option<(String, usize)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
+    /// Textures replace: manual profile override
+    /// (`None` = by destination suffix), output shape and
+    /// separate-gloss companion reading.
+    pub tex_profile: Option<modforge_core::image::FormatProfile>,
+    pub tex_shape: modforge_core::tex::replace::SetShape,
+    pub tex_separate_gloss: bool,
     /// Add-attribute / add-element drafts keyed by element path.
     pub drafts: std::collections::HashMap<String, (String, String)>,
     /// Hex preview page size in KB (shared across files/clicks;

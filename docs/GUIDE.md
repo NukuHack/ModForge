@@ -558,6 +558,31 @@ alpha-only set previews the alpha). **Channel** isolates
 RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
 and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
 **Save as PNG…** converts the assembled texture.
+**Replace…** imports a PNG/TGA/TIFF/JPEG over the selected
+set: BC encode by format profile (destination suffix —
+`_dif` BC7 sRGB, `_ddna` BC5, `_id` RGBA8, … — with a manual
+**Profile** override), full mip chain, alpha/gloss split into
+the `.a` companion (merged alpha channel, or a separate
+`<stem>_alpha.*` file with the gloss checkbox), and output
+shape **Match existing** by default (split `.1…N`/`.a` when
+the current set ships mip parts, one combined `.dds`
+otherwise; both forceable). Encoding runs on a worker and
+nothing is written until the confirm names every file
+written (new vs overwrite, with sizes), every stale part of
+the old set that will be removed, and the backup folder
+(`Backups/texture-replace/<stem>` in the config dir) the
+originals are copied to first — a failed backup aborts
+before any write, and cancelling changes nothing. Loose
+mod/custom textures replace in place (a `.tif` source is
+superseded by the DDS set and named as a removal);
+pak entries and base-game textures are never written over —
+**Replace into mod…** writes the replacement as loose files
+into the Clone-into-mod destination (a mod's own pak
+texture defaults to that mod), where stale loose parts at
+the destination are likewise named and backed up. The
+Textures list reloads after a replace into its own source;
+unsaved raw edits in the list block replacing until saved
+or discarded.
 Clone into mod / Extract carry the whole split set as one unit
 (every target is checked before the first file writes, so a blocked
 member cannot leave a half-cloned set), and
@@ -577,9 +602,9 @@ materials to search** widens the scope deliberately; clicking a
 referrer jumps to that item/material through the same relation
 navigation as forward links (nothing loads by itself). At most
 200 rows per group are shown, with the remainder counted. For
-TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
+TIFF/PNG/TGA ⇄ split-DDS conversion with format profiles, gloss
 split/merge and batch mode, use the KCD Texture Exporter/Importer
-page; replacing a texture in place is not here yet (ROADMAP).
+page.
 
 *Technical:* assembly reuses the core split-DDS loader in memory
 (`tex::kcd::assemble_parts`), classification/format/diagnosis the

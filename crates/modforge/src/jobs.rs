@@ -229,6 +229,19 @@ pub enum JobMsg {
         String,
         Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
     ),
+    /// Texture replace encoded on a worker, awaiting the
+    /// confirm modal (plan names every write/removal);
+    /// bool = reload the Textures index after applying.
+    TextureReplacePlanned(
+        Result<Box<modforge_core::tex::replace::ReplacePlan>, String>,
+        bool,
+    ),
+    /// Confirmed texture replace applied (Ok = success
+    /// toast); bool = reload the Textures index.
+    TextureReplaced(Result<String, String>, bool),
+    /// Texture worker progress (done, total) for the
+    /// detail pane; cleared on JobDone.
+    TextureJobProgress(usize, usize),
     /// Materials page: collect .mtl from a folder/pak/game
     /// Data. Last field: fingerprint of the dirty state the
     /// user confirmed discarding at spawn (`None` = clean or

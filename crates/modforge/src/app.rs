@@ -71,6 +71,15 @@ pub struct App {
     /// modal, so two parked writes can never both be
     /// awaiting an answer).
     pub pending_write: Option<crate::pages::PendingFileWrite>,
+    /// Encoded texture-replace plan parked behind its
+    /// confirm modal (dropped on cancel, bytes and all).
+    pub pending_texture_replace: Option<Box<modforge_core::tex::replace::ReplacePlan>>,
+    /// Reload the Textures index once the replace job's
+    /// JobDone clears busy (spawning from its result
+    /// handler would be refused as busy).
+    pub pending_texture_reload: bool,
+    /// (done, total) of the running texture worker job.
+    pub texture_job_progress: Option<(usize, usize)>,
     /// True only while a confirmed discard action runs:
     /// guards let it through without pre-clearing dirty
     /// flags, so a failed/refused action leaves the dirty
@@ -337,6 +346,9 @@ impl App {
             modal: None,
             pending_discard: None,
             pending_write: None,
+            pending_texture_replace: None,
+            pending_texture_reload: false,
+            texture_job_progress: None,
             discard_confirmed: false,
             tx,
             rx,
@@ -2016,6 +2028,7 @@ impl App {
             state.list.pending_source = None;
         }
         self.pending_write = None;
+        self.pending_texture_replace = None;
     }
 
     /// Drop every cached preview/detail derived from data
@@ -2793,6 +2806,7 @@ impl App {
                 JobMsg::EntitiesLoaded(token, entities) => self.on_entities_loaded(token, entities),
                 JobMsg::JobDone => {
                     self.busy = None;
+                    self.texture_job_progress = None;
                     // A merge build that landed just before
                     // this JobDone queued its export here:
                     // the busy slot it needed is free now.
@@ -2947,6 +2961,27 @@ impl App {
                 JobMsg::TexturePreviewLoaded(location, result) => {
                     self.on_texture_preview_loaded(ctx, location, result);
                 }
+                JobMsg::TextureReplacePlanned(result, reload_after) => match result {
+                    Ok(plan) => {
+                        let body = plan.describe();
+                        self.pending_texture_replace = Some(plan);
+                        let title = self.t("ui_tex_replace_title");
+                        self.confirm(title, body, ConfirmAction::ReplaceTexture { reload_after });
+                    }
+                    Err(msg) => self.error(msg),
+                },
+                JobMsg::TextureReplaced(result, reload_after) => match result {
+                    Ok(msg) => {
+                        self.success(msg);
+                        if reload_after {
+                            self.pending_texture_reload = true;
+                        }
+                    }
+                    Err(msg) => self.error(msg),
+                },
+                JobMsg::TextureJobProgress(done, total) => {
+                    self.texture_job_progress = Some((done, total));
+                }
                 JobMsg::MaterialsLoaded(token, label, entries, skipped, discard) => {
                     self.on_materials_loaded(token, label, entries, skipped, discard.as_deref());
                 }
@@ -2995,6 +3030,14 @@ impl App {
         if self.pending_reload_all && self.busy.is_none() {
             self.pending_reload_all = false;
             self.reload_all();
+        }
+        if self.pending_texture_reload && self.busy.is_none() {
+            self.pending_texture_reload = false;
+            let source = self.browser.kinds[BrowserKind::Textures]
+                .list
+                .pointed
+                .clone();
+            self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
         }
     }
 
