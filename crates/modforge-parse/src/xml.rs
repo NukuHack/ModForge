@@ -1,6 +1,8 @@
 //! Minimal ordered XML DOM: attribute order preserved, external entities
 //! never resolved, BOM sniffing like the Java loaders (UTF-8/16LE/16BE).
 
+pub mod trivia;
+
 use crate::util::escape_xml_into;
 use std::fmt::Write as _;
 
