@@ -30,6 +30,7 @@ pub mod export_presets;
 pub mod game_process;
 pub mod mod_merge;
 pub mod model;
+pub mod model_export;
 pub mod mods;
 pub mod paths;
 pub mod ptf_convert;

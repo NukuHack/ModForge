@@ -79,6 +79,13 @@ macro_rules! define_user_config {
             pub game_dir: String,
             pub user_name: String,
             pub nexus_mods_dir: String,
+            /// Cryengine Converter executable (or folder
+            /// containing it) for model GLB export; empty =
+            /// auto-discover (tools folder, then PATH).
+            pub converter_path: String,
+            /// Blender executable (or folder containing it)
+            /// for Open in Blender; empty = auto-discover.
+            pub blender_path: String,
             pub language: Language,
             $(#[doc = $doc] pub $field: bool,)*
             /// Format version read from disk (never downgraded on save:
@@ -94,6 +101,8 @@ macro_rules! define_user_config {
                     game_dir: String::new(),
                     user_name: String::new(),
                     nexus_mods_dir: String::new(),
+                    converter_path: String::new(),
+                    blender_path: String::new(),
                     language: Language::ENGLISH,
                     $($field: $default,)*
                     version: 1,
@@ -123,6 +132,8 @@ macro_rules! define_setting_keys {
             ("gameDir", "path"),
             ("userName", "name"),
             ("nexusModsDir", "path"),
+            ("converterPath", "path (empty = auto-discover)"),
+            ("blenderPath", "path (empty = auto-discover)"),
             ("language", "ISO code or name, e.g. en, hu, English"),
             $(($key, "true/false"),)*
         ];
@@ -180,6 +191,12 @@ impl UserConfig {
         if let Some(v) = get_str("nexusModsDir") {
             cfg.nexus_mods_dir = v;
         }
+        if let Some(v) = get_str("converterPath") {
+            cfg.converter_path = v;
+        }
+        if let Some(v) = get_str("blenderPath") {
+            cfg.blender_path = v;
+        }
         if let Some(code) = get_str("language") {
             cfg.language = Language::from_any(&code).unwrap_or(Language::ENGLISH);
         }
@@ -199,7 +216,13 @@ impl UserConfig {
             .filter(|(k, _)| {
                 !matches!(
                     k.as_str(),
-                    "version" | "gameDir" | "userName" | "nexusModsDir" | "language"
+                    "version"
+                        | "gameDir"
+                        | "userName"
+                        | "nexusModsDir"
+                        | "converterPath"
+                        | "blenderPath"
+                        | "language"
                 ) && !known.contains(&k.as_str())
             })
             .map(|(k, v)| (k.clone(), v.to_string()))
@@ -217,6 +240,8 @@ impl UserConfig {
         obj.insert("gameDir".into(), self.game_dir.clone().into());
         obj.insert("userName".into(), self.user_name.clone().into());
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());
+        obj.insert("converterPath".into(), self.converter_path.clone().into());
+        obj.insert("blenderPath".into(), self.blender_path.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
         for (key, value) in self.bool_fields() {
             obj.insert(key.into(), value.into());
@@ -238,6 +263,8 @@ impl UserConfig {
             ("gameDir", self.game_dir.clone()),
             ("userName", self.user_name.clone()),
             ("nexusModsDir", self.nexus_mods_dir.clone()),
+            ("converterPath", self.converter_path.clone()),
+            ("blenderPath", self.blender_path.clone()),
             ("language", self.language.iso_code().to_owned()),
         ];
         out.extend(
@@ -301,6 +328,14 @@ impl UserConfig {
             "nexusmodsdir" => {
                 value.clone_into(&mut self.nexus_mods_dir);
                 "nexusModsDir"
+            }
+            "converterpath" => {
+                value.clone_into(&mut self.converter_path);
+                "converterPath"
+            }
+            "blenderpath" => {
+                value.clone_into(&mut self.blender_path);
+                "blenderPath"
             }
             "language" => {
                 self.language = Language::from_any(value.trim()).ok_or_else(|| {
