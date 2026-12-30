@@ -146,17 +146,23 @@ first two before the page so preview/validation share them):
   2026-12-21 (every truncation, header byte flips, extreme field
   values, seeded garbage/mutations through validator + decoder,
   never panics). Remaining: unknown-format reporting beyond the
-  header checks.
-- Format detection shared by page/CLI/merge (one place deciding
-  BC type, sRGB, alpha, split-set membership from name+header,
-  not name alone).
+  header checks (format detection now names unknown formats
+  in preview/`tex info` notes; a validate finding for them
+  still needs corpus evidence).
+- Format detection shared by page/CLI/merge: landed 2026-12-30
+  as the typed set unit (`tex::set`: part kinds, BC/sRGB/alpha
+  from name+header, diagnosis, disassembly), reused by
+  `--validate`, `tex info` and the importer. Merge still
+  groups by name (its units are whole sets by construction).
 - Thumbnail caching + lazy decode at base-game scale: index from
   central directories only, decode smallest mip first for list
   thumbnails, bounded cache, worker-thread decode, no full-res
   decode for off-screen rows.
-- `.dds.*` part assembly/disassembly as a typed core unit
-  (missing/extra/orphan parts diagnosed, part order/mip sizes
-  validated), reused by page, tex CLI, merge and export packing.
+- `.dds.*` part assembly/disassembly as a typed core unit:
+  landed 2026-12-30 (same `tex::set`; missing/extra/inert/
+  orphan parts and mip sizes diagnosed, importer writes its
+  disassembly). Page reuse lands with the preview-depth work
+  below; merge/export packing still group by name.
 - Validation: power-of-two dimensions where the profile requires
   it, complete mip chain down to 1×1 (or the game's floor),
   alpha companion present when profile expects gloss/alpha,

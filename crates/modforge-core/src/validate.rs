@@ -229,78 +229,13 @@ pub fn is_main_dds(inner: &str) -> bool {
 }
 
 /// Problems in a main `.dds` header, joined for the finding
-/// detail; `None` = nothing to flag. `bytes` is the first
-/// [`DDS_DX10_HEADER_BYTES`] bytes (or the whole file when
-/// shorter — under a header is [`FindingKind::TruncatedDds`]'s
-/// call, reported by name+size, so this stays silent there),
-/// `total_size` the entry's full size. Only shapes that cannot
-/// be a texture are flagged — magic, the two fixed header
-/// sizes, zero dimensions, a mip count larger than the
-/// dimensions can hold (or zero while the mip flag claims
-/// one), a FourCC pixel format with no FourCC, a DX10 FourCC
-/// whose extension header is cut off or names no format.
-/// Non-power-of-two dimensions and unusual formats are the
-/// mod's business (UI textures are legitimately NPOT) and
-/// pass.
+/// detail; `None` = nothing to flag. The check itself is
+/// the typed set unit's ([`crate::tex::set::header_problems`],
+/// shared with preview/CLI format detection); this keeps
+/// the validator's public name.
 #[must_use]
 pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
-    if bytes.len() < DDS_HEADER_BYTES as usize {
-        return None;
-    }
-    let u32_at = |off: usize| {
-        u32::from_le_bytes(
-            bytes[off..off + 4]
-                .try_into()
-                .expect("header slice checked"),
-        )
-    };
-    let mut problems: Vec<String> = Vec::new();
-    if &bytes[..4] != b"DDS " {
-        problems.push("bad magic (not \"DDS \")".to_owned());
-    }
-    if u32_at(4) != 124 {
-        problems.push(format!("header size {} (want 124)", u32_at(4)));
-    }
-    let (height, width) = (u32_at(12), u32_at(16));
-    if width == 0 || height == 0 {
-        problems.push(format!("zero dimension ({width}x{height})"));
-    } else if u32_at(8) & 0x2_0000 != 0 {
-        // DDSD_MIPMAPCOUNT: only then is dwMipMapCount
-        // meaningful — without the flag the field is unused
-        // and writers leave anything in it, so flagging a
-        // large value there warned on legal textures.
-        // Levels in a full chain down to 1x1; more mips than
-        // that is a lying header no loader can honour.
-        let max_mips = 32 - width.max(height).leading_zeros();
-        let mips = u32_at(28);
-        if mips > max_mips {
-            problems.push(format!(
-                "mip count {mips} exceeds the {max_mips} levels {width}x{height} can hold"
-            ));
-        } else if mips == 0 {
-            problems.push("mip flag set but mip count is 0".to_owned());
-        }
-    }
-    if u32_at(76) != 32 {
-        problems.push(format!("pixel-format size {} (want 32)", u32_at(76)));
-    }
-    let four_cc = &bytes[84..88];
-    // DDPF_FOURCC gates the field: without it those bytes are
-    // the RGB bit count/masks union, not a FourCC at all.
-    let has_four_cc = u32_at(80) & 0x4 != 0;
-    if has_four_cc && four_cc == [0, 0, 0, 0] {
-        problems.push("FourCC pixel format with no FourCC".to_owned());
-    }
-    if has_four_cc && four_cc == b"DX10" {
-        if total_size < DDS_DX10_HEADER_BYTES {
-            problems.push(format!(
-                "DX10 header cut off ({total_size} bytes, want at least {DDS_DX10_HEADER_BYTES})"
-            ));
-        } else if bytes.len() >= 132 && u32_at(128) == 0 {
-            problems.push("DX10 header names no DXGI format".to_owned());
-        }
-    }
-    (!problems.is_empty()).then(|| problems.join("; "))
+    crate::tex::set::header_problems(bytes, total_size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, const_enum::VariantName)]

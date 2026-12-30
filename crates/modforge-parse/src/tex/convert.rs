@@ -6,7 +6,7 @@
 //!  * `*_id` textures: stay bit-exact (no float round trip).
 //!  * Everything else: 8-bit RGBA TIFF.
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
-use crate::tex::kcd::{self, header_len, suffixed, KcdTexture};
+use crate::tex::kcd::{self, suffixed, KcdTexture};
 use crate::tex::{Result, TexError};
 use crate::util::same_path;
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
@@ -424,55 +424,26 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
     }
 }
 
-/// Write a complete DDS as a KCD split set at `base` (`x.dds`): header +
-/// smallest mips (max dimension ≤ 64) in the main file, larger mips in
-/// `.1`, `.2`, … (`.1` = next larger than main). With `alpha`, files get
-/// the `a` suffix and the main header loses its magic, as in the game.
+/// Write a complete DDS as a KCD split set at `base` (`x.dds`):
+/// disassembly is the typed set unit's ([`crate::tex::set::split_parts`]
+/// — header + smallest mips in the main file, larger mips in
+/// `.1`, `.2`, …; alpha companion magic-trimmed), this only
+/// writes the parts and clears stale ones past the new chain.
 fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf>> {
-    let dds = rusty_dds::DdsView::parse(bytes)?; // zero-copy: only sizes/dims needed
-    let hl = header_len(bytes)?;
-    let mips = dds.header.mip_map_count.unwrap_or(1).max(1) as usize;
-    let mut sizes = Vec::with_capacity(mips);
-    for m in 0..mips {
-        sizes.push(dds.surface(SubresourceId::new(m as u32, 0, 0))?.data.len());
-    }
-    let data = &bytes[hl..];
-    if sizes.iter().sum::<usize>() != data.len() {
-        return Err(TexError::msg("encoded DDS payload size mismatch"));
-    }
-    // first mip that goes into the main file
-    let mut first_small = mips - 1;
-    for m in 0..mips {
-        let (w, h, _) = dds.mip_dimensions(m as u32)?;
-        if w.max(h) <= 64 {
-            first_small = m;
-            break;
-        }
-    }
-    let suffix = if alpha { "a" } else { "" };
-    let main_path = suffixed(base, if alpha { ".a" } else { "" });
-    if let Some(parent) = main_path.parent()
+    let parts = crate::tex::set::split_parts(bytes, alpha)?;
+    if let Some(parent) = base.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let mut written = Vec::new();
-    let offset_of = |m: usize| sizes[..m].iter().sum::<usize>();
-    let tail = &data[offset_of(first_small)..];
-    let mut main = Vec::with_capacity(hl + tail.len());
-    // companion header has no DDS magic
-    main.extend_from_slice(&bytes[if alpha { 4 } else { 0 }..hl]);
-    main.extend_from_slice(tail);
-    write_atomic(&main_path, &main)?;
-    written.push(main_path);
-    let mut part = 0usize;
-    for m in (0..first_small).rev() {
-        part += 1;
-        let p = suffixed(base, &format!(".{part}{suffix}"));
-        write_atomic(&p, &data[offset_of(m)..offset_of(m + 1)])?;
-        written.push(p);
+    let mut written = Vec::with_capacity(parts.len());
+    for (suffix, data) in &parts {
+        let path = suffixed(base, suffix);
+        write_atomic(&path, data)?;
+        written.push(path);
     }
-    remove_stale_parts(base, part + 1, suffix);
+    // parts[0] is the main; the rest are .1..N in order.
+    remove_stale_parts(base, parts.len(), if alpha { "a" } else { "" });
     Ok(written)
 }
 

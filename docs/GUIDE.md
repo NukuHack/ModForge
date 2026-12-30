@@ -818,6 +818,13 @@ engine as the `ModForge tex convert` / `ModForge tex import` CLI.
 and the alpha channel lives in a separate file that has to be merged back for
 editing and split out again for the game.
 
+`ModForge tex info <file.dds>` reports dimensions, mips, the detected
+format (BC type and sRGB from the header, not the name), companion
+parts, odd-but-legal header notes (NPOT, short mip chain, cubemap)
+and split-set problems (missing/extra/inert parts, mip sizes, alpha
+dimension mismatch) — the same typed set diagnosis `--validate`
+uses, so the three never disagree about a set.
+
 *Technical:* BC1/BC3/BC5/BC7/RGBA8 via `rusty_dds`; ID maps stay bit-exact;
 diffuse/emissive imports are tagged sRGB by format profile. Open question only
 real game files can settle: whether BC5 `_ddna` normals are UNORM or SNORM —
