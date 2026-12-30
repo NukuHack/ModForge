@@ -1157,7 +1157,7 @@ pub fn native_mods_cli(json: bool) -> std::process::ExitCode {
             .collect();
         println!(
             "{}",
-            serde_json::json!({"entries": entries, "warnings": report.warnings})
+            serde_json::json!({"entries": entries, "warnings": report.warnings, "notes": report.notes})
         );
     } else {
         print!("{}", report.to_text());
@@ -1268,6 +1268,100 @@ pub fn native_install_cli(archive: &std::path::Path, apply: bool) -> std::proces
             println!("installed {} file(s)", written.len());
             std::process::ExitCode::SUCCESS
         }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--scaffold-sound-pack <mod-folder> [--apply]`.
+pub fn scaffold_sound_pack_cli(folder: &std::path::Path, apply: bool) -> std::process::ExitCode {
+    let report = match modforge_core::validate::validate_mod_folder(folder) {
+        Ok(report) => report,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let Some(mod_id) = report.mod_id else {
+        return runtime_error(&format!(
+            "{}: no parseable mod.manifest modid to name the pack after",
+            folder.display()
+        ));
+    };
+    let dest = folder
+        .join("SoundFramework")
+        .join(format!("{mod_id}_sounds.ini"));
+    println!("create {} (Sound Framework pack scaffold)", dest.display());
+    if !apply {
+        println!("dry-run; re-run with --apply (refuses to overwrite an existing pack)");
+        return std::process::ExitCode::SUCCESS;
+    }
+    match modforge_core::framework_authoring::scaffold_sound_pack(folder, &mod_id) {
+        Ok(dest) => {
+            println!("written {}", dest.display());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--anim-patch <vanilla.adb> <modified.adb> <mod-id>
+/// <output> [--apply]`.
+pub fn anim_patch_cli(
+    vanilla: &std::path::Path,
+    modified: &std::path::Path,
+    mod_id: &str,
+    output: &std::path::Path,
+    apply: bool,
+) -> std::process::ExitCode {
+    let expected =
+        modforge_core::framework_authoring::adb_patch_name(&vanilla.display().to_string(), mod_id);
+    let out_name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !out_name.eq_ignore_ascii_case(&expected) {
+        return runtime_error(&format!(
+            "output must be named {expected} (the Animation Framework keys patches by <database>__<modid>.adb), got {out_name}"
+        ));
+    }
+    let parse = |path: &std::path::Path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| modforge_core::adb::AnimDb::parse(&bytes))
+    };
+    let (Some(vanilla_db), Some(modified_db)) = (parse(vanilla), parse(modified)) else {
+        return runtime_error("vanilla/modified .adb unreadable or not an <AnimDB> document");
+    };
+    let patch = modforge_core::framework_authoring::adb_patch(&vanilla_db, &modified_db);
+    println!(
+        "{}: {} changed option(s), {} removed, {} changed blend variant(s), {} new sub-database(s)",
+        output.display(),
+        patch.changed_options,
+        patch.removed_options,
+        patch.changed_blends,
+        patch.added_sub_dbs
+    );
+    for warning in &patch.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if patch.is_empty() {
+        println!("modified database matches vanilla; no patch written");
+        return std::process::ExitCode::SUCCESS;
+    }
+    if !apply {
+        println!("dry-run; re-run with --apply to write exactly this patch file");
+        return std::process::ExitCode::SUCCESS;
+    }
+    if output.symlink_metadata().is_ok() {
+        return runtime_error(&format!(
+            "refusing to overwrite existing {}",
+            output.display()
+        ));
+    }
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return runtime_error(&e.to_string());
+    }
+    match std::fs::write(output, patch.db.serialize()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => runtime_error(&e.to_string()),
     }
 }

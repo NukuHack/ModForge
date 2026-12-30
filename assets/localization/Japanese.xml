@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>コメントと順序は保持されます。保存前に元ファイルが &lt;名前&gt;.ini.modforge.bak にバックアップされます。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>サウンドパック雛形</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>SoundFramework/ にスターター INI パックを作成（上書きなし）。Check mod folder で検証できます。</Cell>
+	</Row>
 </Table>

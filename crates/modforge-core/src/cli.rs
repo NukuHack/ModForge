@@ -103,6 +103,23 @@ pub enum Command {
         archive: PathBuf,
         apply: bool,
     },
+    /// Scaffold `SoundFramework/<modid>_sounds.ini` in a
+    /// mod folder. Dry-run unless `--apply`.
+    ScaffoldSoundPack {
+        folder: PathBuf,
+        apply: bool,
+    },
+    /// Export an Animation Framework `.adb` patch: only
+    /// what `modified` changes vs `vanilla`. Dry-run
+    /// unless `--apply`; output name must be the patch
+    /// shape `<database>__<modid>.adb`.
+    AnimPatch {
+        vanilla: PathBuf,
+        modified: PathBuf,
+        mod_id: String,
+        output: PathBuf,
+        apply: bool,
+    },
     Repack {
         input: PathBuf,
         choice: Option<crate::archive::RepackChoice>,
@@ -326,6 +343,32 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
             match positional.as_slice() {
                 [archive] => Ok(Command::NativeInstall {
                     archive: PathBuf::from(archive),
+                    apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
+        Some("--scaffold-sound-pack") => {
+            let usage = "usage: ModForge --scaffold-sound-pack <mod-folder> [--apply]";
+            let (positional, flags) =
+                parse_flags(&args[1..], "--scaffold-sound-pack", usage, &["--apply"])?;
+            match positional.as_slice() {
+                [folder] => Ok(Command::ScaffoldSoundPack {
+                    folder: PathBuf::from(folder),
+                    apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
+        Some("--anim-patch") => {
+            let usage = "usage: ModForge --anim-patch <vanilla.adb> <modified.adb> <mod-id> <output__mod-id.adb> [--apply]";
+            let (positional, flags) = parse_flags(&args[1..], "--anim-patch", usage, &["--apply"])?;
+            match positional.as_slice() {
+                [vanilla, modified, mod_id, output] => Ok(Command::AnimPatch {
+                    vanilla: PathBuf::from(vanilla),
+                    modified: PathBuf::from(modified),
+                    mod_id: mod_id.clone(),
+                    output: PathBuf::from(output),
                     apply: flags[0],
                 }),
                 _ => Err(usage.into()),

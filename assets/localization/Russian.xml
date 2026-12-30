@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Комментарии и порядок сохраняются; при сохранении оригинал сначала копируется в &lt;имя&gt;.ini.modforge.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Каркас звукового пакета</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Создать стартовый INI-пакет в SoundFramework/ (никогда не перезаписывает); Check mod folder его проверит.</Cell>
+	</Row>
 </Table>

@@ -348,6 +348,16 @@ pub enum FindingKind {
     /// CryEngine cfg syntax, the game logs an error per
     /// line and ignores it. Save rewrites them as `;`.
     InvalidCfgComment,
+    /// Sound Framework pack INI problem: missing referenced
+    /// file/recording/text key, out-of-range or unknown
+    /// field (named in the detail). Warning: another mod
+    /// or the base game may provide what this mod lacks,
+    /// and upstream docs move.
+    SoundPackProblem,
+    /// Animation Framework patch problem: clipswaps /
+    /// controllerdefs / patch `.adb` shape, suffix or
+    /// Mode (named in the detail).
+    AnimationPatchProblem,
     /// Native `.asi`/DLL binary shipped in a data mod:
     /// inert inside a pak or mod folder (ASI plugins load
     /// only beside the loader in `Bin/<build>/`, KCSE DLLs
@@ -390,6 +400,8 @@ impl FindingKind {
             | Self::MissingLuaEntryPoint
             | Self::InvalidCfgComment
             | Self::NativeBinary
+            | Self::SoundPackProblem
+            | Self::AnimationPatchProblem
             | Self::InvalidMovieHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -480,6 +492,14 @@ impl FindingKind {
             Self::InvalidCfgComment => {
                 "invalid cfg comment marker(s): the game logs an error and ignores \
                  those lines; ModForge rewrites them as ';' on save"
+            }
+            Self::SoundPackProblem => {
+                "Sound Framework pack problem (detail names the section/key); \
+                 the framework logs the same class of problem in KCD2_SoundFramework.log"
+            }
+            Self::AnimationPatchProblem => {
+                "Animation Framework patch problem (detail names the element); \
+                 the framework logs what it merged in KCD2_AnimationFramework.log"
             }
             Self::NativeBinary => {
                 "native .asi/DLL binary in a data mod: nothing loads it from a pak or mod folder \
@@ -817,17 +837,22 @@ pub fn parse_validate_args(args: &[String]) -> Option<(PathBuf, bool)> {
 
 struct Collector {
     findings: Vec<Finding>,
-    seen: BTreeSet<(FindingKind, String, String)>,
+    seen: BTreeSet<(FindingKind, String, String, String)>,
 }
 
 impl Collector {
     fn push(&mut self, kind: FindingKind, path: String, origin: Origin, detail: String) {
         // A pak may carry the same entry twice (or in two
         // casings); one finding per class + location.
+        // Detail is part of the identity: one authored
+        // file can carry several distinct named problems,
+        // while an exact duplicate (same entry twice in a
+        // pak) still collapses to one finding.
         let key = (
             kind,
             origin.as_str().to_ascii_lowercase(),
             path.to_ascii_lowercase(),
+            detail.clone(),
         );
         if self.seen.insert(key) {
             self.findings.push(Finding {
@@ -873,7 +898,7 @@ impl LangKeys {
     /// key defined only in English still resolves, via the
     /// game's fallback, for other languages); unused is
     /// reported per source so the dead strings can be found.
-    fn finish(self, collector: &mut Collector, report: &mut ValidationReport) {
+    fn finish(self, collector: &mut Collector, report: &mut ValidationReport) -> BTreeSet<String> {
         let defined_union: BTreeSet<&str> = self
             .defined
             .values()
@@ -916,6 +941,7 @@ impl LangKeys {
                 );
             }
         }
+        defined_union.into_iter().map(str::to_owned).collect()
     }
 }
 
@@ -1088,6 +1114,7 @@ fn check_table_xml(
 fn check_localization_file(
     collector: &mut Collector,
     lang: &mut LangKeys,
+    scan: &mut ScanState,
     file: &Path,
     rel: &str,
     mod_id: Option<&str>,
@@ -1100,6 +1127,26 @@ fn check_localization_file(
         return;
     }
     let rest: Vec<&str> = parts.collect();
+    // Voice pak (`<Language>.pak`): index recordings for
+    // Sound pack Voice= resolution; not text localisation.
+    if rest.is_empty()
+        && ends_with_ignore_case(second, ".pak")
+        && !ends_with_ignore_case(second, "_xml.pak")
+    {
+        if let Ok(entries) = crate::pak::entry_index(file) {
+            let lang_name = second
+                .rsplit_once('.')
+                .map_or(second, |(stem, _)| stem)
+                .to_ascii_lowercase();
+            for (name, _) in entries {
+                let lower = name.replace('\\', "/").to_ascii_lowercase();
+                scan.voice_recordings.insert(lower.clone());
+                scan.voice_recordings.insert(format!("{lang_name}/{lower}"));
+                scan.shipped.insert(format!("localization/{lower}"));
+            }
+        }
+        return;
+    }
     if rest.is_empty() && ends_with_ignore_case(second, "_xml.pak") {
         match crate::pak::read_entries_filtered_partial(
             file,
@@ -1180,6 +1227,15 @@ fn check_localization_file(
 #[derive(Default)]
 struct ScanState {
     frameworks: BTreeMap<Framework, BTreeSet<String>>,
+    /// Framework-authored files with content, for the
+    /// authoring checks (Sound packs, Animation patches).
+    authored: Vec<crate::framework_authoring::AuthoredFile>,
+    /// Every shipped path, lowercased (loose rel + pak
+    /// inner + localisation pak entries).
+    shipped: BTreeSet<String>,
+    /// Voice recordings, lowercased `<lang>/...ogg` or
+    /// bare inner path from a language voice pak.
+    voice_recordings: BTreeSet<String>,
     pak_inner_paths: BTreeMap<String, (String, BTreeSet<String>)>,
     /// Shipped `Scripts/Mods/*.lua` inner paths (loose +
     /// pak), for the missing-entry-point finding.
@@ -1295,6 +1351,27 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 .or_default()
                 .insert(rel.clone());
         }
+        scan.shipped.insert(rel.to_ascii_lowercase());
+        if let Some(inner) = strip_data_prefix(&rel) {
+            scan.shipped.insert(inner.to_ascii_lowercase());
+        }
+        if rel.to_ascii_lowercase().starts_with("localization/")
+            && ends_with_ignore_case(&rel, ".ogg")
+        {
+            scan.voice_recordings
+                .insert(rel["localization/".len()..].to_ascii_lowercase());
+        }
+        if crate::framework_authoring::is_authored_path(&rel)
+            && let Ok(bytes) = std::fs::read(file)
+            && bytes.len() <= 4 * 1024 * 1024
+        {
+            scan.authored
+                .push(crate::framework_authoring::AuthoredFile {
+                    path: rel.clone(),
+                    origin: "loose".to_owned(),
+                    bytes,
+                });
+        }
         if let Some(kind) = crate::native_mod::classify_native_path(&rel)
             && kind != crate::native_mod::NativeKind::KcsePlugin
         {
@@ -1310,6 +1387,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             check_localization_file(
                 &mut collector,
                 &mut lang,
+                &mut scan,
                 file,
                 &rel,
                 report.mod_id.as_deref(),
@@ -1499,7 +1577,32 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         })
         .collect();
     dds.finish(&mut collector);
-    lang.finish(&mut collector, &mut report);
+    let defined_keys = lang.finish(&mut collector, &mut report);
+    if !scan.authored.is_empty() {
+        let ctx = crate::framework_authoring::AuthoringContext {
+            shipped: scan.shipped.clone(),
+            defined_keys,
+            voice_recordings: scan.voice_recordings.clone(),
+            mod_id: report.mod_id.clone(),
+        };
+        for authored_problem in crate::framework_authoring::check_authored(&scan.authored, &ctx) {
+            let origin = if authored_problem.origin == "loose" {
+                Origin::Loose
+            } else {
+                Origin::Pak(authored_problem.origin.clone())
+            };
+            collector.push(
+                if authored_problem.animation {
+                    FindingKind::AnimationPatchProblem
+                } else {
+                    FindingKind::SoundPackProblem
+                },
+                authored_problem.path,
+                origin,
+                authored_problem.detail,
+            );
+        }
+    }
     report.findings = collector.findings;
     // Cached key: the comparator form allocated two
     // location strings + lowercase copies per comparison.
@@ -1755,6 +1858,8 @@ fn check_pak(
             );
         }
         scan.observe_lua(inner);
+        scan.shipped
+            .insert(inner.replace('\\', "/").to_ascii_lowercase());
         scan.pak_inner_paths
             .entry(inner.replace('\\', "/").to_lowercase())
             .or_insert_with(|| (inner.clone(), BTreeSet::new()))
@@ -1780,7 +1885,8 @@ fn check_pak(
             && (is_table_xml(name)
                 || is_main_dds(name)
                 || dds_sets::is_alpha_dds(name)
-                || crate::movie::is_movie_file(name))
+                || crate::movie::is_movie_file(name)
+                || crate::framework_authoring::is_authored_path(name))
     };
     let limit = |name: &str| {
         if is_main_dds(name) {
@@ -1806,6 +1912,16 @@ fn check_pak(
                 );
             }
             for entry in entries {
+                if crate::framework_authoring::is_authored_path(&entry.name)
+                    && entry.data.len() <= 4 * 1024 * 1024
+                {
+                    scan.authored
+                        .push(crate::framework_authoring::AuthoredFile {
+                            path: entry.name.clone(),
+                            origin: pak_rel.to_owned(),
+                            bytes: entry.data.clone(),
+                        });
+                }
                 if crate::movie::is_movie_file(&entry.name) {
                     let total = movie_sizes
                         .get(entry.name.as_str())

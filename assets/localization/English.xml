@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Comments and order are preserved; saving backs the original up to &lt;name&gt;.ini.modforge.bak first.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Sound pack scaffold</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Create a starter INI pack in SoundFramework/ (never overwrites); Check mod folder validates it.</Cell>
+	</Row>
 </Table>

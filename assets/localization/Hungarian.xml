@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>A megjegyzések és a sorrend megmaradnak; mentéskor az eredeti előbb &lt;név&gt;.ini.modforge.bak néven mentődik.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Hangcsomag-váz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Kezdő INI csomag létrehozása a SoundFramework/ alatt (sosem ír felül); a Check mod folder ellenőrzi.</Cell>
+	</Row>
 </Table>

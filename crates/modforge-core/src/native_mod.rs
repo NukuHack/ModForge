@@ -102,6 +102,8 @@ pub struct NativeReport {
     pub entries: Vec<NativeEntry>,
     /// Layout/fragility/conflict notes, sorted.
     pub warnings: Vec<String>,
+    /// Framework runtimes recognised (detect-and-link-out).
+    pub notes: Vec<String>,
 }
 
 impl NativeReport {
@@ -128,6 +130,9 @@ impl NativeReport {
                     .as_ref()
                     .map_or_else(String::new, |i| format!("; config {}", i.display())),
             );
+        }
+        for note in &self.notes {
+            let _ = writeln!(out, "note: {note}");
         }
         for w in &self.warnings {
             let _ = writeln!(out, "warning: {w}");
@@ -318,6 +323,7 @@ pub fn scan_game_native(game_dir: &Path) -> NativeReport {
         .entries
         .sort_by_cached_key(|e| e.rel.to_ascii_lowercase());
     report.warnings = layout_warnings(&report.entries);
+    report.notes = framework_runtime_notes(&report.entries);
     report
 }
 
@@ -849,3 +855,41 @@ pub fn apply_native_archive(archive: &Path, steps: &[NativeInstallStep]) -> Resu
 
 #[cfg(test)]
 mod tests;
+
+/// KCD2Tools framework runtimes among the entries:
+/// detect-and-link-out, never a port. Both frameworks
+/// ship ASI and KCSE builds, so either location counts.
+fn framework_runtime_notes(entries: &[NativeEntry]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (needle, label, url) in [
+        (
+            "soundframework",
+            "Sound Framework",
+            "https://github.com/tkhquang/KCD2Tools/tree/main/SoundFramework",
+        ),
+        (
+            "animationframework",
+            "Animation Framework",
+            "https://github.com/tkhquang/KCD2Tools/tree/main/AnimationFramework",
+        ),
+    ] {
+        let found: Vec<&str> = entries
+            .iter()
+            .filter(|e| {
+                e.kind.loads()
+                    && file_name(&e.rel)
+                        .to_ascii_lowercase()
+                        .replace(['_', '-'], "")
+                        .contains(needle)
+            })
+            .map(|e| e.rel.as_str())
+            .collect();
+        if !found.is_empty() {
+            notes.push(format!(
+                "{label} runtime found ({}); authored packs/patches are checked by --validate — {url}",
+                found.join(", ")
+            ));
+        }
+    }
+    notes
+}

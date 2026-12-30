@@ -43,11 +43,11 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli, export_glb_cli,
-    export_plan_cli, export_preset_cli, fix_ptf_cli, list_export_presets_cli, list_mods_cli,
-    log_cli_error, native_ini_set_cli, native_install_cli, native_mods_cli, native_toggle_cli,
-    print_scan_help, repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings,
-    validate_cli,
+    anim_patch_cli, conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli,
+    export_glb_cli, export_plan_cli, export_preset_cli, fix_ptf_cli, list_export_presets_cli,
+    list_mods_cli, log_cli_error, native_ini_set_cli, native_install_cli, native_mods_cli,
+    native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
+    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, validate_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -240,6 +240,16 @@ fn main() -> std::process::ExitCode {
         Ok(Command::NativeInstall { archive, apply }) => {
             return native_install_cli(&archive, apply);
         }
+        Ok(Command::ScaffoldSoundPack { folder, apply }) => {
+            return scaffold_sound_pack_cli(&folder, apply);
+        }
+        Ok(Command::AnimPatch {
+            vanilla,
+            modified,
+            mod_id,
+            output,
+            apply,
+        }) => return anim_patch_cli(&vanilla, &modified, &mod_id, &output, apply),
         Ok(Command::Set { key, value }) => return set_setting(&key, &value),
         Ok(Command::Settings) => return show_settings(),
         Ok(Command::Help) => {
@@ -309,6 +319,12 @@ fn main() -> std::process::ExitCode {
                  ModForge --native-install <archive.zip> [--apply]\n                               \
                                plan/install an unambiguous native-mod archive\n                               \
                                to exact destinations; never overwrites\n  \
+                 ModForge --scaffold-sound-pack <mod-folder> [--apply]\n                               \
+                               create SoundFramework/<modid>_sounds.ini scaffold;\n                               \
+                               dry-run unless --apply, never overwrites\n  \
+                 ModForge --anim-patch <vanilla.adb> <modified.adb> <mod-id> <out.adb> [--apply]\n                               \
+                               export an Animation Framework patch holding only\n                               \
+                               changed options/blends; dry-run unless --apply\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",

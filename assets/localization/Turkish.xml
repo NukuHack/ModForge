@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Yorumlar ve sıra korunur; kaydederken özgün dosya önce &lt;ad&gt;.ini.modforge.bak olarak yedeklenir.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Ses paketi iskeleti</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>SoundFramework/ içinde başlangıç INI paketi oluştur (asla üzerine yazmaz); Check mod folder doğrular.</Cell>
+	</Row>
 </Table>

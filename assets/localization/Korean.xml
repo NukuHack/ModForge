@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>주석과 순서가 보존됩니다. 저장 시 원본이 먼저 &lt;이름&gt;.ini.modforge.bak으로 백업됩니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>사운드 팩 스캐폴드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>SoundFramework/에 시작 INI 팩 생성(덮어쓰지 않음). Check mod folder로 검증합니다.</Cell>
+	</Row>
 </Table>

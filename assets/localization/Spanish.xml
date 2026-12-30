@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Comentarios y orden preservados; al guardar, el original se copia antes a &lt;nombre&gt;.ini.modforge.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Esqueleto de paquete de sonido</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Crear paquete INI inicial en SoundFramework/ (nunca sobrescribe); Check mod folder lo valida.</Cell>
+	</Row>
 </Table>

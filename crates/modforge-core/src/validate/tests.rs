@@ -894,6 +894,8 @@ fn const_enum_names_are_byte_identical() {
             "localization-patch-mismatch",
             "shadowed-pak-entry",
             "invalid-cfg-comment",
+            "sound-pack-problem",
+            "animation-patch-problem",
             "native-binary",
             "invalid-movie-header",
         ]
@@ -1524,4 +1526,33 @@ fn validate_flags_native_binaries() {
     assert_eq!(native.len(), 2, "{:?}", report.findings);
     assert!(native.iter().any(|f| f.path == "Stray.asi"));
     assert!(native.iter().any(|f| f.path == "Libs/Hidden.dll"));
+}
+
+#[test]
+fn validate_checks_framework_authoring() {
+    let dir = temp("validate-fw-authoring").join("fwmod");
+    manifest(&dir, "fwmod");
+    write(
+        &dir.join("SoundFramework/pack.ini"),
+        b"[fwmod_bell]\nFiles = gone.ogg\nVolume = 9\n",
+    );
+    write(
+        &dir.join("Data/Animations/Mannequin/ADB/clipswaps__fwmod.xml"),
+        b"<ClipSwaps><Swap from=\"a\" to=\"a\"/></ClipSwaps>",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let sound = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::SoundPackProblem)
+        .count();
+    assert_eq!(sound, 2, "{:?}", report.findings);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AnimationPatchProblem),
+        "{:?}",
+        report.findings
+    );
 }

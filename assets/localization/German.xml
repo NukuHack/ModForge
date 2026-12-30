@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Kommentare und Reihenfolge bleiben; beim Speichern wird das Original zuerst als &lt;Name&gt;.ini.modforge.bak gesichert.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Sound-Pack-Gerüst</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Starter-INI-Pack in SoundFramework/ erstellen (überschreibt nie); Check mod folder validiert es.</Cell>
+	</Row>
 </Table>

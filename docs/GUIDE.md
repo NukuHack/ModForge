@@ -1560,7 +1560,48 @@ as a dependency with the exact evidence paths and GitHub/Nexus
 links, in the GUI check, the import toast, `--validate` text and
 `--json` (`frameworks`). A dependency is not a finding and does not
 change the exit code: whether the framework is installed is your
-install, not this mod's defect. Nothing is rewritten.
+install, not this mod's defect (the Native (ASI) mods list does
+recognise an installed framework runtime and links out). Nothing
+is rewritten.
+
+The authored files themselves are checked too
+(`sound-pack-problem` / `animation-patch-problem` warnings, each
+naming the section/key/element), against the upstream author docs
+as tracked here: **Sound Framework v1.5.0 + Animation Framework
+v1.2.0 (docs reviewed 2026-12-30)** — re-read their `MODDING.md`
+guides and bump this line when upstream releases. Sound packs:
+section-name shape, duplicate keys (only `ReplacesVoice` repeats),
+sound/voice/adjust/mood section shapes, unknown keys named (they
+may be newer than the tracked docs), referenced `Files=` present
+beside the INI (loose or packed) in a playable format, event/bus/
+space shapes, documented numeric ranges (volume/pitch/variation,
+distances, instances, cooldown), voice recordings present in the
+mod's `Localization` (loose `<language>/` tree or voice pak),
+`TextKey` count (one shared or one per take) and definition in the
+mod's localisation, `Display` shape and text presence, mood known
+(default, defined by a pack in the mod, or named as possibly
+another pack's) and `MoodStrength`/pose weights in range. Speaker
+keys are not existence-checked (vanilla `soul_ui_name_*` keys are
+the normal case). Animation patches: clipswaps root/swap shape,
+duplicate/self swaps, controllerdefs sections/`Override` matching
+and `Mode` values, patch `.adb` parse/section/option-key/`Mode`
+shape, and the `__<modid>` suffix matching the manifest modid.
+Anything the base game or another mod may provide warns as "not
+in this mod", never as an error.
+
+Authoring helpers: **Sound pack scaffold** in the Mod Editor (or
+`--scaffold-sound-pack <mod-folder> [--apply]`) creates
+`SoundFramework/<modid>_sounds.ini` with a commented sound +
+voice-line starter, refusing to overwrite. `--anim-patch
+<vanilla.adb> <modified.adb> <mod-id> <database>__<mod-id>.adb
+[--apply]` exports an Animation Framework patch holding only what
+the modified database changes vs vanilla — changed/new options
+(matched by Tags/FragTags, GUIDs kept), `Mode="remove"` stubs for
+deleted options, changed blend variants, new sub-databases;
+identical groups are omitted whole (a copy would replace other
+mods' changes upstream), option-count changes and unknown-section
+differences are warned by name, and an identical database writes
+nothing.
 
 *Technical:* loose `Data/` files plus `Data/*.pak` entries are
 classified from name + size alone (central directory); only table XML

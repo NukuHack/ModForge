@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>注释和顺序会保留；保存前原文件备份为 &lt;名称&gt;.ini.modforge.bak。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>声音包脚手架</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>在 SoundFramework/ 中创建起始 INI 包（从不覆盖现有包）；检查模组文件夹会验证它。</Cell>
+	</Row>
 </Table>

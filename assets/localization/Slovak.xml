@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Komentáre a poradie zostanú; pred uložením sa originál zálohuje ako &lt;názov&gt;.ini.modforge.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Kostra zvukového balíčka</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Vytvorí štartovací INI balíček v SoundFramework/ (nikdy neprepíše); Check mod folder ho overí.</Cell>
+	</Row>
 </Table>

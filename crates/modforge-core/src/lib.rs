@@ -27,6 +27,7 @@ pub mod audio;
 pub mod cli;
 pub mod conflicts;
 pub mod export_presets;
+pub mod framework_authoring;
 pub mod game_process;
 pub mod mod_merge;
 pub mod model;

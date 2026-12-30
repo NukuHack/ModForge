@@ -1735,4 +1735,14 @@
 		<Cell/>
 		<Cell>Commenti e ordine preservati; il salvataggio fa prima il backup dell'originale in &lt;nome&gt;.ini.modforge.bak.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Scheletro pacchetto sonoro</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Crea un pacchetto INI iniziale in SoundFramework/ (mai sovrascrive); Check mod folder lo valida.</Cell>
+	</Row>
 </Table>

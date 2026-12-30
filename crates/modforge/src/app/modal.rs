@@ -340,6 +340,10 @@ impl App {
                                     }
                                 });
                             }
+                            for note in &report.notes {
+                                ui.add_space(4.0);
+                                ui.label(note.as_str());
+                            }
                             for warning in &report.warnings {
                                 ui.add_space(4.0);
                                 ui.label(format!("\u{26a0} {warning}"));

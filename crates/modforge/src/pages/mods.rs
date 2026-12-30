@@ -662,6 +662,13 @@ impl App {
                 self.check_mod_folder(index);
             }
             if ui
+                .button(self.t("ui_sound_pack_scaffold"))
+                .on_hover_text(self.t("ui_sound_pack_scaffold_note"))
+                .clicked()
+            {
+                self.scaffold_sound_pack(index);
+            }
+            if ui
                 .button("Import table diff…")
                 .on_hover_text(
                     "Diff modified full tables (folder of XML/paks) against the base game; keep changed rows",
@@ -779,6 +786,26 @@ impl App {
             };
             let _ = tx.send(JobMsg::ModCheckDone(title, body, offer));
         });
+    }
+
+    /// Create the Sound Framework pack scaffold in this
+    /// mod's folder (explicit click; refuses overwrite).
+    pub(super) fn scaffold_sound_pack(&mut self, index: usize) {
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let folder = m
+            .source_folder
+            .clone()
+            .filter(|f| f.is_dir())
+            .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
+        match modforge_core::framework_authoring::scaffold_sound_pack(&folder, &m.id) {
+            Ok(dest) => self.success(format!("Created {}", dest.display())),
+            Err(e) => self.error(e.to_string()),
+        }
     }
 
     /// Full form validation, duplicate id included: save and
