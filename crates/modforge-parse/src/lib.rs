@@ -53,6 +53,7 @@ pub mod storm;
 pub mod tex;
 pub mod util;
 pub mod xml;
+pub mod xsd;
 
 pub use error::{Error, Result};
 pub use language::Language;

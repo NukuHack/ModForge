@@ -899,6 +899,8 @@ fn const_enum_names_are_byte_identical() {
             "incomplete-pak-split",
             "native-binary",
             "invalid-movie-header",
+            "schema-violation",
+            "schema-unknown-attribute",
         ]
     );
     assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
@@ -1594,4 +1596,48 @@ fn validate_warns_incomplete_pak_split() {
         "{:?}",
         report.findings
     );
+}
+
+#[test]
+fn validate_schema_pass_names_violations() {
+    let dir = temp("validate-xsd").join("mymod");
+    manifest(&dir, "mymod");
+    let tables = dir.join("Data/Libs/Tables/widget");
+    write(
+        &tables.join("widget.xsd"),
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Widget"><xs:complexType>
+            <xs:attribute name="Id" type="xs:NCName" use="required"/>
+            <xs:attribute name="Count" type="xs:int"/>
+          </xs:complexType></xs:element>
+        </xs:schema>"#,
+    );
+    // Stem match (widget.xsd <-> widget__mymod.xml), one
+    // bad value, one missing required, one unknown attr.
+    write(
+        &tables.join("widget__mymod.xml"),
+        br#"<database><Widgets><Widget Count="many" Extra="1"/></Widgets></database>"#,
+    );
+    // A table with no matching schema is untouched.
+    write(
+        &tables.join("other__mymod.xml"),
+        br#"<database><Others><Other Whatever="x"/></Others></database>"#,
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let schema_findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FindingKind::SchemaViolation | FindingKind::SchemaUnknownAttribute
+            )
+        })
+        .collect();
+    assert_eq!(schema_findings.len(), 3, "{:?}", report.findings);
+    assert!(schema_findings
+        .iter()
+        .all(|f| f.detail.contains("widget.xsd")));
+    assert!(report.has_errors(), "schema violations are errors");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }

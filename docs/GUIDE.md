@@ -597,7 +597,21 @@ for join tables, so rows sharing one half never dedupe or overwrite each
 other). Unknown table types still load as generic
 rows with their child XML preserved, so nothing is invisible. Validation uses the
 game's own `item.xsd` plus vanilla value ranges, GUID/name rules and duplicate
-checks. UUIDs are kept verbatim — the game is more forgiving than the UUID
+checks. Beyond `item.xsd`, a generic XSD engine
+(`modforge-parse::xsd`) parses the schema subset the game ships —
+elements, inline/named complexTypes, attribute type/use/fixed, and
+simpleType restrictions (enumeration, numeric range, length) — and
+validates table rows with named issues (missing-required-attribute,
+bad-value, unknown-element as errors; unknown-attribute as a warning,
+since schemas lag the game). `--validate` runs it against any `.xsd`
+the mod itself ships, matching documents by their declared
+`xsi:noNamespaceSchemaLocation` or table stem (`item.xsd` ↔
+`item__<mod>.xml`); headless `--xsd-list` discovers schemas in the
+game folder (loose `Data/` and `Data/*.pak` entries) and
+`--xsd-check <schema> <file.xml>` validates one document against one
+schema (exit 1 on violations). `xs:pattern` facets are named as
+unverifiable rather than guessed (no regex engine in the tree, and
+XSD patterns are implicitly anchored). UUIDs are kept verbatim — the game is more forgiving than the UUID
 standard and some mods abuse that. Nested XML attributes (a ClothingMaterial
 row can contain hundreds of nested `Material` nodes) get a bounded preview —
 name, a few scalar fields, child/descendant counts and the first child names —

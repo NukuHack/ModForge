@@ -48,7 +48,7 @@ use cli_cmds::{
     list_export_presets_cli, list_mods_cli, load_config, log_cli_error, native_ini_set_cli,
     native_install_cli, native_mods_cli, native_toggle_cli, print_scan_help, repack_cli,
     save_export_preset_cli, scaffold_sound_pack_cli, scan_paks, set_setting, show_settings,
-    validate_cli,
+    validate_cli, xsd_check_cli, xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -235,6 +235,10 @@ fn main() -> std::process::ExitCode {
         Ok(Command::NativeMods { json }) => return native_mods_cli(json),
         Ok(Command::HotPak { json }) => return hotpak_cli(json),
         Ok(Command::HotPakPoint { pak, apply }) => return hotpak_point_cli(&pak, apply),
+        Ok(Command::XsdList { json }) => return xsd_list_cli(json),
+        Ok(Command::XsdCheck { schema, xml, json }) => {
+            return xsd_check_cli(&schema, &xml, json);
+        }
         Ok(Command::NativeToggle {
             path,
             enable,
@@ -325,6 +329,11 @@ fn main() -> std::process::ExitCode {
                  ModForge --hotpak-point <exported.pak> [--apply]\n                               \
                                point HotPak Paks= at one pak (whole-value\n                               \
                                replace, backup); dry-run unless --apply\n  \
+                 ModForge --xsd-list [--json]\n                               \
+                               list .xsd schemas in the game folder\n  \
+                 ModForge --xsd-check <schema.xsd> <file.xml> [--json]\n                               \
+                               validate XML against a schema, named issues;\n                               \
+                               exit 1 on violations\n  \
                  ModForge --native-mods [--json]\n                               \
                                list native (ASI/DLL) mods in the game folder\n                               \
                                (recognition only; never runs them)\n  \

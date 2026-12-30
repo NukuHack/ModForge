@@ -375,6 +375,16 @@ pub enum FindingKind {
     /// descriptors/frame index past EOF). Warning: header
     /// metadata only was read, nothing decoded.
     InvalidMovieHeader,
+    /// Table XML row violates the `.xsd` schema the mod
+    /// ships (or the document declares): missing required
+    /// attribute, bad typed value, undeclared child.
+    /// Detail names schema, row and attribute.
+    SchemaViolation,
+    /// Attribute not declared in the shipped schema.
+    /// Warning: schemas lag the game (vanilla rows carry
+    /// attributes item.xsd omits), so this is a prompt to
+    /// check, not proof of a broken row.
+    SchemaUnknownAttribute,
 }
 
 impl FindingKind {
@@ -386,6 +396,7 @@ impl FindingKind {
             | Self::ForeignTableRow
             | Self::MissingManifest
             | Self::MalformedManifest
+            | Self::SchemaViolation
             | Self::UnreadablePak => Severity::Error,
             Self::BinaryTbl
             | Self::VanillaTableOverride
@@ -408,6 +419,7 @@ impl FindingKind {
             | Self::IncompletePakSplit
             | Self::SoundPackProblem
             | Self::AnimationPatchProblem
+            | Self::SchemaUnknownAttribute
             | Self::InvalidMovieHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -520,6 +532,12 @@ impl FindingKind {
             Self::InvalidMovieHeader => {
                 "movie header is invalid; the game may not play this .gfx/.bk2 \
                  (header metadata only was read, nothing decoded)"
+            }
+            Self::SchemaViolation => {
+                "table XML violates the shipped .xsd schema; the game database loader may reject the row or table"
+            }
+            Self::SchemaUnknownAttribute => {
+                "attribute is not declared in the shipped .xsd schema (schemas can lag the game; check the spelling)"
             }
         }
     }
@@ -1077,11 +1095,13 @@ fn check_table_xml(
     collector: &mut Collector,
     report: &mut ValidationReport,
     lang: &mut LangKeys,
-    path: String,
-    origin: Origin,
+    scan: &mut ScanState,
+    (path, origin, source): (String, Origin, &Path),
     bytes: &[u8],
 ) {
     report.table_xml_checked += 1;
+    scan.xml_locations
+        .push((path.clone(), origin.clone(), source.to_path_buf()));
     match crate::xml::parse(bytes) {
         None => collector.push(FindingKind::MalformedTableXml, path, origin, String::new()),
         Some(root) => {
@@ -1250,6 +1270,13 @@ struct ScanState {
     /// Shipped `Scripts/Mods/*.lua` inner paths (loose +
     /// pak), for the missing-entry-point finding.
     lua_scripts: BTreeSet<String>,
+    /// Shipped `.xsd` schemas (inner path, origin, bytes)
+    /// for the schema-validation pass.
+    schemas: Vec<(String, Origin, Vec<u8>)>,
+    /// Table XML locations (path, origin, source file:
+    /// the loose file or the pak carrying it), re-read
+    /// only when the mod ships a schema to check against.
+    xml_locations: Vec<(String, Origin, PathBuf)>,
 }
 
 impl ScanState {
@@ -1492,14 +1519,20 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 Origin::Loose,
             );
         }
+        if ends_with_ignore_case(inner, ".xsd")
+            && let Ok(bytes) = std::fs::read(file)
+            && bytes.len() <= 4 * 1024 * 1024
+        {
+            scan.schemas.push((rel.clone(), Origin::Loose, bytes));
+        }
         if is_table_xml(inner) {
             match std::fs::read(file) {
                 Ok(bytes) => check_table_xml(
                     &mut collector,
                     &mut report,
                     &mut lang,
-                    rel.clone(),
-                    Origin::Loose,
+                    &mut scan,
+                    (rel.clone(), Origin::Loose, file),
                     &bytes,
                 ),
                 Err(e) => collector.push(
@@ -1579,6 +1612,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             ),
         );
     }
+    check_schemas(&mut collector, &scan);
     report.frameworks = scan
         .frameworks
         .into_iter()
@@ -1807,6 +1841,102 @@ fn check_patch_table_suffix(
     }
 }
 
+/// Schema pass: validate shipped table XML against the
+/// `.xsd` schemas the mod itself ships. A document is
+/// checked against the schema it declares
+/// (`xsi:noNamespaceSchemaLocation`) or, failing that, a
+/// shipped schema whose stem matches the table stem
+/// (`item.xsd` ↔ `item.xml` / `item__<mod>.xml`). No
+/// shipped schema = no pass: validate has no game dir,
+/// and inventing a schema would flag valid rows. The
+/// game-dir schemas are `--xsd-list`/`--xsd-check`.
+fn check_schemas(collector: &mut Collector, scan: &ScanState) {
+    if scan.schemas.is_empty() {
+        return;
+    }
+    let mut parsed: Vec<(String, crate::xsd::XsdSchema)> = Vec::new();
+    for (path, origin, bytes) in &scan.schemas {
+        match crate::xsd::parse_xsd(bytes, path) {
+            Ok(schema) if !schema.elements.is_empty() => {
+                let base = path.rsplit('/').next().unwrap_or(path).to_owned();
+                parsed.push((base, schema));
+            }
+            Ok(_) => collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                "schema declares no elements; nothing can be validated against it".to_owned(),
+            ),
+            Err(e) => collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                e.to_string(),
+            ),
+        }
+    }
+    if parsed.is_empty() {
+        return;
+    }
+    for (path, origin, source) in &scan.xml_locations {
+        let bytes = match origin {
+            Origin::Loose => std::fs::read(source).ok(),
+            Origin::Pak(_) => crate::pak::read_entries_filtered(source, |name| {
+                name.replace('\\', "/").eq_ignore_ascii_case(path)
+            })
+            .ok()
+            .and_then(|entries| entries.into_iter().next().map(|e| e.data)),
+        };
+        let Some(bytes) = bytes else { continue };
+        let Some(root) = crate::xml::parse(&bytes) else {
+            continue; // malformed already reported
+        };
+        let declared = crate::xsd::declared_schema_name(&root);
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".xml")
+            .trim_end_matches(".XML");
+        let table_stem = stem.split("__").next().unwrap_or(stem);
+        let Some((schema_name, schema)) = parsed.iter().find(|(base, _)| {
+            declared
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(base))
+                || base
+                    .trim_end_matches(".xsd")
+                    .trim_end_matches(".XSD")
+                    .eq_ignore_ascii_case(table_stem)
+        }) else {
+            continue;
+        };
+        let issues = crate::xsd::validate_xml(schema, &root);
+        for issue in issues.iter().take(50) {
+            collector.push(
+                if issue.kind == crate::xsd::XsdIssueKind::UnknownAttr {
+                    FindingKind::SchemaUnknownAttribute
+                } else {
+                    FindingKind::SchemaViolation
+                },
+                path.clone(),
+                origin.clone(),
+                format!("{schema_name}: {issue}"),
+            );
+        }
+        if issues.len() > 50 {
+            collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                format!(
+                    "{schema_name}: and {} more schema issue(s) in this file",
+                    issues.len() - 50
+                ),
+            );
+        }
+    }
+}
+
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
@@ -1894,6 +2024,7 @@ fn check_pak(
     let keep = |name: &str| {
         !is_stage_inner(name)
             && (is_table_xml(name)
+                || ends_with_ignore_case(name, ".xsd")
                 || is_main_dds(name)
                 || dds_sets::is_alpha_dds(name)
                 || crate::movie::is_movie_file(name)
@@ -1923,6 +2054,14 @@ fn check_pak(
                 );
             }
             for entry in entries {
+                if ends_with_ignore_case(&entry.name, ".xsd") && entry.data.len() <= 4 * 1024 * 1024
+                {
+                    scan.schemas.push((
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                        entry.data.clone(),
+                    ));
+                }
                 if crate::framework_authoring::is_authored_path(&entry.name)
                     && entry.data.len() <= 4 * 1024 * 1024
                 {
@@ -1976,13 +2115,15 @@ fn check_pak(
                         &Origin::Pak(pak_rel.to_owned()),
                         &entry.name.clone(),
                     );
+                } else if ends_with_ignore_case(&entry.name, ".xsd") {
+                    // Collected above for the schema pass.
                 } else {
                     check_table_xml(
                         collector,
                         report,
                         lang,
-                        entry.name,
-                        Origin::Pak(pak_rel.to_owned()),
+                        scan,
+                        (entry.name, Origin::Pak(pak_rel.to_owned()), pak_path),
                         &entry.data,
                     );
                 }

@@ -1474,3 +1474,86 @@ pub fn hotpak_point_cli(pak: &std::path::Path, apply: bool) -> std::process::Exi
         Err(e) => runtime_error(&e.to_string()),
     }
 }
+
+/// `--xsd-list [--json]`: schemas in the configured game
+/// folder (discovery only; nothing is loaded into the GUI).
+pub fn xsd_list_cli(json: bool) -> std::process::ExitCode {
+    let (_, game_dir) = match configured_game_dir() {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let schemas = modforge_core::xsd::discover_schemas(std::path::Path::new(&game_dir));
+    if json {
+        println!("{}", serde_json::json!({ "schemas": schemas }));
+    } else if schemas.is_empty() {
+        println!("no .xsd schemas found under {game_dir}/Data (loose or in Data/*.pak)");
+    } else {
+        for schema in &schemas {
+            println!("{schema}");
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// `--xsd-check <schema> <file.xml> [--json]`: validate
+/// one document against one schema with named issues.
+/// Exit 1 when any violation (not unknown-attribute
+/// warning) is found.
+pub fn xsd_check_cli(schema: &str, xml: &std::path::Path, json: bool) -> std::process::ExitCode {
+    let game_dir = configured_game_dir()
+        .map(|(_, dir)| dir)
+        .unwrap_or_default();
+    let schema = match modforge_core::xsd::read_schema(std::path::Path::new(&game_dir), schema) {
+        Ok(schema) => schema,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let bytes = match std::fs::read(xml) {
+        Ok(bytes) => bytes,
+        Err(e) => return runtime_error(&format!("{}: {e}", xml.display())),
+    };
+    let Some(root) = modforge_core::xml::parse(&bytes) else {
+        return runtime_error(&format!("{}: malformed XML", xml.display()));
+    };
+    let issues = modforge_core::xsd::validate_xml(&schema, &root);
+    let violations = issues
+        .iter()
+        .filter(|i| i.kind != modforge_core::xsd::XsdIssueKind::UnknownAttr)
+        .count();
+    if json {
+        let list: Vec<serde_json::Value> = issues
+            .iter()
+            .map(|i| {
+                serde_json::json!({
+                    "kind": i.kind.name(),
+                    "location": i.location,
+                    "detail": i.detail,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({
+                "issues": list,
+                "violations": violations,
+                "unverifiablePatterns": schema.unverifiable_patterns,
+            })
+        );
+    } else {
+        for issue in &issues {
+            println!("{issue}");
+        }
+        for name in &schema.unverifiable_patterns {
+            println!("note: pattern facet of simpleType {name} not verified (no regex engine)");
+        }
+        println!(
+            "{} issue(s), {violations} violation(s) in {}",
+            issues.len(),
+            xml.display()
+        );
+    }
+    if violations > 0 {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}

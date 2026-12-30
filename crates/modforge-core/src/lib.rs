@@ -54,7 +54,7 @@ pub mod validate;
 pub use modforge_parse::{
     adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, inventory,
     language, localization, log, lua, lua_api, material, movie, pak, props, skin, storm, tex, util,
-    xml,
+    xml, xsd,
 };
 
 pub use error::{Error, Result};

@@ -117,6 +117,19 @@ pub enum Command {
         pak: PathBuf,
         apply: bool,
     },
+    /// List `.xsd` schemas discovered in the game folder
+    /// (loose `Data/` + `Data/*.pak` entries).
+    XsdList {
+        json: bool,
+    },
+    /// Validate one XML file against one `.xsd` schema
+    /// (a filesystem path, or a `--xsd-list` display path
+    /// resolved in the game folder). Exit 1 on violations.
+    XsdCheck {
+        schema: String,
+        xml: PathBuf,
+        json: bool,
+    },
     /// Scaffold `SoundFramework/<modid>_sounds.ini` in a
     /// mod folder. Dry-run unless `--apply`.
     ScaffoldSoundPack {
@@ -373,6 +386,21 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
                 [pak] => Ok(Command::HotPakPoint {
                     pak: PathBuf::from(pak),
                     apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
+        Some("--xsd-list") => {
+            json_flag(&args[1..], "--xsd-list").map(|json| Command::XsdList { json })
+        }
+        Some("--xsd-check") => {
+            let usage = "usage: ModForge --xsd-check <schema.xsd> <file.xml> [--json]";
+            let (positional, flags) = parse_flags(&args[1..], "--xsd-check", usage, &["--json"])?;
+            match positional.as_slice() {
+                [schema, xml] => Ok(Command::XsdCheck {
+                    schema: schema.clone(),
+                    xml: PathBuf::from(xml),
+                    json: flags[0],
                 }),
                 _ => Err(usage.into()),
             }
