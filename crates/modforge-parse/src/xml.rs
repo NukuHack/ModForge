@@ -262,7 +262,7 @@ pub fn parse(bytes: &[u8]) -> Option<XmlNode> {
 
 #[must_use]
 pub fn parse_str(text: &str) -> Option<XmlNode> {
-    parse_str_impl(text, false).ok()
+    parse_str_impl(text, false, None).ok()
 }
 
 /// A parse failure with a human message and 1-based
@@ -330,14 +330,18 @@ pub fn parse_typed_detailed<T>(
     expected: &str,
     from_root: impl FnOnce(&XmlNode) -> Option<T>,
 ) -> Result<(T, Vec<String>), XmlParseError> {
-    let root = parse_str_detailed(text)?;
+    let (root, shapes) = parse_str_detailed_lossy(text)?;
     let value = from_root(&root).ok_or_else(|| {
         XmlParseError::at_root(
             text,
             format!("expected root element <{expected}>, found <{}>", root.tag),
         )
     })?;
-    let mut warnings = text_edit_warnings(text);
+    let mut warnings: Vec<String> = shapes
+        .iter()
+        .filter(|shape| !matches!(shape, LossyShape::Bom | LossyShape::Crlf))
+        .map(LossyShape::describe)
+        .collect();
     warnings.extend(root_text_warning(&root));
     Ok((value, warnings))
 }
@@ -372,7 +376,27 @@ fn parse_error(text: &str, byte_pos: usize, message: String) -> XmlParseError {
 /// in an editor those are the user's typo, not data to
 /// silently drop.
 pub fn parse_str_detailed(text: &str) -> Result<XmlNode, XmlParseError> {
-    parse_str_impl(text, true)
+    parse_str_impl(text, true, None)
+}
+
+/// [`parse_str_detailed`] plus the document's lossy
+/// shapes, collected in the same event pass: the text
+/// editors reparse per keystroke, and a second
+/// `lossy_shapes` pass over the whole document was a
+/// quarter of that cost. On success the shapes equal
+/// `lossy_shapes(text.as_bytes())` exactly (pinned by
+/// test); on failure there are no shapes to warn about.
+pub fn parse_str_detailed_lossy(text: &str) -> Result<(XmlNode, Vec<LossyShape>), XmlParseError> {
+    let mut collector = LossyCollector::default();
+    let root = parse_str_impl(text, true, Some(&mut collector))?;
+    let mut prefix = Vec::new();
+    if text.starts_with('\u{feff}') {
+        prefix.push(LossyShape::Bom);
+    }
+    if text.contains("\r\n") {
+        prefix.push(LossyShape::Crlf);
+    }
+    Ok((root, collector.finish(prefix)))
 }
 
 /// Parse an XML fragment: a sequence of sibling elements
@@ -407,7 +431,11 @@ pub fn parse_fragment(text: &str) -> Result<Vec<XmlNode>, XmlParseError> {
     Ok(root.children)
 }
 
-fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
+fn parse_str_impl(
+    text: &str,
+    strict: bool,
+    mut lossy: Option<&mut LossyCollector>,
+) -> Result<XmlNode, XmlParseError> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(text);
     reader.config_mut().trim_text(false);
@@ -419,6 +447,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.start(&e);
+                }
                 if stack.is_empty() && root.is_some() {
                     return Err(parse_error(
                         text,
@@ -441,6 +472,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
                 stack.push(node);
             }
             Ok(Event::Empty(e)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.empty(&e);
+                }
                 if stack.is_empty() && root.is_some() {
                     return Err(parse_error(
                         text,
@@ -456,6 +490,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
                 attach(&mut stack, &mut root, node);
             }
             Ok(Event::End(e)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.end();
+                }
                 let Some(node) = stack.pop() else {
                     return Err(parse_error(
                         text,
@@ -478,6 +515,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
             }
             Ok(Event::Text(e)) => {
                 let content = e.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.text(&content);
+                }
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&content);
                 } else if strict && !content.trim().is_empty() {
@@ -491,6 +531,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
             Ok(Event::GeneralRef(e)) => {
                 // quick-xml splits &lt; etc. into separate events
                 let name: &str = &e;
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.general_ref(name);
+                }
                 const ENTITIES: &[(&str, char)] = &[
                     ("lt", '<'),
                     ("gt", '>'),
@@ -520,6 +563,9 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
                 }
             }
             Ok(Event::CData(e)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.cdata(e.as_ref());
+                }
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(e.as_ref());
                 } else if strict && !e.as_ref().trim().is_empty() {
@@ -530,8 +576,27 @@ fn parse_str_impl(text: &str, strict: bool) -> Result<XmlNode, XmlParseError> {
                     ));
                 }
             }
+            Ok(Event::Comment(_)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.comments += 1;
+                }
+            }
+            Ok(Event::PI(_)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.pis += 1;
+                }
+            }
+            Ok(Event::DocType(_)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.doctype = true;
+                }
+            }
+            Ok(Event::Decl(e)) => {
+                if let Some(collector) = lossy.as_deref_mut() {
+                    collector.decl(&e);
+                }
+            }
             Ok(Event::Eof) => break,
-            Ok(_) => {}
             Err(e) => {
                 let at = usize::try_from(reader.error_position()).unwrap_or(usize::MAX);
                 return Err(parse_error(text, at, e.to_string()));
@@ -622,6 +687,121 @@ impl LossyShape {
     }
 }
 
+/// Lossy-shape counters fed event by event: one home for
+/// the standalone scan ([`lossy_shapes`]) and the fused
+/// parse pass ([`parse_str_detailed_lossy`]), so the two
+/// can never disagree about a shape.
+#[derive(Default)]
+struct LossyCollector {
+    comments: usize,
+    pis: usize,
+    doctype: bool,
+    cdata: usize,
+    mixed: usize,
+    text_ws: usize,
+    attr_ws: usize,
+    entities: usize,
+    outside_root: bool,
+    declaration_encoding: Option<String>,
+    // Per open element: child count + whether mixed text
+    // was already counted for it.
+    stack: Vec<(usize, bool)>,
+}
+
+impl LossyCollector {
+    fn start(&mut self, e: &quick_xml::events::BytesStart) {
+        count_attr_shapes(e, &mut self.attr_ws, &mut self.entities);
+        if let Some(top) = self.stack.last_mut() {
+            top.0 += 1;
+        }
+        self.stack.push((0, false));
+    }
+    fn empty(&mut self, e: &quick_xml::events::BytesStart) {
+        count_attr_shapes(e, &mut self.attr_ws, &mut self.entities);
+        if let Some(top) = self.stack.last_mut() {
+            top.0 += 1;
+        }
+    }
+    fn end(&mut self) {
+        self.stack.pop();
+    }
+    fn text(&mut self, content: &str) {
+        if content.trim().is_empty() {
+            return; // indentation: not content
+        }
+        if content != content.trim() {
+            self.text_ws += 1;
+        }
+        match self.stack.last_mut() {
+            None => self.outside_root = true,
+            Some(top) if top.0 > 0 && !top.1 => {
+                top.1 = true;
+                self.mixed += 1;
+            }
+            Some(_) => {}
+        }
+    }
+    fn cdata(&mut self, content: &str) {
+        self.cdata += 1;
+        self.text(content);
+    }
+    fn general_ref(&mut self, name: &str) {
+        if !matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") {
+            self.entities += 1;
+        }
+        if self.stack.is_empty() {
+            self.outside_root = true;
+        } else if let Some(top) = self.stack.last_mut()
+            && top.0 > 0
+            && !top.1
+        {
+            top.1 = true;
+            self.mixed += 1;
+        }
+    }
+    fn decl(&mut self, e: &quick_xml::events::BytesDecl) {
+        if let Some(Ok(encoding)) = e.encoding() {
+            let encoding = encoding.into_owned();
+            if !encoding.eq_ignore_ascii_case("us-ascii") {
+                self.declaration_encoding = Some(encoding);
+            }
+        }
+    }
+    fn finish(self, mut out: Vec<LossyShape>) -> Vec<LossyShape> {
+        if self.comments > 0 {
+            out.push(LossyShape::Comments(self.comments));
+        }
+        if self.pis > 0 {
+            out.push(LossyShape::ProcessingInstructions(self.pis));
+        }
+        if self.doctype {
+            out.push(LossyShape::Doctype);
+        }
+        if self.cdata > 0 {
+            out.push(LossyShape::CDataSections(self.cdata));
+        }
+        if self.mixed > 0 {
+            out.push(LossyShape::MixedText(self.mixed));
+        }
+        if self.text_ws > 0 {
+            out.push(LossyShape::TextWhitespace(self.text_ws));
+        }
+        if self.outside_root {
+            out.push(LossyShape::OutsideRootText);
+        }
+        if self.attr_ws > 0 {
+            out.push(LossyShape::AttributeWhitespace(self.attr_ws));
+        }
+        if self.entities > 0 {
+            out.push(LossyShape::EntityReferences(self.entities));
+        }
+        if let Some(encoding) = self.declaration_encoding {
+            out.push(LossyShape::DeclarationEncoding(encoding));
+        }
+        out
+    }
+}
+
 /// Detect every [`LossyShape`] in a document, in a stable
 /// order. Event-based (quick-xml), so comment-like text
 /// inside CDATA or attribute values never false-positives.
@@ -644,136 +824,27 @@ pub fn lossy_shapes(bytes: &[u8]) -> Vec<LossyShape> {
     if text.contains("\r\n") {
         out.push(LossyShape::Crlf);
     }
-    let (mut comments, mut pis, mut doctype, mut cdata) = (0usize, 0usize, false, 0usize);
-    let (mut mixed, mut text_ws, mut attr_ws, mut entities) = (0usize, 0usize, 0usize, 0usize);
-    let mut outside_root = false;
-    let mut declaration_encoding: Option<String> = None;
-    // Per open element: child count + whether mixed text was
-    // already counted for it.
-    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut collector = LossyCollector::default();
     let mut reader = quick_xml::Reader::from_str(&text);
     reader.config_mut().trim_text(false);
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                count_attr_shapes(&e, &mut attr_ws, &mut entities);
-                if let Some(top) = stack.last_mut() {
-                    top.0 += 1;
-                }
-                stack.push((0, false));
-            }
-            Ok(Event::Empty(e)) => {
-                count_attr_shapes(&e, &mut attr_ws, &mut entities);
-                if let Some(top) = stack.last_mut() {
-                    top.0 += 1;
-                }
-            }
-            Ok(Event::End(_)) => {
-                stack.pop();
-            }
+            Ok(Event::Start(e)) => collector.start(&e),
+            Ok(Event::Empty(e)) => collector.empty(&e),
+            Ok(Event::End(_)) => collector.end(),
             Ok(Event::Text(e)) => {
-                let content = e.xml_content(quick_xml::XmlVersion::Implicit1_0);
-                count_text_shape(
-                    &content,
-                    &mut stack,
-                    &mut mixed,
-                    &mut text_ws,
-                    &mut outside_root,
-                );
+                collector.text(&e.xml_content(quick_xml::XmlVersion::Implicit1_0));
             }
-            Ok(Event::CData(e)) => {
-                cdata += 1;
-                count_text_shape(
-                    e.as_ref(),
-                    &mut stack,
-                    &mut mixed,
-                    &mut text_ws,
-                    &mut outside_root,
-                );
-            }
-            Ok(Event::GeneralRef(e)) => {
-                let name: &str = &e;
-                if !matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") {
-                    entities += 1;
-                }
-                if stack.is_empty() {
-                    outside_root = true;
-                } else if let Some(top) = stack.last_mut()
-                    && top.0 > 0
-                    && !top.1
-                {
-                    top.1 = true;
-                    mixed += 1;
-                }
-            }
-            Ok(Event::Comment(_)) => comments += 1,
-            Ok(Event::PI(_)) => pis += 1,
-            Ok(Event::DocType(_)) => doctype = true,
-            Ok(Event::Decl(e)) => {
-                if let Some(Ok(encoding)) = e.encoding() {
-                    let encoding = encoding.into_owned();
-                    if !encoding.eq_ignore_ascii_case("us-ascii") {
-                        declaration_encoding = Some(encoding);
-                    }
-                }
-            }
+            Ok(Event::CData(e)) => collector.cdata(e.as_ref()),
+            Ok(Event::GeneralRef(e)) => collector.general_ref(&e),
+            Ok(Event::Comment(_)) => collector.comments += 1,
+            Ok(Event::PI(_)) => collector.pis += 1,
+            Ok(Event::DocType(_)) => collector.doctype = true,
+            Ok(Event::Decl(e)) => collector.decl(&e),
             Ok(Event::Eof) | Err(_) => break,
         }
     }
-    if comments > 0 {
-        out.push(LossyShape::Comments(comments));
-    }
-    if pis > 0 {
-        out.push(LossyShape::ProcessingInstructions(pis));
-    }
-    if doctype {
-        out.push(LossyShape::Doctype);
-    }
-    if cdata > 0 {
-        out.push(LossyShape::CDataSections(cdata));
-    }
-    if mixed > 0 {
-        out.push(LossyShape::MixedText(mixed));
-    }
-    if text_ws > 0 {
-        out.push(LossyShape::TextWhitespace(text_ws));
-    }
-    if outside_root {
-        out.push(LossyShape::OutsideRootText);
-    }
-    if attr_ws > 0 {
-        out.push(LossyShape::AttributeWhitespace(attr_ws));
-    }
-    if entities > 0 {
-        out.push(LossyShape::EntityReferences(entities));
-    }
-    if let Some(encoding) = declaration_encoding {
-        out.push(LossyShape::DeclarationEncoding(encoding));
-    }
-    out
-}
-
-fn count_text_shape(
-    content: &str,
-    stack: &mut [(usize, bool)],
-    mixed: &mut usize,
-    text_ws: &mut usize,
-    outside_root: &mut bool,
-) {
-    if content.trim().is_empty() {
-        return; // indentation: not content
-    }
-    if content != content.trim() {
-        *text_ws += 1;
-    }
-    match stack.last_mut() {
-        None => *outside_root = true,
-        Some(top) if top.0 > 0 && !top.1 => {
-            top.1 = true;
-            *mixed += 1;
-        }
-        Some(_) => {}
-    }
+    collector.finish(out)
 }
 
 fn count_attr_shapes(e: &quick_xml::events::BytesStart, attr_ws: &mut usize, entities: &mut usize) {

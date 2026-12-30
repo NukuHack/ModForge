@@ -219,7 +219,7 @@ pub type TableEntriesParse =
     Result<(Vec<(String, String)>, Vec<String>), crate::xml::XmlParseError>;
 
 pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
-    let root = crate::xml::parse_str_detailed(text)?;
+    let (root, shapes) = crate::xml::parse_str_detailed_lossy(text)?;
     if !root.tag.eq_ignore_ascii_case("Table") {
         return Err(crate::xml::XmlParseError::at_root(
             text,
@@ -228,9 +228,17 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
     }
     // Layout whitespace between Row/Cell elements is not
     // a loss here: cell values keep their exact text.
-    let warnings: Vec<String> = crate::xml::text_edit_warnings(text)
-        .into_iter()
-        .filter(|w| !w.contains("text whitespace"))
+    let warnings: Vec<String> = shapes
+        .iter()
+        .filter(|shape| {
+            !matches!(
+                shape,
+                crate::xml::LossyShape::Bom
+                    | crate::xml::LossyShape::Crlf
+                    | crate::xml::LossyShape::TextWhitespace(_)
+            )
+        })
+        .map(crate::xml::LossyShape::describe)
         .collect();
     let mut entries: Vec<(String, String)> = Vec::with_capacity(root.children.len());
     // O(n) duplicate check; the error still names the
