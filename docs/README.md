@@ -48,8 +48,9 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --all-targets --no-default-features
 python3 scripts/check-localization.py  # translation files
-python3 scripts/extract-lua-api.py Scripts.pak Entities.zip > api.tsv  # Lua API from game data
-python3 scripts/gen-lua-api.py api.tsv  # regenerate the autocomplete table
+python3 scripts/extract-lua-api.py Scripts.pak Entities.zip > scripts/lua-api-vanilla.tsv  # vanilla Lua API snapshot
+python3 scripts/gen-lua-api.py scripts/lua-api-vanilla.tsv --script-bind ../kcd2-mod-docs/script_bind_2025_01_14 --lua-state ../kcd2-mod-docs/lua_dump_state/LuaState_Sorted.txt  # regenerate the autocomplete table
+python3 scripts/test_gen_lua_api.py  # generator parser tests (synthetic fixtures)
 cargo run --release -p modforge-core --example perf   # synthetic scale benchmark
 ./target/release/ModForge --version
 ```

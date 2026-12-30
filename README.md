@@ -82,6 +82,12 @@ How the pieces fit together:
 - The official [Warhorse modding documentation](https://warhorse.youtrack.cloud/articles/KM-A-1)
   — thanks to the Warhorse developers for documenting the mod format, and to the
   KCD/KCD2 modding community for everything learned by taking the game apart.
+- Lua autocomplete data: API names and signatures from Warhorse's official
+  ScriptBind documentation (`script_bind_2025_01_14`, shipped with the KCD2
+  Modding Tools), via the [muyuanjin/kcd2-mod-docs](https://github.com/muyuanjin/kcd2-mod-docs)
+  mirror (also hosted by [tkhquang/KCD2Tools](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)),
+  merged with vanilla call sites and the mirror's `lua_dump_state` dump by
+  `scripts/gen-lua-api.py`. No documentation prose is copied.
 - Texture codecs: [rusty_dds](https://github.com/Remade-With-Rust/rusty_dds).
   All bundled dependencies: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 

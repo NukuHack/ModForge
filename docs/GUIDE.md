@@ -822,13 +822,20 @@ the entry-point convention and load order are invisible until something breaks.
 *Technical:* deliberately no Lua interpreter — a cheap checker (unterminated
 strings/comments, block balance) plus reference checks. It will not catch logic
 errors, and a loop missing its `do` goes unflagged. The API table behind
-autocomplete is generated from call sites in the retail game's own Lua
-(`scripts/extract-lua-api.py` over `Data/Scripts.pak`, then
-`scripts/gen-lua-api.py`), plus a few manually added functions vanilla never
-calls. That covers what vanilla uses, not the full documented API — Warhorse's
-official ScriptBind docs ship only with the Modding Tools, and a TSV derived
-from them can merge through the same generator. Parameter names are inferred
-hints, not documentation.
+autocomplete (2,313 functions in 86 tables, up from 436 in 56) is generated
+by `scripts/gen-lua-api.py` from three merged sources: Warhorse's official
+ScriptBind documentation (`script_bind_2025_01_14`, shipped with the Modding
+Tools; mirrored by [muyuanjin/kcd2-mod-docs](https://github.com/muyuanjin/kcd2-mod-docs)
+and [tkhquang's KCD2Tools docs](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)),
+call sites in the retail game's own Lua (`scripts/extract-lua-api.py` over
+`Data/Scripts.pak`; snapshot in `scripts/lua-api-vanilla.tsv`, plus a few
+manually added functions vanilla never calls), and a `lua_dump_state` dump
+from the same mirror. Documented signatures win over inferred call-site
+ones, so parameter names are the documented ones where the docs give them;
+1,304 functions are confirmed in the retail game (vanilla call site or state
+dump) and rank above documentation-only ones. Only API names and signatures
+are taken from the docs — no description prose is copied, so the one-line
+summary under a completion exists only for the manually documented few.
 
 ### Archive (Pack / Unpack / Re-pack)
 

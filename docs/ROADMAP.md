@@ -78,7 +78,6 @@ bespoke editors must beat that to justify themselves.
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| Lua autocomplete from official `script_bind` docs (muyuanjin/kcd2-mod-docs mirror + `lua_dump_state`) through the existing generator, instead of vanilla call sites only | M | Generator input swap; coverage count vs current |
 | Blacksmith recipe-builder wizard: guided form generating Document sketch + `BlacksmithRecipes` + perk + perk_script + `ui_nm/ui_in_recipe_*` rows, ingredient picker, vanilla templates, build-all validation (gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle; derive catalogue from vanilla data, not its unlicensed bundled JSON) | L | 🎮 Generated bundle applies in game; tables already editable individually, this is guided UX |
 | DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert landed as the Browser Textures kind, cross-links both ways, replace in place, compare and bulk export landed; list thumbnails remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab editor; `.cdf` editor | M each | 🖥️ GUI eyeball |
@@ -427,8 +426,10 @@ has a different crash/security surface.
   - *Docs:* Warhorse's Lua scriptbind documentation (2025-01-14)
     hosted at
     [tkhquang.github.io/KCD2Tools/script_bind](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)
-    — check it as another input source for the Lua autocomplete item
-    above, against the muyuanjin mirror's freshness.
+    — same `script_bind_2025_01_14` tree as the muyuanjin mirror;
+    the Lua autocomplete table is generated from it (2,313 functions
+    / 86 tables, up from 436 / 56 vanilla-only; GUIDE). A fresher
+    docs drop only needs the generator re-run.
 
   What's actually missing in ModForge (integration, not ports):
 
