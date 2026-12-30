@@ -1,5 +1,16 @@
 //! STORM script model, parser and serializer.
+//!
+//! Round-trip stage 4: a storm parsed from source bytes
+//! carries a [`TypedTrivia`] backing when its typed
+//! projection accounts for the document, so an edited
+//! serialize patches into the original bytes (comments,
+//! layout, declaration/doctype, encoding preserved,
+//! unedited byte-identical) and forgiving-loader-only
+//! shapes (empty sections the model drops, section-tag
+//! casing variants, mixed `<conditions>`+`<selectors>`)
+//! fall back to the canonical serializer.
 
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::{parse, XmlNode};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,7 +43,7 @@ impl StormRule {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Storm {
     pub category: Option<String>,
     pub common_sources: Vec<String>,
@@ -44,6 +55,25 @@ pub struct Storm {
     /// cannot silently drop it. Boxed: most documents have none of it, and
     /// `ItemBody::Storm` should not carry five empty Vecs per item.
     pub extra: Box<StormExtras>,
+    /// Rules used `<conditions>` (not `<selectors>`) in
+    /// the source: the typed projection keeps that tag
+    /// so trivia sync does not rename the section.
+    conditions_tag: bool,
+    /// Boxed: `ItemBody::Storm` rides in every item.
+    trivia: Option<Box<TypedTrivia>>,
+}
+
+impl PartialEq for Storm {
+    fn eq(&self, other: &Self) -> bool {
+        self.category == other.category
+            && self.common_sources == other.common_sources
+            && self.custom_selectors == other.custom_selectors
+            && self.custom_operations == other.custom_operations
+            && self.tasks == other.tasks
+            && self.rules == other.rules
+            && self.extra == other.extra
+            && self.conditions_tag == other.conditions_tag
+    }
 }
 
 /// Unmodelled STORM content preserved across a load/edit/export round trip.
@@ -63,7 +93,155 @@ impl Storm {
     /// Malformed input -> empty Storm (never an error, like Java).
     #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
-        parse(bytes).map_or_else(Storm::default, Self::from_root_owned)
+        let mut storm = parse(bytes).map_or_else(Storm::default, Self::from_root_owned);
+        storm.attach_trivia_bytes(bytes);
+        storm
+    }
+
+    /// Attach the trivia backing for source `bytes` this
+    /// model was parsed from (load paths that parsed the
+    /// root themselves). No-op when the projection does
+    /// not account for the document: canonical fallback.
+    pub fn attach_trivia_bytes(&mut self, bytes: &[u8]) {
+        if self.trivia.is_none() {
+            self.trivia = TypedTrivia::parse_bytes(bytes, self.to_node()).map(Box::new);
+        }
+    }
+    /// [`Self::attach_trivia_bytes`] for text-editor
+    /// source text.
+    pub fn attach_trivia_str(&mut self, text: &str) {
+        if self.trivia.is_none() {
+            self.trivia = TypedTrivia::parse_str(text, self.to_node()).map(Box::new);
+        }
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+
+    /// Typed projection in document shape (sections,
+    /// `<source path>` children, conditions/selectors
+    /// tag as authored): the baseline diff sync patches.
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        fn section(tag: &str, children: Vec<XmlNode>) -> XmlNode {
+            XmlNode {
+                tag: tag.to_owned(),
+                attrs: Vec::new(),
+                children,
+                text: String::new(),
+            }
+        }
+        fn source(path: &str) -> XmlNode {
+            let mut node = XmlNode::new("source");
+            node.set_attr("path", path);
+            node
+        }
+        let mut root = XmlNode::new("storm");
+        if let Some(category) = &self.category {
+            root.set_attr("category", category);
+        }
+        for (name, value) in &self.extra.attrs {
+            if name != "category" && root.attr(name).is_none() {
+                root.attrs.push((name.clone(), value.clone()));
+            }
+        }
+        if !self.common_sources.is_empty() || !self.extra.common.is_empty() {
+            let mut children: Vec<XmlNode> =
+                self.common_sources.iter().map(|p| source(p)).collect();
+            children.extend(self.extra.common.iter().cloned());
+            root.children.push(section("common", children));
+        }
+        if !self.tasks.is_empty() || !self.extra.tasks.is_empty() {
+            let mut children = Vec::new();
+            for task in &self.tasks {
+                let mut node = XmlNode {
+                    tag: if task.tag.is_empty() {
+                        "task".to_owned()
+                    } else {
+                        task.tag.clone()
+                    },
+                    attrs: task
+                        .attrs
+                        .iter()
+                        .filter(|(name, _)| name != "sources")
+                        .cloned()
+                        .collect(),
+                    children: Vec::new(),
+                    text: String::new(),
+                };
+                if let Some(sources) = task.attr("sources") {
+                    node.children.extend(
+                        sources
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(source),
+                    );
+                }
+                node.children.extend(task.children.iter().cloned());
+                children.push(node);
+            }
+            children.extend(self.extra.tasks.iter().cloned());
+            root.children.push(section("tasks", children));
+        }
+        if !self.custom_selectors.is_empty() {
+            root.children
+                .push(section("customSelectors", self.custom_selectors.clone()));
+        }
+        if !self.custom_operations.is_empty() {
+            root.children
+                .push(section("customOperations", self.custom_operations.clone()));
+        }
+        if !self.rules.is_empty() || !self.extra.rules.is_empty() {
+            let mut children = Vec::new();
+            for rule in &self.rules {
+                let mut node = XmlNode {
+                    tag: "rule".to_owned(),
+                    attrs: rule.attrs.clone(),
+                    children: Vec::new(),
+                    text: String::new(),
+                };
+                if !rule.selectors.is_empty() {
+                    node.children.push(section(
+                        if self.conditions_tag {
+                            "conditions"
+                        } else {
+                            "selectors"
+                        },
+                        rule.selectors.clone(),
+                    ));
+                }
+                if !rule.operations.is_empty() {
+                    node.children
+                        .push(section("operations", rule.operations.clone()));
+                }
+                node.children.extend(rule.extra.iter().cloned());
+                children.push(node);
+            }
+            children.extend(self.extra.rules.iter().cloned());
+            root.children.push(section("rules", children));
+        }
+        root.children.extend(self.extra.sections.iter().cloned());
+        root
+    }
+
+    /// The trivia-patched document bytes, when a backing
+    /// carries and verifies; `None` = canonical body
+    /// (export adds its header). Distinct from
+    /// [`Self::preserves_trivia`]: a merged storm can
+    /// carry a backing whose render no longer verifies.
+    #[must_use]
+    pub fn trivia_document_bytes(&self) -> Option<Vec<u8>> {
+        self.trivia_render().map(|(_, bytes)| bytes)
+    }
+
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        self.trivia.as_deref()?.render(&self.to_node(), |text| {
+            crate::xml::parse_str(text)
+                .map(Self::from_root_owned)
+                .is_some_and(|again| again == *self)
+        })
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -73,11 +251,21 @@ impl Storm {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed_owned(text, "storm", |root| {
-            root.tag
-                .eq_ignore_ascii_case("storm")
-                .then(|| Self::from_root_owned(root))
-        })
+        let (mut storm, mut warnings) =
+            crate::xml::parse_typed_detailed_owned(text, "storm", |root| {
+                root.tag
+                    .eq_ignore_ascii_case("storm")
+                    .then(|| Self::from_root_owned(root))
+            })?;
+        storm.attach_trivia_str(text);
+        if storm.preserves_trivia() {
+            // Comments/layout/encoding patch back into the
+            // original text; only the root-text blind spot
+            // is preserved too (diff sync never touches
+            // it), so no shape warning remains.
+            warnings.clear();
+        }
+        Ok((storm, warnings))
     }
 
     /// Build from an already-parsed XML root (clones it;
@@ -204,6 +392,9 @@ impl Storm {
                         if part.tag.eq_ignore_ascii_case("selectors")
                             || part.tag.eq_ignore_ascii_case("conditions")
                         {
+                            if part.tag.eq_ignore_ascii_case("conditions") {
+                                storm.conditions_tag = true;
+                            }
                             r.selectors.extend(part.children);
                         } else if part.tag.eq_ignore_ascii_case("operations") {
                             r.operations.extend(part.children);
@@ -252,9 +443,29 @@ impl Storm {
         size
     }
 
-    /// Document body without XML header/DOCTYPE (export adds those).
+    /// Document body without XML header/DOCTYPE (export
+    /// adds those) — or, with a trivia backing, the
+    /// original document patched in place, header and
+    /// all exactly as authored.
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+
+    /// [`Self::serialize`] as bytes in the original
+    /// encoding when trivia carries.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+
+    fn serialize_canonical(&self) -> String {
         // Render directly, no intermediate XML tree deep-cloning
         // every rule; sections emit only when they have modelled
         // or preserved children, extras after the modelled ones.

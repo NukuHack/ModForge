@@ -696,11 +696,14 @@ source's comments/layout (deleted entries' comments stay in
 place, moved carry, inserted canonical; provenance names
 the layout). Blend spaces and command lists (incl. rootless
 fragments, which keep fragment form) are on the tree too.
-Remaining typed parsers (Skald/GameXml/table/localization/
-manifest, stage 4) still round-trip *semantically* on known
-shapes — comments/mixed text/interleaved unknowns can move
-or vanish, canonical layout — until stage 4 moves them
-onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
+Table XML and STORM are on the tree (stage 4): per-source-file
+exact backings (no stored baseline clone), single-file staging
+patches edited rows into the source document (root/group attrs,
+non-row children, comments, row order, verbatim ids/numbers),
+duplicate extras split canonical into `_dup` paks, multi-source
+staging canonical. Remaining typed parsers (Skald/GameXml/
+localization/manifest, stage 4) still round-trip *semantically*
+on known shapes until stage 4 moves them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
 save/save-as/clone/extract/copy repeats it in its message;
@@ -727,8 +730,8 @@ canonical ModForge output never warn).
 Manifest save patch-preserves unknown fields/elements and leaves
 an unedited manifest byte-identical. Export carries unrepresented
 pak entries forward (see GUIDE) and preserves an unedited
-localisation pak byte-for-byte; edited localisation/table XML
-still regenerate from models, so their original layout is lost.
+localisation pak byte-for-byte; edited localisation XML still
+regenerates from the model, so its original layout is lost.
 Duplicate table rows and unknown children of flat rows survive
 load/export (duplicates into `_dup` paks).
 
@@ -744,7 +747,7 @@ Per-format gaps to close:
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
 | Localization XML | Edited table still regenerates (row order, unused cells, comments lost in the generated table; other pak entries carry, unedited pak byte-preserved): only edited rows rewritten |
 | Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
-| Table XML / STORM | Root/group attributes and non-row children, comments, row order normalization; verbatim ids/numbers, sparse enums (duplicate rows + unknown row children now preserved) |
+| Table XML / STORM | Done 2026-12-30 (stage 4, single-file staging patches the source document; duplicate extras split canonical into `_dup`, multi-source/merge staging canonical + warnings) |
 
 How: one ordered, trivia-preserving XML tree (children, text,
 comments, PIs as nodes; attribute order kept) under all XML

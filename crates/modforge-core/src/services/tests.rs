@@ -3663,3 +3663,114 @@ fn pak_split_parts_deterministic_and_oversize_named() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn table_trivia_single_file_export_patches_source() {
+    // Stage 4: rows loaded from one table file export by
+    // patching that document — root/group attrs, non-row
+    // children, comments, row order and verbatim numbers
+    // survive; only the edited attribute changes, and no
+    // lossy warning claims otherwise.
+    let (dir, game) = game_fixture("table-trivia");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    let data = mod_dir.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\r\n<!-- hand tuned -->\r\n<database name=\"custom\" xmlns:xsi=\"urn:x\">\r\n\t<perks version=\"7\" custom=\"kept\">\r\n\t\t<!-- zeta first -->\r\n\t\t<perk perk_id=\"zeta\" perk_name=\"Z\" weight=\"1.50\"/>\r\n\t\t<perk perk_id=\"alpha\" perk_name=\"A\" weight=\"2.500\"/>\r\n\t</perks>\r\n\t<note>non-row</note>\r\n</database>\r\n";
+    crate::pak::write_pak(
+        &data.join("my_mod.pak"),
+        &[(
+            "Libs/Tables/rpg/perk__my_mod.xml".to_owned(),
+            source.as_bytes().to_vec(),
+        )],
+    )
+    .unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert_eq!(m.items.len(), 2, "{:?}", m.load_warnings);
+    assert_eq!(m.table_trivia.len(), 1);
+    // Unedited export is byte-identical.
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&data.join("my_mod.pak")).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.name.ends_with("perk__my_mod.xml"))
+        .unwrap();
+    assert_eq!(entry.data, source.as_bytes());
+    // Edit one attribute; everything else stays authored.
+    let zeta = m.items.iter_mut().find(|i| i.id == "zeta").unwrap();
+    for attr in zeta.attributes_mut().unwrap() {
+        if attr.name == "perk_name" {
+            attr.value = crate::model::AttrValue::Str("Z2".to_owned());
+        }
+    }
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&data.join("my_mod.pak")).unwrap();
+    let text = String::from_utf8(
+        entries
+            .iter()
+            .find(|e| e.name.ends_with("perk__my_mod.xml"))
+            .unwrap()
+            .data
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(text, source.replace("perk_name=\"Z\"", "perk_name=\"Z2\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn table_trivia_duplicate_rows_split_documented() {
+    // Duplicate-id rows in one source file: the first
+    // occurrence patches the source document (extra slot
+    // removed, comment kept), the extra stages canonical
+    // into the `_dup` pak — trivia is per file, the split
+    // file has no source document of its own.
+    let (dir, game) = game_fixture("table-trivia-dup");
+    let mod_dir = game.join("Mods/my_mod");
+    let data = mod_dir.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<database><perks version=\"1\">\n<!-- first --><perk perk_id=\"p1\" perk_name=\"one\"/>\n<!-- extra --><perk perk_id=\"p1\" perk_name=\"two\"/>\n</perks></database>\n";
+    crate::pak::write_pak(
+        &data.join("my_mod.pak"),
+        &[(
+            "Libs/Tables/rpg/perk__my_mod.xml".to_owned(),
+            source.as_bytes().to_vec(),
+        )],
+    )
+    .unwrap();
+    let m = load_mod(&mod_dir);
+    assert_eq!(m.items.len(), 2);
+    write_mod_items(&m, game.to_str().unwrap()).unwrap();
+    let stage = data.join("_stage");
+    let main =
+        std::fs::read_to_string(stage.join("my_mod/Libs/Tables/rpg/perk__my_mod.xml")).unwrap();
+    assert!(main.contains("<!-- first -->"), "{main}");
+    assert!(main.contains("<!-- extra -->"), "comment kept: {main}");
+    assert!(main.contains("perk_name=\"one\""), "{main}");
+    assert!(!main.contains("perk_name=\"two\""), "{main}");
+    let dup = std::fs::read_to_string(stage.join("my_mod_dup2/Libs/Tables/rpg/perk__my_mod.xml"))
+        .unwrap();
+    assert!(dup.contains("perk_name=\"two\""), "{dup}");
+    assert!(!dup.contains("<!--"), "dup file canonical: {dup}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

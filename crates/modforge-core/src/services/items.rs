@@ -1,12 +1,13 @@
 use crate::error::Result;
-use crate::model::{AttrValue, Attribute, ItemEntry, ItemPath, ModData, ModItem};
+use crate::model::{AttrValue, Attribute, ItemEntry, ItemPath, ModData, ModItem, TableTrivia};
 use crate::pak::{map_entries_parallel_budget, safe_join};
 use crate::paths::existing_child_ci;
 use crate::storm::Storm;
 use crate::util::{
     mod_xml_file, os_string, random_string, stem_of, write_xml, XmlFileNaming, STORM_HEADER,
 };
-use crate::xml::{parse, XmlNode};
+use crate::xml::trivia::TypedTrivia;
+use crate::xml::{clean_node, parse, XmlNode};
 use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 
@@ -156,7 +157,12 @@ pub fn items_from_xml_text(
             ));
         }
         let mut item = template.clone();
-        item.body = crate::model::ItemBody::Storm(Storm::from_root(&root));
+        let mut storm = Storm::from_root(&root);
+        storm.attach_trivia_str(text);
+        if storm.preserves_trivia() {
+            warnings.clear();
+        }
+        item.body = crate::model::ItemBody::Storm(storm);
         return Ok(ItemsTextParse {
             items: vec![item],
             warnings,
@@ -265,7 +271,7 @@ fn row_from_element(
     // Trim layout whitespace from text nodes like the
     // streaming load does, or every indented child would
     // read as changed (same_content) after a mode switch.
-    let row = crate::xml::clean_node(row);
+    let row = clean_node(row);
     // preserve_children: unknown children of a flat row are
     // data the user just typed — carry them like the mod
     // load does, never drop them at the mode switch.
@@ -858,6 +864,17 @@ pub fn load_items(data_dir: &Path) -> Vec<ModItem> {
 /// and how many empty-id template rows were dropped.
 #[must_use]
 pub fn load_items_counted(data_dir: &Path) -> (Vec<ModItem>, usize, usize) {
+    let (items, skipped, templates, _) = load_items_inner(data_dir, GenericItems::Include);
+    (items, skipped, templates)
+}
+
+/// [`load_items_counted`] plus the per-source-file table
+/// trivia backings (round-trip stage 4) for the mod
+/// load; other callers' pools are read-only or merged,
+/// where a backing would not survive honestly.
+pub(super) fn load_items_counted_with_trivia(
+    data_dir: &Path,
+) -> (Vec<ModItem>, usize, usize, Vec<TableTrivia>) {
     load_items_inner(data_dir, GenericItems::Include)
 }
 
@@ -873,7 +890,7 @@ pub(super) fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
 pub(super) fn load_items_inner(
     data_dir: &Path,
     generic: GenericItems,
-) -> (Vec<ModItem>, usize, usize) {
+) -> (Vec<ModItem>, usize, usize, Vec<TableTrivia>) {
     let paks: Vec<PathBuf> = sorted_dir_entries(data_dir)
         .into_iter()
         .filter(|p| {
@@ -906,7 +923,7 @@ pub(super) fn load_items_inner(
     let inner_budget = (cores / outer.max(1)).max(1);
     // Panic policy Resume: a parser panic is a bug to
     // surface, as the hand-rolled pool did via join_worker.
-    let parts: Vec<(Vec<ModItem>, usize, usize)> = crate::util::parallel_slots(
+    let parts: Vec<(Vec<ModItem>, usize, usize, Vec<TableTrivia>)> = crate::util::parallel_slots(
         &order,
         outer,
         crate::util::PanicPolicy::Resume,
@@ -918,13 +935,19 @@ pub(super) fn load_items_inner(
     .into_iter()
     .map(|part| part.expect("Resume policy: no slot is dropped"))
     .collect();
-    let skipped = parts.iter().map(|(_, n, _)| n).sum();
-    let templates = parts.iter().map(|(_, _, n)| n).sum();
-    let parts = parts.into_iter().map(|(items, _, _)| items).collect();
+    let skipped = parts.iter().map(|(_, n, _, _)| n).sum();
+    let templates = parts.iter().map(|(_, _, n, _)| n).sum();
+    let mut backings = Vec::new();
+    let mut item_parts = Vec::with_capacity(parts.len());
+    for (items, _, _, trivia) in parts {
+        item_parts.push(items);
+        backings.extend(trivia);
+    }
     (
-        merge_item_parts(parts, generic == GenericItems::Skip),
+        merge_item_parts(item_parts, generic == GenericItems::Skip),
         skipped,
         templates,
+        backings,
     )
 }
 
@@ -985,7 +1008,50 @@ fn base_game_table_entry(name: &str) -> bool {
 #[must_use]
 pub fn load_pak_items_counted(pak: &Path) -> (Vec<ModItem>, usize, usize) {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    load_pak_items(pak, GenericItems::Include, cores)
+    let (items, skipped, templates, _) = load_pak_items(pak, GenericItems::Include, cores);
+    (items, skipped, templates)
+}
+
+/// Trivia backing for one table-shaped source file, when
+/// the strict tree accepts it and its projection is
+/// exactly the semantic root the rows came from (the
+/// stage-4 gate; forgiving-loader-only shapes get no
+/// backing and keep the canonical writer + warnings).
+fn table_trivia_for(
+    data: &[u8],
+    root: &XmlNode,
+    source: &ItemPath,
+    items: &[ModItem],
+) -> Option<TableTrivia> {
+    if items.is_empty() {
+        return None;
+    }
+    let table_shaped = root.tag == "database"
+        || crate::util::contains_ignore_case(source.inner(), "libs/tables/")
+        || crate::util::contains_ignore_case(source.inner(), "libs/storm/");
+    // A lone registered row root stages wrapped in a
+    // group; only database/group documents and whole-file
+    // handlers patch in place.
+    let whole_file = ItemEntry::by_xml_obj_name(&root.tag)
+        .is_some_and(|entry| entry.is_file_handler() && !entry.is_storm());
+    if !table_shaped && !whole_file {
+        return None;
+    }
+    if ItemEntry::by_xml_obj_name(&root.tag)
+        .is_some_and(|entry| !entry.is_file_handler() || entry.is_storm())
+    {
+        return None;
+    }
+    let trivia = TypedTrivia::parse_bytes_exact(data)?;
+    let clean = clean_node(root);
+    trivia
+        .doc()
+        .root()
+        .is_some_and(|doc_root| doc_root.projection_eq(&clean))
+        .then_some(TableTrivia {
+            source: *source,
+            trivia,
+        })
 }
 
 /// Parse one pak's XML tables: decompress+parse fused in parallel
@@ -994,7 +1060,7 @@ fn load_pak_items(
     pak: &Path,
     generic: GenericItems,
     budget: usize,
-) -> (Vec<ModItem>, usize, usize) {
+) -> (Vec<ModItem>, usize, usize, Vec<TableTrivia>) {
     let pak_name = os_string(pak.file_name());
     let (parts, skipped) = map_entries_parallel_budget(
         pak,
@@ -1016,23 +1082,44 @@ fn load_pak_items(
             {
                 // Streaming drops template rows uncounted:
                 // base-game load, no warning surface.
-                return (items, 0);
+                return (items, 0, None);
             }
             let mut items = Vec::new();
+            let mut backing = None;
             let templates = match parse(data) {
-                Some(root) => read_items_from_root(&root, &source, &mut items, generic),
+                Some(root) => {
+                    let templates = read_items_from_root(&root, &source, &mut items, generic);
+                    if generic == GenericItems::Include {
+                        // STORM documents carry their own
+                        // backing; table files get a
+                        // per-file exact backing.
+                        for item in &mut items {
+                            if let Some(storm) = item.storm_mut() {
+                                storm.attach_trivia_bytes(data);
+                            }
+                        }
+                        backing = table_trivia_for(data, &root, &source, &items);
+                    }
+                    templates
+                }
                 None => 0,
             };
-            (items, templates)
+            (items, templates, backing)
         },
         budget,
     );
-    let templates = parts.iter().map(|(_, n)| n).sum();
-    let parts = parts.into_iter().map(|(items, _)| items).collect();
+    let templates = parts.iter().map(|(_, n, _)| n).sum();
+    let mut backings = Vec::new();
+    let mut item_parts = Vec::with_capacity(parts.len());
+    for (items, _, backing) in parts {
+        item_parts.push(items);
+        backings.extend(backing);
+    }
     (
-        merge_item_parts(parts, generic == GenericItems::Skip),
+        merge_item_parts(item_parts, generic == GenericItems::Skip),
         skipped,
         templates,
+        backings,
     )
 }
 
@@ -1267,6 +1354,29 @@ fn write_file_handler_item(
         parent.join(mod_xml_file(&file_name, &mod_data.id, XmlFileNaming::Base))
     };
     let out = remap_stage_path(&out, remap);
+    // Trivia-carried documents write their patched
+    // original bytes (declaration/doctype/encoding as
+    // authored, no canonical header or ASCII escaping
+    // on top); canonical fallback keeps the header form.
+    if entry.is_storm()
+        && let Some(bytes) = storm.and_then(Storm::trivia_document_bytes)
+    {
+        return crate::util::write_atomic(&out, &bytes);
+    }
+    if !entry.is_storm()
+        && let Some(backing) = mod_data
+            .table_trivia
+            .iter()
+            .find(|backing| backing.source == item.path)
+    {
+        let current = item_element(item);
+        if let Some((_, bytes)) = backing.trivia.render_exact(&current, |text| {
+            crate::xml::parse_str(text)
+                .is_some_and(|root| clean_node(&root) == clean_node(&current))
+        }) {
+            return crate::util::write_atomic(&out, &bytes);
+        }
+    }
     let body = if entry.is_storm() {
         storm.map_or_else(|| Storm::default().serialize(), Storm::serialize)
     } else {
@@ -1287,11 +1397,329 @@ pub(super) fn table_output_file(game_dir: &str, mod_data: &ModData, item: &ModIt
     ))
 }
 
+/// Row element for export through a trivia backing:
+/// attributes the typed model did not change keep their
+/// authored spelling verbatim (`1.50`, ` 007 `, list
+/// spacing — typed-normalized equality decides), edited
+/// attributes take the model value, unchanged child
+/// subtrees keep the baseline node, row text (no model
+/// slot) survives.
+fn patched_row_element(baseline: &XmlNode, item: &ModItem) -> XmlNode {
+    let mut el = XmlNode::new(item.entry.xml_obj_name);
+    el.text.clone_from(&baseline.text);
+    for attr in item.attributes() {
+        if let AttrValue::XmlNode(node) = &attr.value {
+            let mut child = deindex_tree_node(node);
+            strip_index(attr.name).clone_into(&mut child.tag);
+            let verbatim = baseline
+                .children
+                .iter()
+                .find(|candidate| candidate.tag == child.tag && *candidate == &clean_node(&child))
+                .cloned();
+            el.children.push(verbatim.unwrap_or(child));
+        } else {
+            let value = baseline
+                .attr(attr.name)
+                .filter(|authored| {
+                    Attribute::create(attr.name, authored).serialize() == attr.serialize()
+                })
+                .map_or_else(|| attr.serialize(), str::to_owned);
+            el.attrs.push((attr.name.to_owned(), value));
+        }
+    }
+    el
+}
+
+/// `(class, id)` a baseline table slot loaded as: the
+/// registered entry for its tag, else the generic-row
+/// identity rule `generic_entry` uses (guid, then `*id`,
+/// then first attribute).
+fn slot_identity(child: &XmlNode) -> (String, String) {
+    if let Some(entry) = ItemEntry::by_xml_obj_name(&child.tag) {
+        return (entry.class.to_owned(), entry.id_of(child));
+    }
+    let id_key = child
+        .attrs
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .find(|name| {
+            name.is_ascii()
+                && (name.eq_ignore_ascii_case("guid")
+                    || crate::util::ends_with_ignore_case(name, "_guid"))
+        })
+        .or_else(|| {
+            child
+                .attrs
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .find(|name| name.is_ascii() && crate::util::ends_with_ignore_case(name, "id"))
+        })
+        .or_else(|| child.attrs.first().map(|(name, _)| name.as_str()))
+        .unwrap_or("name");
+    (
+        child.tag.clone(),
+        child.attr(id_key).unwrap_or_default().to_owned(),
+    )
+}
+
+/// Whether every pool row from `source` stages to `out`
+/// (duplicate-id extras split to `_dup` paks and
+/// empty-id templates never stage; both are accounted,
+/// not blockers). A source row staging elsewhere means
+/// the file splits across outputs: no single-file
+/// trivia render.
+fn source_stages_single(
+    mod_data: &ModData,
+    game_dir: &str,
+    source: ItemPath,
+    out: &Path,
+    rows: &[&ModItem],
+) -> bool {
+    mod_data
+        .items
+        .iter()
+        .filter(|item| item.path == source && !item.entry.is_file_handler())
+        .all(|item| {
+            item.has_empty_identity()
+                || table_output_file(game_dir, mod_data, item) == out
+                    && (rows.iter().any(|row| std::ptr::eq(*row, item))
+                        || rows
+                            .iter()
+                            .any(|row| row.entry.class == item.entry.class && row.id == item.id))
+        })
+}
+
+/// Edited table file through its source trivia backing
+/// (round-trip stage 4), when `rows` all came from one
+/// source file that stages to this one output: root and
+/// group attributes, non-row children, comments, row
+/// order and verbatim ids/numbers survive; only edited
+/// rows change. Deleted/template/duplicate-extra slots
+/// are removed (their comments stay), added rows append
+/// to their group. `None` = canonical writer.
+fn trivia_table_render(
+    mod_data: &ModData,
+    game_dir: &str,
+    out: &Path,
+    rows: &[&ModItem],
+) -> Option<Vec<u8>> {
+    let source = rows.first()?.path;
+    if rows.iter().any(|row| row.path != source) {
+        return None;
+    }
+    let backing = mod_data
+        .table_trivia
+        .iter()
+        .find(|backing| backing.source == source)?;
+    if !source_stages_single(mod_data, game_dir, source, out, rows) {
+        return None;
+    }
+    let baseline = backing.trivia.projection()?;
+    // Match rows to baseline slots by identity
+    // occurrence; leftover slots/rows of one class pair
+    // in order (an id edit keeps its slot and comments).
+    type Slot = (usize, usize); // (group, child); group == usize::MAX: root is the group
+    let groups: Vec<&XmlNode> = if baseline.tag == "database" {
+        baseline.children.iter().collect()
+    } else {
+        vec![&baseline]
+    };
+    let mut slots: Vec<(Slot, String, String)> = Vec::new();
+    for (gi, group) in groups.iter().enumerate() {
+        for (ci, child) in group.children.iter().enumerate() {
+            let (class, id) = slot_identity(child);
+            slots.push((
+                (
+                    if baseline.tag == "database" {
+                        gi
+                    } else {
+                        usize::MAX
+                    },
+                    ci,
+                ),
+                class,
+                id,
+            ));
+        }
+    }
+    let mut row_for_slot: Vec<Option<usize>> = vec![None; slots.len()];
+    let mut slot_for_row: Vec<Option<usize>> = vec![None; rows.len()];
+    for pass in 0..2 {
+        for (si, (_, class, id)) in slots.iter().enumerate() {
+            if row_for_slot[si].is_some() {
+                continue;
+            }
+            let found = rows.iter().enumerate().find(|(ri, row)| {
+                slot_for_row[*ri].is_none()
+                    && row.entry.class == class
+                    && (pass == 1 || &row.id == id)
+            });
+            if let Some((ri, _)) = found {
+                row_for_slot[si] = Some(ri);
+                slot_for_row[ri] = Some(si);
+            }
+        }
+    }
+    // A matched row authored under the wrong group
+    // stages under its registry group canonically;
+    // patching it in place would keep the wrong group.
+    for (si, row_index) in row_for_slot.iter().enumerate() {
+        if let Some(ri) = row_index {
+            let (gi, _) = slots[si].0;
+            let group_tag = if gi == usize::MAX {
+                baseline.tag.as_str()
+            } else {
+                baseline.children[gi].tag.as_str()
+            };
+            if group_tag != rows[*ri].entry.parent_name {
+                return None;
+            }
+        }
+    }
+    let mut current = baseline.clone();
+    let slot_row: std::collections::HashMap<Slot, usize> = slots
+        .iter()
+        .zip(&row_for_slot)
+        .filter_map(|((slot, _, _), row)| row.map(|ri| (*slot, ri)))
+        .collect();
+    let rebuild_group = |group: &mut XmlNode, gi: usize, baseline_group: &XmlNode| {
+        let mut children = Vec::with_capacity(group.children.len());
+        for (ci, child) in baseline_group.children.iter().enumerate() {
+            if let Some(ri) = slot_row.get(&(gi, ci)) {
+                children.push(patched_row_element(child, rows[*ri]));
+            }
+            // Unmatched slot: deleted, template or
+            // duplicate-extra row; diff sync leaves its
+            // comments in place.
+        }
+        group.children = children;
+    };
+    if baseline.tag == "database" {
+        for (gi, group) in current.children.iter_mut().enumerate() {
+            // Leaf root children are non-row content, not
+            // groups: they keep verbatim. A group with
+            // children has every child accounted as a
+            // slot above.
+            if !baseline.children[gi].children.is_empty() {
+                rebuild_group(group, gi, &baseline.children[gi]);
+            }
+        }
+    } else {
+        rebuild_group(&mut current, usize::MAX, &baseline);
+    }
+    // Added rows append to their group (created with the
+    // registry version when the file never had it).
+    for (ri, row) in rows.iter().enumerate() {
+        if slot_for_row[ri].is_some() {
+            continue;
+        }
+        if baseline.tag == "database" {
+            let gi = if let Some(gi) = current
+                .children
+                .iter()
+                .position(|group| group.tag == row.entry.parent_name)
+            {
+                gi
+            } else {
+                let mut group = XmlNode::new(row.entry.parent_name);
+                group.set_attr("version", row.entry.version());
+                current.children.push(group);
+                current.children.len() - 1
+            };
+            current.children[gi].children.push(item_element(row));
+        } else {
+            if baseline.tag != row.entry.parent_name {
+                return None;
+            }
+            current.children.push(item_element(row));
+        }
+    }
+    backing
+        .trivia
+        .render_exact(&current, |text| {
+            crate::xml::parse_str(text)
+                .is_some_and(|root| clean_node(&root) == clean_node(&current))
+        })
+        .map(|(_, bytes)| bytes)
+}
+
+/// Inner paths (lowercase) whose regenerated entry this
+/// export preserves through trivia, so the lossy-shape
+/// warning scan must not claim they drop: single-file
+/// table staging, trivia-carried STORM and whole-file
+/// handlers. Mirrors `write_mod_items` grouping.
+pub(super) fn trivia_preserved_inners(
+    mod_data: &ModData,
+    game_dir: &str,
+) -> crate::util::FastSet<String> {
+    let mut preserved = crate::util::FastSet::default();
+    let mut items: Vec<&ModItem> = mod_data
+        .items
+        .iter()
+        .filter(|item| !item.has_empty_identity())
+        .collect();
+    items.sort_by(|a, b| (&a.path, &a.id).cmp(&(&b.path, &b.id)));
+    let mut seen: std::collections::HashMap<(PathBuf, &'static str, &str), usize> =
+        std::collections::HashMap::new();
+    let mut by_file: IndexMap<PathBuf, Vec<&ModItem>> = IndexMap::new();
+    for item in items {
+        if item.entry.is_file_handler() {
+            let carried = if item.entry.is_storm() {
+                item.storm().is_some_and(Storm::preserves_trivia)
+            } else {
+                mod_data
+                    .table_trivia
+                    .iter()
+                    .any(|backing| backing.source == item.path)
+            };
+            if carried {
+                preserved.insert(item.path.inner().to_lowercase());
+            }
+            continue;
+        }
+        let out = table_output_file(game_dir, mod_data, item);
+        let count = seen
+            .entry((out.clone(), item.entry.class, item.id.as_str()))
+            .or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            by_file.entry(out).or_default().push(item);
+        }
+    }
+    for (out, rows) in &by_file {
+        let source = rows[0].path;
+        if rows.iter().all(|row| row.path == source)
+            && mod_data
+                .table_trivia
+                .iter()
+                .any(|backing| backing.source == source)
+            && source_stages_single(mod_data, game_dir, source, out, rows)
+        {
+            preserved.insert(source.inner().to_lowercase());
+        }
+    }
+    preserved
+}
+
 /// Write all rows sharing one staging file in a single read/merge/write.
 /// Per-item writing re-read, re-parsed, re-sorted and re-wrote the whole
 /// file for every row — O(n^2) on a mod with thousands of rows in one
 /// table.
-fn write_table_file(out: &Path, items: &[&ModItem]) -> Result<()> {
+fn write_table_file(
+    out: &Path,
+    items: &[&ModItem],
+    mod_data: &ModData,
+    game_dir: &str,
+) -> Result<()> {
+    // Single-source staging patches into the source
+    // document (stage 4); an existing staging file means
+    // another phase already wrote here, so the canonical
+    // merge below owns it.
+    if !out.exists()
+        && let Some(bytes) = trivia_table_render(mod_data, game_dir, out, items)
+    {
+        return crate::util::write_atomic(out, &bytes);
+    }
     let first = items[0].entry;
     // merge into existing staging file: replace same tag+id, else append
     let mut root = if out.exists() {
@@ -1571,7 +1999,7 @@ pub fn write_mod_items(mod_data: &ModData, game_dir: &str) -> Result<()> {
             .push(item);
     }
     for (out, rows) in &by_file {
-        write_table_file(out, rows)?;
+        write_table_file(out, rows, mod_data, game_dir)?;
     }
     Ok(())
 }

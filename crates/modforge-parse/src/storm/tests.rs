@@ -14,9 +14,11 @@ fn round_trip() {
     assert_eq!(storm.tasks[0].attr("sources"), Some("x,y"));
     assert_eq!(storm.rules[0].name(), Some("r1"));
     assert_eq!(storm.rules[0].selectors[0].tag, "hasName");
+    // Stage 4: unedited serialize is the original
+    // document byte-for-byte, `<conditions>` included.
+    assert!(storm.preserves_trivia());
     let out = storm.serialize();
-    assert!(out.contains("<selectors>"), "{out}");
-    assert!(out.contains("<source path=\"x\" />"), "{out}");
+    assert_eq!(out, xml);
     let again = Storm::parse_bytes(out.as_bytes());
     assert_eq!(again.rules.len(), 1);
     assert_eq!(again.tasks[0].attr("sources"), Some("x,y"));
@@ -80,4 +82,22 @@ fn from_root_owned_matches_borrowed() {
         Storm::parse_bytes(doc.as_bytes()).serialize(),
         owned.serialize()
     );
+}
+
+#[test]
+fn trivia_edited_save_patches_original() {
+    let xml = "<!DOCTYPE storm SYSTEM \"storm.dtd\">\n<!-- tuned -->\r\n<storm category='c'>\r\n<rules>\r\n<rule name=\"r\" comment=\"keep\"><conditions><hasName name=\"n\"/></conditions><operations><setUnderwear name=\"u\"/></operations></rule>\r\n</rules>\r\n</storm>\r\n";
+    let mut storm = Storm::parse_bytes(xml.as_bytes());
+    assert!(storm.preserves_trivia());
+    assert_eq!(storm.serialize_bytes(), xml.as_bytes());
+    storm.rules[0].set_attr("name", "r2");
+    let out = storm.serialize();
+    assert_eq!(out, xml.replace("name=\"r\"", "name=\"r2\""));
+    // Forgiving-loader-only shape (invalid comment)
+    // falls back canonical, never silently.
+    let fallback =
+        Storm::parse_bytes(b"<!-- a -- b --><storm><rules><rule name=\"r\"/></rules></storm>");
+    assert!(!fallback.preserves_trivia());
+    assert!(fallback.serialize().contains("<rule name=\"r\""));
+    assert!(fallback.trivia_document_bytes().is_none());
 }

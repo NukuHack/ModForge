@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use super::icons::write_mod_icons;
 use super::items::{
     dup_pak_stem, dup_stem_remap, export_stem, read_items_from_xml, remapped_stem, sanitize_stem,
-    storm_rename_olds, table_output_file, write_mod_items,
+    storm_rename_olds, table_output_file, trivia_preserved_inners, write_mod_items,
 };
 
 /// Pak stems that are this mod's old identity, renamed away
@@ -950,6 +950,10 @@ fn regeneration_lossy_warnings(
     sources: &ExportSources,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    // Entries export patches into their source document
+    // (stage 4 single-file table/STORM) drop nothing:
+    // warning about them would be a false claim.
+    let preserved = trivia_preserved_inners(mod_data, game_dir);
     let mut scan = |pak: &Path, represented: &dyn Fn(&str, &[u8]) -> bool| {
         let Some(existing) = existing_pak(pak) else {
             return;
@@ -963,6 +967,7 @@ fn regeneration_lossy_warnings(
         for entry in &entries {
             let name = canonical_inner_path(&entry.name);
             if !crate::util::ends_with_ignore_case(&name, ".xml")
+                || preserved.contains(&name.to_lowercase())
                 || !represented(&name, &entry.data)
             {
                 continue;

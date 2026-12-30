@@ -880,12 +880,25 @@ reserialize; then the detail pane lists what drops/moves under
 **Edited save will drop/move** and the save/clone/copy message
 repeats it, never silent. An unedited Save as…/Clone/Extract writes
 the raw bytes verbatim either way. The same warning shows in the Materials, ADB,
-`.ent` and cfg editors. Manifest, table and localization regeneration
-warns too: an edited manifest save names what it drops, and the export
-preview (and the export result) lists lossy shapes in existing
-table/localization entries the export regenerates — carried entries and
-ModForge's own canonical output never warn, so a foreign mod warns once,
-on its first export. Unedited Lua, `.ent` and cfg saves are
+`.ent` and cfg editors. Table XML and STORM are on the trivia tree
+(round-trip stage 4): when every row staging to one output file came
+from a single source table file, export patches only the edited rows
+into that document — root/group attributes, non-row children,
+comments, row order, verbatim ids/numbers and encoding survive, an
+unedited export is byte-identical, deleted rows leave their comments,
+added rows append to their group. Duplicate-id extras still split
+into `_dup` paks (the first occurrence patches the source document,
+the split file is canonical — trivia is per file), and multi-source
+staging (merge, several files consolidating into one patch table, a
+file splitting across patch tables) plus forgiving-loader-only shapes
+fall back to the canonical writer. STORM documents patch the same way
+(`<conditions>` stays `<conditions>`). Manifest and localization
+regeneration warns too: an edited manifest save names what it drops,
+and the export preview (and the export result) lists lossy shapes in
+existing table/localization entries the export regenerates
+canonically — trivia-preserved, carried entries and ModForge's own
+canonical output never warn, so a foreign mod warns once, on its
+first export. Unedited Lua, `.ent` and cfg saves are
 byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
 save over a non-UTF8 file is refused instead of mangling it.
 Prefab XML (`<Prefab>`) and `.cdf` character definitions get a typed

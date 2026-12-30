@@ -48,7 +48,12 @@
 //! parse refusal) falls back to the canonical serializer
 //! with the stage-1 lossy warnings. Rootless fragments
 //! (command lists) parse/render as fragments and keep
-//! fragment form.
+//! fragment form. Stage 4 adds exact backings
+//! ([`TypedTrivia::parse_bytes_exact`]) for models whose
+//! projection is the document projection itself
+//! (table/localization/Skald/GameXml): no baseline tree
+//! is stored beside the model, the baseline is derived
+//! from the doc on edited render.
 //!
 //! Defensive limits are named errors, never panics:
 //! [`MAX_TRIVIA_DEPTH`], [`MAX_TRIVIA_NODES`] and
@@ -944,7 +949,13 @@ impl TriviaDoc {
 #[derive(Debug)]
 pub struct TypedTrivia {
     doc: TriviaDoc,
-    baseline: XmlNode,
+    /// Typed projection as parsed; `None` = exact backing
+    /// (stage 4): the projection is the document's own
+    /// semantic projection, derived on edited render
+    /// instead of stored as a second tree clone beside
+    /// the model and the trivia doc (Skald/GameXml/table
+    /// scale).
+    baseline: Option<XmlNode>,
     // Mutex, not RefCell: typed models are shared across
     // collect/scan worker threads.
     cache: std::sync::Mutex<Option<TypedRender>>,
@@ -999,19 +1010,122 @@ impl TypedTrivia {
         doc.typed_projection_matches(&baseline)
             .then_some(TypedTrivia {
                 doc,
-                baseline,
+                baseline: Some(baseline),
                 cache: std::sync::Mutex::new(None),
                 unedited: std::sync::Mutex::new(None),
             })
+    }
+    /// Exact backing: the typed projection is the
+    /// document's semantic projection itself (cleaned
+    /// root), so no baseline tree is stored. The caller
+    /// must have derived its model from that projection
+    /// (or checked `doc.root().projection_eq(model)`);
+    /// edited renders derive the baseline from the doc
+    /// and verify by reparse like every other backing.
+    #[must_use]
+    pub fn parse_bytes_exact(bytes: &[u8]) -> Option<Self> {
+        TriviaDoc::parse_bytes(bytes).ok().map(|doc| TypedTrivia {
+            doc,
+            baseline: None,
+            cache: std::sync::Mutex::new(None),
+            unedited: std::sync::Mutex::new(None),
+        })
+    }
+    #[must_use]
+    pub fn parse_str_exact(text: &str) -> Option<Self> {
+        TriviaDoc::parse_str(text).ok().map(|doc| TypedTrivia {
+            doc,
+            baseline: None,
+            cache: std::sync::Mutex::new(None),
+            unedited: std::sync::Mutex::new(None),
+        })
+    }
+    /// Whether this is an exact backing (no stored
+    /// baseline; see [`Self::parse_bytes_exact`]).
+    #[must_use]
+    pub const fn is_exact(&self) -> bool {
+        self.baseline.is_none()
+    }
+    /// The document's semantic projection (cleaned root),
+    /// built on demand. Exact-backing consumers that
+    /// patch row slots (table/localization) build their
+    /// current projection from this.
+    #[must_use]
+    pub fn projection(&self) -> Option<XmlNode> {
+        self.doc.root().map(TriviaElement::to_xml_node)
+    }
+    /// The unedited render (original text + bytes),
+    /// cached. The caller guarantees the model is
+    /// unedited against this backing (exact models check
+    /// `doc().root().projection_eq(..)` or their own
+    /// allocation-free equivalent first).
+    pub fn render_unedited(&self) -> (String, Vec<u8>) {
+        let mut unedited = self
+            .unedited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unedited
+            .get_or_insert_with(|| {
+                let text = self.doc.render();
+                let bytes = self.doc.encode_rendered(&text);
+                (text, bytes)
+            })
+            .clone()
+    }
+    /// Render `current` against an exact backing: the
+    /// baseline is the document projection, derived here
+    /// (one tree build per distinct edited projection,
+    /// cached after). Unedited `current` renders the
+    /// original bytes. `None` = sync/verify failed or
+    /// this is not an exact backing; serialize
+    /// canonically.
+    pub fn render_exact(
+        &self,
+        current: &XmlNode,
+        verify: impl FnOnce(&str) -> bool,
+    ) -> Option<(String, Vec<u8>)> {
+        if self.baseline.is_some() {
+            return None;
+        }
+        if self
+            .doc
+            .root()
+            .is_some_and(|root| root.projection_eq(current))
+        {
+            return Some(self.render_unedited());
+        }
+        if let Some(cached) = self.lock_cache().as_ref()
+            && cached.current == *current
+        {
+            return cached.rendered.clone();
+        }
+        let baseline = self.projection()?;
+        let mut patched = self.doc.clone();
+        let rendered = if patched.sync_from_typed_projection(&baseline, current) {
+            let text = patched.render();
+            verify(&text).then(|| {
+                let bytes = patched.encode_rendered(&text);
+                (text, bytes)
+            })
+        } else {
+            None
+        };
+        *self.lock_cache() = Some(TypedRender {
+            current: current.clone(),
+            rendered: rendered.clone(),
+        });
+        rendered
     }
 
     #[must_use]
     pub const fn doc(&self) -> &TriviaDoc {
         &self.doc
     }
+    /// Stored typed baseline, when this is not an exact
+    /// backing.
     #[must_use]
-    pub const fn baseline(&self) -> &XmlNode {
-        &self.baseline
+    pub const fn baseline(&self) -> Option<&XmlNode> {
+        self.baseline.as_ref()
     }
 
     fn lock_cache(&self) -> std::sync::MutexGuard<'_, Option<TypedRender>> {
@@ -1050,20 +1164,11 @@ impl TypedTrivia {
         build: impl FnOnce() -> XmlNode,
         verify: impl FnOnce(&str) -> bool,
     ) -> Option<(String, Vec<u8>)> {
-        if eq(&self.baseline) {
-            let mut unedited = self
-                .unedited
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            return Some(
-                unedited
-                    .get_or_insert_with(|| {
-                        let text = self.doc.render();
-                        let bytes = self.doc.encode_rendered(&text);
-                        (text, bytes)
-                    })
-                    .clone(),
-            );
+        // Exact backings render through `render_exact`;
+        // there is no stored baseline to diff against here.
+        let baseline = self.baseline.as_ref()?;
+        if eq(baseline) {
+            return Some(self.render_unedited());
         }
         if let Some(cached) = self.lock_cache().as_ref()
             && eq(&cached.current)
@@ -1072,7 +1177,7 @@ impl TypedTrivia {
         }
         let current = build();
         let mut patched = self.doc.clone();
-        let rendered = if patched.sync_from_typed_projection(&self.baseline, &current) {
+        let rendered = if patched.sync_from_typed_projection(baseline, &current) {
             let text = patched.render();
             verify(&text).then(|| {
                 let bytes = patched.encode_rendered(&text);

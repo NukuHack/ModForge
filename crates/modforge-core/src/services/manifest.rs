@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::icons::load_mod_icons_mode;
 use super::icons::IconLoading;
-use super::items::load_items_counted;
+use super::items::load_items_counted_with_trivia;
 
 // ── Manifest ──────────────────────────────────────────────────────────────
 
@@ -1000,8 +1000,10 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
     let mut skipped = 0usize;
     let mut templates = 0usize;
     for dir in &data_dirs {
-        let (mut dir_items, dir_skipped, dir_templates) = load_items_counted(dir);
+        let (mut dir_items, dir_skipped, dir_templates, dir_trivia) =
+            load_items_counted_with_trivia(dir);
         items.append(&mut dir_items);
+        mod_data.table_trivia.extend(dir_trivia);
         skipped += dir_skipped;
         templates += dir_templates;
     }

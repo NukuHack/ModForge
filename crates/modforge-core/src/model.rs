@@ -5,6 +5,7 @@ pub use crate::data_tables::{display_name, BuffOp, ItemEntry};
 use crate::data_tables::{BUFF_PARAMS, VALUE_ENUMS};
 use crate::language::Language;
 use crate::util::{format_double, format_double_java, is_uuid, parse_double, stem_of};
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -995,6 +996,22 @@ impl CarriedEntry {
     }
 }
 
+/// Trivia backing for one source table file (round-trip
+/// stage 4): the exact-projection document the rows at
+/// `source` were loaded from. Export patches edited rows
+/// into it when every row staging to one output file
+/// came from this single source file; multi-source
+/// staging (merge, several files consolidating),
+/// duplicate-row `_dup` splits and forgiving-loader-only
+/// shapes fall back to the canonical table writer with
+/// the stage-1 lossy warnings. Backings are per file,
+/// never shared across mods: a merged mod carries none.
+#[derive(Debug, Clone)]
+pub struct TableTrivia {
+    pub source: ItemPath,
+    pub trivia: TypedTrivia,
+}
+
 /// How much of a mod is in memory. The mods scan loads
 /// `Metadata` only (manifest + config + content
 /// inventory); a `Full` load additionally holds the
@@ -1019,6 +1036,10 @@ pub enum ModLoadLevel {
 #[derive(Debug, Default)]
 pub struct ModData {
     pub items: Vec<ModItem>,
+    /// Per-source-file table trivia backings (see
+    /// [`TableTrivia`]); empty for merged/programmatic
+    /// mods and the base game (streaming load).
+    pub table_trivia: Vec<TableTrivia>,
     pub config: IndexMap<String, String>,
     pub localizations: BTreeMap<Language, IndexMap<String, String>>,
     /// Private so every mutation invalidates `icon_index`;
@@ -1107,6 +1128,7 @@ impl Clone for ModData {
         }
         ModData {
             items: self.items.clone(),
+            table_trivia: self.table_trivia.clone(),
             config: self.config.clone(),
             localizations: self.localizations.clone(),
             icons: self.icons.clone(),

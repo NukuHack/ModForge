@@ -159,4 +159,76 @@ fn main() {
     bench(".adb canonical edited serialize", 50, || {
         canonical.serialize().len()
     });
+
+    // Large table (stage 4): 20k-row perk table through
+    // the real mod load/export staging, trivia vs
+    // canonical (backing dropped). Load parses semantic
+    // + trivia + projection gate; edited save patches
+    // one row into the source document.
+    let dir = modforge_core::util::temp_dir("trivia-perf-table");
+    let game = dir.join("game");
+    let mod_dir = game.join("Mods/perf_mod");
+    let data = mod_dir.join("Data");
+    std::fs::create_dir_all(&data).expect("bench dirs");
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>Perf</name><modid>perf_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .expect("bench manifest");
+    let mut table = String::from(
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<database>\n\t<perks version=\"1\">\n",
+    );
+    for row in 0..rows {
+        if row % 10 == 0 {
+            let _ = writeln!(table, "\t\t<!-- group {} -->", row / 10);
+        }
+        let _ = writeln!(
+            table,
+            "\t\t<perk perk_id=\"perk_{row}\" perk_name=\"P{row}\" weight=\"1.50\"/>"
+        );
+    }
+    table.push_str("\t</perks>\n</database>\n");
+    modforge_core::pak::write_pak(
+        &data.join("perf_mod.pak"),
+        &[(
+            "Libs/Tables/rpg/perk__perf_mod.xml".to_owned(),
+            table.into_bytes(),
+        )],
+    )
+    .expect("bench pak");
+    println!("synthetic table: {rows} rows");
+    bench("table mod load (items + trivia backing)", 10, || {
+        modforge_core::services::load_mod(&mod_dir).items.len()
+    });
+    let mut table_mod = modforge_core::services::load_mod(&mod_dir);
+    assert_eq!(table_mod.table_trivia.len(), 1);
+    bench("table unedited staging write (trivia)", 20, || {
+        modforge_core::services::write_mod_items(&table_mod, game.to_str().expect("game"))
+            .expect("stage");
+        rows
+    });
+    let mut toggle = false;
+    bench("table edited staging write (trivia)", 20, || {
+        toggle = !toggle;
+        for attr in table_mod.items[10_000]
+            .attributes_mut()
+            .expect("attrs")
+            .iter_mut()
+        {
+            if attr.name == "perk_name" {
+                attr.value =
+                    modforge_core::model::AttrValue::Str(if toggle { "X" } else { "Y" }.to_owned());
+            }
+        }
+        modforge_core::services::write_mod_items(&table_mod, game.to_str().expect("game"))
+            .expect("stage");
+        rows
+    });
+    table_mod.table_trivia.clear();
+    bench("table edited staging write (canonical)", 20, || {
+        modforge_core::services::write_mod_items(&table_mod, game.to_str().expect("game"))
+            .expect("stage");
+        rows
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
