@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>修正可能な項目：</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLBをエクスポート…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Blenderで開く</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>外部のCryengine ConverterでこのモデルをGLBに変換します（設定：コンバーターのパス。同梱されません）。マテリアルとテクスチャはこのソースから取得され、不足分は名前で示されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLBをエクスポート（外部Cryengine Converter）し、一回限りのインポートスクリプトでBlenderで開きます。アドオンはインストールされません。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converterのパス</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blenderのパス</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>空欄＝自動検出（toolsフォルダ、次にPATH）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>モデルをGLBにエクスポート中…</Cell>
+	</Row>
 </Table>

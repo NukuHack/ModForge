@@ -179,6 +179,35 @@ fn top_level_shapes() {
     parse_args(&argv(&["--convert-ptf", "Mods/x", "--removals", "yolo"])).unwrap_err();
     parse_args(&argv(&["--convert-ptf", "Mods/x", "--vanilla"])).unwrap_err();
     parse_args(&argv(&["--convert-ptf", "Mods/x", "--force"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--export-glb", "rock.cgf", "rock.glb"])),
+        Ok(Command::ExportGlb {
+            open_blender: false,
+            overwrite: false,
+            objectdir: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--export-glb",
+            "--objectdir",
+            "game",
+            "rock.cgf",
+            "rock.glb",
+            "--open-blender",
+            "--overwrite",
+        ])),
+        Ok(Command::ExportGlb {
+            open_blender: true,
+            overwrite: true,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--export-glb", "rock.cgf"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "b.glb"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "--force"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "--objectdir"])).unwrap_err();
     parse_args(&argv(&["--fix-ptf"])).unwrap_err();
     parse_args(&argv(&["--export-preset"])).unwrap_err();
     parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();

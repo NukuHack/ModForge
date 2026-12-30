@@ -43,10 +43,10 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli, export_plan_cli,
-    export_preset_cli, fix_ptf_cli, list_export_presets_cli, list_mods_cli, log_cli_error,
-    print_scan_help, repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings,
-    validate_cli,
+    conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli, export_glb_cli,
+    export_plan_cli, export_preset_cli, fix_ptf_cli, list_export_presets_cli, list_mods_cli,
+    log_cli_error, print_scan_help, repack_cli, save_export_preset_cli, scan_paks, set_setting,
+    show_settings, validate_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -202,6 +202,25 @@ fn main() -> std::process::ExitCode {
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
         Ok(Command::Repack { input, choice }) => return repack_cli(&input, choice),
+        Ok(Command::ExportGlb {
+            model,
+            output,
+            objectdir,
+            converter,
+            blender,
+            open_blender,
+            overwrite,
+        }) => {
+            return export_glb_cli(
+                &model,
+                &output,
+                objectdir.as_deref(),
+                converter.as_deref(),
+                blender.as_deref(),
+                open_blender,
+                overwrite,
+            );
+        }
         Ok(Command::Set { key, value }) => return set_setting(&key, &value),
         Ok(Command::Settings) => return show_settings(),
         Ok(Command::Help) => {
@@ -250,6 +269,15 @@ fn main() -> std::process::ExitCode {
                                renames it to <name>.pak.bak first, --replace\n                               \
                                overwrites it, --suffixed writes\n                               \
                                <stem>_repacked.pak instead\n  \
+                 ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>]\n                               \
+                               [--converter <path>] [--blender <path>]\n                               \
+                               [--open-blender] [--overwrite]\n                               \
+                               convert a .cgf/.cga/.skin/.chr model to GLB via an\n                               \
+                               external Cryengine Converter (never bundled;\n                               \
+                               converterPath/blenderPath settings or discovery);\n                               \
+                               companions/material/textures resolve from\n                               \
+                               --objectdir (game/Data/mod folder), else the\n                               \
+                               model's folder; overwrite never implied\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",

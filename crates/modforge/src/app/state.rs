@@ -979,6 +979,9 @@ pub enum ConfirmAction {
     /// Clone/extract overwriting an existing file (payload
     /// parked in `App::pending_write`).
     OverwriteFile,
+    /// GLB export overwriting an existing file (request
+    /// parked in `App::pending_model_export`).
+    OverwriteGlb,
     /// Texture replace confirmed (encoded plan parked in
     /// `App::pending_texture_replace`); reload the Textures
     /// index afterwards when the destination is its source.

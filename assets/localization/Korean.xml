@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>수정 가능한 항목:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLB 내보내기…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Blender에서 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>외부 Cryengine Converter로 이 모델을 GLB로 변환합니다(설정: 변환기 경로, 번들되지 않음). 재질과 텍스처는 이 소스에서 가져오며, 누락된 항목은 이름으로 표시됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLB를 내보내고(외부 Cryengine Converter) 일회성 가져오기 스크립트로 Blender에서 엽니다. 애드온은 설치되지 않습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter 경로</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender 경로</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>비어 있음 = 자동 검색(tools 폴더, 그다음 PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>모델을 GLB로 내보내는 중…</Cell>
+	</Row>
 </Table>

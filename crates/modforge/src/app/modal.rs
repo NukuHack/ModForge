@@ -528,6 +528,7 @@ impl App {
                 self.discard_confirmed = false;
             }
             ConfirmAction::OverwriteFile => self.run_pending_write(),
+            ConfirmAction::OverwriteGlb => self.run_pending_model_export(),
             ConfirmAction::ReplaceTexture { reload_after } => {
                 if let Some(plan) = self.pending_texture_replace.take() {
                     self.spawn_job("ui_loading", move |tx| {

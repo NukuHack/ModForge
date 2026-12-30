@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>Opraviteľné položky:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>Exportovať GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Otvoriť v Blenderi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Previesť tento model na GLB externým Cryengine Converter (Nastavenia: cesta ku konvertoru; nikdy nie je súčasťou). Materiál a textúry sa berú z tohto zdroja; chýbajúce sú pomenované.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportovať GLB (externý Cryengine Converter) a otvoriť ho v Blenderi jednorazovým importným skriptom. Žiadny doplnok sa neinštaluje.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cesta ku Cryengine Converter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Cesta k Blenderu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>prázdne = automatické hľadanie (priečinok tools, potom PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Exportovanie modelu do GLB…</Cell>
+	</Row>
 </Table>

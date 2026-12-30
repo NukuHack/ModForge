@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>Виправні записи:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>Експорт GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Відкрити в Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Перетворити цю модель на GLB зовнішнім Cryengine Converter (Налаштування: шлях до конвертера; ніколи не постачається в комплекті). Матеріал і текстури беруться з цього джерела; відсутні називаються.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>Експортувати GLB (зовнішній Cryengine Converter) і відкрити його в Blender одноразовим скриптом імпорту. Доповнення не встановлюється.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Шлях до Cryengine Converter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Шлях до Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>порожньо = автопошук (тека tools, потім PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Експорт моделі в GLB…</Cell>
+	</Row>
 </Table>

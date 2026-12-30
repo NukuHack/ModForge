@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>可修復的條目：</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>匯出 GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>在 Blender 中開啟</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>使用外部 Cryengine Converter 將此模型轉換為 GLB（設定：轉換器路徑；從不捆綁）。材質和紋理取自此來源；缺失的會列出名稱。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>匯出 GLB（外部 Cryengine Converter），並用一次性匯入腳本在 Blender 中開啟。不會安裝任何外掛程式。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter 路徑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender 路徑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>留空 = 自動尋找（tools 資料夾，然後 PATH）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>正在將模型匯出為 GLB…</Cell>
+	</Row>
 </Table>

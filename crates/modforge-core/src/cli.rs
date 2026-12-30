@@ -80,6 +80,21 @@ pub enum Command {
         input: PathBuf,
         choice: Option<crate::archive::RepackChoice>,
     },
+    ExportGlb {
+        model: PathBuf,
+        output: PathBuf,
+        /// Source root to resolve companions/material/textures
+        /// from (game dir, Data/, mod folder, extracted tree);
+        /// `None` = the model's own folder.
+        objectdir: Option<PathBuf>,
+        /// Converter path override; `None` = setting/discovery.
+        converter: Option<PathBuf>,
+        /// Blender path override for `--open-blender`.
+        blender: Option<PathBuf>,
+        open_blender: bool,
+        /// Headless spelling of the GUI overwrite confirm.
+        overwrite: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -267,6 +282,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--fix-ptf") => parse_fix_ptf(&args[1..]),
         Some("--convert-ptf") => parse_convert_ptf(&args[1..]),
         Some("--repack") => parse_repack(&args[1..]),
+        Some("--export-glb") => parse_export_glb(&args[1..]),
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
@@ -484,6 +500,65 @@ fn parse_repack(args: &[String]) -> Result<Command, String> {
         [input] => Ok(Command::Repack {
             input: PathBuf::from(input),
             choice,
+        }),
+        _ => Err(usage.to_owned()),
+    }
+}
+
+/// `--export-glb <model> <output.glb> [--objectdir <root>]
+/// [--converter <path>] [--blender <path>] [--open-blender]
+/// [--overwrite]`: model export stage 1 headless. Overwrite
+/// is never implied (the GUI confirm's spelling).
+fn parse_export_glb(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>] [--converter <path>] [--blender <path>] [--open-blender] [--overwrite]";
+    let mut positional: Vec<PathBuf> = Vec::new();
+    let mut objectdir: Option<PathBuf> = None;
+    let mut converter: Option<PathBuf> = None;
+    let mut blender: Option<PathBuf> = None;
+    let (mut open_blender, mut overwrite) = (false, false);
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let set_bool = |slot: &mut bool| -> Result<(), String> {
+            if std::mem::replace(slot, true) {
+                Err(format!("error: {arg} given twice"))
+            } else {
+                Ok(())
+            }
+        };
+        match arg.as_str() {
+            "--open-blender" => set_bool(&mut open_blender)?,
+            "--overwrite" => set_bool(&mut overwrite)?,
+            "--objectdir" | "--converter" | "--blender" => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| format!("error: {arg} needs a path\n{usage}"))?;
+                let slot = match arg.as_str() {
+                    "--objectdir" => &mut objectdir,
+                    "--converter" => &mut converter,
+                    _ => &mut blender,
+                };
+                if slot.replace(PathBuf::from(value)).is_some() {
+                    return Err(format!("error: {arg} given twice"));
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!(
+                    "error: unknown --export-glb option '{other}'\n{usage}"
+                ));
+            }
+            other => positional.push(PathBuf::from(other)),
+        }
+    }
+    match positional.as_slice() {
+        [model, output] => Ok(Command::ExportGlb {
+            model: model.clone(),
+            output: output.clone(),
+            objectdir,
+            converter,
+            blender,
+            open_blender,
+            overwrite,
         }),
         _ => Err(usage.to_owned()),
     }

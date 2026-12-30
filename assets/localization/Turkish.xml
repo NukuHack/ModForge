@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>Düzeltilebilir girdiler:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLB dışa aktar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Blender'da aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Bu modeli harici bir Cryengine Converter ile GLB'ye dönüştür (Ayarlar: dönüştürücü yolu; asla birlikte gelmez). Malzeme ve dokular bu kaynaktan alınır; eksikler adlandırılır.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLB dışa aktar (harici Cryengine Converter) ve tek seferlik içe aktarma betiğiyle Blender'da aç. Eklenti kurulmaz.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter yolu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender yolu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>boş = otomatik bul (tools klasörü, sonra PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Model GLB'ye aktarılıyor…</Cell>
+	</Row>
 </Table>

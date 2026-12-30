@@ -992,3 +992,143 @@ pub fn repack_cli(
         Err(e) => runtime_error(&e.to_string()),
     }
 }
+
+/// `--export-glb <model> <output.glb> [--objectdir <root>]
+/// [--converter <path>] [--blender <path>] [--open-blender]
+/// [--overwrite]`: model export stage 1 headless — the same
+/// core pipeline as the Browser Files actions. The source
+/// root (game dir / Data / mod folder / extracted tree) is
+/// indexed pak-central-directory-only; without `--objectdir`
+/// only the model's own folder resolves companions/material/
+/// textures. Overwrite is never implied.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one flag per CLI option, parsed in core"
+)]
+pub fn export_glb_cli(
+    model: &std::path::Path,
+    output: &std::path::Path,
+    objectdir: Option<&std::path::Path>,
+    converter: Option<&std::path::Path>,
+    blender: Option<&std::path::Path>,
+    open_blender: bool,
+    overwrite: bool,
+) -> std::process::ExitCode {
+    use modforge_core::model_export::{
+        discover_tool, export_glb, open_in_blender, ExportOptions, IndexedModelSource,
+        ToolDiscovery, ToolKind,
+    };
+    let config_dir = modforge_core::paths::config_dir();
+    let (_, config) = load_config();
+    let converter_setting = converter.map_or_else(
+        || config.converter_path.clone(),
+        |p| p.display().to_string(),
+    );
+    let converter = match discover_tool(
+        ToolKind::Converter,
+        &ToolDiscovery::for_app(&converter_setting, &config_dir),
+    ) {
+        Ok(found) => found,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let blender_path = if open_blender {
+        let blender_setting =
+            blender.map_or_else(|| config.blender_path.clone(), |p| p.display().to_string());
+        match discover_tool(
+            ToolKind::Blender,
+            &ToolDiscovery::for_app(&blender_setting, &config_dir),
+        ) {
+            Ok(found) => Some(found),
+            Err(e) => return runtime_error(&e.to_string()),
+        }
+    } else {
+        None
+    };
+    if !model.is_file() {
+        return runtime_error(&format!("model file not found: {}", model.display()));
+    }
+    let model_bytes = match std::fs::read(model) {
+        Ok(bytes) => bytes,
+        Err(e) => return runtime_error(&format!("could not read {}: {e}", model.display())),
+    };
+    // Index the source root; the model's inner path is its
+    // path under that root (Data/ stripped), else its name.
+    let root = objectdir.map_or_else(
+        || {
+            model.parent().map_or_else(
+                || std::path::PathBuf::from("."),
+                std::path::Path::to_path_buf,
+            )
+        },
+        std::path::Path::to_path_buf,
+    );
+    let index_root = {
+        let data = root.join("Data");
+        if data.is_dir() && !root.ends_with("Data") {
+            data
+        } else {
+            root
+        }
+    };
+    let (entries, skipped) = modforge_core::files::collect_file_index(&index_root);
+    if skipped > 0 {
+        eprintln!(
+            "warning: {skipped} source pak(s) unreadable under {}",
+            index_root.display()
+        );
+    }
+    let model_inner = model
+        .canonicalize()
+        .ok()
+        .zip(index_root.canonicalize().ok())
+        .and_then(|(model_abs, root_abs)| {
+            model_abs
+                .strip_prefix(&root_abs)
+                .ok()
+                .map(modforge_core::util::slash_path)
+        })
+        .unwrap_or_else(|| {
+            model.file_name().map_or_else(
+                || "model.cgf".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        });
+    let source = IndexedModelSource::new(&entries);
+    let options = ExportOptions {
+        overwrite,
+        ..ExportOptions::new(converter)
+    };
+    match export_glb(&source, &model_inner, Some(model_bytes), output, &options) {
+        Ok(report) => {
+            for warning in &report.warnings {
+                eprintln!("warning: {warning}");
+            }
+            for missing in &report.missing_textures {
+                eprintln!("warning: texture not found in source: {missing}");
+            }
+            if let Some((inner, how)) = &report.material {
+                println!("material: {inner} ({})", how.describe());
+            } else {
+                println!("material: none resolved");
+            }
+            println!(
+                "staged {} file(s); GLB meshes: {}",
+                report.staged.len(),
+                report.glb.meshes
+            );
+            println!("wrote {}", report.output.display());
+            if let Some(blender) = blender_path {
+                match open_in_blender(&blender, &report.output) {
+                    Ok(script) => {
+                        println!("opened in Blender (import script {})", script.display());
+                        std::process::ExitCode::SUCCESS
+                    }
+                    Err(e) => runtime_error(&e.to_string()),
+                }
+            } else {
+                std::process::ExitCode::SUCCESS
+            }
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

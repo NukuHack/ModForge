@@ -71,6 +71,8 @@ pub struct App {
     /// modal, so two parked writes can never both be
     /// awaiting an answer).
     pub pending_write: Option<crate::pages::PendingFileWrite>,
+    /// Model GLB export parked behind the overwrite confirm.
+    pub pending_model_export: Option<crate::pages::PendingModelExport>,
     /// Encoded texture-replace plan parked behind its
     /// confirm modal (dropped on cancel, bytes and all).
     pub pending_texture_replace: Option<Box<modforge_core::tex::replace::ReplacePlan>>,
@@ -346,6 +348,7 @@ impl App {
             modal: None,
             pending_discard: None,
             pending_write: None,
+            pending_model_export: None,
             pending_texture_replace: None,
             pending_texture_reload: false,
             texture_job_progress: None,
@@ -2028,6 +2031,7 @@ impl App {
             state.list.pending_source = None;
         }
         self.pending_write = None;
+        self.pending_model_export = None;
         self.pending_texture_replace = None;
     }
 
@@ -2851,6 +2855,9 @@ impl App {
                 JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
                 JobMsg::GameDataLoaded(token, data, announce) => {
                     self.on_game_data_loaded(&token, *data, announce);
+                }
+                JobMsg::ModelExportDone(result, blender) => {
+                    self.on_model_export_done(result, blender);
                 }
                 JobMsg::FileWritten(Ok(msg)) => self.success(msg),
                 JobMsg::FileWritten(Err(msg)) => self.error(msg),

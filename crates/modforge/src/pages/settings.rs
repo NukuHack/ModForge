@@ -223,6 +223,27 @@ impl App {
                         PathPick::Folder,
                     );
                     ui.end_row();
+                    // Model export tools: external programs,
+                    // never bundled. Empty = auto-discover
+                    // (tools folder, then PATH); a folder
+                    // containing the tool also works (KCD2
+                    // Blender Toolkit detect-only).
+                    let tool_hint = self.t("ui_tool_path_placeholder");
+                    let converter_label = self.t("ui_converter_path");
+                    let blender_label = self.t("ui_blender_path");
+                    for (label, field) in [
+                        (converter_label, &mut self.settings.converter_path),
+                        (blender_label, &mut self.settings.blender_path),
+                    ] {
+                        ui.label(label);
+                        wide_text(ui, field, &tool_hint);
+                        if ui.button(&browse_label).clicked()
+                            && let Some(picked) = rfd::FileDialog::new().pick_file()
+                        {
+                            *field = picked.display().to_string();
+                        }
+                        ui.end_row();
+                    }
                 });
         });
         match load_action {

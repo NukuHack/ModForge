@@ -1005,6 +1005,15 @@ impl PendingFileWrite {
     }
 }
 
+/// A model GLB export parked behind the overwrite confirm
+/// (Browser Files Export GLB… / Open in Blender).
+pub struct PendingModelExport {
+    pub target: FilesTarget,
+    pub entry: modforge_core::files::IndexedFile,
+    pub output: PathBuf,
+    pub open_blender: bool,
+}
+
 /// Translated labels for the mod selector combo.
 pub struct ModSelectorLabels {
     pub mod_label: String,

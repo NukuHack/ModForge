@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>Javítható bejegyzések:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLB exportálása…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Megnyitás Blenderben</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>A modell GLB-vé alakítása külső Cryengine Converterrel (Beállítások: converter útvonala; soha nincs mellékelve). Az anyag és a textúrák ebből a forrásból származnak; a hiányzók név szerint szerepelnek.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLB exportálása (külső Cryengine Converter) és megnyitása Blenderben egyszeri importáló szkripttel. Nem települ bővítmény.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter útvonala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender útvonala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>üres = automatikus keresés (tools mappa, majd PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Modell exportálása GLB-be…</Cell>
+	</Row>
 </Table>

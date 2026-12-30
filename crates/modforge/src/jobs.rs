@@ -288,6 +288,13 @@ pub enum JobMsg {
         usize,
         Option<String>,
     ),
+    /// Browser Files model export done: report or error,
+    /// plus the Blender executable to launch on success
+    /// (`Some` = Open in Blender, `None` = Export GLB…).
+    ModelExportDone(
+        Result<Box<modforge_core::model_export::ExportReport>, String>,
+        Option<PathBuf>,
+    ),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),
     /// Items page: icon image read + BC7 conversion done;

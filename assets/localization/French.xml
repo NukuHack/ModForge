@@ -1655,4 +1655,44 @@
 		<Cell/>
 		<Cell>Entrées réparables :</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>Exporter en GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Ouvrir dans Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Convertir ce modèle en GLB avec un Cryengine Converter externe (Paramètres : chemin du convertisseur ; jamais intégré). Le matériau et les textures proviennent de cette source ; les manquants sont nommés.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exporter en GLB (Cryengine Converter externe) et l'ouvrir dans Blender avec un script d'import unique. Aucun module n'est installé.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Chemin du Cryengine Converter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Chemin de Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>vide = détection automatique (dossier tools, puis PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Export du modèle en GLB…</Cell>
+	</Row>
 </Table>

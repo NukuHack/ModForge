@@ -1699,6 +1699,32 @@ impl App {
             if extract.clicked() {
                 action = Some(FileAction::Extract);
             }
+            // Model export stage 1: Files kind only, model
+            // files only (.cgfm/.skina companions never get
+            // a standalone export button).
+            if self.browser.kind == BrowserKind::Files
+                && modforge_core::model_export::model_kind(&entry.inner).is_some()
+            {
+                ui.separator();
+                let export_label = self.t("ui_export_glb");
+                let export_hover = self.t("ui_export_glb_hover");
+                if ui
+                    .button(export_label)
+                    .on_hover_text(export_hover)
+                    .clicked()
+                {
+                    action = Some(FileAction::ExportGlb);
+                }
+                let blender_label = self.t("ui_open_in_blender");
+                let blender_hover = self.t("ui_open_in_blender_hover");
+                if ui
+                    .button(blender_label)
+                    .on_hover_text(blender_hover)
+                    .clicked()
+                {
+                    action = Some(FileAction::OpenBlender);
+                }
+            }
         });
         action
     }
@@ -1751,6 +1777,8 @@ impl App {
             }
             Some(FileAction::Clone) => self.clone_file_entry(target, entry),
             Some(FileAction::Extract) => self.extract_file_entry(target, entry),
+            Some(FileAction::ExportGlb) => self.export_model_entry(target, entry, false),
+            Some(FileAction::OpenBlender) => self.export_model_entry(target, entry, true),
             None => {}
         }
     }
@@ -3911,6 +3939,179 @@ impl App {
             done_message: done,
         });
     }
+
+    /// Browser Files Export GLB… / Open in Blender: pick the
+    /// output (save dialog, or the config-dir model-exports
+    /// cache for Blender), confirm overwrite, then run the
+    /// core pipeline on a worker. Converter/Blender discovery
+    /// happens first, so a missing tool errors before any
+    /// dialog or job. Nothing loads: resolution uses the
+    /// already-loaded Files index of this source.
+    fn export_model_entry(&mut self, target: FilesTarget, entry: &IndexedFile, open_blender: bool) {
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let config_dir = forge.config_dir.clone();
+        let stem = entry
+            .inner
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.inner)
+            .rsplit_once('.')
+            .map_or(entry.inner.as_str(), |(stem, _)| stem)
+            .to_owned();
+        let output = if open_blender {
+            config_dir.join("model-exports").join(format!("{stem}.glb"))
+        } else {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("GLB", &["glb"])
+                .set_file_name(format!("{stem}.glb"))
+                .save_file()
+            else {
+                return;
+            };
+            path
+        };
+        let pending = super::PendingModelExport {
+            target,
+            entry: entry.clone(),
+            output: output.clone(),
+            open_blender,
+        };
+        // The Blender cache file is ModForge's own; a user
+        // file from the save dialog confirms first.
+        if !open_blender && output.exists() {
+            self.pending_model_export = Some(pending);
+            self.confirm(
+                "Overwrite existing file?".to_owned(),
+                format!("{} already exists. Overwrite it?", output.display()),
+                super::ConfirmAction::OverwriteGlb,
+            );
+            return;
+        }
+        self.start_model_export(pending, open_blender);
+    }
+
+    /// Finish the confirmed pending GLB export, if any.
+    pub fn run_pending_model_export(&mut self) {
+        if let Some(pending) = self.pending_model_export.take() {
+            self.start_model_export(pending, true);
+        }
+    }
+
+    fn start_model_export(&mut self, pending: super::PendingModelExport, overwrite: bool) {
+        use modforge_core::model_export::{
+            discover_tool, export_glb, ExportOptions, IndexedModelSource, ToolDiscovery, ToolKind,
+        };
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let config_dir = forge.config_dir.clone();
+        let converter = match discover_tool(
+            ToolKind::Converter,
+            &ToolDiscovery::for_app(&forge.user_config.converter_path, &config_dir),
+        ) {
+            Ok(found) => found,
+            Err(e) => {
+                self.error(e.to_string());
+                return;
+            }
+        };
+        let blender = if pending.open_blender {
+            match discover_tool(
+                ToolKind::Blender,
+                &ToolDiscovery::for_app(&forge.user_config.blender_path, &config_dir),
+            ) {
+                Ok(found) => Some(found),
+                Err(e) => {
+                    self.error(e.to_string());
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // Relevant index slice for the worker: the model
+        // folder (companions, folder .mtl), every .mtl
+        // (embedded/MaterialRef targets) and every texture
+        // (material references) — not the whole ~1M index.
+        let folder = modforge_core::model_export::folder_of(&pending.entry.inner).to_owned();
+        let entries: Vec<IndexedFile> = self
+            .files_state(pending.target)
+            .entries
+            .iter()
+            .filter(|candidate| {
+                modforge_core::model_export::folder_of(&candidate.inner)
+                    .eq_ignore_ascii_case(&folder)
+                    || modforge_core::util::ends_with_ignore_case(&candidate.inner, ".mtl")
+                    || modforge_core::files::is_texture_file(&candidate.inner)
+                    || [".png", ".tga", ".jpg", ".jpeg", ".bmp"].iter().any(|ext| {
+                        modforge_core::util::ends_with_ignore_case(&candidate.inner, ext)
+                    })
+            })
+            .cloned()
+            .collect();
+        let entry = pending.entry;
+        let output = pending.output;
+        self.spawn_job("ui_model_exporting", move |tx| {
+            let result = (|| -> Result<Box<modforge_core::model_export::ExportReport>, String> {
+                let model_bytes = read_indexed(&entry).map_err(|e| e.to_string())?;
+                let source = IndexedModelSource::new(&entries);
+                let options = ExportOptions {
+                    overwrite,
+                    ..ExportOptions::new(converter)
+                };
+                export_glb(&source, &entry.inner, Some(model_bytes), &output, &options)
+                    .map(Box::new)
+                    .map_err(|e| e.to_string())
+            })();
+            let _ = tx.send(JobMsg::ModelExportDone(result, blender));
+        });
+    }
+
+    /// Model export landing: summary toast, every warning
+    /// and missing texture named, then Blender launch when
+    /// that was the action.
+    pub fn on_model_export_done(
+        &mut self,
+        result: Result<Box<modforge_core::model_export::ExportReport>, String>,
+        blender: Option<PathBuf>,
+    ) {
+        match result {
+            Err(e) => self.error(e),
+            Ok(report) => {
+                for warning in &report.warnings {
+                    self.warn(warning.clone());
+                }
+                if !report.missing_textures.is_empty() {
+                    self.warn(format!(
+                        "Textures not found in this source: {}",
+                        report.missing_textures.join(", ")
+                    ));
+                }
+                let material = match &report.material {
+                    Some((inner, how)) => format!("material {inner} ({})", how.describe()),
+                    None => "no material resolved".to_owned(),
+                };
+                self.success(format!(
+                    "Exported {} to {} ({material}, {} file(s) staged, {} mesh(es))",
+                    report.model_inner,
+                    report.output.display(),
+                    report.staged.len(),
+                    report.glb.meshes
+                ));
+                if let Some(blender) = blender {
+                    match modforge_core::model_export::open_in_blender(&blender, &report.output) {
+                        Ok(script) => self.success(format!(
+                            "Opened in Blender (one-shot import script {})",
+                            script.display()
+                        )),
+                        Err(e) => self.error(e.to_string()),
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Read + parse one file's preview/detail. Runs on a worker
@@ -4499,6 +4700,8 @@ enum FileAction {
     CopyXml,
     Clone,
     Extract,
+    ExportGlb,
+    OpenBlender,
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
