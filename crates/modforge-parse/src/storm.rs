@@ -278,7 +278,10 @@ impl Storm {
 
     /// Build consuming an already-parsed XML root:
     /// sections, rules and unknown subtrees move into
-    /// the model instead of cloning.
+    /// the model instead of cloning. Moved subtrees are
+    /// cleaned (layout whitespace trimmed): the trivia
+    /// projection is the cleaned tree, and canonical
+    /// reparse must equal the model.
     #[must_use]
     pub fn from_root_owned(root: XmlNode) -> Storm {
         let mut category = None;
@@ -319,13 +322,13 @@ impl Storm {
                             storm.common_sources.push(path);
                         }
                     } else {
-                        storm.extra.common.push(src);
+                        storm.extra.common.push(crate::xml::clean_node_owned(src));
                     }
                 }
             } else if section.tag.eq_ignore_ascii_case("tasks") {
                 for task in section.children {
                     if !task.tag.eq_ignore_ascii_case("task") {
-                        storm.extra.tasks.push(task);
+                        storm.extra.tasks.push(crate::xml::clean_node_owned(task));
                         continue;
                     }
                     let XmlNode {
@@ -352,7 +355,7 @@ impl Storm {
                     let mut first = true;
                     for c in children {
                         if !c.tag.eq_ignore_ascii_case("source") {
-                            node.children.push(c);
+                            node.children.push(crate::xml::clean_node_owned(c));
                             continue;
                         }
                         let path = c.attr("path").map(str::to_owned).or_else(|| {
@@ -375,13 +378,23 @@ impl Storm {
             } else if section.tag.eq_ignore_ascii_case("customselectors") {
                 // Full subtrees, not shallow: nested children/text of a custom
                 // selector/operation definition must survive export.
-                storm.custom_selectors.extend(section.children);
+                storm.custom_selectors.extend(
+                    section
+                        .children
+                        .into_iter()
+                        .map(crate::xml::clean_node_owned),
+                );
             } else if section.tag.eq_ignore_ascii_case("customoperations") {
-                storm.custom_operations.extend(section.children);
+                storm.custom_operations.extend(
+                    section
+                        .children
+                        .into_iter()
+                        .map(crate::xml::clean_node_owned),
+                );
             } else if section.tag.eq_ignore_ascii_case("rules") {
                 for rule in section.children {
                     if !rule.tag.eq_ignore_ascii_case("rule") {
-                        storm.extra.rules.push(rule);
+                        storm.extra.rules.push(crate::xml::clean_node_owned(rule));
                         continue;
                     }
                     let mut r = StormRule {
@@ -395,17 +408,24 @@ impl Storm {
                             if part.tag.eq_ignore_ascii_case("conditions") {
                                 storm.conditions_tag = true;
                             }
-                            r.selectors.extend(part.children);
+                            r.selectors.extend(
+                                part.children.into_iter().map(crate::xml::clean_node_owned),
+                            );
                         } else if part.tag.eq_ignore_ascii_case("operations") {
-                            r.operations.extend(part.children);
+                            r.operations.extend(
+                                part.children.into_iter().map(crate::xml::clean_node_owned),
+                            );
                         } else {
-                            r.extra.push(part);
+                            r.extra.push(crate::xml::clean_node_owned(part));
                         }
                     }
                     storm.rules.push(r);
                 }
             } else {
-                storm.extra.sections.push(section);
+                storm
+                    .extra
+                    .sections
+                    .push(crate::xml::clean_node_owned(section));
             }
         }
         storm

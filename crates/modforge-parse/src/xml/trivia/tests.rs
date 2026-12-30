@@ -46,6 +46,10 @@ const SHAPES: &[(&str, &str)] = &[
     ("unknown entity text", "<root>&custom; stays</root>"),
     ("cdata", "<root><![CDATA[<not> & markup]]></root>"),
     ("cdata beside text", "<root>pre<![CDATA[mid]]>post</root>"),
+    // Literal CRLF/CR in text normalize to LF in
+    // the semantic projection; raw bytes render back.
+    ("crlf in text", "<root>line one\r\nline two\rline three</root>"),
+    ("cr character reference", "<root>a&#13;b</root>"),
     ("mixed text", "<root>before<a/>between<b/>after</root>"),
     (
         "mixed with comment",

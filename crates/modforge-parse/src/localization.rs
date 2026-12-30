@@ -325,6 +325,32 @@ pub fn render_table_trivia(
     if !baseline.tag.eq_ignore_ascii_case("Table") {
         return None;
     }
+    // Last authored value per key (the one the merged
+    // map carries unedited): when the model value still
+    // equals it, every row for the key stays verbatim,
+    // duplicate rows included — rewriting them all to
+    // the last value would change an unedited document.
+    let mut last_authored: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for row in &baseline.children {
+        if !row.tag.eq_ignore_ascii_case("Row") {
+            continue;
+        }
+        let cells: Vec<&XmlNode> = row
+            .children
+            .iter()
+            .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
+            .collect();
+        if cells.len() < 2 {
+            continue;
+        }
+        let key = cells[0].text.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = if cells.len() >= 3 { cells[2] } else { cells[1] };
+        last_authored.insert(key.to_owned(), value.text.trim().to_owned());
+    }
     let mut current = baseline;
     // Tag casing for appended rows follows the first
     // authored row; canonical otherwise.
@@ -359,8 +385,10 @@ pub fn render_table_trivia(
             return false; // deleted key: row goes, comment stays
         };
         seen.insert(model_key.as_str());
-        let value_idx = if cells.len() >= 3 { cells[2] } else { cells[1] };
-        row.children[value_idx].text.clone_from(value);
+        if last_authored.get(&key).map(String::as_str) != Some(value.trim()) {
+            let value_idx = if cells.len() >= 3 { cells[2] } else { cells[1] };
+            row.children[value_idx].text.clone_from(value);
+        }
         true
     });
     for (key, value) in entries {

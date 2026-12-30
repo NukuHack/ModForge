@@ -605,7 +605,7 @@ the current path hurts, then a before/after number.
 
 | Item | Effort | Notes |
 |---|---|---|
-| Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Stage 1 done: every editor incl. manifest save and export preview/outcome flags lossy shapes; stages 2–5 (trivia tree onward, detail below) remain |
+| Perfect round-trip for everything parseable: Lua, `.ent`, `.mtl`, `.adb`, Prefab, `.cdf`, blend spaces, command lists, animation JSON, Skald, GameXml registry, cfg, localization XML, manifest, table XML (detail below) | L | Parse→serialize→parse identity everywhere; byte-level fidelity where feasible. Stages 1–5 done 2026-12-30 (detail below); remaining gaps are the named fallbacks (.ent structural edits, cfg edited-line normalization, multi-source table/localization staging, duplicate-key JSON, forgiving-loader-only shapes) plus full-game corpus + in-game verification |
 | Full typed `.adb`/`.mtl`/texture model inside `ModData` | M | Deferred 2026-12-24 with the metadata-load rework: those kinds are inventory-loaded (counted/classified from loose files + pak central directories) and parsed on demand in Browser kinds and merge collision handling, which covers badges, provenance and merge truthfulness without holding every mod's animation/material/texture payloads in memory after a scan. Revisit if a feature needs cross-mod typed queries over them (e.g. bundle select by material/adb reference). Update same day: full load now holds every unrepresented pak entry as carried bytes (delete-folder-then-export/merge guarantee, size-guarded), so payloads are in RAM after a deliberate full load — typed models remain the deferral, bytes do not |
 | Hold loose files in memory on full load; Browser kinds from memory after folder deletion | M | Deferred 2026-12-24: carried content covers pak entries only (user explicitly allowed ignoring loose files); Browser Textures/Audio/Materials/Adb/Files kinds still read from disk paths, so they empty if the folder is deleted after load, while export/merge/pak-merge work from memory. Revisit if loose-heavy mods need the same guarantee — holding loose Data/Localization/root files must not change loose-packing/conflict semantics |
 | Per-page state structs (`PageCtx`); split giant page functions, one page at a time behind egui_kittest smoke tests | M | No `PageCtx` in tree yet (swept 2026-12-20); `scan_paks` CLI is one fn in 642-line `main.rs`, no longer a split candidate. Pure refactor; do opportunistically when touching a page |
@@ -771,7 +771,7 @@ JSON/cfg get the same treatment at smaller scale (ordered keys,
 raw tokens).
 
 Verification: `crates/modforge-core/tests/corpus_round_trip.rs`
-(synthetic corpus always in CI, incl. stage-3 typed
+(synthetic corpus always in CI, incl. stage-3/4/5 typed
 trivia byte-identity vs named fallback per format; real
 corpus ignored, run with
 `MODFORGE_CORPUS_DIR=<archives> cargo test -p modforge-core
@@ -786,7 +786,20 @@ typed `.mtl`/`.adb`; unedited `.ent` render byte-exact on all
 nearly every reserialized XML (canonical layout), lossy shapes
 dominated by CRLF (5,997 entries), declaration encoding
 (3,107) and BOM (2,999), with comments in 265 and mixed text
-in 6. Full-game-install corpus still to run when available:
+in 6. Stage-4/5 real rerun 2026-12-31 over the uploaded
+archives in the sandbox: 6,510 XML checked (6,387
+byte-identical generic serialize, 123 unparseable, **0
+semantic failures**); typed trivia byte-identical /
+named fallback per format — table 2,169/0, Skald
+3,268/0, localization 423/0, GameXml 371/0, STORM 25/1,
+manifest 60/69 (fallback = missing known fields
+materialized by patching, not a trivia refusal),
+animation JSON 3/0, plus stage-3 formats all carried
+(.mtl 696, .adb 125, commands 110, blend 33, prefab 20,
+.cdf 2). The rerun also caught and fixed literal
+CRLF-in-text projection normalization and duplicate
+localization rows being rewritten unedited.
+Full-game-install corpus still to run when available:
 every parseable file must satisfy bar 1, bar 2 diffs counted
 per format until zero (or explicitly waived per shape). Fuzz
 round-trip (existing seeded parser fuzz) extended to
@@ -806,9 +819,20 @@ fuzz target + seeded truncation/flip/generated-edit tests;
 generic XML raw editor migrated end-to-end as first consumer,
 renderer unification for typed formats rides stages 3-4);
 (3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — **done 2026-12-30**;
-(4) Skald/GameXml/table/localization/manifest — deferred,
-not started; (5) animation JSON — deferred, not started;
-corpus diff report each stage.
+(4) Skald/GameXml/table/localization/manifest — **done
+2026-12-30**; (5) animation JSON raw-token tree — **done
+2026-12-30**; corpus diff report each stage (synthetic in
+CI; real uploaded-archive corpus rerun 2026-12-31 above;
+full game install still to run when available). Remaining gaps,
+honestly: `.ent` structural edits canonical (shapes named),
+cfg edited lines normalize spacing/markers file-wide,
+table multi-source/merge staging and duplicate `_dup`
+splits canonical, localization multi-file languages
+canonical, duplicate-key animation JSON canonical,
+forgiving-loader-only XML shapes canonical + warnings
+everywhere, merge canonical except `.adb` layout
+inheritance. GUI surfaces not screenshot-verified in the
+sandbox; in-game validation owed.
 
 > **Footnote — XML comments are their own sub-item, not a detail
 > byte fidelity gets for free.** Parsers currently drop them, and

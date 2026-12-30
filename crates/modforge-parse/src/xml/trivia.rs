@@ -409,7 +409,7 @@ impl TriviaElement {
         for child in &self.children {
             match child {
                 TriviaNode::Text(raw) => text.push_str(&decode_entities(raw, false)),
-                TriviaNode::CData(raw) => text.push_str(cdata_content(raw)),
+                TriviaNode::CData(raw) => text.push_str(&cdata_text(raw)),
                 TriviaNode::Element(el) => children.push(el.to_xml_node()),
                 _ => {}
             }
@@ -455,7 +455,7 @@ impl TriviaElement {
         for child in &self.children {
             match child {
                 TriviaNode::Text(raw) => text.push_str(&decode_entities(raw, false)),
-                TriviaNode::CData(raw) => text.push_str(cdata_content(raw)),
+                TriviaNode::CData(raw) => text.push_str(&cdata_text(raw)),
                 TriviaNode::Element(_) => element_children += 1,
                 _ => {}
             }
@@ -542,7 +542,7 @@ impl TriviaElement {
         for child in &self.children {
             match child {
                 TriviaNode::Text(raw) => out.push_str(&decode_entities(raw, false)),
-                TriviaNode::CData(raw) => out.push_str(cdata_content(raw)),
+                TriviaNode::CData(raw) => out.push_str(&cdata_text(raw)),
                 _ => {}
             }
         }
@@ -1652,7 +1652,7 @@ const fn is_xml_char(code: u32) -> bool {
 /// named entities stay literal (semantic-model behavior);
 /// `&nbsp;` decodes to a plain space, as the model does.
 fn decode_entities(raw: &str, attribute: bool) -> String {
-    if !raw.contains('&') && (!attribute || !raw.contains(['\t', '\n', '\r'])) {
+    if !raw.contains('&') && !raw.contains('\r') && (!attribute || !raw.contains(['\t', '\n'])) {
         return raw.to_owned();
     }
     let mut out = String::with_capacity(raw.len());
@@ -1702,7 +1702,21 @@ fn decode_entities(raw: &str, attribute: bool) -> String {
 
 fn push_literal(out: &mut String, literal: &str, attribute: bool) {
     if !attribute {
-        out.push_str(literal);
+        // XML line-ending normalization: literal CRLF/CR
+        // in text is LF in the semantic model (a `&#13;`
+        // character reference still decodes to CR above).
+        // The raw run keeps its bytes for rendering.
+        let mut chars = literal.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            } else {
+                out.push(c);
+            }
+        }
         return;
     }
     // XML attribute normalization: literal tab/newline/CR
@@ -1738,6 +1752,13 @@ fn cdata_content(raw: &str) -> &str {
     raw.strip_prefix("<![CDATA[")
         .and_then(|rest| rest.strip_suffix("]]>"))
         .unwrap_or(raw)
+}
+
+/// CDATA text as the semantic model carries it (the
+/// semantic parser does not line-ending-normalize
+/// CDATA, unlike plain text).
+fn cdata_text(raw: &str) -> String {
+    cdata_content(raw).to_owned()
 }
 
 // ── Attachment ──────────────────────────────────────────────
