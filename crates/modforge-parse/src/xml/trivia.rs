@@ -32,6 +32,24 @@
 //!   preservation beats tidiness, nothing vanishes silently.
 //!   A move carries the attached range with the element.
 //!
+//! Typed models (`.mtl`, `.adb`, Prefab, …) do not project
+//! exactly: they drop direct text, reorder extra children
+//! after typed ones, extract known attributes first and
+//! invent empty defaults for missing ones. Stage 3 syncs
+//! those models by *diff* ([`TriviaDoc::sync_from_typed_projection`]
+//! via [`TypedTrivia`]): only baseline→current differences
+//! are written into the tree, so everything the typed model
+//! cannot see — comments, mixed text, interleaved unknowns
+//! in position, dropped attributes, original attribute
+//! order — survives an edited save untouched. The gate is
+//! [`TriviaDoc::typed_projection_matches`]: the typed
+//! projection must account for every element and every
+//! non-empty attribute value; anything else (or a trivia
+//! parse refusal) falls back to the canonical serializer
+//! with the stage-1 lossy warnings. Rootless fragments
+//! (command lists) parse/render as fragments and keep
+//! fragment form.
+//!
 //! Defensive limits are named errors, never panics:
 //! [`MAX_TRIVIA_DEPTH`], [`MAX_TRIVIA_NODES`] and
 //! [`MAX_TRIVIA_BYTES`]. Shapes XML forbids but the forgiving
@@ -662,6 +680,10 @@ pub struct TriviaDoc {
     nodes: Vec<TriviaNode>,
     encoding: TriviaEncoding,
     bom: bool,
+    /// Rootless fragment (command lists): `nodes` are the
+    /// fragment's top-level nodes, there is no root element
+    /// and rendering keeps fragment form.
+    rootless: bool,
 }
 
 impl TriviaDoc {
@@ -679,6 +701,7 @@ impl TriviaDoc {
             nodes: parse_nodes(body)?,
             encoding: TriviaEncoding::Utf8,
             bom,
+            rootless: false,
         })
     }
 
@@ -686,55 +709,50 @@ impl TriviaDoc {
     /// loaders (UTF-8, UTF-16LE, UTF-16BE). Rendering bytes
     /// reproduces the encoding and BOM exactly.
     pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_TRIVIA_BYTES {
+        let (text, encoding, bom) = decode_input(bytes)?;
+        Ok(TriviaDoc {
+            nodes: parse_nodes(&text)?,
+            encoding,
+            bom,
+            rootless: false,
+        })
+    }
+
+    /// Parse a rootless fragment: sibling elements with
+    /// comments/PIs/text between them and no wrapper
+    /// (command-list fragments). Rendering reproduces the
+    /// fragment exactly, wrapper never appears.
+    pub fn parse_fragment_str(text: &str) -> Result<Self> {
+        if text.len() > MAX_TRIVIA_BYTES {
             return Err(err(TriviaErrorKind::TooLarge, 0));
         }
-        if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-            let text =
-                std::str::from_utf8(rest).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
-            return Ok(TriviaDoc {
-                nodes: parse_nodes(text)?,
-                encoding: TriviaEncoding::Utf8,
-                bom: true,
-            });
-        }
-        for (bom_bytes, encoding, from) in [
-            (
-                [0xFF, 0xFE],
-                TriviaEncoding::Utf16Le,
-                u16::from_le_bytes as fn([u8; 2]) -> u16,
-            ),
-            (
-                [0xFE, 0xFF],
-                TriviaEncoding::Utf16Be,
-                u16::from_be_bytes as fn([u8; 2]) -> u16,
-            ),
-        ] {
-            if let Some(rest) = bytes.strip_prefix(&bom_bytes) {
-                if rest.len() % 2 != 0 {
-                    return Err(err(TriviaErrorKind::InvalidUtf16, 0));
-                }
-                let units: Vec<u16> = rest
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|chunk| from([chunk[0], chunk[1]]))
-                    .collect();
-                let text = String::from_utf16(&units)
-                    .map_err(|_| err(TriviaErrorKind::InvalidUtf16, 0))?;
-                return Ok(TriviaDoc {
-                    nodes: parse_nodes(&text)?,
-                    encoding,
-                    bom: true,
-                });
-            }
-        }
-        let text = std::str::from_utf8(bytes).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
+        let (bom, body) = match text.strip_prefix('\u{feff}') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
         Ok(TriviaDoc {
-            nodes: parse_nodes(text)?,
+            nodes: parse_fragment_nodes(body)?,
             encoding: TriviaEncoding::Utf8,
-            bom: false,
+            bom,
+            rootless: true,
         })
+    }
+
+    /// [`Self::parse_fragment_str`] from bytes, with the
+    /// same BOM/encoding sniffing as [`Self::parse_bytes`].
+    pub fn parse_fragment_bytes(bytes: &[u8]) -> Result<Self> {
+        let (text, encoding, bom) = decode_input(bytes)?;
+        Ok(TriviaDoc {
+            nodes: parse_fragment_nodes(&text)?,
+            encoding,
+            bom,
+            rootless: true,
+        })
+    }
+
+    #[must_use]
+    pub const fn is_rootless(&self) -> bool {
+        self.rootless
     }
 
     #[must_use]
@@ -770,9 +788,15 @@ impl TriviaDoc {
     }
     #[must_use]
     pub fn root(&self) -> Option<&TriviaElement> {
+        if self.rootless {
+            return None;
+        }
         self.nodes.iter().find_map(TriviaNode::as_element)
     }
     pub fn root_mut(&mut self) -> Option<&mut TriviaElement> {
+        if self.rootless {
+            return None;
+        }
         self.nodes.iter_mut().find_map(TriviaNode::as_element_mut)
     }
 
@@ -848,6 +872,169 @@ impl TriviaDoc {
             None => false,
         }
     }
+
+    /// Whether a typed model's projection accounts for
+    /// this document exactly enough to carry its trivia
+    /// (stage 3 gate): every element in the document is
+    /// matched by a projection element with the same tag,
+    /// every non-empty projection attribute value equals
+    /// the document's, and non-empty projection text
+    /// equals the document's trimmed direct text. What the
+    /// projection may differ in — dropped text (empty
+    /// projection text), extra children reordered after
+    /// typed ones, known attributes extracted first,
+    /// empty defaults for missing attributes, attributes
+    /// the typed model drops entirely — is exactly what
+    /// diff sync preserves untouched. For a rootless
+    /// fragment, `baseline` is a synthetic node whose
+    /// children are the fragment's elements.
+    #[must_use]
+    pub fn typed_projection_matches(&self, baseline: &XmlNode) -> bool {
+        if self.rootless {
+            return typed_children_match(&self.nodes, baseline);
+        }
+        self.root()
+            .is_some_and(|root| typed_element_matches(root, baseline))
+    }
+
+    /// Patch this document from a typed-model edit by diff:
+    /// `baseline` is the typed projection of the document
+    /// as parsed, `current` the edited typed projection.
+    /// Only differences are written — changed/added/removed
+    /// attributes (original order kept unless the model
+    /// itself reordered), changed text, inserted/removed/
+    /// moved children — so comments, mixed text,
+    /// interleaved unknowns, dropped attributes and layout
+    /// the typed model cannot see survive in position.
+    /// Removed elements leave their attached comments in
+    /// place; moved elements carry theirs (module rules).
+    /// Returns false when there is no root/fragment to
+    /// patch or the baseline does not match the document
+    /// (callers then fall back to canonical serialization;
+    /// [`TypedTrivia`] also verifies by reparse).
+    pub fn sync_from_typed_projection(&mut self, baseline: &XmlNode, current: &XmlNode) -> bool {
+        if self.rootless {
+            let mut container = TriviaElement {
+                tag: "modforge-fragment".to_owned(),
+                attrs: Vec::new(),
+                children: std::mem::take(&mut self.nodes),
+                open_tail: String::new(),
+                close_tail: Some(String::new()),
+            };
+            let ok = sync_typed_element(&mut container, baseline, current);
+            self.nodes = container.children;
+            return ok;
+        }
+        match self.root_mut() {
+            Some(root) => sync_typed_element(root, baseline, current),
+            None => false,
+        }
+    }
+}
+
+/// The trivia backing a typed model carries (stage 3):
+/// the original document plus the typed projection it was
+/// parsed to. Rendering an edited model diff-syncs into a
+/// clone of the original and verifies the result reparses
+/// to the edited model; a verification failure returns
+/// `None` and the caller serializes canonically instead —
+/// never a silently wrong document. Renders are cached by
+/// exact projection equality (serialize is called per edit
+/// and per dirty check).
+#[derive(Debug, Clone)]
+pub struct TypedTrivia {
+    doc: TriviaDoc,
+    baseline: XmlNode,
+    cache: std::cell::RefCell<Option<TypedRender>>,
+}
+
+#[derive(Debug, Clone)]
+struct TypedRender {
+    current: XmlNode,
+    rendered: Option<(String, Vec<u8>)>,
+}
+
+impl TypedTrivia {
+    /// Backing from source bytes, when the trivia tree
+    /// accepts them and `baseline` (the typed projection
+    /// of the same bytes) passes the gate. `None` is the
+    /// named fallback: canonical serializer + stage-1
+    /// lossy warnings.
+    #[must_use]
+    pub fn parse_bytes(bytes: &[u8], baseline: XmlNode) -> Option<Self> {
+        Self::from_doc(TriviaDoc::parse_bytes(bytes).ok()?, baseline)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str, baseline: XmlNode) -> Option<Self> {
+        Self::from_doc(TriviaDoc::parse_str(text).ok()?, baseline)
+    }
+    /// Rootless-fragment backing; `baseline` children are
+    /// the fragment's typed elements.
+    #[must_use]
+    pub fn parse_fragment_bytes(bytes: &[u8], baseline: XmlNode) -> Option<Self> {
+        Self::from_doc(TriviaDoc::parse_fragment_bytes(bytes).ok()?, baseline)
+    }
+    #[must_use]
+    pub fn parse_fragment_str(text: &str, baseline: XmlNode) -> Option<Self> {
+        Self::from_doc(TriviaDoc::parse_fragment_str(text).ok()?, baseline)
+    }
+    fn from_doc(doc: TriviaDoc, baseline: XmlNode) -> Option<Self> {
+        doc.typed_projection_matches(&baseline)
+            .then_some(TypedTrivia {
+                doc,
+                baseline,
+                cache: std::cell::RefCell::new(None),
+            })
+    }
+
+    #[must_use]
+    pub const fn doc(&self) -> &TriviaDoc {
+        &self.doc
+    }
+    #[must_use]
+    pub const fn baseline(&self) -> &XmlNode {
+        &self.baseline
+    }
+
+    /// Render `current` (the edited typed projection) as
+    /// text + bytes in the original encoding. `verify`
+    /// must confirm the rendered text reparses to the
+    /// edited typed model; it runs once per distinct
+    /// projection, not per call. Unedited renders are the
+    /// original bytes and skip verification. `None` =
+    /// sync or verification failed, serialize canonically.
+    pub fn render(
+        &self,
+        current: &XmlNode,
+        verify: impl FnOnce(&str) -> bool,
+    ) -> Option<(String, Vec<u8>)> {
+        if let Some(cached) = self.cache.borrow().as_ref()
+            && cached.current == *current
+        {
+            return cached.rendered.clone();
+        }
+        let rendered = if *current == self.baseline {
+            let text = self.doc.render();
+            let bytes = self.doc.encode_rendered(&text);
+            Some((text, bytes))
+        } else {
+            let mut patched = self.doc.clone();
+            if patched.sync_from_typed_projection(&self.baseline, current) {
+                let text = patched.render();
+                verify(&text).then(|| {
+                    let bytes = patched.encode_rendered(&text);
+                    (text, bytes)
+                })
+            } else {
+                None
+            }
+        };
+        *self.cache.borrow_mut() = Some(TypedRender {
+            current: current.clone(),
+            rendered: rendered.clone(),
+        });
+        rendered
+    }
 }
 
 // ── Parsing ─────────────────────────────────────────────────
@@ -915,6 +1102,63 @@ impl<'a> Parser<'a> {
             None => Err(err(TriviaErrorKind::Unterminated { what }, start)),
         }
     }
+}
+
+/// Decode input bytes sniffing the BOM (UTF-8, UTF-16LE,
+/// UTF-16BE); returns text without the BOM char, the
+/// encoding and whether a BOM was present.
+fn decode_input(bytes: &[u8]) -> Result<(String, TriviaEncoding, bool)> {
+    if bytes.len() > MAX_TRIVIA_BYTES {
+        return Err(err(TriviaErrorKind::TooLarge, 0));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let text = std::str::from_utf8(rest).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
+        return Ok((text.to_owned(), TriviaEncoding::Utf8, true));
+    }
+    for (bom_bytes, encoding, from) in [
+        (
+            [0xFF, 0xFE],
+            TriviaEncoding::Utf16Le,
+            u16::from_le_bytes as fn([u8; 2]) -> u16,
+        ),
+        (
+            [0xFE, 0xFF],
+            TriviaEncoding::Utf16Be,
+            u16::from_be_bytes as fn([u8; 2]) -> u16,
+        ),
+    ] {
+        if let Some(rest) = bytes.strip_prefix(&bom_bytes) {
+            if rest.len() % 2 != 0 {
+                return Err(err(TriviaErrorKind::InvalidUtf16, 0));
+            }
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|chunk| from([chunk[0], chunk[1]]))
+                .collect();
+            let text =
+                String::from_utf16(&units).map_err(|_| err(TriviaErrorKind::InvalidUtf16, 0))?;
+            return Ok((text, encoding, true));
+        }
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
+    Ok((text.to_owned(), TriviaEncoding::Utf8, false))
+}
+
+/// Fragment nodes via a synthetic wrapper parse; the
+/// wrapper itself never renders. A declaration inside the
+/// fragment is a reserved-PI error, like anywhere else
+/// but the document start.
+fn parse_fragment_nodes(text: &str) -> Result<Vec<TriviaNode>> {
+    let wrapped = format!("<modforge-fragment>{text}</modforge-fragment>");
+    let nodes = parse_nodes(&wrapped)?;
+    for node in nodes {
+        if let TriviaNode::Element(root) = node {
+            return Ok(root.children);
+        }
+    }
+    Err(err(TriviaErrorKind::NoRoot, 0))
 }
 
 fn parse_nodes(text: &str) -> Result<Vec<TriviaNode>> {
@@ -1403,7 +1647,7 @@ fn attached_range(children: &[TriviaNode], index: usize) -> Range<usize> {
 
 // ── Projection sync ─────────────────────────────────────────
 
-const KEY_ATTRS: &[&str] = &["StringName", "Name", "Id", "id", "name"];
+const KEY_ATTRS: &[&str] = &["StringName", "Name", "Id", "id", "name", "GUID", "guid"];
 
 fn key_attr(node: &XmlNode) -> Option<(&str, &str)> {
     KEY_ATTRS
@@ -1473,9 +1717,16 @@ fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNo
     sync_children(element, baseline, current);
 }
 
-fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
-    let base = &baseline.children;
-    let cur = &current.children;
+/// Match current children to baseline children:
+/// unchanged prefix/suffix, then deep-equal subtrees
+/// (possibly moved), then same tag + key attribute
+/// (edited row), then same tag in order. Returns
+/// (pair per current child, exact per current child,
+/// taken per baseline child, unchanged prefix length).
+fn match_current(
+    base: &[XmlNode],
+    cur: &[XmlNode],
+) -> (Vec<Option<usize>>, Vec<bool>, Vec<bool>, usize) {
     // Trim the unchanged prefix/suffix first: the common
     // edit (one row in a huge table) then matches a
     // one-element middle instead of hashing every sibling.
@@ -1490,13 +1741,6 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
     }
     let base_mid = prefix..base.len() - suffix;
     let cur_mid = prefix..cur.len() - suffix;
-    if base_mid.is_empty() && cur_mid.is_empty() {
-        return;
-    }
-    // Match current children to baseline children:
-    // 1. deep-equal subtrees (unchanged, possibly moved),
-    // 2. same tag + same key attribute (edited row),
-    // 3. same tag in order.
     let mut pair_for_cur: Vec<Option<usize>> = vec![None; cur.len()];
     let mut exact_for_cur: Vec<bool> = vec![false; cur.len()];
     let mut base_taken = vec![false; base.len()];
@@ -1551,6 +1795,22 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
                 base_taken[base_index] = true;
             }
         }
+    }
+    (pair_for_cur, exact_for_cur, base_taken, prefix)
+}
+
+fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
+    let base = &baseline.children;
+    let cur = &current.children;
+    let (pair_for_cur, exact_for_cur, base_taken, prefix) = match_current(base, cur);
+    if base.len() == cur.len()
+        && exact_for_cur.iter().all(|exact| *exact)
+        && pair_for_cur
+            .iter()
+            .enumerate()
+            .all(|(index, pair)| *pair == Some(index))
+    {
+        return;
     }
 
     // Sync matched pairs in place first (trivia element
@@ -1607,7 +1867,7 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
     // placed current sibling, matched or inserted. The
     // trimmed prefix is already placed, in order.
     let mut placed_ordinal: Option<usize> = prefix.checked_sub(1);
-    for cur_index in cur_mid {
+    for cur_index in 0..cur.len() {
         let pair = &pair_for_cur[cur_index];
         if let Some(base_index) = pair {
             placed_ordinal = Some(ordinal_of_base[*base_index] + inserted_before);
@@ -1742,6 +2002,388 @@ fn rebuild_children(
     }
     // Removed elements: keep their comments/PIs and any
     // non-whitespace text, in place at the end.
+    for (base_index, segment) in segments.iter_mut().enumerate() {
+        if !base_taken[base_index] {
+            out.extend(segment.drain(..).filter(|node| !node.is_whitespace_text()));
+        }
+    }
+    out.append(&mut trailing);
+    element.children = out;
+}
+
+// ── Typed-projection gate + diff sync (stage 3) ────────────
+
+/// Shallow compatibility of a trivia element with a typed
+/// projection element: same tag, same element-child count,
+/// every projection attribute present with the same value
+/// (or an empty typed default for a missing attribute),
+/// and projection text either dropped (empty) or equal to
+/// the trimmed direct text. Attributes/text only in the
+/// document are the typed model's blind spots and are
+/// preserved, not incompatibilities.
+fn typed_compatible(element: &TriviaElement, node: &XmlNode) -> bool {
+    if element.tag != node.tag || element.element_children().count() != node.children.len() {
+        return false;
+    }
+    for (name, value) in &node.attrs {
+        match element.attrs.iter().find(|attr| attr.name == *name) {
+            Some(attr) => {
+                let raw = &attr.raw_value;
+                let matches = if raw.contains('&') || raw.contains(['\t', '\n', '\r']) {
+                    attr.value() == *value
+                } else {
+                    raw == value
+                };
+                if !matches {
+                    return false;
+                }
+            }
+            None if !value.is_empty() => return false,
+            None => {}
+        }
+    }
+    node.text.is_empty() || element.text_content().trim() == node.text
+}
+
+/// Match baseline (typed projection) children to trivia
+/// element children: baseline index -> position in
+/// `nodes`. `None` when counts differ or some baseline
+/// child has no compatible trivia element — the gate
+/// failure that sends a format to canonical fallback.
+///
+/// Order is the fast path (most levels preserve it; a
+/// 1k-group FragmentList must not go quadratic). Levels
+/// where the typed model reorders extras after typed
+/// children fall to a greedy match preferring exact
+/// projections, then key attributes, then occurrence —
+/// those levels are small in every stage-3 format.
+/// With `deep`, a candidate must also match recursively
+/// (the gate); sync reuses the shallow match, which
+/// coincides once the gate has passed.
+fn match_typed_children(
+    nodes: &[TriviaNode],
+    baseline: &XmlNode,
+    deep: bool,
+) -> Option<Vec<usize>> {
+    let positions: Vec<usize> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.as_element().is_some())
+        .map(|(index, _)| index)
+        .collect();
+    if positions.len() != baseline.children.len() {
+        return None;
+    }
+    let element_at = |position: usize| nodes[position].as_element().expect("element position");
+    let candidate_ok = |position: usize, child: &XmlNode| {
+        let element = element_at(position);
+        typed_compatible(element, child) && (!deep || typed_element_matches(element, child))
+    };
+    if positions
+        .iter()
+        .zip(&baseline.children)
+        .all(|(&position, child)| candidate_ok(position, child))
+    {
+        return Some(positions);
+    }
+    let mut taken = vec![false; positions.len()];
+    let mut mapping = vec![usize::MAX; baseline.children.len()];
+    for (index, child) in baseline.children.iter().enumerate() {
+        let mut best: Option<(u8, usize)> = None;
+        for (slot, &position) in positions.iter().enumerate() {
+            if taken[slot] || !candidate_ok(position, child) {
+                continue;
+            }
+            let element = element_at(position);
+            // Lower is better: exact projection, then key
+            // attribute, then plain occurrence.
+            let rank = if element.projection_eq(child) {
+                0
+            } else if key_attr(child).is_some()
+                && key_attr(child)
+                    .is_some_and(|(name, value)| element.attr(name).as_deref() == Some(value))
+            {
+                1
+            } else {
+                2
+            };
+            if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+                best = Some((rank, slot));
+                if rank == 0 {
+                    break;
+                }
+            }
+        }
+        let (_, slot) = best?;
+        taken[slot] = true;
+        mapping[index] = positions[slot];
+    }
+    Some(mapping)
+}
+
+fn typed_element_matches(element: &TriviaElement, node: &XmlNode) -> bool {
+    typed_compatible(element, node) && typed_children_match(&element.children, node)
+}
+
+fn typed_children_match(nodes: &[TriviaNode], baseline: &XmlNode) -> bool {
+    match_typed_children(nodes, baseline, true).is_some()
+}
+
+/// Diff-sync one element from a typed projection edit.
+/// Returns false when the baseline children do not match
+/// the document (nothing is written then beyond this
+/// element's own attribute/text diffs, and the caller's
+/// reparse verification rejects the render).
+fn sync_typed_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) -> bool {
+    if current.tag != baseline.tag {
+        let _ = element.set_tag(&current.tag);
+    }
+    // Attributes by diff only: a typed default the file
+    // never had is not invented, an attribute the typed
+    // model drops is not removed, and original order
+    // survives unless the model itself reordered.
+    for (name, value) in &baseline.attrs {
+        match current.attr(name) {
+            None => {
+                element.remove_attr(name);
+            }
+            Some(current_value) if current_value != value.as_str() => {
+                let _ = element.set_attr(name, current_value);
+            }
+            Some(_) => {}
+        }
+    }
+    for (name, value) in &current.attrs {
+        if baseline.attr(name).is_none() {
+            let _ = element.set_attr(name, value);
+        }
+    }
+    let common_order = |node: &XmlNode| {
+        node.attrs
+            .iter()
+            .filter(|(name, _)| baseline.attr(name).is_some() && current.attr(name).is_some())
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    if common_order(baseline) != common_order(current) {
+        // Reorder only the slots common attributes occupy;
+        // dropped attributes keep their places.
+        let order = common_order(current);
+        let mut sorted: Vec<TriviaAttr> = element
+            .attrs
+            .iter()
+            .filter(|attr| order.contains(&attr.name))
+            .cloned()
+            .collect();
+        sorted.sort_by_key(|attr| order.iter().position(|name| name == &attr.name));
+        let mut sorted = sorted.into_iter();
+        for attr in &mut element.attrs {
+            if order.contains(&attr.name) {
+                *attr = sorted.next().expect("same common set");
+            }
+        }
+    }
+    if current.text != baseline.text {
+        element.set_text(&current.text);
+    }
+    if !current.children.is_empty() {
+        element.ensure_paired();
+    }
+    sync_typed_children(element, baseline, current)
+}
+
+fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) -> bool {
+    let base = &baseline.children;
+    let cur = &current.children;
+    if base.is_empty() && cur.is_empty() {
+        return true;
+    }
+    let Some(mapping) = match_typed_children(&element.children, baseline, false) else {
+        return false;
+    };
+    let (pair_for_cur, exact_for_cur, base_taken, _) = match_current(base, cur);
+    // Recurse into edited matched pairs in place first.
+    let mut ok = true;
+    for (cur_index, pair) in pair_for_cur.iter().enumerate() {
+        if exact_for_cur[cur_index] {
+            continue;
+        }
+        if let Some(base_index) = pair
+            && let Some(child) = element.children[mapping[*base_index]].as_element_mut()
+        {
+            ok &= sync_typed_element(child, &base[*base_index], &cur[cur_index]);
+        }
+    }
+    // A move is the model reordering matched children
+    // relative to the baseline order (the baseline itself
+    // may already differ from document order where extras
+    // interleave — that is not a move and stays put).
+    let mut previous: Option<usize> = None;
+    let moved = pair_for_cur
+        .iter()
+        .filter_map(|pair| *pair)
+        .any(|base_index| {
+            let out_of_order = previous.is_some_and(|prev| prev > base_index);
+            previous = Some(base_index);
+            out_of_order
+        });
+    if moved {
+        rebuild_typed_children(element, &mapping, cur, &pair_for_cur, &base_taken);
+        return ok;
+    }
+    // In-place: removals leave comments/whitespace behind
+    // (deleted element's comments kept in place).
+    let mut removed: Vec<usize> = (0..base.len())
+        .filter(|i| !base_taken[*i])
+        .map(|i| mapping[i])
+        .collect();
+    removed.sort_unstable_by(|a, b| b.cmp(a));
+    for position in removed {
+        element.children.remove(position);
+    }
+    // Trivia position of each placed current child,
+    // maintained across insertions for anchoring.
+    let mut placed: Vec<Option<usize>> = vec![None; cur.len()];
+    {
+        // Recompute positions after removals: matched
+        // baseline elements keep their relative document
+        // order, so walk element positions in order and
+        // hand them to taken baseline children sorted by
+        // their pre-removal position.
+        let mut taken_by_position: Vec<usize> =
+            (0..base.len()).filter(|i| base_taken[*i]).collect();
+        taken_by_position.sort_by_key(|i| mapping[*i]);
+        let positions: Vec<usize> = element
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.as_element().is_some())
+            .map(|(index, _)| index)
+            .collect();
+        let mut position_of_base: Vec<Option<usize>> = vec![None; base.len()];
+        for (base_index, position) in taken_by_position.into_iter().zip(positions) {
+            position_of_base[base_index] = Some(position);
+        }
+        for (cur_index, pair) in pair_for_cur.iter().enumerate() {
+            if let Some(base_index) = pair {
+                placed[cur_index] = position_of_base[*base_index];
+            }
+        }
+    }
+    for cur_index in 0..cur.len() {
+        if pair_for_cur[cur_index].is_some() {
+            continue;
+        }
+        let node = TriviaNode::Element(TriviaElement::from_xml_node(&cur[cur_index]));
+        // Anchor after the previous placed sibling, else
+        // before the next placed sibling's attached
+        // comments, else at the end (keeping a sole
+        // whitespace node as trailing layout).
+        let previous = (0..cur_index).rev().find_map(|i| placed[i]);
+        let next = (cur_index + 1..cur.len()).find_map(|i| placed[i]);
+        let (at, with_indent_before) = match (previous, next) {
+            (Some(anchor), _) => (attached_range(&element.children, anchor).end, true),
+            (None, Some(anchor)) => (attached_range(&element.children, anchor).start, false),
+            (None, None) => {
+                let at = if element.children.len() == 1 && element.children[0].is_whitespace_text()
+                {
+                    0
+                } else {
+                    element.children.len()
+                };
+                (at, false)
+            }
+        };
+        let indent = previous
+            .or(next)
+            .and_then(|anchor| indent_pattern(&element.children, anchor));
+        let mut inserted = 0usize;
+        if with_indent_before && let Some(ws) = &indent {
+            element.children.insert(at, TriviaNode::Text(ws.clone()));
+            inserted += 1;
+        }
+        element.children.insert(at + inserted, node);
+        let node_position = at + inserted;
+        inserted += 1;
+        if !with_indent_before && let Some(ws) = &indent {
+            element
+                .children
+                .insert(at + inserted, TriviaNode::Text(ws.clone()));
+            inserted += 1;
+        }
+        for slot in placed.iter_mut().flatten() {
+            if *slot >= at {
+                *slot += inserted;
+            }
+        }
+        placed[cur_index] = Some(node_position);
+    }
+    ok
+}
+
+/// Move path for typed sync: rebuild from per-element
+/// segments (each element owns the trivia since the
+/// previous element in document order), so attached
+/// comments travel with their element. Removed elements'
+/// segment comments/PIs/non-whitespace text are kept,
+/// parked before the trailing segment.
+fn rebuild_typed_children(
+    element: &mut TriviaElement,
+    mapping: &[usize],
+    cur: &[XmlNode],
+    pair_for_cur: &[Option<usize>],
+    base_taken: &[bool],
+) {
+    let old = std::mem::take(&mut element.children);
+    // Segment + element per baseline child, keyed through
+    // the mapping (document order may differ from
+    // baseline order where extras interleave).
+    let base_of_position: HashMap<usize, usize> = mapping
+        .iter()
+        .enumerate()
+        .map(|(base_index, &position)| (position, base_index))
+        .collect();
+    let mut segments: Vec<Vec<TriviaNode>> = vec![Vec::new(); mapping.len()];
+    let mut elements: Vec<Option<TriviaNode>> = (0..mapping.len()).map(|_| None).collect();
+    let mut trailing: Vec<TriviaNode> = Vec::new();
+    let mut pending: Vec<TriviaNode> = Vec::new();
+    for (position, node) in old.into_iter().enumerate() {
+        if let Some(&base_index) = base_of_position.get(&position) {
+            segments[base_index] = std::mem::take(&mut pending);
+            elements[base_index] = Some(node);
+        } else if elements.iter().any(Option::is_none) {
+            pending.push(node);
+        } else {
+            trailing.push(node);
+        }
+    }
+    trailing.splice(0..0, pending);
+    let indent = segments.iter().find_map(|segment| {
+        segment.iter().rev().find_map(|node| match node {
+            TriviaNode::Text(raw)
+                if raw.trim().is_empty() && (raw.contains('\n') || raw.contains('\r')) =>
+            {
+                Some(raw.clone())
+            }
+            _ => None,
+        })
+    });
+    let mut out: Vec<TriviaNode> = Vec::new();
+    for (cur_index, pair) in pair_for_cur.iter().enumerate() {
+        if let Some(base_index) = pair {
+            out.append(&mut segments[*base_index]);
+            if let Some(node) = elements[*base_index].take() {
+                out.push(node);
+            }
+        } else {
+            if let Some(ws) = &indent {
+                out.push(TriviaNode::Text(ws.clone()));
+            }
+            out.push(TriviaNode::Element(TriviaElement::from_xml_node(
+                &cur[cur_index],
+            )));
+        }
+    }
     for (base_index, segment) in segments.iter_mut().enumerate() {
         if !base_taken[base_index] {
             out.extend(segment.drain(..).filter(|node| !node.is_whitespace_text()));

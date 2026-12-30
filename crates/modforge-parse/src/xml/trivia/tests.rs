@@ -654,3 +654,149 @@ fn generated_docs_and_random_projection_edits() {
         assert_eq!(reparsed.render(), rendered);
     }
 }
+
+// ── Typed-projection diff sync (stage 3) ───────────────────
+
+fn typed_node(tag: &str, attrs: &[(&str, &str)], children: Vec<XmlNode>) -> XmlNode {
+    XmlNode {
+        tag: tag.to_owned(),
+        attrs: attrs
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        children,
+        text: String::new(),
+    }
+}
+
+#[test]
+fn typed_sync_preserves_what_the_model_cannot_see() {
+    // Typed projection: known attrs first, extra child
+    // after typed ones, direct text dropped, an empty
+    // default invented, a wrapper attribute dropped.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<!-- head -->\r\n<Root B='2' A=\"1\">mixed<!-- keep --><Extra x=\"1\"/>between<Typed Name=\"t\" Dropped=\"gone\"/>tail</Root>\r\n";
+    let baseline = typed_node(
+        "Root",
+        &[("A", "1"), ("B", "2")],
+        vec![
+            typed_node("Typed", &[("Name", "t"), ("Missing", "")], vec![]),
+            typed_node("Extra", &[("x", "1")], vec![]),
+        ],
+    );
+    let backing = TypedTrivia::parse_str(source, baseline.clone()).expect("gate passes");
+    // Unedited: byte-identical, no invented default.
+    let (text, bytes) = backing
+        .render(&baseline, |_| panic!("unedited skips verify"))
+        .unwrap();
+    assert_eq!(text, source);
+    assert_eq!(bytes, source.as_bytes());
+    // Edited attr: only that value changes; order, quoting,
+    // comments, mixed text, interleaved extra, dropped
+    // attribute and encoding spelling all survive.
+    let mut current = baseline.clone();
+    current.children[0].set_attr("Name", "edited");
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    assert_eq!(text, source.replace("Name=\"t\"", "Name=\"edited\""));
+    // Setting the invented default adds it; removing a
+    // known attribute removes only it.
+    let mut current = baseline.clone();
+    current.children[0].set_attr("Missing", "now");
+    current.attrs.retain(|(name, _)| name != "B");
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    assert!(text.contains("Missing=\"now\""), "{text}");
+    assert!(!text.contains("B='2'"), "{text}");
+    assert!(text.contains("Dropped=\"gone\""), "{text}");
+    // Verification failure is a named fallback, cached.
+    let mut current = baseline;
+    current.set_attr("A", "9");
+    assert!(backing.render(&current, |_| false).is_none());
+    assert!(backing.render(&current, |_| panic!("cached")).is_none());
+}
+
+#[test]
+fn typed_sync_delete_keeps_comments_move_carries_them() {
+    let source = "<Root>\n\t<!-- about a -->\n\t<Item Name=\"a\"/>\n\t<!-- about b -->\n\t<Item Name=\"b\"/>\n</Root>\n";
+    let baseline = typed_node(
+        "Root",
+        &[],
+        vec![
+            typed_node("Item", &[("Name", "a")], vec![]),
+            typed_node("Item", &[("Name", "b")], vec![]),
+        ],
+    );
+    let backing = TypedTrivia::parse_str(source, baseline.clone()).unwrap();
+    // Delete a: its comment stays in place.
+    let mut current = baseline.clone();
+    current.children.remove(0);
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    assert!(text.contains("<!-- about a -->"), "{text}");
+    assert!(!text.contains("Name=\"a\""), "{text}");
+    assert!(text.contains("<!-- about b -->"), "{text}");
+    // Move b before a: comments travel with their items.
+    let mut current = baseline.clone();
+    current.children.reverse();
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    let b_comment = text.find("about b").unwrap();
+    let b_item = text.find("Name=\"b\"").unwrap();
+    let a_comment = text.find("about a").unwrap();
+    let a_item = text.find("Name=\"a\"").unwrap();
+    assert!(
+        b_comment < b_item && b_item < a_comment && a_comment < a_item,
+        "{text}"
+    );
+    // Insert between: canonical node, neighbours untouched.
+    let mut current = baseline;
+    current
+        .children
+        .insert(1, typed_node("Item", &[("Name", "new")], vec![]));
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    assert!(text.contains("<Item Name=\"new\" />"), "{text}");
+    assert!(text.contains("<!-- about a -->"), "{text}");
+    assert!(text.contains("<!-- about b -->"), "{text}");
+}
+
+#[test]
+fn typed_gate_rejects_unaccounted_shapes() {
+    let baseline = typed_node("Root", &[("A", "1")], vec![typed_node("Item", &[], vec![])]);
+    // Extra element the projection does not account for.
+    assert!(
+        TypedTrivia::parse_str("<Root A=\"1\"><Item/><Other/></Root>", baseline.clone()).is_none()
+    );
+    // Attribute value the projection disagrees with.
+    assert!(TypedTrivia::parse_str("<Root A=\"2\"><Item/></Root>", baseline.clone()).is_none());
+    // Non-empty projection text the document does not have.
+    let mut texty = baseline.clone();
+    texty.text = "hello".to_owned();
+    assert!(TypedTrivia::parse_str("<Root A=\"1\"><Item/></Root>", texty).is_none());
+    // Forgiving-loader-only shape: invalid comment.
+    assert!(
+        TypedTrivia::parse_str("<!-- a -- b --><Root A=\"1\"><Item/></Root>", baseline).is_none()
+    );
+}
+
+#[test]
+fn typed_fragment_keeps_fragment_form() {
+    let source = "<!-- cmds -->\n<Wait seconds=\"1\"/>\n<Console command=\"x\"/>\n";
+    let baseline = typed_node(
+        "",
+        &[],
+        vec![
+            typed_node("Wait", &[("seconds", "1")], vec![]),
+            typed_node("Console", &[("command", "x")], vec![]),
+        ],
+    );
+    let backing = TypedTrivia::parse_fragment_str(source, baseline.clone()).unwrap();
+    assert!(backing.doc().is_rootless());
+    let (text, _) = backing.render(&baseline, |_| panic!("unedited")).unwrap();
+    assert_eq!(text, source);
+    let mut current = baseline;
+    current.children[0].set_attr("seconds", "5");
+    current
+        .children
+        .push(typed_node("WaitSingleFrame", &[], vec![]));
+    let (text, _) = backing.render(&current, |_| true).unwrap();
+    assert_eq!(
+        text,
+        "<!-- cmds -->\n<Wait seconds=\"5\"/>\n<Console command=\"x\"/>\n<WaitSingleFrame />\n"
+    );
+}
