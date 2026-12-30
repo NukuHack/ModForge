@@ -941,11 +941,23 @@ impl TriviaDoc {
 /// never a silently wrong document. Renders are cached by
 /// exact projection equality (serialize is called per edit
 /// and per dirty check).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct TypedTrivia {
     doc: TriviaDoc,
     baseline: XmlNode,
-    cache: std::cell::RefCell<Option<TypedRender>>,
+    // Mutex, not RefCell: typed models are shared across
+    // collect/scan worker threads.
+    cache: std::sync::Mutex<Option<TypedRender>>,
+}
+
+impl Clone for TypedTrivia {
+    fn clone(&self) -> Self {
+        TypedTrivia {
+            doc: self.doc.clone(),
+            baseline: self.baseline.clone(),
+            cache: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -983,7 +995,7 @@ impl TypedTrivia {
             .then_some(TypedTrivia {
                 doc,
                 baseline,
-                cache: std::cell::RefCell::new(None),
+                cache: std::sync::Mutex::new(None),
             })
     }
 
@@ -994,6 +1006,14 @@ impl TypedTrivia {
     #[must_use]
     pub const fn baseline(&self) -> &XmlNode {
         &self.baseline
+    }
+
+    fn lock_cache(&self) -> std::sync::MutexGuard<'_, Option<TypedRender>> {
+        // A poisoned cache is still just a cache: recover
+        // the guard instead of propagating a panic.
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Render `current` (the edited typed projection) as
@@ -1008,7 +1028,7 @@ impl TypedTrivia {
         current: &XmlNode,
         verify: impl FnOnce(&str) -> bool,
     ) -> Option<(String, Vec<u8>)> {
-        if let Some(cached) = self.cache.borrow().as_ref()
+        if let Some(cached) = self.lock_cache().as_ref()
             && cached.current == *current
         {
             return cached.rendered.clone();
@@ -1029,7 +1049,7 @@ impl TypedTrivia {
                 None
             }
         };
-        *self.cache.borrow_mut() = Some(TypedRender {
+        *self.lock_cache() = Some(TypedRender {
             current: current.clone(),
             rendered: rendered.clone(),
         });

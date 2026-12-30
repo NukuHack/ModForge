@@ -459,6 +459,13 @@ pub struct AudioState {
 /// taxed the frame at base-game scale).
 pub trait EntryDoc: modforge_core::pak::Collected {
     fn serialize_doc(&self) -> String;
+    /// Edited-save bytes when the document carries its
+    /// trivia (original encoding/BOM/layout patched, no
+    /// header injection or blank-line stripping); `None`
+    /// writes `serialize_doc` through `write_xml` as before.
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        None
+    }
     /// Loose file editable in place (`None` = inside a pak).
     fn loose_path(&self) -> Option<&std::path::Path> {
         modforge_core::pak::Collected::loose(self)
@@ -505,6 +512,11 @@ pub trait EntryDoc: modforge_core::pak::Collected {
 impl EntryDoc for modforge_core::material::CollectedMaterial {
     fn serialize_doc(&self) -> String {
         self.file.serialize()
+    }
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        self.file
+            .preserves_trivia()
+            .then(|| self.file.serialize_bytes())
     }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
@@ -773,7 +785,11 @@ impl<T: EntryDoc> EntryState<T> {
             return EntrySave::Idle;
         }
         let text = self.collected.serialize_doc();
-        match modforge_core::util::write_xml(&text, &path) {
+        let written = match self.collected.serialize_bytes_doc() {
+            Some(bytes) => modforge_core::util::write_atomic(&path, &bytes),
+            None => modforge_core::util::write_xml(&text, &path),
+        };
+        match written {
             Ok(()) => {
                 self.saved_text = Some(text);
                 self.cached_dirty = false;
@@ -802,7 +818,10 @@ impl<T: EntryDoc> EntryState<T> {
         let text = self.collected.serialize_doc();
         let written = match &raw {
             Some(bytes) => modforge_core::util::write_atomic(&path, bytes),
-            None => modforge_core::util::write_xml(&text, &path),
+            None => match self.collected.serialize_bytes_doc() {
+                Some(bytes) => modforge_core::util::write_atomic(&path, &bytes),
+                None => modforge_core::util::write_xml(&text, &path),
+            },
         };
         match written {
             Ok(()) => {

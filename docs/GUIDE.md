@@ -822,13 +822,23 @@ Localization kinds). Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane has a **Form | Text** toggle at the
 top: Text edits the whole `.mtl` as XML with live validation (errors inline
 with line/column, blocking switch-back/save/save-as/copy until fixed; lossy
-shapes warn). The detail pane edits material attributes, texture
+shapes warn only for the fallback shapes below). The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
 loose `.mtl` copy for your mod; loose files save in place (Ctrl+S).
 **Load materials at startup** in Settings does the game-Data collect
 automatically. Shapes
 outside the known vanilla set are flagged on the selected material.
+
+Edited saves patch only your edits into the original file
+(round-trip stage 3): comments, mixed text, interleaved unknown
+elements, layout, declaration encoding, BOM, CRLF and UTF-16
+survive in position, deleting a texture/sub-material leaves its
+comments behind, and an unedited save is byte-identical. Only
+shapes the strict trivia tree refuses but the forgiving loader
+tolerates (invalid `--` inside a comment, `]]>` in text, …)
+fall back to a canonical reserialize, with the **Edited save
+will drop/move** warning naming what drops — never silent.
 
 *Technical:* typed `.mtl` parser in core (attributes verbatim and
 in file order, unknown elements preserved; semantic round-trip); `--scan-paks` counts materials

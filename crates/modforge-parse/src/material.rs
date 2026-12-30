@@ -19,19 +19,41 @@
 //! verbatim and in file order (the editor edits them in place),
 //! preserves unknown elements, and round-trips semantically:
 //! `MaterialFile::parse_str(&file.serialize()) == Some(file)`.
+//! Round-trip stage 3: a parsed file also carries its trivia
+//! tree when the typed projection accounts for the document
+//! (see `xml::trivia::TypedTrivia`), so an edited save patches
+//! only the edits into the original bytes — comments, mixed
+//! text, interleaved unknowns, declaration encoding, BOM,
+//! CRLF and UTF-16 survive; unedited serialize is byte-
+//! identical. Shapes only the forgiving loader accepts fall
+//! back to the canonical serializer with stage-1 warnings.
 //! [`MaterialFile::novel_shapes`] reports anything outside the
 //! shapes seen in the vanilla `Materials/` examples this parser
 //! was built from, for the accepted-but-unused audit.
 
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::{attr_in, clean_node_owned, has_declaration, XmlNode};
 
 /// One parsed `.mtl` document.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct MaterialFile {
     /// Whether the file carried an `<?xml …?>` declaration
     /// (most vanilla files do, a few do not).
     pub has_declaration: bool,
     pub root: Material,
+    /// Original document as a trivia tree; `None` on
+    /// canonical fallback (forgiving-loader-only shapes,
+    /// or a model built from a root without source text).
+    trivia: Option<TypedTrivia>,
+}
+
+/// Semantic equality: same declaration presence and same
+/// typed model. Original layout/trivia is not identity —
+/// an edited file equals its reparse.
+impl PartialEq for MaterialFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration && self.root == other.root
+    }
 }
 
 /// One `<Material>` (root or sub-material).
@@ -134,13 +156,18 @@ impl MaterialFile {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
-        Self::parse_str(&text)
+        let mut file =
+            Self::from_root_owned(crate::xml::parse_str(&text)?, has_declaration(&text))?;
+        file.trivia = TypedTrivia::parse_bytes(bytes, file.to_node());
+        Some(file)
     }
 
     /// Parse `.mtl` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root_owned(crate::xml::parse_str(text)?, has_declaration(text))
+        let mut file = Self::from_root_owned(crate::xml::parse_str(text)?, has_declaration(text))?;
+        file.trivia = TypedTrivia::parse_str(text, file.to_node());
+        Some(file)
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -148,9 +175,17 @@ impl MaterialFile {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed_owned(text, "Material", |root| {
-            Self::from_root_owned(root, has_declaration(text))
-        })
+        let (mut file, mut warnings) =
+            crate::xml::parse_typed_detailed_owned(text, "Material", |root| {
+                Self::from_root_owned(root, has_declaration(text))
+            })?;
+        file.trivia = TypedTrivia::parse_str(text, file.to_node());
+        if file.preserves_trivia() {
+            // The trivia tree carries comments/mixed text/
+            // layout through an edited save; nothing drops.
+            warnings.clear();
+        }
+        Ok((file, warnings))
     }
 
     /// Build from an already-parsed XML root (clones it;
@@ -172,6 +207,7 @@ impl MaterialFile {
         Some(MaterialFile {
             has_declaration,
             root: material_from_node(root),
+            trivia: None,
         })
     }
 
@@ -244,10 +280,60 @@ impl MaterialFile {
             .filter_map(|texture| texture.file().filter(|file| !file.is_empty()))
     }
 
-    /// Serialize in the vanilla layout (tab indentation,
-    /// self-closing leaves, declaration iff the source had one).
+    /// Whether an edited save preserves the original
+    /// document's trivia instead of reserializing canonically.
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+
+    /// The typed projection as an [`XmlNode`] tree, in the
+    /// canonical serializer's order (typed children, then
+    /// extra children). This is the baseline/current pair
+    /// trivia diff sync patches between.
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        material_to_node(&self.root)
+    }
+
+    /// Serialize: through the trivia tree when it carries
+    /// the document (unedited = original bytes, edited =
+    /// edits patched into the original layout/encoding),
+    /// else the vanilla canonical layout (tab indentation,
+    /// self-closing leaves, declaration iff the source
+    /// had one).
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+
+    /// Bytes an edited save/clone writes: the trivia
+    /// render in the original encoding/BOM, or the
+    /// canonical serializer's UTF-8 on fallback.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        let trivia = self.trivia.as_ref()?;
+        if self.has_declaration != trivia.doc().has_declaration() {
+            return None;
+        }
+        trivia.render(&self.to_node(), |text| {
+            crate::xml::parse_str(text)
+                .and_then(|root| Self::from_root_owned(root, has_declaration(text)))
+                .is_some_and(|again| again == *self)
+        })
+    }
+
+    fn serialize_canonical(&self) -> String {
         let mut out = String::with_capacity(material_estimate(&self.root).saturating_add(64));
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
@@ -396,6 +482,75 @@ fn texture_from_node(node: XmlNode) -> Texture {
         tex_mod,
         extra_children,
     }
+}
+
+fn node(tag: &str, attrs: &[(String, String)], children: Vec<XmlNode>) -> XmlNode {
+    XmlNode {
+        tag: tag.to_owned(),
+        attrs: attrs.to_vec(),
+        children,
+        text: String::new(),
+    }
+}
+
+/// Typed projection of a material, in canonical render
+/// order (see [`MaterialFile::to_node`]).
+fn material_to_node(material: &Material) -> XmlNode {
+    node(
+        "Material",
+        &material.attrs,
+        material.children.iter().map(child_to_node).collect(),
+    )
+}
+
+fn child_to_node(child: &MaterialChild) -> XmlNode {
+    match child {
+        MaterialChild::Textures(textures) => {
+            let mut children: Vec<XmlNode> =
+                textures.textures.iter().map(texture_to_node).collect();
+            children.extend(textures.extra_children.iter().cloned());
+            node("Textures", &textures.extra_attrs, children)
+        }
+        MaterialChild::SubMaterials(sub) => node(
+            "SubMaterials",
+            &sub.extra_attrs,
+            sub.entries
+                .iter()
+                .map(|entry| match entry {
+                    SubEntry::Material(material) => material_to_node(material),
+                    SubEntry::Ref(attrs) => node("MaterialRef", attrs, Vec::new()),
+                    SubEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        MaterialChild::PublicParams(attrs) => node("PublicParams", attrs, Vec::new()),
+        MaterialChild::VertexDeform { attrs, children } => {
+            node("VertexDeform", attrs, children.clone())
+        }
+        MaterialChild::FeatureSlots(attrs) => node("FeatureSlots", attrs, Vec::new()),
+        MaterialChild::Decals(decals) => {
+            let mut children: Vec<XmlNode> = decals
+                .decals
+                .iter()
+                .map(|attrs| node("Decal", attrs, Vec::new()))
+                .collect();
+            children.extend(decals.extra_children.iter().cloned());
+            node("Decals", &decals.extra_attrs, children)
+        }
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            node("MaterialPropagationFlags", attrs, Vec::new())
+        }
+        MaterialChild::Unknown(node) => node.clone(),
+    }
+}
+
+fn texture_to_node(texture: &Texture) -> XmlNode {
+    let mut children = Vec::new();
+    if let Some(tex_mod) = &texture.tex_mod {
+        children.push(node("TexMod", &tex_mod.attrs, tex_mod.children.clone()));
+    }
+    children.extend(texture.extra_children.iter().cloned());
+    node("Texture", &texture.attrs, children)
 }
 
 /// Direct typed rendering for `serialize` (no deep-cloned
@@ -1177,8 +1332,12 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 loose: Some(path.to_path_buf()),
                 pak: None,
                 size: bytes.len() as u64,
+                lossy: if file.preserves_trivia() {
+                    Vec::new()
+                } else {
+                    crate::xml::lossy_warnings(&bytes)
+                },
                 file,
-                lossy: crate::xml::lossy_warnings(&bytes),
             })
         },
         &collect_from_pak,
@@ -1191,14 +1350,19 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
 /// decompress+parse it parallelized.
 fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> usize {
     crate::pak::collect_parsed_from_pak(pak, is_mtl, out, |pak, source, inner, bytes| {
+        let file = MaterialFile::parse(bytes)?;
         Some(CollectedMaterial {
             inner,
             source: source.to_owned(),
             loose: None,
             pak: Some(pak.to_path_buf()),
             size: bytes.len() as u64,
-            file: MaterialFile::parse(bytes)?,
-            lossy: crate::xml::lossy_warnings(bytes),
+            lossy: if file.preserves_trivia() {
+                Vec::new()
+            } else {
+                crate::xml::lossy_warnings(bytes)
+            },
+            file,
         })
     })
 }
