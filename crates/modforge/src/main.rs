@@ -43,12 +43,12 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    anim_patch_cli, conflicts_cli, convert_ptf_cli, delete_export_preset_cli, export_cli,
-    export_glb_cli, export_plan_cli, export_preset_cli, fix_ptf_cli, hotpak_cli, hotpak_point_cli,
-    list_export_presets_cli, list_mods_cli, load_config, log_cli_error, native_ini_set_cli,
-    native_install_cli, native_mods_cli, native_toggle_cli, print_scan_help, repack_cli,
-    save_export_preset_cli, scaffold_sound_pack_cli, scan_paks, set_setting, show_settings,
-    validate_cli, xsd_check_cli, xsd_list_cli,
+    anim_patch_cli, blacksmith_recipe_cli, conflicts_cli, convert_ptf_cli,
+    delete_export_preset_cli, export_cli, export_glb_cli, export_plan_cli, export_preset_cli,
+    fix_ptf_cli, hotpak_cli, hotpak_point_cli, list_export_presets_cli, list_mods_cli, load_config,
+    log_cli_error, native_ini_set_cli, native_install_cli, native_mods_cli, native_toggle_cli,
+    print_scan_help, repack_cli, save_export_preset_cli, scaffold_sound_pack_cli, scan_paks,
+    set_setting, show_settings, validate_cli, xsd_check_cli, xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -266,6 +266,12 @@ fn main() -> std::process::ExitCode {
             output,
             apply,
         }) => return anim_patch_cli(&vanilla, &modified, &mod_id, &output, apply),
+        Ok(Command::BlacksmithRecipe {
+            folder,
+            spec,
+            dry_run,
+            json,
+        }) => return blacksmith_recipe_cli(&folder, &spec, dry_run, json),
         Ok(Command::Set { key, value }) => return set_setting(&key, &value),
         Ok(Command::Settings) => return show_settings(),
         Ok(Command::Help) => {
@@ -352,6 +358,12 @@ fn main() -> std::process::ExitCode {
                  ModForge --anim-patch <vanilla.adb> <modified.adb> <mod-id> <out.adb> [--apply]\n                               \
                                export an Animation Framework patch holding only\n                               \
                                changed options/blends; dry-run unless --apply\n  \
+                 ModForge --blacksmith-recipe <mod-folder> <spec.json> [--dry-run] [--json]\n                               \
+                               build a blacksmith recipe bundle (sketch,\n                               \
+                               recipe, perk, perk_script, localisation)\n                               \
+                               into a mod folder from a JSON spec;\n                               \
+                               backup + export + folder check, rollback\n                               \
+                               on failure; --dry-run only prints the plan\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",

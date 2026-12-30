@@ -420,3 +420,41 @@ fn export_pak_split_flag() {
     parse_args(&argv(&["--export", "m", "--pak-split-mib", "9999"])).unwrap_err();
     parse_args(&argv(&["--export", "m", "--pak-split-mib"])).unwrap_err();
 }
+
+#[test]
+fn blacksmith_recipe_shapes() {
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--blacksmith-recipe",
+            "Mods/my_mod",
+            "recipe.json",
+            "--dry-run",
+            "--json"
+        ])),
+        Ok(Command::BlacksmithRecipe {
+            dry_run: true,
+            json: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--blacksmith-recipe",
+            "Mods/my_mod",
+            "recipe.json"
+        ])),
+        Ok(Command::BlacksmithRecipe {
+            dry_run: false,
+            json: false,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--blacksmith-recipe", "Mods/my_mod"])).unwrap_err();
+    parse_args(&argv(&[
+        "--blacksmith-recipe",
+        "Mods/my_mod",
+        "recipe.json",
+        "--apply",
+    ]))
+    .unwrap_err();
+}

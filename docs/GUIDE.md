@@ -1508,6 +1508,32 @@ options. Applying validates the generated bundle (rows present once,
 cross-references resolve, English keys defined, rows round-trip through
 the table writer) and restores the mod untouched if that check fails.
 
+Headless, the same build is `--blacksmith-recipe <mod-folder> <spec.json>
+[--dry-run] [--json]` (Command line below). The spec is one JSON object —
+unknown keys are named errors, never silently dropped:
+
+```json
+{
+  "name": "Guild Sword",
+  "description": "The sword every guild member forges once.",
+  "category": "ShortSword",
+  "workpiece": "sword",
+  "min_skill": 3,
+  "template_recipe_id": "r_vanilla_recipe_id",
+  "ingredients": [{"item": "<item-guid>", "amount": 2}],
+  "products": [{"item": "<item-guid>", "threshold": 40}],
+  "localization_scope": "english",
+  "localization": {"German": {"name": "Gildenschwert", "description": ""}}
+}
+```
+
+`recipe_id` (default `r_<slug>`), `document_id`/`perk_id` GUIDs,
+`perk_editor_name`, `icon` and per-row `extra_attrs` (verbatim attributes
+for shapes the builder does not model; identity/reference overrides are
+refused) are optional. A named `template_recipe_id` that cannot be found
+in the configured game dir's `Tables.pak` is an error, not a silent
+minimal-shape build.
+
 *Technical:* core `blacksmith_recipe` — typed spec (zero-amount
 ingredients and out-of-range product thresholds are unrepresentable),
 template extraction from any loaded pool, plan/apply with snapshot
@@ -1812,6 +1838,16 @@ ModForge --list-mods [--json]            # mods in the configured game dir
                                          # (metadata + content inventory)
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
 ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
+ModForge --blacksmith-recipe <mod-folder> <spec.json> [--dry-run] [--json]
+                                         # build a blacksmith recipe bundle
+                                         # (sketch/recipe/perk/perk_script/
+                                         # localisation) from a JSON spec;
+                                         # vanilla pool from the configured
+                                         # game dir validates refs and
+                                         # resolves template_recipe_id;
+                                         # backup + export + folder check,
+                                         # rollback on failure; --dry-run
+                                         # prints the plan, writes nothing
 ModForge --repack <archive> [--backup|--replace|--suffixed]
                                          # rewrite .pak/.zip/.7z/.rar/.tar/.tar.gz
                                          # as a .pak beside it (ModForge

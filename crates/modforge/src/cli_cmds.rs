@@ -1557,3 +1557,126 @@ pub fn xsd_check_cli(schema: &str, xml: &std::path::Path, json: bool) -> std::pr
         std::process::ExitCode::SUCCESS
     }
 }
+
+/// `--blacksmith-recipe <mod-folder> <spec.json>
+/// [--dry-run] [--json]`: build one recipe bundle into a
+/// mod folder from a JSON spec (see GUIDE). The vanilla
+/// pool (configured game dir's `Data/Tables.pak`) validates
+/// ingredient/product references and resolves
+/// `template_recipe_id` when available; a named template
+/// that cannot be resolved is an error, never a silent
+/// minimal-shape build. Applies with folder backup +
+/// export + folder check + rollback unless `--dry-run`
+/// only prints the plan. Exit 1 on plan errors/failure.
+pub fn blacksmith_recipe_cli(
+    folder: &std::path::Path,
+    spec_path: &std::path::Path,
+    dry_run: bool,
+    json: bool,
+) -> std::process::ExitCode {
+    let spec_text = match std::fs::read_to_string(spec_path) {
+        Ok(text) => text,
+        Err(e) => {
+            return runtime_error(&format!("cannot read spec {}: {e}", spec_path.display()));
+        }
+    };
+    let spec = match modforge_core::blacksmith_recipe::RecipeSpec::from_json(&spec_text) {
+        Ok(spec) => spec,
+        Err(e) => return runtime_error(&e),
+    };
+    let (_, config) = load_config();
+    let tables_pak = modforge_core::paths::data_dir(&config.game_dir).join("Tables.pak");
+    let pool: Vec<modforge_core::model::ModItem> = if tables_pak.is_file() {
+        let (items, skipped, _) = modforge_core::services::load_pak_items_counted(&tables_pak);
+        if skipped > 0 {
+            eprintln!(
+                "warning: {skipped} Tables.pak entr{} could not be read; reference checks may be incomplete",
+                if skipped == 1 { "y" } else { "ies" }
+            );
+        }
+        items
+    } else {
+        Vec::new()
+    };
+    let template = match &spec.template_recipe_id {
+        Some(template_id) => {
+            match modforge_core::blacksmith_recipe::template_from_pool(&pool, template_id) {
+                Some(template) => Some(template),
+                None => {
+                    return runtime_error(&format!(
+                        "template recipe '{template_id}' not found in {} (set the game dir in Settings so vanilla templates load)",
+                        tables_pak.display()
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
+    let known = if pool.is_empty() {
+        None
+    } else {
+        Some(pool.as_slice())
+    };
+    let config_dir = modforge_core::paths::config_dir();
+    let done = match modforge_core::blacksmith_recipe::apply_to_folder(
+        folder,
+        &spec,
+        known,
+        template.as_ref(),
+        &config_dir,
+        dry_run,
+    ) {
+        Ok(done) => done,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let plan = &done.plan;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "recipe_id": plan.recipe_id,
+                "document_id": plan.document_id,
+                "perk_id": plan.perk_id,
+                "dry_run": dry_run,
+                "rows": plan.rows.iter().map(|row| serde_json::json!({
+                    "class": row.item.entry.class,
+                    "id": row.item.id,
+                    "file": format!("Data/{}", row.inner_path),
+                })).collect::<Vec<_>>(),
+                "localization": plan.localization.iter().map(|(lang, key, text)| serde_json::json!({
+                    "language": lang.name(),
+                    "key": key,
+                    "text": text,
+                })).collect::<Vec<_>>(),
+                "issues": plan.issues.iter().map(|issue| serde_json::json!({
+                    "severity": match issue.severity {
+                        modforge_core::blacksmith_recipe::IssueSeverity::Error => "error",
+                        modforge_core::blacksmith_recipe::IssueSeverity::Warning => "warning",
+                    },
+                    "message": issue.message,
+                })).collect::<Vec<_>>(),
+                "applied": done.applied.is_some(),
+                "backup_dir": done.backup_dir.as_ref().map(|p| p.display().to_string()),
+                "check": done.check_summary,
+            })
+        );
+    } else {
+        print!("{}", plan.to_text());
+        if dry_run {
+            println!("Dry run: nothing written.");
+        } else {
+            println!("Built recipe {} into {}", plan.recipe_id, folder.display());
+            if let Some(backup) = &done.backup_dir {
+                println!("  folder backup: {}", backup.display());
+            }
+            if let Some(check) = &done.check_summary {
+                println!("  folder check: {check}");
+            }
+        }
+    }
+    if plan.has_errors() {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}

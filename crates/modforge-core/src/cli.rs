@@ -147,6 +147,15 @@ pub enum Command {
         output: PathBuf,
         apply: bool,
     },
+    /// Build a blacksmith recipe bundle into a mod folder
+    /// from a JSON spec. Applies (backup + export + folder
+    /// check + rollback) unless `--dry-run` prints the plan.
+    BlacksmithRecipe {
+        folder: PathBuf,
+        spec: PathBuf,
+        dry_run: bool,
+        json: bool,
+    },
     Repack {
         input: PathBuf,
         choice: Option<crate::archive::RepackChoice>,
@@ -427,6 +436,25 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
                     mod_id: mod_id.clone(),
                     output: PathBuf::from(output),
                     apply: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
+        Some("--blacksmith-recipe") => {
+            let usage =
+                "usage: ModForge --blacksmith-recipe <mod-folder> <spec.json> [--dry-run] [--json]";
+            let (positional, flags) = parse_flags(
+                &args[1..],
+                "--blacksmith-recipe",
+                usage,
+                &["--dry-run", "--json"],
+            )?;
+            match positional.as_slice() {
+                [folder, spec] => Ok(Command::BlacksmithRecipe {
+                    folder: PathBuf::from(folder),
+                    spec: PathBuf::from(spec),
+                    dry_run: flags[0],
+                    json: flags[1],
                 }),
                 _ => Err(usage.into()),
             }
