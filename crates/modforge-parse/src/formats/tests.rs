@@ -318,3 +318,62 @@ fn prefab_cdf_trivia_edited_save_and_scene_fields() {
     assert!(!fallback.preserves_trivia());
     assert_eq!(Prefab::parse_str(&fallback.serialize()), Some(fallback));
 }
+
+#[test]
+fn blend_and_commands_trivia_edited_save() {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\n<ParaGroup><!-- dims --><Dimensions><Param Name=\"speed\" Min=\"0\" Max=\"1\"/></Dimensions><ExampleList><Example AName=\"run\"/></ExampleList><FutureSection/></ParaGroup>\n";
+    let mut blend = BlendSpace::parse_str(source).unwrap();
+    assert!(blend.preserves_trivia());
+    assert_eq!(blend.serialize(), source, "unedited byte identity");
+    blend.sections[0].children[0].set_attr("Max", "2");
+    assert_eq!(blend.serialize(), source.replace("Max=\"1\"", "Max=\"2\""));
+    assert_eq!(BlendSpace::parse_str(&blend.serialize()), Some(blend));
+
+    let comb = "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"x\"/></BlendSpaces></CombinedBlendSpace>";
+    let comb = BlendSpace::parse_str(comb).unwrap();
+    assert!(comb.combined && comb.preserves_trivia());
+    assert_eq!(comb.serialize(), comb.serialize());
+    assert_eq!(BlendSpace::parse_str(&comb.serialize()), Some(comb));
+
+    // Rooted commands.
+    let source = "<Commands><!-- seq --><Wait seconds=\"1\"/><Console command=\"x\"/></Commands>\n";
+    let mut commands = CommandList::parse_str(source).unwrap();
+    assert!(!commands.rootless && commands.preserves_trivia());
+    assert_eq!(commands.serialize(), source);
+    commands.commands[0].set_attr("seconds", "5");
+    assert_eq!(
+        commands.serialize(),
+        source.replace("seconds=\"1\"", "seconds=\"5\"")
+    );
+
+    // Rootless fragment keeps fragment form, comments and
+    // text between commands survive edits and deletions.
+    let fragment =
+        "<Wait seconds=\"1\"/>\n<!-- pause -->\n<Console command=\"x\"/>\n<WaitSingleFrame/>\n";
+    let mut commands = CommandList::parse_str(fragment).unwrap();
+    assert!(commands.rootless && commands.preserves_trivia());
+    assert_eq!(commands.serialize(), fragment, "fragment byte identity");
+    commands.commands[0].set_attr("seconds", "3");
+    commands.commands.push(XmlNode::new("WaitUntilReady"));
+    let text = commands.serialize();
+    assert_eq!(
+        text,
+        "<Wait seconds=\"3\"/>\n<!-- pause -->\n<Console command=\"x\"/>\n<WaitSingleFrame/>\n<WaitUntilReady />\n"
+    );
+    assert!(!text.contains("<Commands>"), "{text}");
+    // Deleting the first command leaves the comment; the
+    // result still verifies as the same fragment list.
+    let mut commands = CommandList::parse_str(fragment).unwrap();
+    commands.commands.remove(0);
+    let text = commands.serialize();
+    assert!(text.contains("<!-- pause -->"), "{text}");
+    assert!(!text.contains("seconds"), "{text}");
+
+    // Fallback shape.
+    let fallback = CommandList::parse_str("<Commands><!-- a -- b --><Wait/></Commands>").unwrap();
+    assert!(!fallback.preserves_trivia());
+    assert_eq!(
+        CommandList::parse_str(&fallback.serialize()),
+        Some(fallback)
+    );
+}

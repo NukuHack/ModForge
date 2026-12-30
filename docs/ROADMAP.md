@@ -668,7 +668,7 @@ STORM). Two bars, in order:
 
 Current state (stage 1 landed 2026-12-20; stage 2 foundation +
 generic XML editor migrated 2026-12-30; stage 3 in progress
-2026-12-30, `.mtl`/`.adb`/Prefab/`.cdf` done): the shared
+2026-12-30, `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands done): the shared
 trivia-preserving XML tree (`xml::trivia` in the parse crate)
 owns every byte — ordered element/text/CDATA/comment/PI/doctype/
 declaration nodes, attribute order/quoting/spacing, whitespace,
@@ -694,11 +694,13 @@ stage-1 warnings. Smart `.adb` merge inherits the vanilla
 (else first source) backing, so merged output keeps that
 source's comments/layout (deleted entries' comments stay in
 place, moved carry, inserted canonical; provenance names
-the layout). Remaining typed parsers (`formats.rs`) still
-round-trip *semantically* on known
+the layout). Blend spaces and command lists (incl. rootless
+fragments, which keep fragment form) are on the tree too.
+Remaining typed parsers (Skald/GameXml/table/localization/
+manifest, stage 4) still round-trip *semantically* on known
 shapes — comments/mixed text/interleaved unknowns can move
-or vanish, canonical layout — until the rest of stages 3-4
-move them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
+or vanish, canonical layout — until stage 4 moves them
+onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
 save/save-as/clone/extract/copy repeats it in its message;
@@ -736,7 +738,7 @@ Per-format gaps to close:
 |---|---|
 | Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
 | `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
-| Prefab / `.cdf` / blend / commands | Prefab/`.cdf` done 2026-12-30 (typed models + scene fields via trivia); blend/commands remain, rootless fragments keep fragment form |
+| Prefab / `.cdf` / blend / commands | Done 2026-12-30 (typed models + scene fields via trivia; rootless command fragments keep fragment form) |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
@@ -785,7 +787,7 @@ trivia byte-identity vs named fallback per entry; `xml_trivia`
 fuzz target + seeded truncation/flip/generated-edit tests;
 generic XML raw editor migrated end-to-end as first consumer,
 renderer unification for typed formats rides stages 3-4);
-(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — `.mtl`/`.adb`/Prefab/`.cdf` done 2026-12-30, blend/commands in progress;
+(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — **done 2026-12-30**;
 (4) Skald/GameXml/table/localization/manifest; (5) animation
 JSON; corpus diff report each stage.
 

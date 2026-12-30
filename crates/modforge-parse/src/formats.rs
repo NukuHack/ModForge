@@ -145,7 +145,7 @@ fn trivia_serialize(
 // ── Blend spaces ──────────────────────────────────────────────────────────
 
 /// `.bspace` (`<ParaGroup>`) or `.comb` (`<CombinedBlendSpace>`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct BlendSpace {
     pub has_declaration: bool,
     pub combined: bool,
@@ -153,13 +153,31 @@ pub struct BlendSpace {
     /// Sections in file order: Dimensions, AdditionalExtraction,
     /// ExampleList, Blendable, BlendSpaces, VEGPARAMS, …
     pub sections: Vec<Element>,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for BlendSpace {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration
+            && self.combined == other.combined
+            && self.extra_attrs == other.extra_attrs
+            && self.sections == other.sections
+    }
 }
 
 impl BlendSpace {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
-        Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))
+        let mut blend = Self::from_root(&crate::xml::parse_str(&text)?, has_declaration(&text))?;
+        blend.trivia = TypedTrivia::parse_bytes(bytes, blend.to_node());
+        Some(blend)
+    }
+    #[must_use]
+    pub fn parse_str(text: &str) -> Option<Self> {
+        let mut blend = Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))?;
+        blend.trivia = TypedTrivia::parse_str(text, blend.to_node());
+        Some(blend)
     }
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
@@ -173,7 +191,24 @@ impl BlendSpace {
             combined,
             extra_attrs: root.attrs.clone(),
             sections: root.children.iter().map(clean_node).collect(),
+            trivia: None,
         })
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    #[must_use]
+    pub const fn root_tag(&self) -> &'static str {
+        if self.combined {
+            "CombinedBlendSpace"
+        } else {
+            "ParaGroup"
+        }
+    }
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        sections_to_node(self.root_tag(), &self.extra_attrs, &self.sections)
     }
     /// Example animation names (`.bspace`) or referenced blend
     /// spaces (`.comb`).
@@ -211,16 +246,35 @@ impl BlendSpace {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
         serialize_parts(
-            if self.combined {
-                "CombinedBlendSpace"
-            } else {
-                "ParaGroup"
-            },
+            self.root_tag(),
             &self.extra_attrs,
             "",
             &self.sections,
             self.has_declaration,
+        )
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        trivia_serialize(
+            self.trivia.as_ref(),
+            self.has_declaration,
+            |node| sections_eq_node(self.root_tag(), &self.extra_attrs, &self.sections, node),
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
+                    .is_some_and(|again| again == *self)
+            },
         )
     }
     #[must_use]
@@ -461,7 +515,7 @@ impl Prefab {
 /// cutscene captures). Two vanilla files are not well-formed XML
 /// (plain-text name/position pairs, unclosed `<Wait>`), so parse
 /// failure here is a real vanilla shape, not corruption.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CommandList {
     pub has_declaration: bool,
     /// Fragment file: bare command elements, no `<Commands>`
@@ -469,6 +523,16 @@ pub struct CommandList {
     pub rootless: bool,
     pub extra_attrs: Vec<(String, String)>,
     pub commands: Vec<Element>,
+    trivia: Option<TypedTrivia>,
+}
+
+impl PartialEq for CommandList {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration
+            && self.rootless == other.rootless
+            && self.extra_attrs == other.extra_attrs
+            && self.commands == other.commands
+    }
 }
 
 pub const KNOWN_COMMANDS: &[&str] = &[
@@ -483,13 +547,23 @@ pub const KNOWN_COMMANDS: &[&str] = &[
 impl CommandList {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::parse_str(&crate::xml::decode_bytes(bytes)?)
+        let text = crate::xml::decode_bytes(bytes)?;
+        let mut list = Self::parse_str(&text)?;
+        // Re-attach from the original bytes so UTF-16/BOM
+        // render back exactly (parse_str saw decoded text).
+        list.trivia = if list.rootless {
+            TypedTrivia::parse_fragment_bytes(bytes, list.to_node())
+        } else {
+            TypedTrivia::parse_bytes(bytes, list.to_node())
+        };
+        Some(list)
     }
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
         if let Some(root) = crate::xml::parse_str(text)
-            && let Some(list) = Self::from_root(&root, has_declaration(text))
+            && let Some(mut list) = Self::from_root(&root, has_declaration(text))
         {
+            list.trivia = TypedTrivia::parse_str(text, list.to_node());
             return Some(list);
         }
         // Rootless fragment: only when the first element is a
@@ -509,6 +583,10 @@ impl CommandList {
         let root = crate::xml::parse_str(&wrapped)?;
         let mut list = Self::from_root(&root, false)?;
         list.rootless = true;
+        // Fragment backing: edited saves keep fragment
+        // form (no wrapper invented), comments/text between
+        // commands survive.
+        list.trivia = TypedTrivia::parse_fragment_str(text, list.to_node());
         Some(list)
     }
     #[must_use]
@@ -521,6 +599,7 @@ impl CommandList {
             rootless: false,
             extra_attrs: root.attrs.clone(),
             commands: root.children.iter().map(clean_node).collect(),
+            trivia: None,
         })
     }
     /// Command count from a borrowed `<Commands>` root
@@ -532,7 +611,65 @@ impl CommandList {
     }
 
     #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+    /// Typed projection; rootless lists project to a
+    /// synthetic node whose children are the commands
+    /// (the fragment backing's baseline shape).
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        if self.rootless {
+            sections_to_node("", &[], &self.commands)
+        } else {
+            sections_to_node("Commands", &self.extra_attrs, &self.commands)
+        }
+    }
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize().into_bytes()
+    }
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        trivia_serialize(
+            self.trivia.as_ref(),
+            self.has_declaration,
+            |node| {
+                if self.rootless {
+                    node.tag.is_empty() && node.children == self.commands
+                } else {
+                    sections_eq_node("Commands", &self.extra_attrs, &self.commands, node)
+                }
+            },
+            || self.to_node(),
+            |text| {
+                if self.rootless {
+                    // Verify as a fragment directly: a
+                    // leading comment after deleting the
+                    // first command is still the same list,
+                    // even though parse_str's first-tag
+                    // heuristic would not claim the file.
+                    let wrapped = format!("<Commands>{text}</Commands>");
+                    crate::xml::parse_str(&wrapped)
+                        .and_then(|root| Self::from_root(&root, false))
+                        .is_some_and(|mut again| {
+                            again.rootless = true;
+                            again == *self
+                        })
+                } else {
+                    Self::parse_str(text).is_some_and(|again| again == *self)
+                }
+            },
+        )
+    }
+
+    #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
         if self.rootless {
             let mut out = String::new();
             for command in &self.commands {
