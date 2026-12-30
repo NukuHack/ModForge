@@ -668,7 +668,7 @@ STORM). Two bars, in order:
 
 Current state (stage 1 landed 2026-12-20; stage 2 foundation +
 generic XML editor migrated 2026-12-30; stage 3 in progress
-2026-12-30, `.mtl` done): the shared
+2026-12-30, `.mtl`/`.adb` done): the shared
 trivia-preserving XML tree (`xml::trivia` in the parse crate)
 owns every byte — ordered element/text/CDATA/comment/PI/doctype/
 declaration nodes, attribute order/quoting/spacing, whitespace,
@@ -683,15 +683,19 @@ and text edits patch into the original bytes, its lossy warnings
 are gone for documents the tree accepts, and forgiving-loader-only
 shapes (invalid `--` in comments, `]]>` in text, `<` in attribute
 values, conditional-like markup) fall back to the canonical
-serializer with the stage-1 warnings. `.mtl` is on the tree
+serializer with the stage-1 warnings. `.mtl`/`.adb` are on the tree
 (stage 3): the typed model carries a `TypedTrivia` backing
 when its projection accounts for every element/attribute
 (diff sync preserves what the model cannot see — dropped
 text, extras reordered after typed children), edited saves
 patch into the original bytes and verify by reparse, and
 forgiving-loader-only shapes fall back canonically with the
-stage-1 warnings. Remaining typed parsers (`.adb`,
-`formats.rs`) still round-trip *semantically* on known
+stage-1 warnings. Smart `.adb` merge inherits the vanilla
+(else first source) backing, so merged output keeps that
+source's comments/layout (deleted entries' comments stay in
+place, moved carry, inserted canonical; provenance names
+the layout). Remaining typed parsers (`formats.rs`) still
+round-trip *semantically* on known
 shapes — comments/mixed text/interleaved unknowns can move
 or vanish, canonical layout — until the rest of stages 3-4
 move them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
@@ -731,7 +735,7 @@ Per-format gaps to close:
 | Format | Gap |
 |---|---|
 | Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
-| `.mtl` / `.adb` | `.mtl` done 2026-12-30 (stage 3, trivia backing + verified diff sync); `.adb` remains: comments/PIs, mixed text, interleaved unknowns in position; declaration/encoding preserved, not forced `us-ascii` |
+| `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
 | Prefab / `.cdf` / blend / commands | Same XML fidelity; rootless command fragments keep fragment form |
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
@@ -781,7 +785,7 @@ trivia byte-identity vs named fallback per entry; `xml_trivia`
 fuzz target + seeded truncation/flip/generated-edit tests;
 generic XML raw editor migrated end-to-end as first consumer,
 renderer unification for typed formats rides stages 3-4);
-(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — `.mtl` done 2026-12-30, rest in progress;
+(3) `.mtl`/`.adb`/Prefab/`.cdf`/blend/commands on it — `.mtl`/`.adb` done 2026-12-30, rest in progress;
 (4) Skald/GameXml/table/localization/manifest; (5) animation
 JSON; corpus diff report each stage.
 

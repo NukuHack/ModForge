@@ -752,7 +752,7 @@ impl App {
             .to_owned();
         // Unedited: clone the raw bytes, not a reserialize.
         let bytes = if entry.cached_dirty {
-            entry.collected.db.serialize().into_bytes()
+            entry.collected.db.serialize_bytes()
         } else {
             match modforge_core::pak::Collected::read_raw(&entry.collected) {
                 Ok(bytes) => bytes,

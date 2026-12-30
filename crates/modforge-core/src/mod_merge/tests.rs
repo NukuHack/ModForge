@@ -1667,7 +1667,7 @@ fn adb_deletions_and_absences_recorded_counted_only() {
         )
     };
     let vanilla = format!(
-        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Door>{}{}</Door></FragmentList></AnimDB>",
+        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><!-- vanilla door --><Door>{}{}</Door></FragmentList></AnimDB>",
         frag("{1}", "one"),
         frag("{2}", "two")
     );
@@ -1728,7 +1728,15 @@ fn adb_deletions_and_absences_recorded_counted_only() {
     // view show real deletions, absences are older-base
     // noise at ~1k lines).
     assert!(
-        out.provenance.contains("deletion(s)/absence(s))"),
+        out.provenance.contains("deletion(s)/absence(s),"),
+        "{}",
+        out.provenance
+    );
+    // Stage 3: merged output inherits vanilla trivia and
+    // provenance names the layout written.
+    assert!(
+        out.provenance
+            .contains("comments/layout preserved from the base source"),
         "{}",
         out.provenance
     );
@@ -1744,6 +1752,8 @@ fn adb_deletions_and_absences_recorded_counted_only() {
     let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
     assert!(!text.contains("TagDef"), "{text}");
     assert!(text.contains("\"two\""), "{text}");
+    // Vanilla comment survives the merge (trivia backing).
+    assert!(text.contains("<!-- vanilla door -->"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

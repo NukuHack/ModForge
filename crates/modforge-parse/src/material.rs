@@ -326,11 +326,15 @@ impl MaterialFile {
         if self.has_declaration != trivia.doc().has_declaration() {
             return None;
         }
-        trivia.render(&self.to_node(), |text| {
-            crate::xml::parse_str(text)
-                .and_then(|root| Self::from_root_owned(root, has_declaration(text)))
-                .is_some_and(|again| again == *self)
-        })
+        trivia.render_lazy(
+            |node| material_eq_node(&self.root, node),
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(|root| Self::from_root_owned(root, has_declaration(text)))
+                    .is_some_and(|again| again == *self)
+            },
+        )
     }
 
     fn serialize_canonical(&self) -> String {
@@ -551,6 +555,103 @@ fn texture_to_node(texture: &Texture) -> XmlNode {
     }
     children.extend(texture.extra_children.iter().cloned());
     node("Texture", &texture.attrs, children)
+}
+
+/// Allocation-free typed-model vs projection equality
+/// (the unedited/cache-hit serialize check; building the
+/// projection tree per dirty check measured ~12x the
+/// canonical serialize on a large `.adb`).
+fn material_eq_node(material: &Material, node: &XmlNode) -> bool {
+    node.tag == "Material"
+        && node.text.is_empty()
+        && node.attrs == material.attrs
+        && node.children.len() == material.children.len()
+        && material
+            .children
+            .iter()
+            .zip(&node.children)
+            .all(|(child, node)| child_eq_node(child, node))
+}
+
+fn leaf_eq_node(tag: &str, attrs: &[(String, String)], node: &XmlNode) -> bool {
+    node.tag == tag && node.text.is_empty() && node.attrs == attrs && node.children.is_empty()
+}
+
+fn child_eq_node(child: &MaterialChild, node: &XmlNode) -> bool {
+    match child {
+        MaterialChild::Textures(textures) => {
+            node.tag == "Textures"
+                && node.text.is_empty()
+                && node.attrs == textures.extra_attrs
+                && node.children.len() == textures.textures.len() + textures.extra_children.len()
+                && textures
+                    .textures
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(texture, node)| texture_eq_node(texture, node))
+                && node.children[textures.textures.len()..] == textures.extra_children[..]
+        }
+        MaterialChild::SubMaterials(sub) => {
+            node.tag == "SubMaterials"
+                && node.text.is_empty()
+                && node.attrs == sub.extra_attrs
+                && node.children.len() == sub.entries.len()
+                && sub
+                    .entries
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(entry, node)| match entry {
+                        SubEntry::Material(material) => material_eq_node(material, node),
+                        SubEntry::Ref(attrs) => leaf_eq_node("MaterialRef", attrs, node),
+                        SubEntry::Unknown(unknown) => unknown == node,
+                    })
+        }
+        MaterialChild::PublicParams(attrs) => leaf_eq_node("PublicParams", attrs, node),
+        MaterialChild::VertexDeform { attrs, children } => {
+            node.tag == "VertexDeform"
+                && node.text.is_empty()
+                && node.attrs == *attrs
+                && node.children == *children
+        }
+        MaterialChild::FeatureSlots(attrs) => leaf_eq_node("FeatureSlots", attrs, node),
+        MaterialChild::Decals(decals) => {
+            node.tag == "Decals"
+                && node.text.is_empty()
+                && node.attrs == decals.extra_attrs
+                && node.children.len() == decals.decals.len() + decals.extra_children.len()
+                && decals
+                    .decals
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(attrs, node)| leaf_eq_node("Decal", attrs, node))
+                && node.children[decals.decals.len()..] == decals.extra_children[..]
+        }
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            leaf_eq_node("MaterialPropagationFlags", attrs, node)
+        }
+        MaterialChild::Unknown(unknown) => unknown == node,
+    }
+}
+
+fn texture_eq_node(texture: &Texture, node: &XmlNode) -> bool {
+    if node.tag != "Texture" || !node.text.is_empty() || node.attrs != texture.attrs {
+        return false;
+    }
+    let typed = usize::from(texture.tex_mod.is_some());
+    if node.children.len() != typed + texture.extra_children.len() {
+        return false;
+    }
+    if let Some(tex_mod) = &texture.tex_mod {
+        let node = &node.children[0];
+        if node.tag != "TexMod"
+            || !node.text.is_empty()
+            || node.attrs != tex_mod.attrs
+            || node.children != tex_mod.children
+        {
+            return false;
+        }
+    }
+    node.children[typed..] == texture.extra_children[..]
 }
 
 /// Direct typed rendering for `serialize` (no deep-cloned

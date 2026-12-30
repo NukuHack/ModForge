@@ -1026,6 +1026,22 @@ pub(super) fn merge_adb<S: std::hash::BuildHasher>(
             }
         }
     }
+    // Trivia: merged output diff-syncs into the vanilla
+    // document (else the first source that carries one),
+    // so that source's comments/layout survive the merge —
+    // deleted entries leave their comments in place, moved
+    // entries carry theirs, inserted entries render
+    // canonically in position. No trivia source (all
+    // forgiving-loader-only shapes) keeps the canonical
+    // serializer. Semantics are unchanged either way and
+    // the render verifies by reparse before use.
+    if let Some(source) = dbs
+        .iter()
+        .map(|(_, db)| *db)
+        .find(|db| db.preserves_trivia())
+    {
+        out.inherit_trivia(source);
+    }
     conflicts.append(&mut ctx.conflicts);
     // Duplicate parents (same group twice in one mod) can
     // record the same absence twice; list each once.

@@ -1103,12 +1103,12 @@ impl AdbPatch {
 #[must_use]
 pub fn adb_patch(vanilla: &AnimDb, modified: &AnimDb) -> AdbPatch {
     let mut warnings = Vec::new();
-    let mut patch = AnimDb {
-        frag_def: modified.frag_def.clone(),
-        tag_def: modified.tag_def.clone(),
-        extra_attrs: Vec::new(),
-        sections: Vec::new(),
-    };
+    // No trivia backing: a patch is a subset document,
+    // not an edit of the modified file, so it serializes
+    // canonically rather than diff-syncing into it.
+    let mut patch = AnimDb::default();
+    patch.frag_def.clone_from(&modified.frag_def);
+    patch.tag_def.clone_from(&modified.tag_def);
     let (mut changed_options, mut removed_options) = (0usize, 0usize);
     let vanilla_groups = groups_by_id(vanilla);
     let mut patch_groups: Vec<FragmentGroup> = Vec::new();

@@ -38,11 +38,25 @@
 //! GUIDs/tags stay verbatim strings. Parsing is forgiving inside the
 //! skeleton — a missing attribute is `None`, never a rejection — so a
 //! hand-edited or future-version file still loads.
+//!
+//! Round-trip stage 3: a parsed database carries its trivia
+//! tree when the typed projection accounts for the document
+//! (see `xml::trivia::TypedTrivia`), so an edited save patches
+//! only the edits into the original bytes — comments, mixed
+//! text, interleaved unknowns, declaration encoding, BOM,
+//! CRLF and UTF-16 survive, deleted fragments leave their
+//! comments in place and moved ones carry theirs; unedited
+//! serialize is byte-identical. Forgiving-loader-only shapes
+//! fall back to the canonical serializer with stage-1
+//! warnings. A merged database inherits the vanilla (else
+//! first source) backing, so merge output keeps that
+//! source's comments/layout the same way.
 
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::{clean_node_owned, XmlNode};
 
 /// One parsed `.adb` document.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AnimDb {
     /// `FragDef` attribute: fragment-id definition file.
     pub frag_def: Option<String>,
@@ -52,6 +66,24 @@ pub struct AnimDb {
     pub extra_attrs: Vec<(String, String)>,
     /// Root children in file order.
     pub sections: Vec<AnimDbSection>,
+    /// Original document as a trivia tree; `None` on
+    /// canonical fallback (forgiving-loader-only shapes, a
+    /// model built from a root/default, or a merge with no
+    /// trivia-carrying source).
+    trivia: Option<TypedTrivia>,
+}
+
+/// Semantic equality: same typed model. Original
+/// layout/trivia is not identity — an edited database
+/// equals its reparse, and a merged one equals vanilla
+/// when the merge changed nothing.
+impl PartialEq for AnimDb {
+    fn eq(&self, other: &Self) -> bool {
+        self.frag_def == other.frag_def
+            && self.tag_def == other.tag_def
+            && self.extra_attrs == other.extra_attrs
+            && self.sections == other.sections
+    }
 }
 
 /// A root child of [`AnimDb`].
@@ -266,13 +298,17 @@ impl AnimDb {
     /// root is not `<AnimDB>`.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::from_root_owned(crate::xml::parse(bytes)?)
+        let mut db = Self::from_root_owned(crate::xml::parse(bytes)?)?;
+        db.trivia = TypedTrivia::parse_bytes(bytes, db.to_node());
+        Some(db)
     }
 
     /// Parse `.adb` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root_owned(crate::xml::parse_str(text)?)
+        let mut db = Self::from_root_owned(crate::xml::parse_str(text)?)?;
+        db.trivia = TypedTrivia::parse_str(text, db.to_node());
+        Some(db)
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -280,7 +316,13 @@ impl AnimDb {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed_owned(text, "AnimDB", Self::from_root_owned)
+        let (mut db, mut warnings) =
+            crate::xml::parse_typed_detailed_owned(text, "AnimDB", Self::from_root_owned)?;
+        db.trivia = TypedTrivia::parse_str(text, db.to_node());
+        if db.preserves_trivia() {
+            warnings.clear();
+        }
+        Ok((db, warnings))
     }
 
     /// Build from an already-parsed XML root (clones it;
@@ -305,6 +347,7 @@ impl AnimDb {
             tag_def: take_attr(&mut attrs, "TagDef"),
             extra_attrs: attrs,
             sections: root.children.into_iter().map(section_from_node).collect(),
+            trivia: None,
         })
     }
 
@@ -402,11 +445,72 @@ impl AnimDb {
             .flat_map(names)
     }
 
-    /// Serialize in the vanilla layout: `us-ascii` declaration, tab
-    /// indentation, self-closing leaves. Semantic round-trip:
+    /// Whether an edited save preserves the original
+    /// document's trivia instead of reserializing canonically.
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+
+    /// Adopt another database's trivia backing (merge:
+    /// the merged model serializes by diff-syncing into
+    /// the vanilla/first source document, so its comments
+    /// and layout survive, deleted entries leave their
+    /// comments in place, moved entries carry theirs and
+    /// inserted entries render canonically in position).
+    /// A source without trivia leaves this database on the
+    /// canonical serializer.
+    pub fn inherit_trivia(&mut self, source: &Self) {
+        self.trivia.clone_from(&source.trivia);
+    }
+
+    /// The typed projection as an [`XmlNode`] tree, in the
+    /// canonical serializer's order (known attributes
+    /// first, typed children then extra children).
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        db_to_node(self)
+    }
+
+    /// Serialize: through the trivia tree when it carries
+    /// the document (unedited = original bytes, edited =
+    /// edits patched into the original layout/encoding),
+    /// else the vanilla canonical layout (`us-ascii`
+    /// declaration, tab indentation, self-closing leaves).
+    /// Semantic round-trip either way:
     /// `AnimDb::parse_str(&db.serialize()) == Some(db)`.
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+
+    /// Bytes an edited save/clone/merge writes: the trivia
+    /// render in the original encoding/BOM, or the
+    /// canonical serializer's UTF-8 on fallback.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        self.trivia.as_ref()?.render_lazy(
+            |node| db_eq_node(self, node),
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(Self::from_root_owned)
+                    .is_some_and(|again| again == *self)
+            },
+        )
+    }
+
+    fn serialize_canonical(&self) -> String {
         // Reserve from fragment count (real databases run
         // ~500-800 bytes/fragment serialized) instead of
         // regrowing a multi-MB string logarithmically.
@@ -661,6 +765,489 @@ fn variant_from_node(node: XmlNode) -> BlendVariant {
         fragments,
         extra_children,
     }
+}
+
+fn node(
+    tag: &str,
+    known: &[(&str, Option<&str>)],
+    extra: &[(String, String)],
+    children: Vec<XmlNode>,
+) -> XmlNode {
+    XmlNode {
+        tag: tag.to_owned(),
+        attrs: known
+            .iter()
+            .filter_map(|(name, value)| value.map(|v| ((*name).to_owned(), v.to_owned())))
+            .chain(extra.iter().cloned())
+            .collect(),
+        children,
+        text: String::new(),
+    }
+}
+
+/// Typed projection of a database, in canonical render
+/// order (see [`AnimDb::to_node`]).
+fn db_to_node(db: &AnimDb) -> XmlNode {
+    node(
+        "AnimDB",
+        &[
+            ("FragDef", db.frag_def.as_deref()),
+            ("TagDef", db.tag_def.as_deref()),
+        ],
+        &db.extra_attrs,
+        db.sections.iter().map(section_to_node).collect(),
+    )
+}
+
+fn section_to_node(section: &AnimDbSection) -> XmlNode {
+    match section {
+        AnimDbSection::FragmentList(list) => node(
+            "FragmentList",
+            &[],
+            &list.extra_attrs,
+            list.groups.iter().map(group_to_node).collect(),
+        ),
+        AnimDbSection::FragmentBlendList(list) => {
+            let mut children: Vec<XmlNode> = list.blends.iter().map(blend_to_node).collect();
+            children.extend(list.extra_children.iter().cloned());
+            node("FragmentBlendList", &[], &list.extra_attrs, children)
+        }
+        AnimDbSection::SubAdbs(list) => {
+            let mut children: Vec<XmlNode> = list
+                .sub_dbs
+                .iter()
+                .map(|sub| {
+                    let mut sub_children: Vec<XmlNode> = sub
+                        .fragment_ids
+                        .iter()
+                        .map(|name| node("FragmentID", &[("Name", Some(name))], &[], Vec::new()))
+                        .collect();
+                    sub_children.extend(sub.extra_children.iter().cloned());
+                    node(
+                        "SubADB",
+                        &[
+                            ("File", sub.file.as_deref()),
+                            ("Optional", sub.optional.as_deref()),
+                        ],
+                        &sub.extra_attrs,
+                        sub_children,
+                    )
+                })
+                .collect();
+            children.extend(list.extra_children.iter().cloned());
+            node("SubADBs", &[], &list.extra_attrs, children)
+        }
+        AnimDbSection::Unknown(node) => node.clone(),
+    }
+}
+
+fn group_to_node(group: &FragmentGroup) -> XmlNode {
+    node(
+        &group.id,
+        &[],
+        &group.extra_attrs,
+        group
+            .children
+            .iter()
+            .map(|child| match child {
+                FragmentGroupChild::Fragment(fragment) => fragment_to_node(fragment),
+                FragmentGroupChild::Unknown(node) => node.clone(),
+            })
+            .collect(),
+    )
+}
+
+fn fragment_to_node(fragment: &Fragment) -> XmlNode {
+    node(
+        "Fragment",
+        &[
+            ("BlendOutDuration", fragment.blend_out_duration.as_deref()),
+            ("GUID", fragment.guid.as_deref()),
+            ("Tags", fragment.tags.as_deref()),
+            ("FragTags", fragment.frag_tags.as_deref()),
+            ("selectTime", fragment.select_time.as_deref()),
+            ("startTime", fragment.start_time.as_deref()),
+            ("enterTime", fragment.enter_time.as_deref()),
+        ],
+        &fragment.extra_attrs,
+        fragment.layers.iter().map(layer_to_node).collect(),
+    )
+}
+
+fn layer_to_node(layer: &Layer) -> XmlNode {
+    match layer {
+        Layer::Anim(layer) => node(
+            "AnimLayer",
+            &[],
+            &layer.extra_attrs,
+            layer
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    AnimEntry::Blend(blend) => blend_timing_to_node(blend),
+                    AnimEntry::Animation(animation) => node(
+                        "Animation",
+                        &[
+                            ("name", Some(animation.name.as_str())),
+                            ("flags", animation.flags.as_deref()),
+                        ],
+                        &animation.extra_attrs,
+                        animation.children.clone(),
+                    ),
+                    AnimEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        Layer::Proc(layer) => node(
+            "ProcLayer",
+            &[],
+            &layer.extra_attrs,
+            layer
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    ProcEntry::Blend(blend) => blend_timing_to_node(blend),
+                    ProcEntry::Procedural(procedural) => procedural_to_node(procedural),
+                    ProcEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        Layer::Unknown(node) => node.clone(),
+    }
+}
+
+fn blend_timing_to_node(blend: &BlendTiming) -> XmlNode {
+    node(
+        "Blend",
+        &[
+            ("ExitTime", blend.exit_time.as_deref()),
+            ("StartTime", blend.start_time.as_deref()),
+            ("Duration", blend.duration.as_deref()),
+            ("terminal", blend.terminal.as_deref()),
+        ],
+        &blend.extra_attrs,
+        blend.children.clone(),
+    )
+}
+
+fn procedural_to_node(procedural: &Procedural) -> XmlNode {
+    let mut children = Vec::new();
+    if procedural.has_params {
+        children.push(node(
+            "ProceduralParams",
+            &[],
+            &[],
+            procedural
+                .params
+                .iter()
+                .map(|param| {
+                    node(
+                        &param.name,
+                        &[("value", param.value.as_deref())],
+                        &param.extra_attrs,
+                        param.children.clone(),
+                    )
+                })
+                .collect(),
+        ));
+    }
+    children.extend(procedural.extra_children.iter().cloned());
+    node(
+        "Procedural",
+        &[("type", Some(procedural.kind.as_str()))],
+        &procedural.extra_attrs,
+        children,
+    )
+}
+
+fn blend_to_node(blend: &FragmentBlend) -> XmlNode {
+    let mut children: Vec<XmlNode> = blend
+        .variants
+        .iter()
+        .map(|variant| {
+            let mut variant_children: Vec<XmlNode> =
+                variant.fragments.iter().map(fragment_to_node).collect();
+            variant_children.extend(variant.extra_children.iter().cloned());
+            node(
+                "Variant",
+                &[
+                    ("from", Some(variant.from.as_str())),
+                    ("to", Some(variant.to.as_str())),
+                    ("fromFrag", variant.from_frag.as_deref()),
+                ],
+                &variant.extra_attrs,
+                variant_children,
+            )
+        })
+        .collect();
+    children.extend(blend.extra_children.iter().cloned());
+    node(
+        "Blend",
+        &[
+            ("from", Some(blend.from.as_str())),
+            ("to", Some(blend.to.as_str())),
+        ],
+        &blend.extra_attrs,
+        children,
+    )
+}
+
+/// Allocation-free typed-model vs projection equality
+/// (unedited/cache-hit serialize check; see material's
+/// `material_eq_node` for why).
+fn attrs_eq_node(
+    known: &[(&str, Option<&str>)],
+    extra: &[(String, String)],
+    node: &XmlNode,
+) -> bool {
+    let known_count = known.iter().filter(|(_, value)| value.is_some()).count();
+    node.attrs.len() == known_count + extra.len()
+        && known
+            .iter()
+            .filter_map(|(name, value)| value.map(|v| (*name, v)))
+            .chain(extra.iter().map(|(n, v)| (n.as_str(), v.as_str())))
+            .zip(&node.attrs)
+            .all(|((name, value), (node_name, node_value))| {
+                name == node_name && value == node_value
+            })
+}
+
+fn node_eq(
+    tag: &str,
+    known: &[(&str, Option<&str>)],
+    extra: &[(String, String)],
+    node: &XmlNode,
+) -> bool {
+    node.tag == tag && node.text.is_empty() && attrs_eq_node(known, extra, node)
+}
+
+fn db_eq_node(db: &AnimDb, node: &XmlNode) -> bool {
+    node_eq(
+        "AnimDB",
+        &[
+            ("FragDef", db.frag_def.as_deref()),
+            ("TagDef", db.tag_def.as_deref()),
+        ],
+        &db.extra_attrs,
+        node,
+    ) && node.children.len() == db.sections.len()
+        && db
+            .sections
+            .iter()
+            .zip(&node.children)
+            .all(|(section, node)| section_eq_node(section, node))
+}
+
+fn section_eq_node(section: &AnimDbSection, node: &XmlNode) -> bool {
+    match section {
+        AnimDbSection::FragmentList(list) => {
+            node_eq("FragmentList", &[], &list.extra_attrs, node)
+                && node.children.len() == list.groups.len()
+                && list
+                    .groups
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(group, node)| group_eq_node(group, node))
+        }
+        AnimDbSection::FragmentBlendList(list) => {
+            node_eq("FragmentBlendList", &[], &list.extra_attrs, node)
+                && node.children.len() == list.blends.len() + list.extra_children.len()
+                && list
+                    .blends
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(blend, node)| blend_eq_node(blend, node))
+                && node.children[list.blends.len()..] == list.extra_children[..]
+        }
+        AnimDbSection::SubAdbs(list) => {
+            node_eq("SubADBs", &[], &list.extra_attrs, node)
+                && node.children.len() == list.sub_dbs.len() + list.extra_children.len()
+                && list.sub_dbs.iter().zip(&node.children).all(|(sub, node)| {
+                    node_eq(
+                        "SubADB",
+                        &[
+                            ("File", sub.file.as_deref()),
+                            ("Optional", sub.optional.as_deref()),
+                        ],
+                        &sub.extra_attrs,
+                        node,
+                    ) && node.children.len() == sub.fragment_ids.len() + sub.extra_children.len()
+                        && sub
+                            .fragment_ids
+                            .iter()
+                            .zip(&node.children)
+                            .all(|(name, node)| {
+                                node_eq("FragmentID", &[("Name", Some(name))], &[], node)
+                                    && node.children.is_empty()
+                            })
+                        && node.children[sub.fragment_ids.len()..] == sub.extra_children[..]
+                })
+                && node.children[list.sub_dbs.len()..] == list.extra_children[..]
+        }
+        AnimDbSection::Unknown(unknown) => unknown == node,
+    }
+}
+
+fn group_eq_node(group: &FragmentGroup, node: &XmlNode) -> bool {
+    node_eq(&group.id, &[], &group.extra_attrs, node)
+        && node.children.len() == group.children.len()
+        && group
+            .children
+            .iter()
+            .zip(&node.children)
+            .all(|(child, node)| match child {
+                FragmentGroupChild::Fragment(fragment) => fragment_eq_node(fragment, node),
+                FragmentGroupChild::Unknown(unknown) => unknown == node,
+            })
+}
+
+fn fragment_eq_node(fragment: &Fragment, node: &XmlNode) -> bool {
+    node_eq(
+        "Fragment",
+        &[
+            ("BlendOutDuration", fragment.blend_out_duration.as_deref()),
+            ("GUID", fragment.guid.as_deref()),
+            ("Tags", fragment.tags.as_deref()),
+            ("FragTags", fragment.frag_tags.as_deref()),
+            ("selectTime", fragment.select_time.as_deref()),
+            ("startTime", fragment.start_time.as_deref()),
+            ("enterTime", fragment.enter_time.as_deref()),
+        ],
+        &fragment.extra_attrs,
+        node,
+    ) && node.children.len() == fragment.layers.len()
+        && fragment
+            .layers
+            .iter()
+            .zip(&node.children)
+            .all(|(layer, node)| layer_eq_node(layer, node))
+}
+
+fn layer_eq_node(layer: &Layer, node: &XmlNode) -> bool {
+    match layer {
+        Layer::Anim(layer) => {
+            node_eq("AnimLayer", &[], &layer.extra_attrs, node)
+                && node.children.len() == layer.entries.len()
+                && layer
+                    .entries
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(entry, node)| match entry {
+                        AnimEntry::Blend(blend) => blend_timing_eq_node(blend, node),
+                        AnimEntry::Animation(animation) => {
+                            node_eq(
+                                "Animation",
+                                &[
+                                    ("name", Some(animation.name.as_str())),
+                                    ("flags", animation.flags.as_deref()),
+                                ],
+                                &animation.extra_attrs,
+                                node,
+                            ) && node.children == animation.children
+                        }
+                        AnimEntry::Unknown(unknown) => unknown == node,
+                    })
+        }
+        Layer::Proc(layer) => {
+            node_eq("ProcLayer", &[], &layer.extra_attrs, node)
+                && node.children.len() == layer.entries.len()
+                && layer
+                    .entries
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(entry, node)| match entry {
+                        ProcEntry::Blend(blend) => blend_timing_eq_node(blend, node),
+                        ProcEntry::Procedural(procedural) => procedural_eq_node(procedural, node),
+                        ProcEntry::Unknown(unknown) => unknown == node,
+                    })
+        }
+        Layer::Unknown(unknown) => unknown == node,
+    }
+}
+
+fn blend_timing_eq_node(blend: &BlendTiming, node: &XmlNode) -> bool {
+    node_eq(
+        "Blend",
+        &[
+            ("ExitTime", blend.exit_time.as_deref()),
+            ("StartTime", blend.start_time.as_deref()),
+            ("Duration", blend.duration.as_deref()),
+            ("terminal", blend.terminal.as_deref()),
+        ],
+        &blend.extra_attrs,
+        node,
+    ) && node.children == blend.children
+}
+
+fn procedural_eq_node(procedural: &Procedural, node: &XmlNode) -> bool {
+    if !node_eq(
+        "Procedural",
+        &[("type", Some(procedural.kind.as_str()))],
+        &procedural.extra_attrs,
+        node,
+    ) {
+        return false;
+    }
+    let typed = usize::from(procedural.has_params);
+    if node.children.len() != typed + procedural.extra_children.len() {
+        return false;
+    }
+    if procedural.has_params {
+        let params = &node.children[0];
+        if !node_eq("ProceduralParams", &[], &[], params)
+            || params.children.len() != procedural.params.len()
+            || !procedural
+                .params
+                .iter()
+                .zip(&params.children)
+                .all(|(param, node)| {
+                    node_eq(
+                        &param.name,
+                        &[("value", param.value.as_deref())],
+                        &param.extra_attrs,
+                        node,
+                    ) && node.children == param.children
+                })
+        {
+            return false;
+        }
+    }
+    node.children[typed..] == procedural.extra_children[..]
+}
+
+fn blend_eq_node(blend: &FragmentBlend, node: &XmlNode) -> bool {
+    node_eq(
+        "Blend",
+        &[
+            ("from", Some(blend.from.as_str())),
+            ("to", Some(blend.to.as_str())),
+        ],
+        &blend.extra_attrs,
+        node,
+    ) && node.children.len() == blend.variants.len() + blend.extra_children.len()
+        && blend
+            .variants
+            .iter()
+            .zip(&node.children)
+            .all(|(variant, node)| {
+                node_eq(
+                    "Variant",
+                    &[
+                        ("from", Some(variant.from.as_str())),
+                        ("to", Some(variant.to.as_str())),
+                        ("fromFrag", variant.from_frag.as_deref()),
+                    ],
+                    &variant.extra_attrs,
+                    node,
+                ) && node.children.len() == variant.fragments.len() + variant.extra_children.len()
+                    && variant
+                        .fragments
+                        .iter()
+                        .zip(&node.children)
+                        .all(|(fragment, node)| fragment_eq_node(fragment, node))
+                    && node.children[variant.fragments.len()..] == variant.extra_children[..]
+            })
+        && node.children[blend.variants.len()..] == blend.extra_children[..]
 }
 
 /// Direct typed rendering for `serialize` (no deep-cloned
@@ -1540,8 +2127,12 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
                 loose: Some(path.to_path_buf()),
                 pak: None,
                 size: bytes.len() as u64,
+                lossy: if db.preserves_trivia() {
+                    Vec::new()
+                } else {
+                    crate::xml::lossy_warnings(&bytes)
+                },
                 db,
-                lossy: crate::xml::lossy_warnings(&bytes),
             })
         },
         &collect_adb_from_pak,
@@ -1550,14 +2141,19 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
 
 fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> usize {
     crate::pak::collect_parsed_from_pak(pak, is_adb, out, |pak, source, inner, bytes| {
+        let db = AnimDb::parse(bytes)?;
         Some(CollectedAdb {
             inner,
             source: source.to_owned(),
             loose: None,
             pak: Some(pak.to_path_buf()),
             size: bytes.len() as u64,
-            db: AnimDb::parse(bytes)?,
-            lossy: crate::xml::lossy_warnings(bytes),
+            lossy: if db.preserves_trivia() {
+                Vec::new()
+            } else {
+                crate::xml::lossy_warnings(bytes)
+            },
+            db,
         })
     })
 }

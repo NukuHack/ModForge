@@ -1367,7 +1367,7 @@ pub fn anim_patch_cli(
     {
         return runtime_error(&e.to_string());
     }
-    match std::fs::write(output, patch.db.serialize()) {
+    match std::fs::write(output, patch.db.serialize_bytes()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => runtime_error(&e.to_string()),
     }

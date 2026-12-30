@@ -969,7 +969,7 @@ the list would be. Search matches path, fragment-group ids and
 animation names. The detail pane has a **Form | Text** toggle at the top:
 Text edits the whole `.adb` as XML with live validation (errors inline with
 line/column, blocking switch-back/save/save-as/copy until fixed; lossy shapes
-warn). The detail pane shows FragDef/TagDef, group/fragment/
+warn only for the fallback shapes below). The detail pane shows FragDef/TagDef, group/fragment/
 blend counts and novel-shape warnings, and edits attributes throughout:
 AnimDB root, fragment groups and fragments, AnimLayer/ProcLayer
 entries (blend timings, animations, procedurals and their params), and
@@ -978,6 +978,19 @@ place: **Save as…** or **Clone into mod** (`<mod>/Data/<inner path>`,
 overwrite confirmed) writes a loose copy; loose files save in place
 (Ctrl+S). **Load adb at startup** in Settings does the game-Data
 collect automatically.
+
+Edited saves patch only your edits into the original file
+(round-trip stage 3), like Materials: comments, mixed text,
+interleaved unknowns, layout, declaration encoding, BOM, CRLF
+and UTF-16 survive, deleting a fragment/group leaves its
+comments behind, moving one carries them, unedited save is
+byte-identical; forgiving-loader-only shapes fall back to a
+canonical reserialize with the **Edited save will drop/move**
+warning. Smart `.adb` merge output inherits the vanilla (else
+first source) document the same way — its comments/layout
+survive the merge, deleted entries leave their comments in
+place, inserted entries render canonically in position — and
+the merge provenance note says which layout was written.
 
 *Technical:* typed `.adb` parser in core (unknown elements/attributes
 preserved, numeric values verbatim; semantic round-trip);

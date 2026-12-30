@@ -948,6 +948,10 @@ pub struct TypedTrivia {
     // Mutex, not RefCell: typed models are shared across
     // collect/scan worker threads.
     cache: std::sync::Mutex<Option<TypedRender>>,
+    /// Unedited render, filled lazily: rendering walks
+    /// every trivia node, cloning the cached text does not
+    /// (measured ~4x on a 1.25 MB `.adb`).
+    unedited: std::sync::Mutex<Option<(String, Vec<u8>)>>,
 }
 
 impl Clone for TypedTrivia {
@@ -956,6 +960,7 @@ impl Clone for TypedTrivia {
             doc: self.doc.clone(),
             baseline: self.baseline.clone(),
             cache: std::sync::Mutex::new(None),
+            unedited: std::sync::Mutex::new(None),
         }
     }
 }
@@ -996,6 +1001,7 @@ impl TypedTrivia {
                 doc,
                 baseline,
                 cache: std::sync::Mutex::new(None),
+                unedited: std::sync::Mutex::new(None),
             })
     }
 
@@ -1028,29 +1034,55 @@ impl TypedTrivia {
         current: &XmlNode,
         verify: impl FnOnce(&str) -> bool,
     ) -> Option<(String, Vec<u8>)> {
+        self.render_lazy(|node| node == current, || current.clone(), verify)
+    }
+
+    /// [`Self::render`] without building the current
+    /// projection up front: `eq` checks the typed model
+    /// against a projection allocation-free (unedited and
+    /// cache-hit renders — the per-edit dirty check — then
+    /// cost one walk, not a tree clone; measured ~12x on a
+    /// 1.25 MB `.adb` before this), and `build` runs only
+    /// on a cache miss that needs syncing.
+    pub fn render_lazy(
+        &self,
+        eq: impl Fn(&XmlNode) -> bool,
+        build: impl FnOnce() -> XmlNode,
+        verify: impl FnOnce(&str) -> bool,
+    ) -> Option<(String, Vec<u8>)> {
+        if eq(&self.baseline) {
+            let mut unedited = self
+                .unedited
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            return Some(
+                unedited
+                    .get_or_insert_with(|| {
+                        let text = self.doc.render();
+                        let bytes = self.doc.encode_rendered(&text);
+                        (text, bytes)
+                    })
+                    .clone(),
+            );
+        }
         if let Some(cached) = self.lock_cache().as_ref()
-            && cached.current == *current
+            && eq(&cached.current)
         {
             return cached.rendered.clone();
         }
-        let rendered = if *current == self.baseline {
-            let text = self.doc.render();
-            let bytes = self.doc.encode_rendered(&text);
-            Some((text, bytes))
+        let current = build();
+        let mut patched = self.doc.clone();
+        let rendered = if patched.sync_from_typed_projection(&self.baseline, &current) {
+            let text = patched.render();
+            verify(&text).then(|| {
+                let bytes = patched.encode_rendered(&text);
+                (text, bytes)
+            })
         } else {
-            let mut patched = self.doc.clone();
-            if patched.sync_from_typed_projection(&self.baseline, current) {
-                let text = patched.render();
-                verify(&text).then(|| {
-                    let bytes = patched.encode_rendered(&text);
-                    (text, bytes)
-                })
-            } else {
-                None
-            }
+            None
         };
         *self.lock_cache() = Some(TypedRender {
-            current: current.clone(),
+            current,
             rendered: rendered.clone(),
         });
         rendered

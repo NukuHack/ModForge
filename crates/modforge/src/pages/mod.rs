@@ -562,6 +562,11 @@ impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn serialize_doc(&self) -> String {
         self.db.serialize()
     }
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        self.db
+            .preserves_trivia()
+            .then(|| self.db.serialize_bytes())
+    }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
         self.pak = None;

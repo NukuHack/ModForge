@@ -3398,18 +3398,23 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
         let n_deletions = diff.deletions.len();
         r.adb_diffs.push(diff);
         r.loose_notes.push(format!(
-        "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s))",
+        "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s){})",
         dbs.iter()
             .map(|(mi, _)| self.mods[*mi].id.as_str())
             .collect::<Vec<_>>()
             .join(", "),
+        if merged.preserves_trivia() {
+            ", comments/layout preserved from the base source"
+        } else {
+            ", canonical layout (no trivia-carrying source)"
+        },
     ));
         let contributors: Vec<usize> = dbs.iter().map(|(mi, _)| *mi).collect();
         emit_generated(
             r,
             copies,
             &unit.base_dest,
-            merged.serialize().into_bytes(),
+            merged.serialize_bytes(),
             &format!(
                 "smart .adb merge of {}",
                 group_mods(self.mods, &unit.groups)

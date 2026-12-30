@@ -239,7 +239,12 @@ fn parse_str_detailed_round_trip_and_errors() {
     assert!(err.message.contains("unclosed"), "{err}");
     assert_eq!(err.line, 2, "{err}");
 
+    // Trivia carries comments and root text: no warnings.
     let (_, warnings) = AnimDb::parse_str_detailed("<!-- c --><AnimDB>loose</AnimDB>").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // Fallback shape keeps the stage-1 warnings.
+    let (_, warnings) =
+        AnimDb::parse_str_detailed("<!-- a -- b --><AnimDB>loose</AnimDB>").unwrap();
     assert!(
         warnings.iter().any(|w| w.contains("comment")),
         "{warnings:?}"
@@ -259,10 +264,12 @@ fn from_root_owned_matches_borrowed() {
     let borrowed = AnimDb::from_root(&root).unwrap();
     let owned = AnimDb::from_root_owned(root).unwrap();
     assert_eq!(borrowed.serialize(), owned.serialize());
-    assert_eq!(
-        AnimDb::parse_str(doc).unwrap().serialize(),
-        owned.serialize()
-    );
+    // Parsed = trivia-carried: unedited serialize is the
+    // original bytes; semantics match the canonical model.
+    let parsed = AnimDb::parse_str(doc).unwrap();
+    assert!(parsed.preserves_trivia());
+    assert_eq!(parsed.serialize(), doc);
+    assert_eq!(parsed, owned);
 }
 
 #[test]
@@ -275,4 +282,86 @@ fn fragment_count_in_root_matches_typed() {
     );
     let wrong = crate::xml::parse_str("<Nope/>").unwrap();
     assert_eq!(AnimDb::fragment_count_in_root(&wrong), None);
+}
+
+#[test]
+fn trivia_edited_save_preserves_comments_mixed_and_interleaved() {
+    // Known attrs out of canonical order, interleaved
+    // unknown in the blend list, mixed text, a dropped
+    // ProceduralParams attribute, CRLF, foreign encoding.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<AnimDB TagDef='t' FragDef=\"f\">note<FragmentList><Door><!-- door frag --><Fragment GUID=\"g1\" BlendOutDuration=\"0.2\"><ProcLayer><Procedural type=\"ColliderMode\"><ProceduralParams Dropped=\"gone\"><ColliderMode value=\"Interactive\"/></ProceduralParams></Procedural></ProcLayer></Fragment></Door></FragmentList><FragmentBlendList><Odd x=\"1\"/><Blend from=\"Door\" to=\"Idle\"><Variant from=\"\" to=\"\"><Fragment GUID=\"g2\"/></Variant></Blend></FragmentBlendList></AnimDB>\r\n";
+    let mut db = AnimDb::parse_str(source).unwrap();
+    assert!(db.preserves_trivia());
+    assert_eq!(db.serialize(), source, "unedited byte identity");
+    db.frag_def = Some("edited".to_owned());
+    assert_eq!(
+        db.serialize(),
+        source.replace("FragDef=\"f\"", "FragDef=\"edited\"")
+    );
+    // Deleting the fragment keeps its comment in place;
+    // the dropped wrapper attribute survives other edits.
+    let mut db = AnimDb::parse_str(source).unwrap();
+    if let AnimDbSection::FragmentList(list) = &mut db.sections[0] {
+        list.groups[0].children.clear();
+    }
+    let text = db.serialize();
+    assert!(text.contains("<!-- door frag -->"), "{text}");
+    assert!(!text.contains("GUID=\"g1\""), "{text}");
+    assert_eq!(AnimDb::parse_str(&text), Some(db));
+}
+
+#[test]
+fn trivia_fallback_shapes_named() {
+    let source = "<!-- a -- b --><AnimDB FragDef=\"f\"/>";
+    let db = AnimDb::parse_str(source).unwrap();
+    assert!(!db.preserves_trivia());
+    assert!(!crate::xml::lossy_warnings(source.as_bytes()).is_empty());
+    let text = db.serialize();
+    assert!(
+        text.starts_with("<?xml version=\"1.0\" encoding=\"us-ascii\"?>"),
+        "{text}"
+    );
+    assert_eq!(AnimDb::parse_str(&text), Some(db));
+}
+
+#[test]
+fn inherit_trivia_merge_shape() {
+    // Merged model built from scratch, backing inherited
+    // from vanilla: deleted group comment stays, moved
+    // group carries its comment, inserted group canonical.
+    let vanilla = AnimDb::parse_str(
+        "<AnimDB>\n<FragmentList>\n<!-- about A -->\n<A><Fragment GUID=\"a\"/></A>\n<!-- about B -->\n<B><Fragment GUID=\"b\"/></B>\n<!-- about C -->\n<C><Fragment GUID=\"c\"/></C>\n</FragmentList>\n</AnimDB>\n",
+    )
+    .unwrap();
+    let mut merged = vanilla.clone();
+    if let AnimDbSection::FragmentList(list) = &mut merged.sections[0] {
+        list.groups.retain(|group| group.id != "B");
+        list.groups.reverse();
+        list.groups.push(FragmentGroup {
+            id: "New".to_owned(),
+            ..Default::default()
+        });
+    }
+    // Simulate merge construction: fresh model, inherited backing.
+    let mut fresh = AnimDb {
+        sections: merged.sections.clone(),
+        ..Default::default()
+    };
+    assert!(!fresh.preserves_trivia());
+    fresh.inherit_trivia(&vanilla);
+    let text = fresh.serialize();
+    assert!(
+        text.contains("<!-- about B -->"),
+        "deleted keeps comment: {text}"
+    );
+    assert!(!text.contains("<B>"), "{text}");
+    let c_comment = text.find("about C").unwrap();
+    let c_group = text.find("<C>").unwrap();
+    let a_comment = text.find("about A").unwrap();
+    assert!(
+        c_comment < c_group && c_group < a_comment,
+        "move carries: {text}"
+    );
+    assert!(text.contains("<New />"), "{text}");
+    assert_eq!(AnimDb::parse_str(&text), Some(fresh));
 }

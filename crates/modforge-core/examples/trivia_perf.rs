@@ -3,6 +3,7 @@
 //! rounds. Run:
 //! `cargo run --release -p modforge-core --example trivia_perf`
 
+use modforge_core::adb::AnimDb;
 use modforge_core::files::GenericXml;
 use modforge_core::xml::trivia::TriviaDoc;
 use std::fmt::Write as _;
@@ -96,5 +97,66 @@ fn main() {
     fallback.root.children[0].children[10_000].set_attr("price", "42");
     bench("edited serialize (canonical fallback)", 50, || {
         fallback.serialize().len()
+    });
+
+    // Large .adb (stage 3): load + save, trivia vs the
+    // canonical path a root-built model takes. Edited
+    // serialize is measured cold-ish per iteration by
+    // toggling one attribute so the render cache misses;
+    // the steady-state dirty-check cost is the cache hit.
+    let groups = 2_000usize;
+    let mut adb_source =
+        String::from("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<AnimDB FragDef=\"f\" TagDef=\"t\">\n\t<FragmentList>\n");
+    for group in 0..groups {
+        let _ = writeln!(adb_source, "\t\t<!-- group {group} -->");
+        let _ = writeln!(adb_source, "\t\t<Group{group}>");
+        for frag in 0..3 {
+            let _ = writeln!(
+                adb_source,
+                "\t\t\t<Fragment GUID=\"g{group}-{frag}\" BlendOutDuration=\"0.2\" Tags=\"a+b\"><AnimLayer><Blend ExitTime=\"0\" StartTime=\"0\" Duration=\"0.35\" /><Animation name=\"anim_{group}_{frag}\" flags=\"Loop\" /></AnimLayer></Fragment>"
+            );
+        }
+        adb_source.push_str("\t\t</Group");
+        let _ = writeln!(adb_source, "{group}>");
+    }
+    adb_source.push_str("\t</FragmentList>\n</AnimDB>\n");
+    println!(
+        "synthetic .adb: {groups} groups, {} bytes",
+        adb_source.len()
+    );
+    bench(".adb parse (semantic + trivia + gate)", 20, || {
+        AnimDb::parse(adb_source.as_bytes())
+            .expect("parse")
+            .fragment_count()
+    });
+    let adb = AnimDb::parse(adb_source.as_bytes()).expect("parse");
+    assert!(adb.preserves_trivia());
+    bench(".adb unedited serialize (trivia render)", 50, || {
+        adb.serialize().len()
+    });
+    let mut adb_edited = adb;
+    let mut toggle = false;
+    bench(
+        ".adb edited serialize (sync + verify, cache miss)",
+        20,
+        || {
+            toggle = !toggle;
+            adb_edited.frag_def = Some(if toggle { "x" } else { "y" }.to_owned());
+            adb_edited.serialize().len()
+        },
+    );
+    bench(".adb edited serialize (cache hit)", 50, || {
+        adb_edited.serialize().len()
+    });
+    // Canonical comparison: same model without backing.
+    let root = modforge_core::xml::parse_str(&adb_source).expect("parse");
+    let mut canonical = AnimDb::from_root_owned(root).expect("typed");
+    assert!(!canonical.preserves_trivia());
+    bench(".adb canonical serialize (no backing)", 50, || {
+        canonical.serialize().len()
+    });
+    canonical.frag_def = Some("x".to_owned());
+    bench(".adb canonical edited serialize", 50, || {
+        canonical.serialize().len()
     });
 }
