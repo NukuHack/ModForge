@@ -1042,6 +1042,12 @@ pub struct ModData {
     pub table_trivia: Vec<TableTrivia>,
     pub config: IndexMap<String, String>,
     pub localizations: BTreeMap<Language, IndexMap<String, String>>,
+    /// Per-language single-source localization trivia
+    /// backings (stage 4): edited export patches only
+    /// edited rows into the source table. Empty for
+    /// merged/programmatic mods, multi-file languages
+    /// and the base game.
+    pub localization_trivia: BTreeMap<Language, TypedTrivia>,
     /// Private so every mutation invalidates `icon_index`;
     /// read via [`ModData::icons`].
     icons: Vec<Icon>,
@@ -1131,6 +1137,7 @@ impl Clone for ModData {
             table_trivia: self.table_trivia.clone(),
             config: self.config.clone(),
             localizations: self.localizations.clone(),
+            localization_trivia: self.localization_trivia.clone(),
             icons: self.icons.clone(),
             icon_index,
             supports_game_versions: self.supports_game_versions.clone(),

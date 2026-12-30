@@ -3774,3 +3774,52 @@ fn table_trivia_duplicate_rows_split_documented() {
     assert!(!dup.contains("<!--"), "dup file canonical: {dup}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn localization_trivia_edited_export_patches_source() {
+    // Stage 4: a single-source localization table exports
+    // by patching the source document into the generated
+    // text__<mod>.xml — comment, row order and unused
+    // cells survive, no lossy warning.
+    let (dir, game) = game_fixture("loc-trivia");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    let loc = mod_dir.join("Localization");
+    std::fs::create_dir_all(&loc).unwrap();
+    std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<Table>\n<!-- hand strings -->\n<Row><Cell>zeta</Cell><Cell>unused</Cell><Cell>Z</Cell></Row>\n<Row><Cell>alpha</Cell><Cell>unused</Cell><Cell>A</Cell></Row>\n</Table>\n";
+    crate::pak::write_pak(
+        &loc.join("English_xml.pak"),
+        &[("text_hand.xml".to_owned(), source.as_bytes().to_vec())],
+    )
+    .unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert!(m.localization_trivia.contains_key(&Language::ENGLISH));
+    m.localizations
+        .get_mut(&Language::ENGLISH)
+        .unwrap()
+        .insert("zeta".to_owned(), "Z2".to_owned());
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&loc.join("English_xml.pak")).unwrap();
+    let generated = entries
+        .iter()
+        .find(|e| e.name.ends_with("text__my_mod.xml"))
+        .unwrap();
+    assert_eq!(
+        generated.data,
+        source
+            .replace("<Cell>Z</Cell>", "<Cell>Z2</Cell>")
+            .as_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

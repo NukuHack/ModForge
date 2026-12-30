@@ -1,7 +1,9 @@
 use super::items::sorted_dir_entries;
 use crate::error::{Error, Result};
 use crate::language::Language;
-use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, write_table};
+use crate::localization::{
+    has_duplicate_keys, merge_table_entries, parse_table, render_table_trivia, write_table,
+};
 use crate::model::{CarriedEntry, ModData};
 use crate::mods::{
     bump_version, export_backup, pak_fingerprint, starting_inventory_read,
@@ -1001,9 +1003,21 @@ fn regeneration_lossy_warnings(
         .iter()
         .filter(|l| l.preserved.is_none())
     {
-        scan(&loc.dest, &|name, bytes| {
-            represented_loc_entry(mod_data, Some(loc.lang), name, bytes)
-        });
+        // Single-source backing that renders the current
+        // entries patches edited rows into the source
+        // table: nothing is dropped, so no warning. A
+        // backing that refuses the edited entries falls
+        // back canonical and warns as before.
+        let patched = mod_data
+            .localization_trivia
+            .get(&loc.lang)
+            .zip(mod_data.localizations.get(&loc.lang))
+            .is_some_and(|(trivia, entries)| render_table_trivia(trivia, entries).is_some());
+        if !patched {
+            scan(&loc.dest, &|name, bytes| {
+                represented_loc_entry(mod_data, Some(loc.lang), name, bytes)
+            });
+        }
     }
     warnings.sort();
     warnings.dedup();
@@ -2852,7 +2866,19 @@ fn write_mod_localization(
         // One file, items-style name: writing the
         // `<language>_xml__<modid>.xml` twin as well
         // duplicated every key in the pak.
-        write_table(entries, &dir.join(format!("text__{}.xml", mod_data.id)))?;
+        let out = dir.join(format!("text__{}.xml", mod_data.id));
+        // Stage 4: a single-source backing patches only
+        // edited rows into the source table (comments,
+        // row order, unused cells survive); anything else
+        // regenerates the canonical sorted table.
+        match mod_data
+            .localization_trivia
+            .get(lang)
+            .and_then(|trivia| render_table_trivia(trivia, entries))
+        {
+            Some(bytes) => crate::util::write_atomic(&out, &bytes)?,
+            None => write_table(entries, &out)?,
+        }
     }
     Ok(())
 }

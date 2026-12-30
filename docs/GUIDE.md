@@ -654,6 +654,14 @@ Hungarian, Slovak and Vietnamese mod localizations, loaded on demand.
 own, deduped by key on load (`text__<modid>.xml` wins over the
 `<language>_xml__<modid>.xml` twin or a hand-named table); export writes
 the keys once as `text__<modid>.xml`, never as duplicated twin files.
+When one source table contributed every key of a language, the
+generated table is that document patched in place (round-trip
+stage 4): only edited rows are rewritten — comments, row order,
+the unused second cell, extra cells and encoding survive, added
+keys append, deleted rows leave their comments. Keys merged from
+several files (or a shape the trivia tree refuses) regenerate the
+canonical sorted table, with the lossy-shape warning naming what
+that drops; an unedited pak is still preserved byte-for-byte.
 Language identity is case-insensitive everywhere it is read — folder,
 pak and file names (`localization/english_xml.pak`, `ENGLISH.PAK`,
 `TEXT__<modid>.XML` are valid input and mean the canonical language,
@@ -892,8 +900,9 @@ the split file is canonical — trivia is per file), and multi-source
 staging (merge, several files consolidating into one patch table, a
 file splitting across patch tables) plus forgiving-loader-only shapes
 fall back to the canonical writer. STORM documents patch the same way
-(`<conditions>` stays `<conditions>`). Manifest and localization
-regeneration warns too: an edited manifest save names what it drops,
+(`<conditions>` stays `<conditions>`). Localization patches the
+same way when a single source table contributed the language.
+Manifest regeneration warns too: an edited manifest save names what it drops,
 and the export preview (and the export result) lists lossy shapes in
 existing table/localization entries the export regenerates
 canonically — trivia-preserved, carried entries and ModForge's own

@@ -1,6 +1,6 @@
 use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
-use crate::localization::load_game_localizations;
+use crate::localization::load_localizations_with_trivia;
 use crate::model::{CarriedEntry, Icon, ModData, ModLoadLevel};
 use crate::paths::{canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner};
 use crate::util::random_string;
@@ -977,7 +977,8 @@ pub fn load_mod(mod_path: &Path) -> ModData {
 pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModData {
     let mut mod_data = load_mod_manifest(mod_path);
     load_config_with_warnings(&mut mod_data, mod_path);
-    mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
+    (mod_data.localizations, mod_data.localization_trivia) =
+        load_localizations_with_trivia(&mod_path.to_string_lossy());
     // Case-variant Data folders (a stupid mod shipping
     // `data/x.pak` beside loose files in `Data/`) all load:
     // on case-sensitive filesystems picking one spelling

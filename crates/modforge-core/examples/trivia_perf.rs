@@ -231,4 +231,63 @@ fn main() {
         rows
     });
     let _ = std::fs::remove_dir_all(&dir);
+
+    // Large localization (stage 4): 20k rows, single
+    // source table with comments; load attaches the
+    // backing, edited render patches one row.
+    let loc_dir = modforge_core::util::temp_dir("trivia-perf-loc");
+    let loc = loc_dir.join("Localization");
+    std::fs::create_dir_all(&loc).expect("bench loc dirs");
+    let mut table = String::from("<Table>\n");
+    for row in 0..rows {
+        if row % 10 == 0 {
+            let _ = writeln!(table, "<!-- group {} -->", row / 10);
+        }
+        let _ = writeln!(
+            table,
+            "<Row><Cell>key_{row}</Cell><Cell>unused</Cell><Cell>Value {row}</Cell></Row>"
+        );
+    }
+    table.push_str("</Table>\n");
+    modforge_core::pak::write_pak(
+        &loc.join("English_xml.pak"),
+        &[("text__perf.xml".to_owned(), table.into_bytes())],
+    )
+    .expect("bench loc pak");
+    println!("synthetic localization: {rows} rows");
+    bench("loc load one language (map + backing)", 10, || {
+        modforge_core::localization::load_one_language_with_trivia(
+            loc_dir.to_str().expect("loc dir"),
+            modforge_core::language::Language::ENGLISH,
+        )
+        .expect("loc load")
+        .0
+        .len()
+    });
+    let (mut entries, trivia) = modforge_core::localization::load_one_language_with_trivia(
+        loc_dir.to_str().expect("loc dir"),
+        modforge_core::language::Language::ENGLISH,
+    )
+    .expect("loc load");
+    let trivia = trivia.expect("single-source backing");
+    bench("loc unedited render (trivia)", 20, || {
+        modforge_core::localization::render_table_trivia(&trivia, &entries)
+            .expect("render")
+            .len()
+    });
+    let mut toggle = false;
+    bench("loc edited render (trivia, one row)", 20, || {
+        toggle = !toggle;
+        entries.insert(
+            "key_10000".to_owned(),
+            if toggle { "X" } else { "Y" }.to_owned(),
+        );
+        modforge_core::localization::render_table_trivia(&trivia, &entries)
+            .expect("render")
+            .len()
+    });
+    bench("loc edited render (canonical)", 20, || {
+        modforge_core::localization::render_table(&entries).len()
+    });
+    let _ = std::fs::remove_dir_all(&loc_dir);
 }

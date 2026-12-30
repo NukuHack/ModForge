@@ -701,8 +701,12 @@ exact backings (no stored baseline clone), single-file staging
 patches edited rows into the source document (root/group attrs,
 non-row children, comments, row order, verbatim ids/numbers),
 duplicate extras split canonical into `_dup` paks, multi-source
-staging canonical. Remaining typed parsers (Skald/GameXml/
-localization/manifest, stage 4) still round-trip *semantically*
+staging canonical. Localization is on the tree too (stage 4): single-source
+languages patch only edited rows into the source table
+(comments/row order/unused cells survive), multi-file
+merged languages regenerate canonical with warnings.
+Remaining typed parsers (Skald/GameXml/manifest, stage 4)
+still round-trip *semantically*
 on known shapes until stage 4 moves them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
 "Edited save will drop/move", and every reserializing
@@ -730,8 +734,9 @@ canonical ModForge output never warn).
 Manifest save patch-preserves unknown fields/elements and leaves
 an unedited manifest byte-identical. Export carries unrepresented
 pak entries forward (see GUIDE) and preserves an unedited
-localisation pak byte-for-byte; edited localisation XML still
-regenerates from the model, so its original layout is lost.
+localisation pak byte-for-byte; edited single-source
+localisation patches the source table (stage 4), multi-file
+languages regenerate canonical with warnings.
 Duplicate table rows and unknown children of flat rows survive
 load/export (duplicates into `_dup` paks).
 
@@ -745,7 +750,7 @@ Per-format gaps to close:
 | Animation JSON | Key order, trailing commas, number formatting, unknown keys with values |
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
-| Localization XML | Edited table still regenerates (row order, unused cells, comments lost in the generated table; other pak entries carry, unedited pak byte-preserved): only edited rows rewritten |
+| Localization XML | Done 2026-12-30 (stage 4, single-source languages patch only edited rows; multi-file merged keys regenerate canonical + warnings; unedited pak byte-preserved) |
 | Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
 | Table XML / STORM | Done 2026-12-30 (stage 4, single-file staging patches the source document; duplicate extras split canonical into `_dup`, multi-source/merge staging canonical + warnings) |
 
