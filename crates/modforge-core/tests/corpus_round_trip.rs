@@ -1,7 +1,12 @@
-//! Corpus round-trip harness (perfect round-trip stage 1):
-//! parse -> serialize -> parse must be a semantic identity
-//! for every parseable entry, with byte diffs and lossy
-//! shapes counted instead of hidden.
+//! Corpus round-trip harness (perfect round-trip stages
+//! 1-2): parse -> serialize -> parse must be a semantic
+//! identity for every parseable entry, with byte diffs and
+//! lossy shapes counted instead of hidden. Stage 2 adds
+//! the trivia tree: every entry it accepts must render
+//! byte-identical with a matching semantic projection;
+//! entries only the forgiving loader accepts (invalid
+//! `--` in comments and friends) count as trivia fallback,
+//! never as silent passes.
 //!
 //! The synthetic test always runs (harness logic in CI).
 //! The real-corpus test is ignored and reads archives from
@@ -26,6 +31,7 @@ use modforge_core::entities::EntityDef;
 use modforge_core::files::GenericXml;
 use modforge_core::material::MaterialFile;
 use modforge_core::xml::lossy_shapes;
+use modforge_core::xml::trivia::TriviaDoc;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -60,6 +66,11 @@ struct Stats {
     per_ext: BTreeMap<String, (usize, usize, usize, usize)>,
     /// Lossy shape category -> entry count.
     lossy: BTreeMap<String, usize>,
+    /// Trivia tree: entries rendering byte-identical, and
+    /// entries the forgiving loader accepts but the trivia
+    /// parser refuses by name (fallback to semantic model).
+    trivia_identical: usize,
+    trivia_fallback: usize,
     failures: Vec<String>,
 }
 
@@ -89,6 +100,11 @@ impl Stats {
                 checked.saturating_sub(identical + failed + unparseable)
             );
         }
+        let _ = writeln!(
+            out,
+            "trivia byte_identical={} fallback={}",
+            self.trivia_identical, self.trivia_fallback
+        );
         for (shape, count) in &self.lossy {
             let _ = writeln!(out, "lossy {shape}: {count} entries");
         }
@@ -149,6 +165,25 @@ fn check_entry(origin: &str, name: &str, bytes: &[u8], stats: &mut Stats) {
             stats.per_ext.get_mut(&ext).expect("slot").3 += 1;
             return;
         };
+        // Stage 2: trivia tree byte identity + projection
+        // identity against the semantic model.
+        match TriviaDoc::parse_bytes(bytes) {
+            Ok(trivia) => {
+                if trivia.render_bytes() != bytes {
+                    stats.per_ext.get_mut(&ext).expect("slot").2 += 1;
+                    stats.fail(origin, "trivia render not byte-identical");
+                } else if trivia
+                    .root()
+                    .is_none_or(|root| root.to_xml_node() != doc.root)
+                {
+                    stats.per_ext.get_mut(&ext).expect("slot").2 += 1;
+                    stats.fail(origin, "trivia projection differs from semantic model");
+                } else {
+                    stats.trivia_identical += 1;
+                }
+            }
+            Err(_) => stats.trivia_fallback += 1,
+        }
         let serialized = doc.serialize();
         if serialized.as_bytes() == bytes {
             stats.per_ext.get_mut(&ext).expect("slot").1 += 1;
@@ -342,6 +377,32 @@ fn synthetic_corpus_round_trip() {
             ),
             ("user.cfg".to_owned(), b"foo = 1 ; note\r\n".to_vec()),
             ("Data/Tables.pak".to_owned(), nested_bytes),
+            (
+                "shapes.xml".to_owned(),
+                b"<?xml version=\"1.0\" encoding=\"windows-1250\"?>\n<!DOCTYPE root><!-- c --><root>pre<a x='1'/><![CDATA[<raw>]]><?pi d?>post</root><!-- tail -->"
+                    .to_vec(),
+            ),
+            (
+                "utf16.xml".to_owned(),
+                {
+                    let mut bytes = vec![0xFF, 0xFE];
+                    for unit in "<root a=\"1\"><!-- c --></root>".encode_utf16() {
+                        bytes.extend_from_slice(&unit.to_le_bytes());
+                    }
+                    bytes
+                },
+            ),
+            (
+                "crlf.xml".to_owned(),
+                b"<root>\r\n\t<a b = '2' />\r\n</root>\r\n".to_vec(),
+            ),
+            // Forgiving-loader-only shape: invalid `--` in a
+            // comment. Semantic parse succeeds, trivia
+            // refuses by name -> counted fallback.
+            (
+                "fallback.xml".to_owned(),
+                b"<!-- a -- b --><root/>".to_vec(),
+            ),
             ("broken.xml".to_owned(), b"<a><b></a>".to_vec()),
             ("mesh.cgf".to_owned(), vec![0u8; 16]),
         ],
@@ -356,6 +417,11 @@ fn synthetic_corpus_round_trip() {
     assert_eq!(stats.per_ext["xml"].3, 1, "{report}");
     assert!(stats.lossy.contains_key("comments"), "{report}");
     assert!(stats.lossy.contains_key("crlf"), "{report}");
+    // Trivia: nested perk.xml, x.mtl, Area.ent, shapes,
+    // utf16 and crlf render byte-identical; fallback.xml
+    // is the one named refusal.
+    assert_eq!(stats.trivia_identical, 6, "{report}");
+    assert_eq!(stats.trivia_fallback, 1, "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

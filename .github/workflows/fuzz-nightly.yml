@@ -95,7 +95,7 @@ jobs:
           # dies instantly ("sanitizer is incompatible with
           # statically linked libc").
           HOST="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-          for target in pak_reader archive_install xml_table cfg_parse; do
+          for target in pak_reader archive_install xml_table cfg_parse xml_trivia; do
             echo "== $target =="
             cargo +nightly fuzz run --target "$HOST" "$target" -- -max_total_time=120 -timeout=10
           done

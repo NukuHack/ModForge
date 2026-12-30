@@ -42,3 +42,10 @@ path = "fuzz_targets/cfg_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xml_trivia"
+path = "fuzz_targets/xml_trivia.rs"
+test = false
+doc = false
+bench = false
