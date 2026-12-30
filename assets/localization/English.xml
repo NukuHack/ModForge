@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Header problems</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt order</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Reorder the ticked mods to the game's mod_order.txt order (unlisted ticked mods appended alphabetically; nothing is ticked or unticked)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} enabled mod(s) in this loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Select these for merge</Cell>
+	</Row>
 </Table>

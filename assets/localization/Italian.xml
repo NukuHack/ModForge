@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Problemi intestazione</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Ordine mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Riordina le mod selezionate secondo l'ordine mod_order.txt del gioco (le mod selezionate non elencate vengono aggiunte in ordine alfabetico; nulla viene selezionato o deselezionato)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} mod attive in questo loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Seleziona per l'unione</Cell>
+	</Row>
 </Table>

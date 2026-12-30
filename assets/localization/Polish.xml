@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Problemy nagłówka</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Kolejność z mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Ustaw zaznaczone mody w kolejności z mod_order.txt gry (nieujęte zaznaczone mody dopisywane alfabetycznie; nic nie jest zaznaczane ani odznaczane)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} włączonych modów w tym zestawie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Wybierz te do scalenia</Cell>
+	</Row>
 </Table>

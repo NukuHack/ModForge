@@ -67,3 +67,79 @@ pub fn enable_in_mod_order(mods_dir: &Path, id: &str) -> Result<()> {
     content.push('\n');
     crate::util::write_atomic(&target, content.as_bytes())
 }
+
+// ── mod_order.txt parsing ─────────────────────────────────────────────────
+
+/// Parsed `mod_order.txt`: the enabled mods in load
+/// order plus named warnings. Semantics (researched
+/// 2026-12-30; the game side is not documented by
+/// Warhorse, so this is the conservative reading):
+///
+/// - One entry per line: a modid or a mod folder name.
+/// - The file is a whitelist: mods not listed are
+///   disabled, listed order is load order.
+/// - `#` starts a comment, whole-line or inline.
+/// - `;;` is also read as a comment marker, defensively:
+///   a Nexus comment claims the game uses `;;`, not `#`,
+///   which is unverified. Accepting it only affects how
+///   ModForge *reads* a preset — a `;;` line the game
+///   treated as an entry would name no mod either way —
+///   and every file using it is warned about by name, so
+///   the unverified syntax is never silently blessed.
+///   ModForge still writes `#` comments only.
+/// - Blank lines are ignored; duplicate entries keep the
+///   first occurrence and warn by name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModOrder {
+    pub entries: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[must_use]
+pub fn parse_mod_order(text: &str) -> ModOrder {
+    let mut out = ModOrder::default();
+    let mut saw_semicolon_comments = false;
+    for (index, line) in text.lines().enumerate() {
+        let line = if index == 0 {
+            line.trim_start_matches('\u{feff}')
+        } else {
+            line
+        };
+        // Earliest comment marker wins; an entry cannot
+        // contain either marker.
+        let hash = line.find('#');
+        let semis = line.find(";;");
+        let cut = match (hash, semis) {
+            (Some(h), Some(s)) => Some(h.min(s)),
+            (Some(h), None) => Some(h),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
+        };
+        if semis.is_some() && cut == semis {
+            saw_semicolon_comments = true;
+        }
+        let entry = line[..cut.unwrap_or(line.len())].trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if out.entries.iter().any(|e| e.eq_ignore_ascii_case(entry)) {
+            out.warnings.push(format!(
+                "duplicate mod_order.txt entry \"{entry}\" (line {}) ignored; first occurrence wins",
+                index + 1
+            ));
+            continue;
+        }
+        out.entries.push(entry.to_owned());
+    }
+    if saw_semicolon_comments {
+        out.warnings.push(
+            "mod_order.txt uses ;; comments, which are not verified game syntax; \
+             ModForge read them as comments for this preset (it writes # comments)"
+                .to_owned(),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

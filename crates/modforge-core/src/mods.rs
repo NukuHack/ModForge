@@ -8,7 +8,9 @@ use crate::util::{escape_xml, os_string, random_letters, timestamp, XML_HEADER};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-pub use modforge_parse::mods::{classify_mod_id, enable_in_mod_order, mod_id_valid, ModIdShape};
+pub use modforge_parse::mods::{
+    classify_mod_id, enable_in_mod_order, mod_id_valid, parse_mod_order, ModIdShape, ModOrder,
+};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
 
@@ -919,3 +921,133 @@ pub fn starting_inventory_write_table(
 
 #[cfg(test)]
 mod tests;
+
+// ── Merge order preset + enabled-mod cap ──────────────────────────────────
+
+/// Result of applying a parsed `mod_order.txt` as a merge
+/// order preset: the new selection order plus named
+/// warnings (missing/duplicate entries, unlisted mods
+/// appended). The preset only reorders the ticked
+/// selection — it never ticks or unticks: `mod_order.txt`
+/// is a whitelist for the game, but the merge selection
+/// is the user's explicit pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModOrderPreset {
+    pub order: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Ticked mods the file listed (matched by id or
+    /// folder name, case-insensitive like the game FS).
+    pub listed: usize,
+}
+
+/// Apply `parsed` to the ticked `selected` ids. `rows`
+/// is every installed mod as (id, folder name), so an
+/// entry naming an unticked mod is recognized as
+/// disabled-by-whitelist rather than missing, and an
+/// entry naming nothing installed is warned by name.
+/// Ticked mods the file does not list are appended
+/// alphabetically by id, with a note naming them.
+#[must_use]
+pub fn mod_order_preset(
+    selected: &[String],
+    rows: &[(String, String)],
+    parsed: &ModOrder,
+) -> ModOrderPreset {
+    let mut warnings = parsed.warnings.clone();
+    let mut order: Vec<String> = Vec::new();
+    // Membership sets: at mod-limit scale (128+ ticked)
+    // the linear contains/any scans were quadratic in
+    // exactly the case this preset exists for.
+    let selected_set: std::collections::HashSet<&str> =
+        selected.iter().map(String::as_str).collect();
+    let mut ordered_set: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for entry in &parsed.entries {
+        // Id match wins over folder match; both are
+        // case-insensitive.
+        let matched = rows
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(entry))
+            .or_else(|| {
+                rows.iter()
+                    .find(|(_, folder)| folder.eq_ignore_ascii_case(entry))
+            });
+        match matched {
+            None => missing.push(entry),
+            Some((id, _)) => {
+                if selected_set.contains(id.as_str()) && ordered_set.insert(id.as_str()) {
+                    order.push(id.clone());
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let shown: Vec<String> = missing
+            .iter()
+            .take(12)
+            .map(|e| format!("\"{e}\""))
+            .collect();
+        let more = if missing.len() > shown.len() {
+            format!(" (+{} more)", missing.len() - shown.len())
+        } else {
+            String::new()
+        };
+        warnings.push(format!(
+            "mod_order.txt entries matching no installed mod: {}{more}",
+            shown.join(", ")
+        ));
+    }
+    let listed = order.len();
+    let mut unlisted: Vec<String> = selected
+        .iter()
+        .filter(|id| !ordered_set.contains(id.as_str()))
+        .cloned()
+        .collect();
+    if !unlisted.is_empty() {
+        unlisted.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
+        let shown: Vec<String> = unlisted
+            .iter()
+            .take(12)
+            .map(|e| format!("\"{e}\""))
+            .collect();
+        let more = if unlisted.len() > shown.len() {
+            format!(" (+{} more)", unlisted.len() - shown.len())
+        } else {
+            String::new()
+        };
+        warnings.push(format!(
+            "ticked mods not listed in mod_order.txt (disabled in game) appended \
+             alphabetically: {}{more}",
+            shown.join(", ")
+        ));
+        order.extend(unlisted);
+    }
+    ModOrderPreset {
+        order,
+        warnings,
+        listed,
+    }
+}
+
+/// Soft enabled-mod warning threshold. The evidence is
+/// weak and this number is deliberately conservative:
+/// the reference merger tool claims ~150 enabled mods
+/// (empirical, "other factors"), its posts report a
+/// crash at exactly 128 enabled (127 fine) from two
+/// users. Nothing is blocked at any count — the warning
+/// names the reports and offers merging as the way down.
+pub const ENABLED_MOD_WARN_THRESHOLD: usize = 120;
+
+/// Warning text for an enabled count at/over the
+/// threshold; `None` below it.
+#[must_use]
+pub fn enabled_mod_warning(count: usize) -> Option<String> {
+    (count >= ENABLED_MOD_WARN_THRESHOLD).then(|| {
+        format!(
+            "{count} enabled mods: users report the game crashing around 128 enabled \
+             mods (127 fine; another tool claims ~150, other factors unknown). \
+             Nothing is blocked — if the game stops starting, merge some mods into \
+             one bundle or disable a few."
+        )
+    })
+}

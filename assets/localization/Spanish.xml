@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Problemas de encabezado</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Orden de mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Reordenar los mods marcados según el orden de mod_order.txt del juego (los marcados no listados se añaden alfabéticamente; nada se marca ni desmarca)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) activado(s) en este loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Seleccionar para fusionar</Cell>
+	</Row>
 </Table>

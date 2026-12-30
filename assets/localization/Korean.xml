@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>헤더 문제</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt 순서</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>선택한 모드를 게임 mod_order.txt 순서로 재배열합니다(목록에 없는 선택 모드는 알파벳순으로 뒤에 추가; 선택 상태는 바뀌지 않음)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>이 로드아웃에서 활성화된 모드 {0}개</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>병합 대상으로 선택</Cell>
+	</Row>
 </Table>

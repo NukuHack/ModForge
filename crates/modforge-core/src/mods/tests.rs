@@ -266,3 +266,63 @@ fn validators() {
     assert!(author_name_problem("nukuhack").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mod_order_preset_orders_ticked_and_names_the_rest() {
+    let rows: Vec<(String, String)> = [
+        ("mod_a", "mod_a"),
+        ("mod_b", "B Folder"),
+        ("mod_c", "mod_c"),
+        ("mod_d", "mod_d"),
+    ]
+    .into_iter()
+    .map(|(id, folder)| (id.to_owned(), folder.to_owned()))
+    .collect();
+    // File order wins for ticked mods (folder-name and
+    // case-insensitive matches included); an unticked
+    // listed mod is whitelist-disabled, not missing; a
+    // listed name matching nothing is warned by name;
+    // ticked-but-unlisted appends alphabetically.
+    let parsed = parse_mod_order("b folder\nmod_d\nghost_mod\nmod_a\n");
+    let selected = vec!["mod_c".to_owned(), "mod_a".to_owned(), "mod_b".to_owned()];
+    let preset = mod_order_preset(&selected, &rows, &parsed);
+    assert_eq!(preset.order, ["mod_b", "mod_a", "mod_c"]);
+    assert_eq!(preset.listed, 2);
+    assert!(
+        preset
+            .warnings
+            .iter()
+            .any(|w| w.contains("ghost_mod") && w.contains("no installed mod")),
+        "{:?}",
+        preset.warnings
+    );
+    assert!(
+        preset
+            .warnings
+            .iter()
+            .any(|w| w.contains("mod_c") && w.contains("appended")),
+        "{:?}",
+        preset.warnings
+    );
+    // Nothing ticked: order stays empty, missing still named.
+    let empty = mod_order_preset(&[], &rows, &parsed);
+    assert!(empty.order.is_empty());
+    assert_eq!(empty.listed, 0);
+    // Parser warnings (duplicate, ;;) ride through.
+    let dup = parse_mod_order("mod_a\nmod_a\n;; note\n");
+    let preset = mod_order_preset(&selected, &rows, &dup);
+    assert_eq!(preset.order.first().map(String::as_str), Some("mod_a"));
+    assert!(preset.warnings.iter().any(|w| w.contains("duplicate")));
+    assert!(preset.warnings.iter().any(|w| w.contains(";;")));
+}
+
+#[test]
+fn enabled_mod_warning_threshold_and_wording() {
+    assert!(enabled_mod_warning(0).is_none());
+    assert!(enabled_mod_warning(ENABLED_MOD_WARN_THRESHOLD - 1).is_none());
+    let warning = enabled_mod_warning(ENABLED_MOD_WARN_THRESHOLD).unwrap();
+    assert!(warning.contains("120 enabled mods"), "{warning}");
+    assert!(warning.contains("128"), "{warning}");
+    assert!(warning.contains("Nothing is blocked"), "{warning}");
+    assert_eq!(ENABLED_MOD_WARN_THRESHOLD, 120);
+}

@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Fejlécproblémák</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt sorrend</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>A bejelölt modok átrendezése a játék mod_order.txt sorrendjére (a nem listázott bejelölt modok ábécérendben a végére kerülnek; semmi sem jelölődik be vagy ki)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} engedélyezett mod ebben a loadoutban</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Ezek kijelölése összevonáshoz</Cell>
+	</Row>
 </Table>

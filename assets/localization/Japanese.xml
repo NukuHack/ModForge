@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>ヘッダーの問題</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt の順序</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>チェック済み Mod をゲームの mod_order.txt 順に並べ替えます（未掲載のチェック済み Mod はアルファベット順に末尾へ。チェック状態は変わりません）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>このロードアウトで有効な Mod: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>これらをマージ対象に選択</Cell>
+	</Row>
 </Table>

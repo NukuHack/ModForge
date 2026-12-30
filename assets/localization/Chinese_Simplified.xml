@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>头部问题</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt 顺序</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>将勾选的模组按游戏 mod_order.txt 顺序重排（未列出的勾选模组按字母顺序附加；不会勾选或取消勾选）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>此配置中启用了 {0} 个模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>将这些选入合并</Cell>
+	</Row>
 </Table>

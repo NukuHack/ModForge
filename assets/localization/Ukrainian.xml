@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Проблеми заголовка</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Порядок із mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Переставити відмічені моди в порядок mod_order.txt гри (не перелічені відмічені моди додаються за абеткою; відмітки не змінюються)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>Увімкнено модів у цьому наборі: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Вибрати для об'єднання</Cell>
+	</Row>
 </Table>

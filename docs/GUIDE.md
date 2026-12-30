@@ -237,6 +237,15 @@ Apply for the game's load order — so quitting with either outstanding shows
 the unsaved-changes popup naming the slot and which of Save/Apply is still
 outstanding; reverting a change exactly clears it.
 
+The active list shows its enabled count, with **Select these for
+merge** taking exactly that set (in loadout order) to the Merge page.
+At 120+ enabled a soft warning appears: users report the game
+crashing around 128 enabled mods (127 fine; another tool claims
+~150, other factors unknown) — the evidence is weak, the threshold
+is deliberately conservative, and nothing is blocked at any count;
+merging some mods into one bundle or disabling a few is the way down
+if the game stops starting.
+
 *Why:* the game reads `Mods/mod_order.txt`; load order decides whose files win.
 Different saves often want different mod sets.
 
@@ -977,7 +986,19 @@ Headless, `--export <mod-id> --single-data-pak` (and
 form without the merge. Merge order is
 explicit: ticking a mod appends it to the order (numbered `#1`, `#2`,
 … in the pick list), ↑/↓ reorder it, **All** takes list order and
-**A–Z** sorts the selection by name; reordering invalidates the
+**A–Z** sorts the selection by name, and **mod_order.txt order**
+(installed mode) reorders the ticked mods to the game's
+`Mods/mod_order.txt` order — the file is a whitelist (unlisted mods
+are disabled in game, `#` comments whole-line or inline, entries are
+modids or folder names, matched case-insensitively), so listed ticked
+mods take file order, ticked-but-unlisted mods append alphabetically
+with a note naming them, entries matching no installed mod and
+duplicate lines warn by name, and nothing is ticked or unticked by
+the preset. `;;` comments are also read as comments, defensively —
+that syntax is claimed for the game but unverified, so a file using
+it warns by name; ModForge writes `#` comments only. A missing
+`mod_order.txt` (game loads alphabetically) says so and changes
+nothing. Reordering invalidates the
 analysis, and the shown order is the order *whatever* and conflict
 defaults resolve in (later wins). **Find conflicts** (Analyze),
 the merge build itself, and **Check merged result** all run on a
@@ -1643,6 +1664,7 @@ tried by hand; the logic underneath is tested.
 | Feature | Status |
 |---|---|
 | Loadouts for 5 save files, `mod_order.txt` (atomic write) | Tested (logic), Manual (page) |
+| Merge `mod_order.txt` order preset (whitelist semantics, `#`/inline comments, defensive `;;` with warning, folder/id entries, unlisted appended alphabetically, missing/duplicate named) + Loadouts enabled count, soft ≥120 cap warning (128-crash reports cited, never blocks) and select-for-merge | Tested (parse/preset/threshold logic); GUI not screenshot-verified |
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |

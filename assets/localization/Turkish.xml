@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Başlık sorunları</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt sırası</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>İşaretli modları oyunun mod_order.txt sırasına diz (listede olmayan işaretli modlar alfabetik olarak sona eklenir; hiçbir şey işaretlenmez veya işareti kaldırılmaz)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>Bu loadout'ta {0} etkin mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Bunları birleştirme için seç</Cell>
+	</Row>
 </Table>

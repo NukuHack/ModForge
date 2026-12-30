@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Kopfprobleme</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt-Reihenfolge</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Angehakte Mods in die mod_order.txt-Reihenfolge des Spiels bringen (nicht gelistete angehakte Mods alphabetisch angehängt; nichts wird an- oder abgehakt)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} aktivierte Mod(s) in diesem Loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Diese zum Zusammenführen auswählen</Cell>
+	</Row>
 </Table>

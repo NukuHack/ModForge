@@ -617,9 +617,19 @@ fn merge_selection_positions<'a>(
         .collect()
 }
 
-/// "1 · Pick mods" header row (All / None / A–Z
-/// presets, selected count) plus the merge-order hint.
-fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut Vec<String>) {
+/// "1 · Pick mods" header row (All / None / A–Z /
+/// mod_order.txt presets, selected count) plus the
+/// merge-order hint. Returns true when the mod_order
+/// preset was clicked (installed mode only: folder
+/// sources have no game load order); the caller reads
+/// the file and applies it, rows borrow the pool here.
+fn merge_pick_mods_header(
+    ui: &mut egui::Ui,
+    rows: &[ModRow<'_>],
+    mod_sel: &mut Vec<String>,
+    mod_order_label: Option<(&str, &str)>,
+) -> bool {
+    let mut preset_clicked = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
         if small_hover_button(ui, "All", "Select every loaded mod") {
@@ -635,6 +645,11 @@ fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut 
         ) {
             sort_merge_selection(mod_sel, rows);
         }
+        if let Some((label, hover)) = mod_order_label
+            && small_hover_button(ui, label, hover)
+        {
+            preset_clicked = true;
+        }
         cfg_badge(ui, &format!("{} selected", mod_sel.len()), MUTED);
     });
     muted_small(
@@ -643,6 +658,57 @@ fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut 
          whatever and in conflict defaults. Use ↑/↓ to reorder; reordering \
          invalidates the analysis.",
     );
+    preset_clicked
+}
+
+/// Read the game's `mod_order.txt` and reorder the ticked
+/// selection to it (see core `mod_order_preset` for the
+/// semantics). Pure given the inputs: messages come back
+/// as (is_warning, text) for the caller to toast once the
+/// pool borrow ends. Errors name the exact path; a
+/// missing file is not an error in the game (alphabetical
+/// order, everything enabled), just nothing to preset.
+fn apply_mod_order_preset(
+    game_dir: &str,
+    rows: &[(String, String)],
+    mod_sel: &mut Vec<String>,
+) -> Vec<(bool, String)> {
+    if game_dir.trim().is_empty() {
+        return vec![(
+            true,
+            "No game directory set — cannot find mod_order.txt.".to_owned(),
+        )];
+    }
+    let path = super::mods_dir(game_dir).join("mod_order.txt");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec![(
+                true,
+                format!(
+                    "No mod_order.txt at {} — the game loads alphabetically, \
+                     nothing to preset.",
+                    path.display()
+                ),
+            )];
+        }
+        Err(e) => {
+            return vec![(true, format!("Cannot read {}: {e}", path.display()))];
+        }
+    };
+    let parsed = modforge_core::mods::parse_mod_order(&text);
+    let preset = modforge_core::mods::mod_order_preset(mod_sel, rows, &parsed);
+    *mod_sel = preset.order;
+    let mut messages = vec![(
+        false,
+        format!(
+            "{} ticked mod(s) ordered by mod_order.txt ({} selected).",
+            preset.listed,
+            mod_sel.len()
+        ),
+    )];
+    messages.extend(preset.warnings.into_iter().map(|w| (true, w)));
+    messages
 }
 
 /// Scrollable tick list of mergeable mods: order badge,
@@ -2046,10 +2112,38 @@ impl App {
             return;
         }
         prune_merge_selection(&mut mod_sel, &rows);
-        let sel_pos = merge_selection_positions(&rows, &mod_sel);
-
         // ── 1. pick mods ────────────────────────────────────────────
-        merge_pick_mods_header(ui, &rows, &mut mod_sel);
+        let mod_order_label = (!folder_mode).then(|| {
+            (
+                self.t("ui_merge_mod_order"),
+                self.t("ui_merge_mod_order_hover"),
+            )
+        });
+        let preset_clicked = merge_pick_mods_header(
+            ui,
+            &rows,
+            &mut mod_sel,
+            mod_order_label
+                .as_ref()
+                .map(|(label, hover)| (label.as_str(), hover.as_str())),
+        );
+        // Preset messages toast after the pool borrow ends
+        // (rows borrow the mods; toasts mutate self).
+        let preset_messages: Vec<(bool, String)> = if preset_clicked {
+            let pairs: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| (r.id.to_owned(), r.folder.to_owned()))
+                .collect();
+            let game_dir = self
+                .forge
+                .as_ref()
+                .map(|f| f.user_config.game_dir.clone())
+                .unwrap_or_default();
+            apply_mod_order_preset(&game_dir, &pairs, &mut mod_sel)
+        } else {
+            Vec::new()
+        };
+        let sel_pos = merge_selection_positions(&rows, &mod_sel);
         let (open_mod, reorder) =
             merge_mod_row_list(ui, &rows, &sel_pos, &mut mod_sel, !folder_mode);
         if let Some((id, delta)) = reorder {
@@ -2068,6 +2162,13 @@ impl App {
             &mod_sel,
         );
         drop(rows);
+        for (is_warning, message) in preset_messages {
+            if is_warning {
+                self.warn(message);
+            } else {
+                self.info(message);
+            }
+        }
         if folder_mode {
             self.merge.folder_sel = mod_sel;
         } else {

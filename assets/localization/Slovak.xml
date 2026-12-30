@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Problémy hlavičky</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Poradie z mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Zoradiť zaškrtnuté mody podľa poradia v mod_order.txt hry (nezaradené zaškrtnuté mody sa pripoja abecedne; nič sa nezaškrtáva ani neodškrtáva)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} povolených modov v tejto zostave</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Vybrať tieto na zlúčenie</Cell>
+	</Row>
 </Table>

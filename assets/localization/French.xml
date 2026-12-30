@@ -1610,4 +1610,24 @@
 		<Cell/>
 		<Cell>Problèmes d'en-tête</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Ordre mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Réordonner les mods cochés selon l'ordre mod_order.txt du jeu (mods cochés non listés ajoutés par ordre alphabétique ; rien n'est coché ni décoché)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) activé(s) dans ce loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Sélectionner pour la fusion</Cell>
+	</Row>
 </Table>
