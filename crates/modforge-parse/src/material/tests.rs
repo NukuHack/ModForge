@@ -130,3 +130,16 @@ fn parse_str_detailed_round_trip_and_errors() {
     let err = MaterialFile::parse_str_detailed("<Material>\n<Textures>").unwrap_err();
     assert!(err.message.contains("unclosed"), "{err}");
 }
+
+#[test]
+fn from_root_owned_matches_borrowed() {
+    let doc = r#"<Material Name="m"><Textures><Texture Map="Diffuse"><TexMod A="1"><Kid> t </Kid></TexMod><Odd/></Texture><OddTex/></Textures><SubMaterials><Material Name="sub"/><MaterialRef Name="r"/><MaterialRef Name="x"><Kid/></MaterialRef></SubMaterials><FeatureSlots A="1"/><PublicParams B="2"><Kid/></PublicParams><Decals><Decal D="1"/><Decal D="2"><Kid/></Decal></Decals><VertexDeform V="1"><Kid> v </Kid></VertexDeform><Mystery> m </Mystery></Material>"#;
+    let root = crate::xml::parse_str(doc).unwrap();
+    let borrowed = MaterialFile::from_root(&root, false).unwrap();
+    let owned = MaterialFile::from_root_owned(root, false).unwrap();
+    assert_eq!(borrowed.serialize(), owned.serialize());
+    assert_eq!(
+        MaterialFile::parse_str(doc).unwrap().serialize(),
+        owned.serialize()
+    );
+}

@@ -251,3 +251,16 @@ fn parse_str_detailed_round_trip_and_errors() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn from_root_owned_matches_borrowed() {
+    let doc = r#"<AnimDB FragDef="f" Extra="e"><FragmentList X="1"><GroupA G="g"><Fragment GUID="u" Tags="t"><AnimLayer><Animation name="a"/><Blend ExitTime="1"><Kid> text </Kid></Blend><Odd o="1"> hi </Odd></AnimLayer><ProcLayer><Procedural type="p"><ProceduralParams><Param value="v"/></ProceduralParams><Odd/></Procedural></ProcLayer><Mystery> m </Mystery></Fragment></GroupA></FragmentList><FragmentBlendList><Blend from="a" to="b"><Variant from="x"><Fragment GUID="v"/></Variant><Odd/></Blend></FragmentBlendList><SubADBs><SubADB File="s.adb"><FragmentID Name="f1"/><FragmentID Name="f2" Extra="e"/></SubADB></SubADBs><UnknownSection> u </UnknownSection></AnimDB>"#;
+    let root = crate::xml::parse_str(doc).unwrap();
+    let borrowed = AnimDb::from_root(&root).unwrap();
+    let owned = AnimDb::from_root_owned(root).unwrap();
+    assert_eq!(borrowed.serialize(), owned.serialize());
+    assert_eq!(
+        AnimDb::parse_str(doc).unwrap().serialize(),
+        owned.serialize()
+    );
+}

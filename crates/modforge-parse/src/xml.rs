@@ -346,6 +346,34 @@ pub fn parse_typed_detailed<T>(
     Ok((value, warnings))
 }
 
+/// [`parse_typed_detailed`] for a typed model that
+/// consumes the DOM (`from_root_owned`): building the
+/// model out of a borrowed root cloned every tag,
+/// attribute and unknown subtree the parser had just
+/// allocated.
+pub fn parse_typed_detailed_owned<T>(
+    text: &str,
+    expected: &str,
+    from_root_owned: impl FnOnce(XmlNode) -> Option<T>,
+) -> Result<(T, Vec<String>), XmlParseError> {
+    let (root, shapes) = parse_str_detailed_lossy(text)?;
+    let root_tag = root.tag.clone();
+    let root_warning = root_text_warning(&root);
+    let value = from_root_owned(root).ok_or_else(|| {
+        XmlParseError::at_root(
+            text,
+            format!("expected root element <{expected}>, found <{root_tag}>"),
+        )
+    })?;
+    let mut warnings: Vec<String> = shapes
+        .iter()
+        .filter(|shape| !matches!(shape, LossyShape::Bom | LossyShape::Crlf))
+        .map(LossyShape::describe)
+        .collect();
+    warnings.extend(root_warning);
+    Ok((value, warnings))
+}
+
 fn line_col(text: &str, byte_pos: usize) -> (usize, usize) {
     let mut end = byte_pos.min(text.len());
     while end > 0 && !text.is_char_boundary(end) {
@@ -878,6 +906,14 @@ pub fn clean_node(node: &XmlNode) -> XmlNode {
         children: node.children.iter().map(clean_node).collect(),
         text: node.text.trim().to_owned(),
     }
+}
+
+/// [`clean_node`] consuming the tree: unknown subtrees
+/// move into the typed model instead of cloning.
+pub fn clean_node_owned(mut node: XmlNode) -> XmlNode {
+    node.text = node.text.trim().to_owned();
+    node.children = node.children.into_iter().map(clean_node_owned).collect();
+    node
 }
 
 /// Whether the text carries an `<?xml …?>` declaration

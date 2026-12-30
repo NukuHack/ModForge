@@ -23,7 +23,7 @@
 //! shapes seen in the vanilla `Materials/` examples this parser
 //! was built from, for the accepted-but-unused audit.
 
-use crate::xml::{attr_in, clean_node, has_declaration, XmlNode};
+use crate::xml::{attr_in, clean_node_owned, has_declaration, XmlNode};
 
 /// One parsed `.mtl` document.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,7 +140,7 @@ impl MaterialFile {
     /// Parse `.mtl` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+        Self::from_root_owned(crate::xml::parse_str(text)?, has_declaration(text))
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -148,14 +148,24 @@ impl MaterialFile {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed(text, "Material", |root| {
-            Self::from_root(root, has_declaration(text))
+        crate::xml::parse_typed_detailed_owned(text, "Material", |root| {
+            Self::from_root_owned(root, has_declaration(text))
         })
     }
 
-    /// Build from an already-parsed XML root.
+    /// Build from an already-parsed XML root (clones it;
+    /// prefer [`Self::from_root_owned`] when the root is
+    /// freshly parsed and disposable).
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        Self::from_root_owned(root.clone(), has_declaration)
+    }
+
+    /// Build consuming an already-parsed XML root:
+    /// attributes and unknown subtrees move into the
+    /// model instead of cloning.
+    #[must_use]
+    pub fn from_root_owned(root: XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Material" {
             return None;
         }
@@ -282,93 +292,87 @@ impl Texture {
     }
 }
 
-fn material_from_node(node: &XmlNode) -> Material {
+fn material_from_node(node: XmlNode) -> Material {
     Material {
-        attrs: node.attrs.clone(),
-        children: node.children.iter().map(child_from_node).collect(),
+        attrs: node.attrs,
+        children: node.children.into_iter().map(child_from_node).collect(),
     }
 }
 
-fn child_from_node(node: &XmlNode) -> MaterialChild {
+fn child_from_node(node: XmlNode) -> MaterialChild {
     match node.tag.as_str() {
         "Textures" => {
             let mut textures = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "Texture" {
                     textures.push(texture_from_node(child));
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             MaterialChild::Textures(Textures {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 textures,
                 extra_children,
             })
         }
         "SubMaterials" => MaterialChild::SubMaterials(SubMaterials {
-            extra_attrs: node.attrs.clone(),
+            extra_attrs: node.attrs,
             entries: node
                 .children
-                .iter()
+                .into_iter()
                 .map(|child| match child.tag.as_str() {
                     "Material" => SubEntry::Material(material_from_node(child)),
-                    "MaterialRef" if child.children.is_empty() => {
-                        SubEntry::Ref(child.attrs.clone())
-                    }
-                    _ => SubEntry::Unknown(clean_node(child)),
+                    "MaterialRef" if child.children.is_empty() => SubEntry::Ref(child.attrs),
+                    _ => SubEntry::Unknown(clean_node_owned(child)),
                 })
                 .collect(),
         }),
-        "FeatureSlots" if node.children.is_empty() => {
-            MaterialChild::FeatureSlots(node.attrs.clone())
-        }
+        "FeatureSlots" if node.children.is_empty() => MaterialChild::FeatureSlots(node.attrs),
         "MaterialPropagationFlags" if node.children.is_empty() => {
-            MaterialChild::MaterialPropagationFlags(node.attrs.clone())
+            MaterialChild::MaterialPropagationFlags(node.attrs)
         }
         "Decals" => {
             let mut decals = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "Decal" && child.children.is_empty() {
-                    decals.push(child.attrs.clone());
+                    decals.push(child.attrs);
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             MaterialChild::Decals(Decals {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 decals,
                 extra_children,
             })
         }
-        "PublicParams" if node.children.is_empty() => {
-            MaterialChild::PublicParams(node.attrs.clone())
-        }
+        "PublicParams" if node.children.is_empty() => MaterialChild::PublicParams(node.attrs),
         "VertexDeform" => MaterialChild::VertexDeform {
-            attrs: node.attrs.clone(),
-            children: node.children.iter().map(clean_node).collect(),
+            attrs: node.attrs,
+            children: node.children.into_iter().map(clean_node_owned).collect(),
         },
-        _ => MaterialChild::Unknown(clean_node(node)),
+        _ => MaterialChild::Unknown(clean_node_owned(node)),
     }
 }
 
-fn texture_from_node(node: &XmlNode) -> Texture {
+fn texture_from_node(node: XmlNode) -> Texture {
     let mut tex_mod = None;
     let mut extra_children = Vec::new();
-    for child in &node.children {
+    for child in node.children {
         if child.tag == "TexMod" && tex_mod.is_none() {
             tex_mod = Some(TexMod {
-                attrs: child.attrs.clone(),
-                children: child.children.iter().map(clean_node).collect(),
+                attrs: child.attrs,
+                children: child.children.into_iter().map(clean_node_owned).collect(),
             });
         } else {
-            extra_children.push(clean_node(child));
+            extra_children.push(clean_node_owned(child));
         }
     }
     Texture {
-        attrs: node.attrs.clone(),
+        attrs: node.attrs,
         tex_mod,
         extra_children,
     }

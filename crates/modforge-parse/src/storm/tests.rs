@@ -68,3 +68,16 @@ fn parse_str_detailed_round_trip_and_errors() {
     // Malformed is an error here, never an empty storm.
     let _ = Storm::parse_str_detailed("<storm><rules>").unwrap_err();
 }
+
+#[test]
+fn from_root_owned_matches_borrowed() {
+    let doc = r#"<storm category=" cat " Extra="e"><common><source path="a.xml"/><source> b.xml </source><source path=""/><odd> o </odd></common><tasks><task id="1"><source path="x"/><kid> k </kid><source>y</source><source path=""/></task><oddTask/></tasks><customselectors><sel><nested> n </nested></sel></customselectors><customoperations><op/></customoperations><rules><rule id="r"><selectors><s1/></selectors><conditions><c1/></conditions><operations><o1/></operations><extra> e </extra></rule><oddRule/></rules><unknownSection> u </unknownSection></storm>"#;
+    let root = crate::xml::parse_str(doc).unwrap();
+    let borrowed = Storm::from_root(&root);
+    let owned = Storm::from_root_owned(root);
+    assert_eq!(borrowed.serialize(), owned.serialize());
+    assert_eq!(
+        Storm::parse_bytes(doc.as_bytes()).serialize(),
+        owned.serialize()
+    );
+}

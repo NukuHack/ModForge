@@ -39,7 +39,7 @@
 //! skeleton — a missing attribute is `None`, never a rejection — so a
 //! hand-edited or future-version file still loads.
 
-use crate::xml::{clean_node, XmlNode};
+use crate::xml::{clean_node_owned, XmlNode};
 
 /// One parsed `.adb` document.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -266,13 +266,13 @@ impl AnimDb {
     /// root is not `<AnimDB>`.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
-        Self::from_root(&crate::xml::parse(bytes)?)
+        Self::from_root_owned(crate::xml::parse(bytes)?)
     }
 
     /// Parse `.adb` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?)
+        Self::from_root_owned(crate::xml::parse_str(text)?)
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -280,21 +280,31 @@ impl AnimDb {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed(text, "AnimDB", Self::from_root)
+        crate::xml::parse_typed_detailed_owned(text, "AnimDB", Self::from_root_owned)
     }
 
-    /// Build from an already-parsed XML root.
+    /// Build from an already-parsed XML root (clones it;
+    /// prefer [`Self::from_root_owned`] when the root is
+    /// freshly parsed and disposable).
     #[must_use]
     pub fn from_root(root: &XmlNode) -> Option<Self> {
+        Self::from_root_owned(root.clone())
+    }
+
+    /// Build consuming an already-parsed XML root: tags,
+    /// attributes and unknown subtrees move into the
+    /// model instead of cloning.
+    #[must_use]
+    pub fn from_root_owned(root: XmlNode) -> Option<Self> {
         if root.tag != "AnimDB" {
             return None;
         }
-        let mut attrs = root.attrs.clone();
+        let mut attrs = root.attrs;
         Some(AnimDb {
             frag_def: take_attr(&mut attrs, "FragDef"),
             tag_def: take_attr(&mut attrs, "TagDef"),
             extra_attrs: attrs,
-            sections: root.children.iter().map(section_from_node).collect(),
+            sections: root.children.into_iter().map(section_from_node).collect(),
         })
     }
 
@@ -381,24 +391,24 @@ impl FragmentGroup {
     }
 }
 
-fn section_from_node(node: &XmlNode) -> AnimDbSection {
+fn section_from_node(node: XmlNode) -> AnimDbSection {
     match node.tag.as_str() {
         "FragmentList" => AnimDbSection::FragmentList(FragmentList {
-            extra_attrs: node.attrs.clone(),
-            groups: node.children.iter().map(group_from_node).collect(),
+            extra_attrs: node.attrs,
+            groups: node.children.into_iter().map(group_from_node).collect(),
         }),
         "FragmentBlendList" => {
             let mut blends = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "Blend" {
                     blends.push(blend_from_node(child));
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             AnimDbSection::FragmentBlendList(FragmentBlendList {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 blends,
                 extra_children,
             })
@@ -406,22 +416,29 @@ fn section_from_node(node: &XmlNode) -> AnimDbSection {
         "SubADBs" => {
             let mut sub_dbs = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "SubADB" {
-                    let mut attrs = child.attrs.clone();
+                    let mut attrs = child.attrs;
                     let file = take_attr(&mut attrs, "File");
                     let optional = take_attr(&mut attrs, "Optional");
                     let mut fragment_ids = Vec::new();
                     let mut sub_extra = Vec::new();
-                    for grandchild in &child.children {
+                    for grandchild in child.children {
                         if grandchild.tag == "FragmentID"
                             && grandchild.attrs.len() == 1
-                            && let Some(name) = grandchild.attr("Name")
+                            && grandchild.attrs[0].0 == "Name"
                             && grandchild.children.is_empty()
                         {
-                            fragment_ids.push(name.to_owned());
+                            fragment_ids.push(
+                                grandchild
+                                    .attrs
+                                    .into_iter()
+                                    .next()
+                                    .expect("one attr checked")
+                                    .1,
+                            );
                         } else {
-                            sub_extra.push(clean_node(grandchild));
+                            sub_extra.push(clean_node_owned(grandchild));
                         }
                     }
                     sub_dbs.push(SubAdb {
@@ -432,39 +449,39 @@ fn section_from_node(node: &XmlNode) -> AnimDbSection {
                         extra_children: sub_extra,
                     });
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             AnimDbSection::SubAdbs(SubAdbs {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 sub_dbs,
                 extra_children,
             })
         }
-        _ => AnimDbSection::Unknown(clean_node(node)),
+        _ => AnimDbSection::Unknown(clean_node_owned(node)),
     }
 }
 
-fn group_from_node(node: &XmlNode) -> FragmentGroup {
+fn group_from_node(node: XmlNode) -> FragmentGroup {
     FragmentGroup {
-        id: node.tag.clone(),
-        extra_attrs: node.attrs.clone(),
+        id: node.tag,
+        extra_attrs: node.attrs,
         children: node
             .children
-            .iter()
+            .into_iter()
             .map(|child| {
                 if child.tag == "Fragment" {
                     FragmentGroupChild::Fragment(fragment_from_node(child))
                 } else {
-                    FragmentGroupChild::Unknown(clean_node(child))
+                    FragmentGroupChild::Unknown(clean_node_owned(child))
                 }
             })
             .collect(),
     }
 }
 
-fn fragment_from_node(node: &XmlNode) -> Fragment {
-    let mut attrs = node.attrs.clone();
+fn fragment_from_node(node: XmlNode) -> Fragment {
+    let mut attrs = node.attrs;
     Fragment {
         blend_out_duration: take_attr(&mut attrs, "BlendOutDuration"),
         guid: take_attr(&mut attrs, "GUID"),
@@ -474,74 +491,74 @@ fn fragment_from_node(node: &XmlNode) -> Fragment {
         start_time: take_attr(&mut attrs, "startTime"),
         enter_time: take_attr(&mut attrs, "enterTime"),
         extra_attrs: attrs,
-        layers: node.children.iter().map(layer_from_node).collect(),
+        layers: node.children.into_iter().map(layer_from_node).collect(),
     }
 }
 
-fn layer_from_node(node: &XmlNode) -> Layer {
+fn layer_from_node(node: XmlNode) -> Layer {
     match node.tag.as_str() {
         "AnimLayer" => Layer::Anim(AnimLayer {
-            extra_attrs: node.attrs.clone(),
+            extra_attrs: node.attrs,
             entries: node
                 .children
-                .iter()
+                .into_iter()
                 .map(|child| match child.tag.as_str() {
                     "Blend" => AnimEntry::Blend(blend_timing_from_node(child)),
                     "Animation" => AnimEntry::Animation(animation_from_node(child)),
-                    _ => AnimEntry::Unknown(clean_node(child)),
+                    _ => AnimEntry::Unknown(clean_node_owned(child)),
                 })
                 .collect(),
         }),
         "ProcLayer" => Layer::Proc(ProcLayer {
-            extra_attrs: node.attrs.clone(),
+            extra_attrs: node.attrs,
             entries: node
                 .children
-                .iter()
+                .into_iter()
                 .map(|child| match child.tag.as_str() {
                     "Blend" => ProcEntry::Blend(blend_timing_from_node(child)),
                     "Procedural" => ProcEntry::Procedural(procedural_from_node(child)),
-                    _ => ProcEntry::Unknown(clean_node(child)),
+                    _ => ProcEntry::Unknown(clean_node_owned(child)),
                 })
                 .collect(),
         }),
-        _ => Layer::Unknown(clean_node(node)),
+        _ => Layer::Unknown(clean_node_owned(node)),
     }
 }
 
-fn blend_timing_from_node(node: &XmlNode) -> BlendTiming {
-    let mut attrs = node.attrs.clone();
+fn blend_timing_from_node(node: XmlNode) -> BlendTiming {
+    let mut attrs = node.attrs;
     BlendTiming {
         exit_time: take_attr(&mut attrs, "ExitTime"),
         start_time: take_attr(&mut attrs, "StartTime"),
         duration: take_attr(&mut attrs, "Duration"),
         terminal: take_attr(&mut attrs, "terminal"),
         extra_attrs: attrs,
-        children: node.children.iter().map(clean_node).collect(),
+        children: node.children.into_iter().map(clean_node_owned).collect(),
     }
 }
 
-fn animation_from_node(node: &XmlNode) -> Animation {
-    let mut attrs = node.attrs.clone();
+fn animation_from_node(node: XmlNode) -> Animation {
+    let mut attrs = node.attrs;
     Animation {
         name: take_attr(&mut attrs, "name").unwrap_or_default(),
         flags: take_attr(&mut attrs, "flags"),
         extra_attrs: attrs,
-        children: node.children.iter().map(clean_node).collect(),
+        children: node.children.into_iter().map(clean_node_owned).collect(),
     }
 }
 
-fn procedural_from_node(node: &XmlNode) -> Procedural {
-    let mut attrs = node.attrs.clone();
+fn procedural_from_node(node: XmlNode) -> Procedural {
+    let mut attrs = node.attrs;
     let kind = take_attr(&mut attrs, "type").unwrap_or_default();
     let mut has_params = false;
     let mut params = Vec::new();
     let mut extra_children = Vec::new();
-    for child in &node.children {
+    for child in node.children {
         if child.tag == "ProceduralParams" && !has_params {
             has_params = true;
-            params = child.children.iter().map(param_from_node).collect();
+            params = child.children.into_iter().map(param_from_node).collect();
         } else {
-            extra_children.push(clean_node(child));
+            extra_children.push(clean_node_owned(child));
         }
     }
     Procedural {
@@ -553,27 +570,27 @@ fn procedural_from_node(node: &XmlNode) -> Procedural {
     }
 }
 
-fn param_from_node(node: &XmlNode) -> ProceduralParam {
-    let mut attrs = node.attrs.clone();
+fn param_from_node(node: XmlNode) -> ProceduralParam {
+    let mut attrs = node.attrs;
     ProceduralParam {
-        name: node.tag.clone(),
+        name: node.tag,
         value: take_attr(&mut attrs, "value"),
         extra_attrs: attrs,
-        children: node.children.iter().map(clean_node).collect(),
+        children: node.children.into_iter().map(clean_node_owned).collect(),
     }
 }
 
-fn blend_from_node(node: &XmlNode) -> FragmentBlend {
-    let mut attrs = node.attrs.clone();
+fn blend_from_node(node: XmlNode) -> FragmentBlend {
+    let mut attrs = node.attrs;
     let from = take_attr(&mut attrs, "from").unwrap_or_default();
     let to = take_attr(&mut attrs, "to").unwrap_or_default();
     let mut variants = Vec::new();
     let mut extra_children = Vec::new();
-    for child in &node.children {
+    for child in node.children {
         if child.tag == "Variant" {
             variants.push(variant_from_node(child));
         } else {
-            extra_children.push(clean_node(child));
+            extra_children.push(clean_node_owned(child));
         }
     }
     FragmentBlend {
@@ -585,18 +602,18 @@ fn blend_from_node(node: &XmlNode) -> FragmentBlend {
     }
 }
 
-fn variant_from_node(node: &XmlNode) -> BlendVariant {
-    let mut attrs = node.attrs.clone();
+fn variant_from_node(node: XmlNode) -> BlendVariant {
+    let mut attrs = node.attrs;
     let from = take_attr(&mut attrs, "from").unwrap_or_default();
     let to = take_attr(&mut attrs, "to").unwrap_or_default();
     let from_frag = take_attr(&mut attrs, "fromFrag");
     let mut fragments = Vec::new();
     let mut extra_children = Vec::new();
-    for child in &node.children {
+    for child in node.children {
         if child.tag == "Fragment" {
             fragments.push(fragment_from_node(child));
         } else {
-            extra_children.push(clean_node(child));
+            extra_children.push(clean_node_owned(child));
         }
     }
     BlendVariant {

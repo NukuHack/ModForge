@@ -63,7 +63,7 @@ impl Storm {
     /// Malformed input -> empty Storm (never an error, like Java).
     #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
-        parse(bytes).map_or_else(Storm::default, |root| Self::from_root(&root))
+        parse(bytes).map_or_else(Storm::default, Self::from_root_owned)
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -73,62 +73,85 @@ impl Storm {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed(text, "storm", |root| {
+        crate::xml::parse_typed_detailed_owned(text, "storm", |root| {
             root.tag
                 .eq_ignore_ascii_case("storm")
-                .then(|| Self::from_root(root))
+                .then(|| Self::from_root_owned(root))
         })
     }
 
+    /// Build from an already-parsed XML root (clones it;
+    /// prefer [`Self::from_root_owned`] when the root is
+    /// freshly parsed and disposable).
+    #[must_use]
     pub fn from_root(root: &XmlNode) -> Storm {
+        Self::from_root_owned(root.clone())
+    }
+
+    /// Build consuming an already-parsed XML root:
+    /// sections, rules and unknown subtrees move into
+    /// the model instead of cloning.
+    #[must_use]
+    pub fn from_root_owned(root: XmlNode) -> Storm {
+        let mut category = None;
+        let mut seen_category = false;
+        let mut extra_attrs = Vec::new();
+        for (name, value) in root.attrs {
+            if name == "category" {
+                if !seen_category {
+                    seen_category = true;
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        category = Some(trimmed.to_owned());
+                    }
+                }
+            } else {
+                extra_attrs.push((name, value));
+            }
+        }
         let mut storm = Storm {
-            category: root
-                .attr("category")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+            category,
             extra: Box::new(StormExtras {
-                attrs: root
-                    .attrs
-                    .iter()
-                    .filter(|(n, _)| n != "category")
-                    .cloned()
-                    .collect(),
+                attrs: extra_attrs,
                 ..Default::default()
             }),
             ..Default::default()
         };
-        for section in &root.children {
+        for section in root.children {
             if section.tag.eq_ignore_ascii_case("common") {
-                for src in &section.children {
+                for src in section.children {
                     if src.tag.eq_ignore_ascii_case("source") {
                         let path = src
-                            .attr("path")
-                            .map_or_else(|| src.text.trim().to_owned(), str::to_owned);
+                            .attrs
+                            .into_iter()
+                            .find(|(n, _)| n == "path")
+                            .map(|(_, v)| v)
+                            .unwrap_or_else(|| src.text.trim().to_owned());
                         if !path.is_empty() {
                             storm.common_sources.push(path);
                         }
                     } else {
-                        storm.extra.common.push(src.clone());
+                        storm.extra.common.push(src);
                     }
                 }
             } else if section.tag.eq_ignore_ascii_case("tasks") {
-                for task in &section.children {
+                for task in section.children {
                     if !task.tag.eq_ignore_ascii_case("task") {
-                        storm.extra.tasks.push(task.clone());
+                        storm.extra.tasks.push(task);
                         continue;
                     }
+                    let XmlNode {
+                        tag,
+                        attrs,
+                        children,
+                        text: _,
+                    } = task;
                     let mut node = XmlNode {
-                        tag: task.tag.clone(),
-                        attrs: task.attrs.clone(),
+                        tag,
+                        attrs,
                         // Non-source children ride along verbatim;
                         // render_task re-emits them after the sources.
-                        children: task
-                            .children
-                            .iter()
-                            .filter(|c| !c.tag.eq_ignore_ascii_case("source"))
-                            .cloned()
-                            .collect(),
+                        children: Vec::new(),
                         text: String::new(),
                     };
                     // Single-pass join: no Vec<String>
@@ -139,21 +162,21 @@ impl Storm {
                     // rather than an is_empty check.
                     let mut sources = String::new();
                     let mut first = true;
-                    for c in task
-                        .children
-                        .iter()
-                        .filter(|c| c.tag.eq_ignore_ascii_case("source"))
-                    {
-                        let path = c.attr("path").or_else(|| {
+                    for c in children {
+                        if !c.tag.eq_ignore_ascii_case("source") {
+                            node.children.push(c);
+                            continue;
+                        }
+                        let path = c.attr("path").map(str::to_owned).or_else(|| {
                             let t = c.text.trim();
-                            (!t.is_empty()).then_some(t)
+                            (!t.is_empty()).then(|| t.to_owned())
                         });
                         if let Some(path) = path {
                             if !first {
                                 sources.push(',');
                             }
                             first = false;
-                            sources.push_str(path);
+                            sources.push_str(&path);
                         }
                     }
                     if !first {
@@ -162,40 +185,36 @@ impl Storm {
                     storm.tasks.push(node);
                 }
             } else if section.tag.eq_ignore_ascii_case("customselectors") {
-                // Full clones, not shallow: nested children/text of a custom
+                // Full subtrees, not shallow: nested children/text of a custom
                 // selector/operation definition must survive export.
-                storm
-                    .custom_selectors
-                    .extend(section.children.iter().cloned());
+                storm.custom_selectors.extend(section.children);
             } else if section.tag.eq_ignore_ascii_case("customoperations") {
-                storm
-                    .custom_operations
-                    .extend(section.children.iter().cloned());
+                storm.custom_operations.extend(section.children);
             } else if section.tag.eq_ignore_ascii_case("rules") {
-                for rule in &section.children {
+                for rule in section.children {
                     if !rule.tag.eq_ignore_ascii_case("rule") {
-                        storm.extra.rules.push(rule.clone());
+                        storm.extra.rules.push(rule);
                         continue;
                     }
                     let mut r = StormRule {
-                        attrs: rule.attrs.clone(),
+                        attrs: rule.attrs,
                         ..Default::default()
                     };
-                    for part in &rule.children {
+                    for part in rule.children {
                         if part.tag.eq_ignore_ascii_case("selectors")
                             || part.tag.eq_ignore_ascii_case("conditions")
                         {
-                            r.selectors.extend(part.children.iter().cloned());
+                            r.selectors.extend(part.children);
                         } else if part.tag.eq_ignore_ascii_case("operations") {
-                            r.operations.extend(part.children.iter().cloned());
+                            r.operations.extend(part.children);
                         } else {
-                            r.extra.push(part.clone());
+                            r.extra.push(part);
                         }
                     }
                     storm.rules.push(r);
                 }
             } else {
-                storm.extra.sections.push(section.clone());
+                storm.extra.sections.push(section);
             }
         }
         storm
