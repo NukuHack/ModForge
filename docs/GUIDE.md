@@ -1270,7 +1270,9 @@ consolidating one mod's paks is Pak merge above, which also
 merges item rows, localization and detailed .adb/XML/Lua.
 
 *Technical:* entries keyed by lowercased inner path, candidates compared by
-size + FNV-1a hash; output sorted, first source's casing kept.
+size + FNV-1a hash (streamed per entry — planning never holds a whole pak
+in RAM, and a corrupt/oversized entry fails planning with the strict
+read's verdict); output sorted, first source's casing kept.
 
 ### Config (.cfg)
 

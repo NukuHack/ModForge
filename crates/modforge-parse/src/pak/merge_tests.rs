@@ -98,3 +98,48 @@ fn merge_custom_text_ships_verbatim() {
         execute_merge_custom(&plan, &std::collections::HashMap::new(), &bad, &dest).unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn plan_merge_streaming_verdicts_match_strict_read() {
+    let dir = crate::util::temp_dir("merge-streaming");
+    // Zero-size and duplicate-name entries: both candidates
+    // recorded, identical content is not a conflict.
+    let dup = dir.join("dup.pak");
+    {
+        let file = std::fs::File::create(&dup).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        use std::io::Write as _;
+        zip.start_file("empty.txt", opts).unwrap();
+        zip.start_file("same.txt", opts).unwrap();
+        zip.write_all(b"same").unwrap();
+        zip.start_file("SAME.txt", opts).unwrap();
+        zip.write_all(b"same").unwrap();
+        zip.finish().unwrap()
+    };
+    let plan = plan_merge(std::slice::from_ref(&dup)).unwrap();
+    assert_eq!(plan.entries.len(), 2);
+    assert_eq!(plan.entries["same.txt"].len(), 2);
+    assert!(plan.conflicts().is_empty());
+    assert_eq!(plan.identical_duplicates(), 1);
+    // A corrupt entry fails planning with the strict read's
+    // verdict instead of being skipped or hashed partially.
+    let corrupt = dir.join("corrupt.pak");
+    write_pak(
+        &corrupt,
+        &[("audio/voice.ogg".into(), b"VOICEDATA-0123456789".to_vec())],
+    )
+    .unwrap();
+    let mut bytes = std::fs::read(&corrupt).unwrap();
+    let at = bytes
+        .windows(9)
+        .position(|w| w == b"VOICEDATA")
+        .expect("stored payload present verbatim");
+    bytes[at] ^= 0xFF;
+    std::fs::write(&corrupt, &bytes).unwrap();
+    let strict = read_entries(&corrupt).unwrap_err().to_string();
+    let planned = plan_merge(&[corrupt]).unwrap_err().to_string();
+    assert_eq!(planned, strict);
+    let _ = std::fs::remove_dir_all(&dir);
+}

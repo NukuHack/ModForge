@@ -1312,22 +1312,90 @@ pub struct MergePlan {
     identical: usize,
 }
 
+/// Streamed fingerprint of every file entry in one pak, in
+/// central-directory order: the strict `read_entries`
+/// verdicts (first corrupt/oversized entry fails the pak
+/// with the same message, same caps, zero-size entries
+/// never touch their deflate stream, unreadable central
+/// entries skipped) without holding any entry's bytes —
+/// planning a merge of texture paks held each whole pak
+/// in RAM just to hash it.
+fn hash_entries_streaming(
+    path: &Path,
+    mut on_entry: impl FnMut(String, Fingerprint),
+) -> Result<()> {
+    let mut zip = open_pak(path)?;
+    let mut wanted: Vec<(usize, String)> = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index_data(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        wanted.push((i, normalized(&raw_name).into_owned()));
+    }
+    let mut total: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    for (i, name) in wanted {
+        let buf = &mut buf;
+        let fingerprint = zip.by_index(i).map_err(Error::from).and_then(|mut entry| {
+            if entry.size() == 0 {
+                return Ok(Some(Fingerprint::of_bytes(&[])));
+            }
+            if entry.size() > MAX_PAK_ENTRY_BYTES {
+                return Ok(None);
+            }
+            // Capped like `read_capped`: a header that
+            // understates its size stops at the cap.
+            let mut hash = crate::util::fnv1a(&[]);
+            let mut len = 0u64;
+            let mut limited = entry.by_ref().take(MAX_PAK_ENTRY_BYTES + 1);
+            loop {
+                let n = limited.read(buf)?;
+                if n == 0 {
+                    break;
+                }
+                len += n as u64;
+                hash = crate::util::fnv1a_update(hash, &buf[..n]);
+            }
+            Ok((len <= MAX_PAK_ENTRY_BYTES).then_some(Fingerprint { len, hash }))
+        });
+        let fingerprint = match fingerprint {
+            Ok(Some(fingerprint)) => fingerprint,
+            Ok(None) => {
+                return Err(Error::msg(format!("pak entry too large: {name}")));
+            }
+            Err(e) => return Err(Error::msg(e.to_string())),
+        };
+        total += fingerprint.len;
+        if total > MAX_PAK_TOTAL_BYTES {
+            return Err(Error::msg("pak expands beyond the allowed size".to_owned()));
+        }
+        on_entry(name, fingerprint);
+    }
+    Ok(())
+}
+
 pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
     let mut entries: std::collections::BTreeMap<String, Vec<MergeCandidate>> =
         std::collections::BTreeMap::new();
     let mut display_names = std::collections::BTreeMap::new();
     for (source, path) in sources.iter().enumerate() {
-        for entry in read_entries(path)? {
-            let key = entry.name.to_lowercase();
+        hash_entries_streaming(path, |name, fingerprint| {
+            let key = name.to_lowercase();
             if !display_names.contains_key(&key) {
-                display_names.insert(key.clone(), entry.name);
+                display_names.insert(key.clone(), name);
             }
             entries.entry(key).or_default().push(MergeCandidate {
                 source,
-                size: entry.data.len(),
-                hash: Fingerprint::of_bytes(&entry.data).hash,
+                size: fingerprint.len as usize,
+                hash: fingerprint.hash,
             });
-        }
+        })?;
     }
     let mut conflict_keys = Vec::new();
     let mut identical = 0;
