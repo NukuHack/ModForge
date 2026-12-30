@@ -513,54 +513,103 @@ impl Loadouts {
     }
 }
 
-/// Write `<modsDir>/mod_order.txt` atomically; empty list -> 0-byte file.
-/// Apply a loadout to `mod_order.txt` without destroying user state:
-/// existing comments and entries outside the loadout are preserved
-/// (loadout ids first, in order), and the previous file is kept as
-/// `mod_order.txt.bak`. An empty loadout deletes the file, which is how
-/// the game falls back to alphabetical order.
-pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
+/// Outcome of [`write_mod_order`]: where it wrote, which
+/// pre-existing entries it removed (named, so the caller
+/// can warn — removal is the point, never silent), and
+/// the backup of the previous file when one existed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModOrderWrite {
+    pub path: PathBuf,
+    pub removed: Vec<String>,
+    pub backup: Option<PathBuf>,
+}
+
+/// Apply a loadout to `<modsDir>/mod_order.txt` as the
+/// exact whitelist the game reads: the file afterwards
+/// lists precisely `ids`, in order, and nothing else —
+/// an unlisted mod is disabled in game, so preserving
+/// entries outside the loadout (the old behaviour) kept
+/// them enabled against the loadout the user applied.
+/// That preservation was generic "don't destroy user
+/// state", not a Workshop carve-out: nothing in the code,
+/// tests or GUIDE ever distinguished Workshop ids, and
+/// the whitelist has no second channel for them — a
+/// Workshop mod the user wants enabled belongs in the
+/// loadout like any other. What is preserved: whole-line
+/// comments (verbatim, first) and the inline comment of
+/// a kept entry. Removed entries are returned by name
+/// and the previous file is kept as `mod_order.txt.bak`.
+/// An empty loadout writes a comments-only file (an
+/// empty whitelist: nothing enabled) instead of deleting
+/// it — deletion meant alphabetical order, i.e. every
+/// mod enabled, the opposite of an empty loadout. (That
+/// the game reads an empty file as an empty whitelist
+/// rather than falling back is the whitelist reading;
+/// it is not separately proven in game.)
+pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<ModOrderWrite> {
     std::fs::create_dir_all(mods_dir)?;
     let target = mods_dir.join("mod_order.txt");
-    if target.exists() {
-        // Best-effort backup; the atomic write below is the
-        // operation that must succeed.
-        let _ = std::fs::copy(&target, mods_dir.join("mod_order.txt.bak"));
-    }
-    if ids.is_empty() {
-        return match std::fs::remove_file(&target) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(target),
-        };
-    }
-    // Non-UTF8/unreadable existing file must not read as empty:
-    // rewriting would silently truncate the user's load order.
+    // Non-UTF8/unreadable existing file must not read as
+    // empty: rewriting would silently truncate the user's
+    // load order. Read before backing up or writing.
     let existing = match std::fs::read_to_string(&target) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    let backup = if existing.is_some() {
+        let bak = mods_dir.join("mod_order.txt.bak");
+        // Best-effort backup; the atomic write below is the
+        // operation that must succeed.
+        std::fs::copy(&target, &bak).ok().map(|_| bak)
+    } else {
+        None
+    };
+    let parsed = parse_mod_order(existing.as_deref().unwrap_or(""));
+    // Inline comment per kept entry, keyed lowercase.
+    let mut inline: Vec<(String, String)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    // comments first, then the loadout, then everything else that was there
-    for line in existing.lines() {
-        let t = line.trim();
-        if t.starts_with('#') && !lines.iter().any(|l| l == t) {
-            lines.push(t.to_owned());
-        }
-    }
-    for id in ids {
-        if !lines.contains(id) {
-            lines.push(id.clone());
-        }
-    }
-    for line in existing.lines() {
+    for line in existing.as_deref().unwrap_or("").lines() {
         let t = line.trim().trim_start_matches('\u{feff}').trim();
-        if !t.is_empty() && !t.starts_with('#') && !lines.iter().any(|l| l == t) {
+        if (t.starts_with('#') || t.starts_with(";;")) && !lines.iter().any(|l| l == t) {
             lines.push(t.to_owned());
+        } else if let Some((entry, comment)) = t.split_once('#') {
+            let entry = entry.trim();
+            if !entry.is_empty() {
+                inline.push((entry.to_ascii_lowercase(), format!("# {}", comment.trim())));
+            }
         }
     }
-    crate::util::write_atomic(&target, (lines.join("\n") + "\n").as_bytes())?;
-    Ok(target)
+    let mut written: Vec<String> = Vec::new();
+    for id in ids {
+        if written.iter().any(|w| w.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        written.push(id.clone());
+        match inline
+            .iter()
+            .find(|(entry, _)| entry.eq_ignore_ascii_case(id))
+        {
+            Some((_, comment)) => lines.push(format!("{id} {comment}")),
+            None => lines.push(id.clone()),
+        }
+    }
+    let removed: Vec<String> = parsed
+        .entries
+        .into_iter()
+        .filter(|e| !written.iter().any(|w| w.eq_ignore_ascii_case(e)))
+        .collect();
+    let body = if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    };
+    crate::util::write_atomic(&target, body.as_bytes())?;
+    Ok(ModOrderWrite {
+        path: target,
+        removed,
+        backup,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]

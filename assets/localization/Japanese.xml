@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>新しい Mod の初回保存時にゲーム/ツールからそのままコピー（見つからなければ警告。文章は決して捏造しません）。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>mod_order.txt から削除しました（この構成に含まれず、無効になりました）：{0}。以前のファイルは mod_order.txt.bak として保持されています。</Cell>
+	</Row>
 </Table>

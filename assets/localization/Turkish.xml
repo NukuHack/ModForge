@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Yeni bir mod ilk kaydedildiğinde oyun/araç kurulumundan aynen kopyala (bulunamazsa uyarır; metin asla uydurulmaz).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>mod_order.txt dosyasından kaldırıldı (bu yapılandırmada yok, artık devre dışı): {0}. Önceki dosya mod_order.txt.bak olarak saklandı.</Cell>
+	</Row>
 </Table>

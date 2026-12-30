@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Na primeira gravação de um novo mod, copiar tal como está da instalação do jogo/ferramentas (avisa se não encontrado; texto nunca inventado).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Removido de mod_order.txt (não está nesta configuração, agora desativado): {0}. Ficheiro anterior guardado como mod_order.txt.bak.</Cell>
+	</Row>
 </Table>

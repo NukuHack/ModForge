@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>새 모드 첫 저장 시 게임/도구 설치에서 그대로 복사(없으면 경고, 텍스트를 만들지 않음).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>mod_order.txt에서 제거됨(이 구성에 없어 비활성화됨): {0}. 이전 파일은 mod_order.txt.bak으로 보관되었습니다.</Cell>
+	</Row>
 </Table>

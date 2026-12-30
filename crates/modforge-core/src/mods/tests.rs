@@ -121,26 +121,40 @@ fn loadouts_round_trip() {
     l.save(&path).unwrap();
     let back = Loadouts::load(&path);
     assert_eq!(back.get(LoadoutSlot::Save1), ["mod_two", "mod one"]);
-    let order = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
+    let write = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
+    let order = write.path.clone();
+    assert!(write.removed.is_empty() && write.backup.is_none());
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\nb\n");
-    // comments and non-loadout entries survive an apply
-    std::fs::write(&order, "# my order\nworkshop_mod\na\n").unwrap();
-    write_mod_order(&dir, &["b".into(), "a".into()]).unwrap();
+    // Whitelist semantics: entries outside the loadout are
+    // removed (named), comments survive, previous file backed up.
+    std::fs::write(&order, "# my order\nworkshop_mod\na # keep me\n").unwrap();
+    let write = write_mod_order(&dir, &["b".into(), "a".into()]).unwrap();
+    assert_eq!(write.removed, ["workshop_mod"]);
     assert_eq!(
         std::fs::read_to_string(&order).unwrap(),
-        "# my order\nb\na\nworkshop_mod\n"
+        "# my order\nb\na # keep me\n"
     );
-    assert!(dir.join("mod_order.txt.bak").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("mod_order.txt.bak")).unwrap(),
+        "# my order\nworkshop_mod\na # keep me\n"
+    );
+    assert!(write.backup.is_some());
+    // Case-insensitive identity: "A" in the file is the loadout's
+    // "a", not a removal; duplicate loadout ids write once.
+    std::fs::write(&order, "A\nghost\n").unwrap();
+    let write = write_mod_order(&dir, &["a".into(), "a".into()]).unwrap();
+    assert_eq!(write.removed, ["ghost"]);
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\n");
     // install enables only when the file exists
     enable_in_mod_order(&dir, "new_mod").unwrap();
     assert!(std::fs::read_to_string(&order)
         .unwrap()
         .ends_with("new_mod\n"));
-    // empty loadout = alphabetical = no file
-    write_mod_order(&dir, &[]).unwrap();
-    assert!(!order.exists());
-    enable_in_mod_order(&dir, "x").unwrap();
-    assert!(!order.exists());
+    // Empty loadout = empty whitelist (nothing enabled), not
+    // deletion (alphabetical = everything enabled).
+    let write = write_mod_order(&dir, &[]).unwrap();
+    assert_eq!(write.removed, ["a", "new_mod"]);
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

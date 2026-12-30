@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Új mod első mentésekor változtatás nélkül másolja a játék/eszköz telepítésből (ha nem található, figyelmeztet; szöveget sosem talál ki).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Eltávolítva a mod_order.txt fájlból (nincs ebben az összeállításban, most letiltva): {0}. Az előző fájl mod_order.txt.bak néven megmaradt.</Cell>
+	</Row>
 </Table>

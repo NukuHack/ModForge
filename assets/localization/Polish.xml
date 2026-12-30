@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Przy pierwszym zapisie nowego moda kopiuj dosłownie z instalacji gry/narzędzi (ostrzega, gdy brak; tekstu nigdy nie wymyśla).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Usunięto z mod_order.txt (brak w tym zestawie, teraz wyłączone): {0}. Poprzedni plik zachowano jako mod_order.txt.bak.</Cell>
+	</Row>
 </Table>

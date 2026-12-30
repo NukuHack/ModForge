@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>On first save of a new mod, copy it verbatim from the game/tools install (warns when not found; text is never fabricated).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Removed from mod_order.txt (not in this loadout, now disabled): {0}. Previous file kept as mod_order.txt.bak.</Cell>
+	</Row>
 </Table>

@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Při prvním uložení nového modu zkopíruje soubor z instalace hry/nástrojů (chybí-li, varuje; text se nikdy nevymýšlí).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Odebráno z mod_order.txt (není v této sestavě, nyní zakázáno): {0}. Předchozí soubor uložen jako mod_order.txt.bak.</Cell>
+	</Row>
 </Table>

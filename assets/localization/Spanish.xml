@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Al guardar un mod nuevo por primera vez, copiarlo tal cual desde la instalación del juego/herramientas (avisa si no se encuentra; el texto nunca se inventa).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Eliminado de mod_order.txt (no está en esta configuración, ahora desactivado): {0}. Archivo anterior guardado como mod_order.txt.bak.</Cell>
+	</Row>
 </Table>

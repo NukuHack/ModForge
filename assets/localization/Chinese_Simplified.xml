@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>首次保存新模组时，从游戏/工具安装中原样复制（找不到则警告；从不编造文本）。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>已从 mod_order.txt 中移除（不在此配置中，现已禁用）：{0}。原文件保留为 mod_order.txt.bak。</Cell>
+	</Row>
 </Table>

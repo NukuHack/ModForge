@@ -1765,4 +1765,9 @@
 		<Cell/>
 		<Cell>Beim ersten Speichern eines neuen Mods wörtlich aus der Spiel-/Tools-Installation kopieren (warnt, wenn nicht gefunden; Text wird nie erfunden).</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Aus mod_order.txt entfernt (nicht in dieser Zusammenstellung, jetzt deaktiviert): {0}. Vorherige Datei als mod_order.txt.bak behalten.</Cell>
+	</Row>
 </Table>

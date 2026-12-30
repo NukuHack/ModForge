@@ -308,6 +308,15 @@ Apply for the game's load order — so quitting with either outstanding shows
 the unsaved-changes popup naming the slot and which of Save/Apply is still
 outstanding; reverting a change exactly clears it.
 
+Apply writes exactly the loadout to `mod_order.txt` — the file is a
+whitelist (unlisted = disabled), so entries outside the loadout are
+removed and named in a warning, comments are kept, and the previous
+file is backed up as `mod_order.txt.bak`. An empty loadout therefore
+enables nothing (a comments-only file), rather than deleting the file
+and falling back to alphabetical order with everything enabled. There
+is no separate channel for Steam Workshop mods: one you want enabled
+belongs in the loadout like any other.
+
 The active list shows its enabled count, with **Select these for
 merge** taking exactly that set (in loadout order) to the Merge page.
 At 120+ enabled a soft warning appears: users report the game
@@ -1878,7 +1887,7 @@ tried by hand; the logic underneath is tested.
 | Headless `--export <mod-id>` / `--export-preset <name>` (`--json` report; presets in config-dir `export-presets.json` via `--save/--list/--delete-export-preset`, unknown keys preserved, malformed file errors naming it): same core `export_mod_full` as the GUI Export button (byte-identical folder vs the manual manifest/config/packing sequence, test-pinned), version bump only when exported paks changed and never on first export, game-running/incomplete-load refusals unless explicitly allowed, duplicate-modid folders refuse naming both | Tested (core + CLI parse + synthetic end-to-end) |
 | PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel); PTF converter `--convert-ptf` + convert offer in the same modal (dry-run plan, whole differing rows, removals keep-full/drop/refuse, delete-all always kept whole, backups + checker re-run + rollback, provenance file) | Tested (fixture folders/paks per class; converter: changed/new/removed/delete-all/identical/duplicate/dummy, loose+pak, case variants, rollback); GUI not screenshot-verified; converted mod applying in game 🎮 owed |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
-| `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
+| `mod_order.txt` apply writes exactly the loadout (whitelist: unlisted removed + named, comments kept, `.bak` backup, empty = nothing enabled) | Tested (logic); empty-file game reading 🎮 unproven |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |
 
 ### Textures
