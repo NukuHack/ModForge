@@ -1850,4 +1850,24 @@ Yeni değer (tamamı değiştirilir): {2}
 		<Cell/>
 		<Cell>Önceki Paks= değeri: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Klavye kısayolları</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — bu liste
+Tab / Shift+Tab — klavye odağını taşı (vurgu halkası)
+Enter / Space — odaklanan denetimi etkinleştir
+Ctrl/Cmd+F — sayfa aramasına odaklan
+Ctrl/Cmd+S — geçerli sayfayı kaydet
+Esc — iletişim kutusunu kapat, yoksa geri dön
+Alt+Left / Alt+Right — geri / ileri (fare yan düğmeleri de)
+Up / Down — Tarayıcı ve yapılandırma listelerinde gezin; Enter açar
+Yapılandırmalar: Right ekler, Left kaldırır, Shift+Up/Down sıralar
+Ses: Space oynatır/duraklatır (odak yokken)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele</Cell>
+	</Row>
 </Table>

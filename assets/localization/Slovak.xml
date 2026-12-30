@@ -1850,4 +1850,24 @@ Predchádzajúci INI sa zálohuje ako .modforge.bak. Uloženie INI to použije v
 		<Cell/>
 		<Cell>Predchádzajúca hodnota Paks=: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Klávesové skratky</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — tento zoznam
+Tab / Shift+Tab — presunúť fokus klávesnice (zvýrazňujúci krúžok)
+Enter / Space — aktivovať fokusovaný prvok
+Ctrl/Cmd+F — fokus na hľadanie stránky
+Ctrl/Cmd+S — uložiť aktuálnu stránku
+Esc — zavrieť dialóg, inak späť
+Alt+Left / Alt+Right — späť / vpred (aj bočné tlačidlá myši)
+Up / Down — pohyb v zoznamoch Prehliadača a zostáv; Enter otvorí
+Zostavy: Right pridá, Left odoberie, Shift+Up/Down preusporiada
+Audio: Space prehráva/pozastaví (bez fokusu)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané</Cell>
+	</Row>
 </Table>

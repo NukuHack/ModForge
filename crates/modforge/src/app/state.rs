@@ -9,7 +9,18 @@ pub const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x25);
 pub const TITLEBAR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x1b);
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x89, 0xb4, 0xfa);
 pub const TEXT: egui::Color32 = egui::Color32::from_rgb(0xcd, 0xd6, 0xf4);
-pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6c, 0x6f, 0x85);
+/// Secondary text. Was `6c6f85` (3.3:1 on BG — below the
+/// WCAG AA 4.5:1 text floor); `a6adc8` measures 7.4:1 on
+/// BG, 5.7:1 on the inactive-widget fill. The palette's
+/// text pairs are pinned by `shell::contrast_tests`.
+pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xad, 0xc8);
+/// Widget fills (inactive / hovered / active-or-focused).
+/// Active was plain ACCENT, which put TEXT at 1.5:1 on a
+/// keyboard-focused button; `2f3a5f` keeps TEXT at 7.7:1
+/// and the ACCENT focus stroke carries the visibility.
+pub const INACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0x31, 0x32, 0x44);
+pub const HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0x45, 0x47, 0x5a);
+pub const ACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0x2f, 0x3a, 0x5f);
 pub const DANGER: egui::Color32 = egui::Color32::from_rgb(0xf3, 0x8b, 0xa8);
 pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);

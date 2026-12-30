@@ -1850,4 +1850,24 @@ L'INI precedente viene salvato come .modforge.bak. Salvare l'INI lo applica nel 
 		<Cell/>
 		<Cell>Valore Paks= precedente: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Scorciatoie da tastiera</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — questo elenco
+Tab / Shift+Tab — sposta il focus da tastiera (anello accent)
+Enter / Space — attiva il controllo focalizzato
+Ctrl/Cmd+F — focalizza la ricerca della pagina
+Ctrl/Cmd+S — salva la pagina corrente
+Esc — chiudi il dialogo, altrimenti indietro
+Alt+Left / Alt+Right — indietro / avanti (anche pulsanti laterali del mouse)
+Up / Down — muoviti nelle liste Browser e configurazioni; Enter apre
+Configurazioni: Right aggiunge, Left rimuove, Shift+Up/Down riordina
+Audio: Space riproduce/pausa (senza focus)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cell>
+	</Row>
 </Table>

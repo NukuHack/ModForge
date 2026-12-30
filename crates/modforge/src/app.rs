@@ -4081,13 +4081,20 @@ impl App {
             self.request_close();
         }
         // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
-        let (find, esc, save) = ctx.input(|i| {
+        let (find, esc, save, help) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::F),
                 i.key_pressed(egui::Key::Escape),
                 i.modifiers.command && i.key_pressed(egui::Key::S),
+                i.key_pressed(egui::Key::F1),
             )
         });
+        if help && self.modal.is_none() {
+            self.modal = Some(Modal::Message {
+                title: self.t("ui_shortcuts_title"),
+                body: self.t("ui_shortcuts_body"),
+            });
+        }
         if save && self.modal.is_none() {
             self.save_current_page();
         }

@@ -1850,4 +1850,24 @@ El INI anterior se guarda como .modforge.bak. Guardar el INI lo aplica en el jue
 		<Cell/>
 		<Cell>Valor Paks= anterior: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Atajos de teclado</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — esta lista
+Tab / Shift+Tab — mover el foco del teclado (anillo de acento)
+Enter / Space — activar el control enfocado
+Ctrl/Cmd+F — enfocar la búsqueda de la página
+Ctrl/Cmd+S — guardar la página actual
+Esc — cerrar el diálogo, si no volver
+Alt+Left / Alt+Right — atrás / adelante (botones laterales también)
+Up / Down — moverse en listas del Explorador y configuraciones; Enter abre
+Configuraciones: Right añade, Left quita, Shift+Up/Down reordena
+Audio: Space reproduce/pausa (sin foco)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece</Cell>
+	</Row>
 </Table>

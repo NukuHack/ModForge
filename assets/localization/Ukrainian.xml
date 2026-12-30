@@ -1850,4 +1850,24 @@
 		<Cell/>
 		<Cell>Попереднє значення Paks=: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Сполучення клавіш</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — цей список
+Tab / Shift+Tab — перемістити фокус клавіатури (акцентне кільце)
+Enter / Space — активувати елемент у фокусі
+Ctrl/Cmd+F — фокус на пошук сторінки
+Ctrl/Cmd+S — зберегти поточну сторінку
+Esc — закрити діалог, інакше назад
+Alt+Left / Alt+Right — назад / вперед (і бічні кнопки миші)
+Up / Down — рух у списках Браузера та збірок; Enter відкриває
+Збірки: Right додає, Left видаляє, Shift+Up/Down змінює порядок
+Аудіо: Space відтворення/пауза (без фокусу)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повторити, де пропонується</Cell>
+	</Row>
 </Table>

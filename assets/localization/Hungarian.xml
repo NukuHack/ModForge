@@ -1850,4 +1850,24 @@ Az előző INI .modforge.bak néven biztonsági másolatot kap. Az INI mentése 
 		<Cell/>
 		<Cell>Előző Paks= érték: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Billentyűparancsok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — ez a lista
+Tab / Shift+Tab — billentyűzetfókusz mozgatása (kiemelő gyűrű)
+Enter / Space — a fókuszált vezérlő aktiválása
+Ctrl/Cmd+F — az oldal keresőjének fókuszálása
+Ctrl/Cmd+S — az aktuális oldal mentése
+Esc — párbeszéd bezárása, különben vissza
+Alt+Left / Alt+Right — vissza / előre (egér oldalgombok is)
+Up / Down — mozgás a Böngésző és összeállítás listákban; Enter megnyit
+Összeállítások: Right hozzáad, Left eltávolít, Shift+Up/Down átrendez
+Hang: Space lejátszás/szünet (fókusz nélkül)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhető</Cell>
+	</Row>
 </Table>

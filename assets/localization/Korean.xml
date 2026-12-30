@@ -1850,4 +1850,24 @@
 		<Cell/>
 		<Cell>이전 Paks= 값: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>키보드 단축키</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — 이 목록
+Tab / Shift+Tab — 키보드 포커스 이동(강조 링)
+Enter / Space — 포커스된 컨트롤 활성화
+Ctrl/Cmd+F — 페이지 검색 포커스
+Ctrl/Cmd+S — 현재 페이지 저장
+Esc — 대화상자 닫기, 아니면 뒤로
+Alt+Left / Alt+Right — 뒤로 / 앞으로(마우스 측면 버튼도)
+Up / Down — 브라우저 및 구성 목록 이동; Enter 열기
+구성: Right 추가, Left 제거, Shift+Up/Down 순서 변경
+오디오: Space 재생/일시정지(포커스 없을 때)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취소 / 다시 실행</Cell>
+	</Row>
 </Table>

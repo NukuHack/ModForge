@@ -1850,4 +1850,24 @@ Die vorherige INI wird als .modforge.bak gesichert. Speichern der INI wendet es 
 		<Cell/>
 		<Cell>Vorheriger Paks=-Wert: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Tastaturkürzel</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — diese Liste
+Tab / Shift+Tab — Tastaturfokus bewegen (Akzentring)
+Enter / Space — fokussiertes Element aktivieren
+Ctrl/Cmd+F — Seitensuche fokussieren
+Ctrl/Cmd+S — aktuelle Seite speichern
+Esc — Dialog schließen, sonst zurück
+Alt+Left / Alt+Right — zurück / vor (auch Mausseitentasten)
+Up / Down — in Browser- und Zusammenstellungslisten bewegen; Enter öffnet
+Zusammenstellungen: Right fügt hinzu, Left entfernt, Shift+Up/Down sortiert um
+Audio: Space spielt/pausiert (ohne Fokus)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo angeboten</Cell>
+	</Row>
 </Table>

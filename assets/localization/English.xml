@@ -1850,4 +1850,24 @@ The previous INI is backed up as .modforge.bak. Saving the INI applies it in the
 		<Cell/>
 		<Cell>Previous Paks= value: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Keyboard shortcuts</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — this list
+Tab / Shift+Tab — move keyboard focus (accent ring)
+Enter / Space — activate the focused control
+Ctrl/Cmd+F — focus the page search
+Ctrl/Cmd+S — save the current page
+Esc — close dialog, else go back
+Alt+Left / Alt+Right — back / forward (mouse side buttons too)
+Up / Down — move in Browser and Loadout lists; Enter opens
+Loadouts: Right adds, Left removes, Shift+Up/Down reorders
+Audio: Space plays/pauses (nothing focused)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
+	</Row>
 </Table>

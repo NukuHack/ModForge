@@ -7,8 +7,9 @@
 
 use crate::app::{App, BrowserKind, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
 use crate::pages::{
-    card, danger_button, form_text_toggle, header, language_selector, primary_button,
-    removable_list, section_label, text_buffer_ui, undo_redo_buttons, vscroll_min, TextBuffer,
+    card, danger_button, form_text_toggle, header, icon_small_button, language_selector,
+    primary_button, removable_list, section_label, text_buffer_ui, undo_redo_buttons, vscroll_min,
+    TextBuffer,
 };
 use indexmap::IndexMap;
 use modforge_core::catalog::field_info;
@@ -1019,7 +1020,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     ui.monospace(&entry.key);
-                    if ui.small_button("❐").clicked() {
+                    if icon_small_button(ui, "❐", "Copy key") {
                         ui.ctx().copy_text(entry.key.clone());
                     }
                 });
@@ -1453,7 +1454,7 @@ impl App {
 }
 
 fn remove_button(ui: &mut egui::Ui) -> bool {
-    ui.small_button("✕").clicked()
+    icon_small_button(ui, "✕", "Remove")
 }
 
 fn apply_removal<T>(items: &mut Vec<T>, remove: Option<usize>) -> bool {

@@ -1850,4 +1850,24 @@
 		<Cell/>
 		<Cell>之前的 Paks= 值：{0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>鍵盤快捷鍵</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — 此列表
+Tab / Shift+Tab — 移動鍵盤焦點（強調色環）
+Enter / Space — 啟動聚焦的控制項
+Ctrl/Cmd+F — 聚焦頁面搜尋
+Ctrl/Cmd+S — 儲存目前頁面
+Esc — 關閉對話框，否則返回
+Alt+Left / Alt+Right — 後退/前進（滑鼠側鍵亦可）
+Up / Down — 在瀏覽器和配置列表中移動；Enter 開啟
+配置：Right 新增，Left 移除，Shift+Up/Down 重新排序
+音訊：Space 播放/暫停（無焦點時）
+Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
+	</Row>
 </Table>

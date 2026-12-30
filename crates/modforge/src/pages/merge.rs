@@ -2,10 +2,11 @@
 
 use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
-    muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
-    special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergeJobKind,
-    MergeJobState, MergePlanCache, MergePlanKind, ModData, Modal, Page, PathBuf,
-    PendingMergeExport, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    icon_small_button, muted_label, muted_small, page_header, pick_folder, primary_button,
+    small_hover_button, special_hover_button, vscroll, App, GameRunningGate, JobMsg,
+    MergeDiffCache, MergeJobKind, MergeJobState, MergePlanCache, MergePlanKind, ModData, Modal,
+    Page, PathBuf, PendingMergeExport, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -4261,7 +4262,7 @@ impl App {
         for (i, source) in self.merge.sources.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("{}. {}", i + 1, source.display()));
-                if ui.small_button("✕").clicked() {
+                if icon_small_button(ui, "✕", "Remove source folder") {
                     remove = Some(i);
                 }
             });

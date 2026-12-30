@@ -1850,4 +1850,24 @@
 		<Cell/>
 		<Cell>之前的 Paks= 值：{0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>键盘快捷键</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — 此列表
+Tab / Shift+Tab — 移动键盘焦点（强调色环）
+Enter / Space — 激活聚焦的控件
+Ctrl/Cmd+F — 聚焦页面搜索
+Ctrl/Cmd+S — 保存当前页面
+Esc — 关闭对话框，否则返回
+Alt+Left / Alt+Right — 后退/前进（鼠标侧键亦可）
+Up / Down — 在浏览器和配置列表中移动；Enter 打开
+配置：Right 添加，Left 移除，Shift+Up/Down 重新排序
+音频：Space 播放/暂停（无焦点时）
+Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
+	</Row>
 </Table>

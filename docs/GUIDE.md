@@ -1818,6 +1818,17 @@ Exit codes for the headless commands are listed under
   clear button when they contain text; Ctrl+F focuses the page search
   (in Browser, the active kind's search).
 
+- **Keyboard & accessibility.** **F1** lists every shortcut. Tab /
+  Shift+Tab moves focus in layout order; the focused control carries a
+  2px accent ring on a fill its text stays readable on (egui styles
+  focus with the *active* visuals — plain accent there put text at
+  1.5:1). The one theme is dark; every text colour on the fills it is
+  drawn on clears WCAG AA 4.5:1, pinned by a contrast test (muted text
+  was 3.3:1 and was brightened). Icon-only buttons (✕, ❐) carry a real
+  name as hover text and accesskit label, never the glyph alone.
+  CJK/symbol text falls back to embedded subset fonts, then a system
+  CJK font when present, so it renders without boxes on a bare install.
+
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.
   Discard confirms clear dirty state only when the confirmed action actually

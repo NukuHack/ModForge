@@ -1850,4 +1850,24 @@ L'INI précédent est sauvegardé en .modforge.bak. Enregistrer l'INI l'applique
 		<Cell/>
 		<Cell>Valeur Paks= précédente : {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Raccourcis clavier</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — cette liste
+Tab / Shift+Tab — déplacer le focus clavier (anneau accent)
+Enter / Space — activer le contrôle focalisé
+Ctrl/Cmd+F — focaliser la recherche de la page
+Ctrl/Cmd+S — enregistrer la page actuelle
+Esc — fermer le dialogue, sinon retour
+Alt+Left / Alt+Right — retour / avance (boutons latéraux aussi)
+Up / Down — se déplacer dans les listes Navigateur et configurations ; Enter ouvre
+Configurations : Right ajoute, Left retire, Shift+Up/Down réordonne
+Audio : Space lit/pause (sans focus)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</Cell>
+	</Row>
 </Table>

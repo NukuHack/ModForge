@@ -1850,4 +1850,24 @@
 		<Cell/>
 		<Cell>以前の Paks= 値：{0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>キーボードショートカット</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — このリスト
+Tab / Shift+Tab — キーボードフォーカスを移動（アクセントリング）
+Enter / Space — フォーカスしたコントロールを実行
+Ctrl/Cmd+F — ページ検索にフォーカス
+Ctrl/Cmd+S — 現在のページを保存
+Esc — ダイアログを閉じる、それ以外は戻る
+Alt+Left / Alt+Right — 戻る / 進む（マウスサイドボタンも）
+Up / Down — ブラウザーと構成リストを移動；Enter で開く
+構成：Right で追加、Left で削除、Shift+Up/Down で並べ替え
+オーディオ：Space で再生/一時停止（フォーカスなし）
+Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / やり直す</Cell>
+	</Row>
 </Table>

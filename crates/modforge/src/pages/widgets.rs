@@ -953,7 +953,18 @@ pub(in crate::pages) fn small_hover_button(
     label: impl Into<egui::WidgetText>,
     hover: &str,
 ) -> bool {
-    ui.small_button(label).on_hover_text(hover).clicked()
+    let response = ui.small_button(label).on_hover_text(hover);
+    // The hover text is also the accesskit name: an
+    // icon-only glyph ("✕") alone names nothing.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hover));
+    response.clicked()
+}
+
+/// Icon-only small button with a real name: hover text for
+/// sighted users, accesskit label for screen readers. The
+/// glyph alone ("✕", "❐") must never be the only name.
+pub fn icon_small_button(ui: &mut egui::Ui, glyph: &str, label: &str) -> bool {
+    small_hover_button(ui, glyph, label)
 }
 
 /// Normal-size accent button for "special" actions sitting
@@ -1088,13 +1099,13 @@ pub fn removable_list<T>(
         if side_by_side {
             ui.horizontal_top(|ui| {
                 changed |= row(ui, i, item);
-                if ui.small_button("✕").clicked() {
+                if icon_small_button(ui, "✕", "Remove row") {
                     remove = Some(i);
                 }
             });
         } else {
             changed |= row(ui, i, item);
-            if ui.small_button("✕").clicked() {
+            if icon_small_button(ui, "✕", "Remove row") {
                 remove = Some(i);
             }
         }
@@ -1244,10 +1255,7 @@ pub fn attr_row(ui: &mut egui::Ui, row_width: f32, name: &str, value: &mut Strin
                     .desired_width(field_width),
             )
             .changed();
-        remove = ui
-            .small_button("✕")
-            .on_hover_text(format!("Remove {name}"))
-            .clicked();
+        remove = icon_small_button(ui, "✕", &format!("Remove {name}"));
     });
     (changed, remove)
 }

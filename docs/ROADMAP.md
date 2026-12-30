@@ -519,7 +519,7 @@ What's actually missing:
 |---|---|---|
 | Screenshots/GIF in README | S | 🖥️ Needs a real desktop session |
 | Code signing / notarisation (SignPath.io free-for-OSS Windows, Apple Developer ID macOS; first-start instructions stay on release page until then) | M | External accounts/approval; CI wiring after |
-| Accessibility pass: keyboard navigation, contrast both themes, CJK/symbol font fallback (accesskit already enabled) | M | 🖥️ Visual check |
+| Accessibility pass: landed 2026-12-30 (GUIDE) — F1 shortcuts list, focus ring (active fill + 2px accent stroke; TEXT-on-accent 1.5:1 fixed), muted text brightened 3.3→7.4:1 with every text/fill pair pinned ≥4.5:1 by test (one dark theme only, no light theme to measure), icon-only buttons named via hover+accesskit, embedded symbol/CJK subsets + system CJK fallback pinned by test. Remaining: 🖥️ visual check + screen-reader pass on a real desktop; a light theme would need its own measured pairs | M | 🖥️ Visual check |
 
 ## Tier 5 — Performance (profiling-gated)
 

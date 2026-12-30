@@ -4,12 +4,13 @@ use std::fmt::Write as _;
 
 use super::{
     card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
-    filled_frame, form_row, form_text_toggle, generate_mod_id, is_user_mod, load_mod_metadata,
-    load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
-    muted_small, open_in_file_manager, page_header, primary_button, search_field, section_label,
-    text_buffer_ui, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
-    ConvertOffer, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModCheckOffer,
-    ModData, ModForm, ModItem, Modal, Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
+    filled_frame, form_row, form_text_toggle, generate_mod_id, icon_small_button, is_user_mod,
+    load_mod_metadata, load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid,
+    mods_dir, muted_label, muted_small, open_in_file_manager, page_header, primary_button,
+    search_field, section_label, text_buffer_ui, trash_list, trash_move, trash_restore,
+    write_manifest, App, ConfirmAction, ConvertOffer, ExportOptions, GameRunningGate,
+    IncompleteLoadGate, JobMsg, ModCheckOffer, ModData, ModForm, ModItem, Modal, Page, PathBuf,
+    TextBuffer, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -616,7 +617,7 @@ impl App {
             for (i, v) in form.supported.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(v);
-                    if ui.button("✕").clicked() {
+                    if icon_small_button(ui, "✕", "Remove version") {
                         remove = Some(i);
                     }
                 });

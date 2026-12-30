@@ -1850,4 +1850,24 @@ Poprzedni INI zostanie zapisany jako .modforge.bak. Zapisanie INI stosuje to w d
 		<Cell/>
 		<Cell>Poprzednia wartość Paks=: {0}</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Skróty klawiaturowe</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — ta lista
+Tab / Shift+Tab — przenieś fokus klawiatury (pierścień akcentu)
+Enter / Space — aktywuj fokusowany element
+Ctrl/Cmd+F — fokus na wyszukiwanie strony
+Ctrl/Cmd+S — zapisz bieżącą stronę
+Esc — zamknij dialog, inaczej wstecz
+Alt+Left / Alt+Right — wstecz / naprzód (też przyciski boczne myszy)
+Up / Down — poruszaj się po listach Przeglądarki i zestawów; Enter otwiera
+Zestawy: Right dodaje, Left usuwa, Shift+Up/Down zmienia kolejność
+Audio: Space odtwarza/pauzuje (bez fokusu)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</Cell>
+	</Row>
 </Table>
