@@ -318,18 +318,15 @@ fn manifest_patch_preserves_unknown_fields() {
     // Edited save: known fields patched, unknown kept.
     m.name = "New".into();
     m.supports_game_versions = vec!["1.1".into(), "1.2".into()];
-    // Preview and save agree; the UTF-8 declaration the
-    // serializer also writes is not a lossy shape.
+    // Stage 4: the edited save patches the original
+    // document — comment and formatting survive, so
+    // preview and save warn about nothing.
     let preview = manifest_lossy_warnings(game.to_str().unwrap(), &m);
-    assert_eq!(preview.len(), 1, "{preview:?}");
-    assert!(
-        preview[0].contains("1 XML comment(s) dropped"),
-        "{preview:?}"
-    );
-    assert!(!preview[0].contains("encoding"), "{preview:?}");
+    assert!(preview.is_empty(), "{preview:?}");
     assert_eq!(write_manifest(game.to_str().unwrap(), &m).unwrap(), preview);
     let text = std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap();
     for kept in [
+        "<!-- hand written -->",
         "custom=\"kept\"",
         "<future_field answer=\"42\">keep me</future_field>",
         "<future_support>x</future_support>",
@@ -459,7 +456,14 @@ fn manifest_from_xml_text_errors_and_warnings() {
     assert_eq!(parsed.mod_data.name, "A");
     assert!(!parsed.mod_data.modifies_level);
     assert_eq!(parsed.mod_data.supports_game_versions, ["1.0", "1.1"]);
-    for warned in ["comment", "2 <name>", "modifies_level"] {
+    // The comment rides the trivia backing now; the
+    // semantic drops still warn.
+    assert!(
+        !parsed.warnings.iter().any(|w| w.contains("comment")),
+        "comment preserved by trivia: {:?}",
+        parsed.warnings
+    );
+    for warned in ["2 <name>", "modifies_level"] {
         assert!(
             parsed.warnings.iter().any(|w| w.contains(warned)),
             "{warned} in {:?}",
@@ -471,21 +475,23 @@ fn manifest_from_xml_text_errors_and_warnings() {
         "unknowns are carried, not warned: {:?}",
         parsed.warnings
     );
-    // Attrs on supported-version elements are rebuilt
-    // away on save, so they warn.
+    // Attrs on a supported-version element survive
+    // while that version stays (the element is reused);
+    // they warn only when patching would drop them.
     let parsed = manifest_from_xml_text(
         "<kcd_mod><info><modid>m</modid></info>\
          <supports><version channel=\"beta\">1.0</version></supports></kcd_mod>",
     )
     .unwrap();
     assert!(
-        parsed
+        !parsed
             .warnings
             .iter()
             .any(|w| w.contains("<version>/<kcd_version>")),
-        "{:?}",
+        "reused version element keeps attrs: {:?}",
         parsed.warnings
     );
+    assert!(render_manifest(&parsed.mod_data).contains("channel=\"beta\""));
     // Unknowns equality ignores known-field copies and
     // treats no-tree as the canonical manifest.
     let canonical = manifest_from_xml_text(&render_manifest(&my_mod()))

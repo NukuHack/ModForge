@@ -902,8 +902,14 @@ file splitting across patch tables) plus forgiving-loader-only shapes
 fall back to the canonical writer. STORM documents patch the same way
 (`<conditions>` stays `<conditions>`). Localization patches the
 same way when a single source table contributed the language.
-Manifest regeneration warns too: an edited manifest save names what it drops,
-and the export preview (and the export result) lists lossy shapes in
+An edited manifest save patches known fields into the original
+document the same way (comments, formatting, declaration encoding
+and unknown fields/elements survive; the text-mode seed shows the
+document as authored), naming only the semantic drops patching
+still causes (duplicate known fields, dropped version-element
+attrs, non-bool `modifies_level`); a shape the trivia tree
+refuses regenerates canonically with the lossy shapes named.
+The export preview (and the export result) lists lossy shapes in
 existing table/localization entries the export regenerates
 canonically — trivia-preserved, carried entries and ModForge's own
 canonical output never warn, so a foreign mod warns once, on its

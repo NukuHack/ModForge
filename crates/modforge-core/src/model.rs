@@ -1076,6 +1076,14 @@ pub struct ModData {
     /// on-disk manifest (preserving its unknowns) or
     /// renders the canonical one, as before.
     pub manifest_tree: Option<XmlNode>,
+    /// Trivia backing for the manifest document
+    /// `manifest_tree` was parsed from (stage 4): an
+    /// edited save patches known fields into the
+    /// original bytes, so comments/formatting/encoding
+    /// survive. `None` for new/merged/programmatic mods
+    /// and forgiving-loader-only shapes (canonical
+    /// render + lossy warnings).
+    pub manifest_trivia: Option<TypedTrivia>,
     /// Load problems worth showing (skipped unreadable pak
     /// entries): an incomplete load must not look clean,
     /// especially before export prunes stale paks.
@@ -1149,6 +1157,7 @@ impl Clone for ModData {
             created_on: self.created_on.clone(),
             modifies_level: self.modifies_level,
             manifest_tree: self.manifest_tree.clone(),
+            manifest_trivia: self.manifest_trivia.clone(),
             load_warnings: self.load_warnings.clone(),
             skipped_pak_entries: self.skipped_pak_entries,
             source_folder: self.source_folder.clone(),

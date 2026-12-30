@@ -705,7 +705,10 @@ staging canonical. Localization is on the tree too (stage 4): single-source
 languages patch only edited rows into the source table
 (comments/row order/unused cells survive), multi-file
 merged languages regenerate canonical with warnings.
-Remaining typed parsers (Skald/GameXml/manifest, stage 4)
+Manifest is on the tree too (stage 4): edited save patches
+known fields into the original document (comments/formatting/
+encoding + unknowns survive), semantic drops named.
+Remaining typed parsers (Skald/GameXml, stage 4)
 still round-trip *semantically*
 on known shapes until stage 4 moves them onto the tree. That loss is not silent: `xml::lossy_shapes` detects it
 event-based at collect/parse time, detail panes list it under
@@ -731,8 +734,9 @@ shapes (UTF-8 declaration preserved, not flagged), and the
 export preview/outcome list lossy shapes in existing
 regenerated table/localization entries (carried entries and
 canonical ModForge output never warn).
-Manifest save patch-preserves unknown fields/elements and leaves
-an unedited manifest byte-identical. Export carries unrepresented
+Manifest save patch-preserves unknown fields/elements, leaves
+an unedited manifest byte-identical, and patches edited saves
+into the original document via trivia (stage 4). Export carries unrepresented
 pak entries forward (see GUIDE) and preserves an unedited
 localisation pak byte-for-byte; edited single-source
 localisation patches the source table (stage 4), multi-file
@@ -751,7 +755,7 @@ Per-format gaps to close:
 | Skald / GameXml registry | Ordered children/text at graph scale without deep-clone blowup; unknown sections in position |
 | cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
 | Localization XML | Done 2026-12-30 (stage 4, single-source languages patch only edited rows; multi-file merged keys regenerate canonical + warnings; unedited pak byte-preserved) |
-| Manifest | Edited save loses comments/formatting (unknown fields/elements patch-preserved; unedited byte-identical) |
+| Manifest | Done 2026-12-30 (stage 4, edited save patches the original document; duplicate known fields / dropped version attrs / non-bool modifies_level named; forgiving-loader-only shapes canonical + warnings) |
 | Table XML / STORM | Done 2026-12-30 (stage 4, single-file staging patches the source document; duplicate extras split canonical into `_dup`, multi-source/merge staging canonical + warnings) |
 
 How: one ordered, trivia-preserving XML tree (children, text,

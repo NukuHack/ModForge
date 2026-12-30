@@ -64,7 +64,7 @@ use widgets::{
     small_hover_button, special_hover_button,
 };
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 pub struct ModForm {
     pub id: String,
     pub name: String,
@@ -79,11 +79,30 @@ pub struct ModForm {
     /// text-mode parse: a text edit's unknowns survive
     /// switching back to the form and the form save.
     pub manifest_tree: Option<modforge_core::xml::XmlNode>,
+    /// Trivia backing for `manifest_tree`'s document
+    /// (stage 4), carried like the tree; not content, so
+    /// `PartialEq` ignores it.
+    pub manifest_trivia: Option<modforge_core::xml::trivia::TypedTrivia>,
     /// Text-mode buffer; `Some` = text mode (form hidden,
     /// fields/tree hold the last valid parse). Invalid
     /// text blocks switch-back/save/export with the text
     /// intact, like the other typed editors.
     pub text: Option<TextBuffer>,
+}
+
+impl PartialEq for ModForm {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.author == other.author
+            && self.version == other.version
+            && self.created_on == other.created_on
+            && self.description == other.description
+            && self.modifies_level == other.modifies_level
+            && self.supported == other.supported
+            && self.manifest_tree == other.manifest_tree
+            && self.text == other.text
+    }
 }
 
 impl ModForm {
@@ -98,6 +117,7 @@ impl ModForm {
             modifies_level: m.modifies_level,
             supported: m.supports_game_versions.clone(),
             manifest_tree: m.manifest_tree.clone(),
+            manifest_trivia: m.manifest_trivia.clone(),
             text: None,
         }
     }
@@ -141,6 +161,7 @@ impl ModForm {
             .filter(|s| !s.is_empty())
             .collect();
         m.manifest_tree.clone_from(&self.manifest_tree);
+        m.manifest_trivia.clone_from(&self.manifest_trivia);
     }
     /// Fields + carried tree as a bare model, for
     /// rendering the text-mode seed without cloning the
@@ -177,6 +198,7 @@ impl ModForm {
                 self.modifies_level = m.modifies_level;
                 self.supported = m.supports_game_versions;
                 self.manifest_tree = m.manifest_tree;
+                self.manifest_trivia = m.manifest_trivia;
             }
             Err(e) => {
                 buffer.error = Some(e);

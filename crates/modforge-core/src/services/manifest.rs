@@ -4,7 +4,8 @@ use crate::localization::load_localizations_with_trivia;
 use crate::model::{CarriedEntry, Icon, ModData, ModLoadLevel};
 use crate::paths::{canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner};
 use crate::util::random_string;
-use crate::xml::{parse, XmlNode};
+use crate::xml::trivia::TypedTrivia;
+use crate::xml::{clean_node, parse, XmlNode};
 use std::path::{Path, PathBuf};
 
 use super::icons::load_mod_icons_mode;
@@ -15,7 +16,16 @@ use super::items::load_items_counted_with_trivia;
 
 #[must_use]
 pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
-    Some(parse_manifest_root(parse(bytes)?))
+    let root = parse(bytes)?;
+    // Stage-4 backing: baseline is the cleaned semantic
+    // tree (the typed projection diff sync expects), so
+    // layout whitespace/padding the model cannot see
+    // survives untouched. Forgiving-loader-only shapes
+    // refuse and save canonical + warnings.
+    let trivia = TypedTrivia::parse_bytes(bytes, clean_node(&root));
+    let mut mod_data = parse_manifest_root(root);
+    mod_data.manifest_trivia = trivia;
+    Some(mod_data)
 }
 
 /// Fields + carried tree from a parsed manifest root.
@@ -74,6 +84,9 @@ const fn manifest_fields(mod_data: &ModData) -> [(&'static str, &String); 6] {
 /// exactly what a save would write.
 #[must_use]
 pub fn render_manifest(mod_data: &ModData) -> String {
+    if let Some((text, _)) = manifest_trivia_render(mod_data, None) {
+        return text;
+    }
     let root = match &mod_data.manifest_tree {
         Some(tree) => {
             let mut root = tree.clone();
@@ -83,6 +96,40 @@ pub fn render_manifest(mod_data: &ModData) -> String {
         None => canonical_manifest_root(mod_data),
     };
     render_manifest_root(&root)
+}
+
+/// Edited manifest through a trivia backing: the model's
+/// own when it carries a tree, else the on-disk
+/// manifest's (a programmatic/merged model patches the
+/// disk document, comments included). `None` = no
+/// backing or sync/verify refused: canonical render +
+/// lossy warnings, never a silently wrong document.
+fn manifest_trivia_render(
+    mod_data: &ModData,
+    existing: Option<&ModData>,
+) -> Option<(String, Vec<u8>)> {
+    // A model carrying a tree without a backing renders
+    // canonical from that tree: falling back to the disk
+    // backing would silently drop text-edit unknowns the
+    // disk document never had.
+    let (tree, trivia) = if mod_data.manifest_tree.is_some() {
+        (
+            mod_data.manifest_tree.as_ref()?,
+            mod_data.manifest_trivia.as_ref()?,
+        )
+    } else {
+        let existing = existing?;
+        (
+            existing.manifest_tree.as_ref()?,
+            existing.manifest_trivia.as_ref()?,
+        )
+    };
+    let mut patched = tree.clone();
+    patch_manifest(&mut patched, mod_data);
+    let current = clean_node(&patched);
+    trivia.render(&current, |text| {
+        crate::xml::parse_str(text).is_some_and(|root| clean_node(&root) == current)
+    })
 }
 
 /// Manifest document text for a root: declaration +
@@ -257,7 +304,14 @@ fn patch_field(root: &mut XmlNode, info_index: usize, tag: &str, value: &str) {
     let mut kept = false;
     remove_duplicates(root, tag, &mut kept);
     if let Some(el) = find_deep_mut(root, tag) {
-        value.clone_into(&mut el.text);
+        // Authored padding/casing that already means the
+        // field value stays verbatim (trivia save touches
+        // only real edits).
+        if el.text.trim() != value
+            && !(tag == "modifies_level" && el.text.trim().eq_ignore_ascii_case(value))
+        {
+            value.clone_into(&mut el.text);
+        }
     } else {
         let mut el = XmlNode::new(tag);
         value.clone_into(&mut el.text);
@@ -311,12 +365,29 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
         .iter()
         .position(|c| c.tag == "version" || c.tag == "kcd_version")
         .unwrap_or(supports.children.len());
-    supports
-        .children
-        .retain(|c| c.tag != "version" && c.tag != "kcd_version");
+    // Reuse authored version elements whose text still
+    // matches (attrs/children on them survive); only
+    // added/changed versions are rebuilt plain.
+    let mut old_versions: Vec<XmlNode> = Vec::new();
+    supports.children.retain(|c| {
+        if c.tag == "version" || c.tag == "kcd_version" {
+            old_versions.push(c.clone());
+            false
+        } else {
+            true
+        }
+    });
     for (offset, version) in mod_data.supports_game_versions.iter().enumerate() {
-        let mut el = XmlNode::new("version");
-        el.text.clone_from(version);
+        let el = if let Some(i) = old_versions
+            .iter()
+            .position(|old| old.text.trim() == version)
+        {
+            old_versions.remove(i)
+        } else {
+            let mut el = XmlNode::new("version");
+            el.text.clone_from(version);
+            el
+        };
         supports.children.insert(insert_at + offset, el);
     }
 }
@@ -379,68 +450,15 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
     if manifest_matches_disk(&existing, mod_data) {
         return Vec::new();
     }
-    manifest_rewrite_warnings(&bytes)
+    manifest_rewrite_warnings(&bytes, &existing, mod_data)
 }
 
-/// Lossy-shape warnings for rewriting the manifest at
-/// `bytes` (caller has established it does not already
-/// match the model, so a save really rewrites it).
-fn manifest_rewrite_warnings(bytes: &[u8]) -> Vec<String> {
-    let shapes = manifest_shape_warnings(bytes, |_| false);
-    if shapes.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
-            "mod.manifest edited save will drop/move: {}",
-            shapes.join("; ")
-        )]
-    }
-}
-
-/// A manifest parsed back from text-mode XML: the model
-/// (fields + carried tree, unknowns included) and the
-/// lossy-shape warnings the editor shows live.
-#[derive(Debug)]
-pub struct ManifestTextParse {
-    pub mod_data: ModData,
-    pub warnings: Vec<String>,
-}
-
-/// Parse mod-form text-mode XML into the manifest model.
-/// Strict like the other text editors: malformed XML is
-/// an error with line/column (the caller keeps the text
-/// intact and blocks switch/save), the root must stay
-/// `<kcd_mod>`, and shapes the model drops/moves warn
-/// instead of vanishing — comments/PIs/CDATA/mixed text,
-/// duplicate known-field elements (patching keeps the
-/// first), a `modifies_level` that is not true/false.
-/// Unknown elements/attributes are not warnings: they
-/// ride in the carried tree and survive the next form
-/// save/export. Field validation (blank name, invalid
-/// modid/supported version) stays with the form's save
-/// validation, warn-don't-block at parse time.
-pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextParse, String> {
-    let root = crate::xml::parse_str_detailed(text).map_err(|e| e.to_string())?;
-    if root.tag != "kcd_mod" {
-        return Err(crate::xml::XmlParseError::at_root(
-            text,
-            format!("expected root element <kcd_mod>, found <{}>", root.tag),
-        )
-        .to_string());
-    }
-    // BOM/CRLF excluded like the other text editors: the
-    // buffer is LF text, pasting CRLF is not a per-keystroke loss.
-    let mut warnings = manifest_shape_warnings(text.as_bytes(), |shape| {
-        matches!(
-            shape,
-            crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
-        )
-    });
-    if let Some(warning) = crate::xml::root_text_warning(&root) {
-        warnings.push(warning);
-    }
-    // Single-valued fields only: <version>/<kcd_version>
-    // legitimately repeat under <supports>.
+/// Semantic drops patching still causes even through a
+/// trivia backing (duplicate known fields removed,
+/// version elements not reused, non-bool
+/// modifies_level): named, never silent.
+fn manifest_semantic_warnings(root: &XmlNode, mod_data: &ModData) -> Vec<String> {
+    let mut warnings = Vec::new();
     for tag in [
         "name",
         "description",
@@ -458,34 +476,28 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
             ));
         }
     }
-    // Supported-version elements are rebuilt plain on
-    // save (patch_manifest), so attrs/children on them
-    // would vanish — warn instead of dropping silently.
-    // (Attrs/children on the other known elements are
-    // preserved by patching and need no warning.)
     let mut version_els = Vec::new();
     root.find_all_deep("kcd_version", &mut version_els);
     if let Some(supports) = root.find_deep("supports") {
         version_els.extend(supports.children.iter().filter(|c| c.tag == "version"));
     }
-    if version_els
+    let mut wanted: Vec<&str> = mod_data
+        .supports_game_versions
         .iter()
-        .any(|el| !el.attrs.is_empty() || !el.children.is_empty())
-    {
+        .map(String::as_str)
+        .collect();
+    let dropped = version_els.iter().any(|el| {
+        let reused = wanted
+            .iter()
+            .position(|v| *v == el.text.trim())
+            .map(|i| wanted.remove(i));
+        reused.is_none() && (!el.attrs.is_empty() || !el.children.is_empty())
+    });
+    if dropped {
         warnings.push(
             "attributes/children on <version>/<kcd_version> elements are dropped on save"
                 .to_owned(),
         );
-    }
-    // The manifest renderer hides `_`-prefixed attrs
-    // (internal markers elsewhere); in a manifest they
-    // would vanish on save, so name them.
-    fn has_underscore_attr(node: &XmlNode) -> bool {
-        node.attrs.iter().any(|(name, _)| name.starts_with('_'))
-            || node.children.iter().any(has_underscore_attr)
-    }
-    if has_underscore_attr(&root) {
-        warnings.push("attributes starting with '_' are dropped on save".to_owned());
     }
     if let Some(el) = root.find_deep("modifies_level") {
         let value = el.text.trim();
@@ -495,7 +507,109 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
             ));
         }
     }
-    let mod_data = parse_manifest_root(root);
+    warnings
+}
+
+/// Lossy-shape warnings for rewriting the manifest at
+/// `bytes` (caller has established it does not already
+/// match the model, so a save really rewrites it).
+fn manifest_rewrite_warnings(bytes: &[u8], existing: &ModData, mod_data: &ModData) -> Vec<String> {
+    // Through a trivia backing only the semantic drops
+    // remain; canonical fallback drops the shapes too.
+    let source_root = mod_data
+        .manifest_tree
+        .as_ref()
+        .or(existing.manifest_tree.as_ref());
+    let mut drops =
+        source_root.map_or_else(Vec::new, |root| manifest_semantic_warnings(root, mod_data));
+    if manifest_trivia_render(mod_data, Some(existing)).is_none() {
+        drops.extend(manifest_shape_warnings(bytes, |_| false));
+        if let Some(root) = source_root
+            && has_underscore_attr(root)
+        {
+            drops.push("attributes starting with '_' are dropped on save".to_owned());
+        }
+    }
+    if drops.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "mod.manifest edited save will drop/move: {}",
+            drops.join("; ")
+        )]
+    }
+}
+
+fn has_underscore_attr(node: &XmlNode) -> bool {
+    node.attrs.iter().any(|(name, _)| name.starts_with('_'))
+        || node.children.iter().any(has_underscore_attr)
+}
+
+/// A manifest parsed back from text-mode XML: the model
+/// (fields + carried tree, unknowns included) and the
+/// lossy-shape warnings the editor shows live.
+#[derive(Debug)]
+pub struct ManifestTextParse {
+    pub mod_data: ModData,
+    pub warnings: Vec<String>,
+}
+
+/// Parse mod-form text-mode XML into the manifest model.
+/// Strict like the other text editors: malformed XML is
+/// an error with line/column (the caller keeps the text
+/// intact and blocks switch/save), the root must stay
+/// `<kcd_mod>`, and shapes the model drops/moves warn
+/// instead of vanishing — duplicate known-field elements
+/// (patching keeps the first), a `modifies_level` that
+/// is not true/false. Comments/formatting ride the
+/// trivia backing and survive the save.
+/// Unknown elements/attributes are not warnings: they
+/// ride in the carried tree and survive the next form
+/// save/export. Field validation (blank name, invalid
+/// modid/supported version) stays with the form's save
+/// validation, warn-don't-block at parse time.
+pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextParse, String> {
+    let root = crate::xml::parse_str_detailed(text).map_err(|e| e.to_string())?;
+    if root.tag != "kcd_mod" {
+        return Err(crate::xml::XmlParseError::at_root(
+            text,
+            format!("expected root element <kcd_mod>, found <{}>", root.tag),
+        )
+        .to_string());
+    }
+    // Stage-4 backing from the buffer itself: comments,
+    // formatting and root text the user typed survive
+    // the switch back to the form and the save, so they
+    // are not warnings when the backing carries. The
+    // semantic drops patching still causes always warn.
+    let trivia = TypedTrivia::parse_str(text, clean_node(&root));
+    let mut mod_data = parse_manifest_root(root);
+    mod_data.manifest_trivia = trivia;
+    let mut warnings = Vec::new();
+    if mod_data.manifest_trivia.is_none() {
+        // BOM/CRLF excluded like the other text editors:
+        // the buffer is LF text, pasting CRLF is not a
+        // per-keystroke loss.
+        warnings.extend(manifest_shape_warnings(text.as_bytes(), |shape| {
+            matches!(
+                shape,
+                crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
+            )
+        }));
+        if let Some(root) = &mod_data.manifest_tree
+            && let Some(warning) = crate::xml::root_text_warning(root)
+        {
+            warnings.push(warning);
+        }
+        if let Some(root) = &mod_data.manifest_tree
+            && has_underscore_attr(root)
+        {
+            warnings.push("attributes starting with '_' are dropped on save".to_owned());
+        }
+    }
+    if let Some(root) = &mod_data.manifest_tree {
+        warnings.extend(manifest_semantic_warnings(root, &mod_data));
+    }
     Ok(ManifestTextParse { mod_data, warnings })
 }
 
@@ -511,7 +625,9 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
 /// into the carried tree — or the on-disk tree when the
 /// model never parsed one — so unknown fields/elements
 /// survive, including unknowns a text edit added, changed
-/// or removed. An existing
+/// or removed; through the trivia backing (stage 4) the
+/// patch lands in the original document, so comments,
+/// formatting and encoding survive too. An existing
 /// non-empty manifest that does not parse is an error, never
 /// a silent overwrite. Returns the lossy-shape warnings for
 /// a rewrite (see [`manifest_lossy_warnings`]) so callers
@@ -529,7 +645,14 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
             if manifest_matches_disk(&existing, mod_data) {
                 return Ok(Vec::new());
             }
-            let warnings = manifest_rewrite_warnings(&bytes);
+            let warnings = manifest_rewrite_warnings(&bytes, &existing, mod_data);
+            // Stage 4: patch into the original document
+            // (model's backing, else the disk one) so
+            // comments/formatting/encoding survive.
+            if let Some((_, content)) = manifest_trivia_render(mod_data, Some(&existing)) {
+                crate::util::write_atomic(&manifest, &content)?;
+                return Ok(warnings);
+            }
             // Carried tree wins (it holds text edits the
             // disk file does not); a model without one
             // patches the disk tree, preserving unknowns
@@ -551,7 +674,13 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
             )));
         }
     }
-    crate::util::write_atomic(&manifest, render_manifest(mod_data).as_bytes())?;
+    // No usable existing manifest: the model's own
+    // backing still renders in its original encoding.
+    let content = manifest_trivia_render(mod_data, None).map_or_else(
+        || render_manifest(mod_data).into_bytes(),
+        |(_, bytes)| bytes,
+    );
+    crate::util::write_atomic(&manifest, &content)?;
     Ok(Vec::new())
 }
 
@@ -1136,6 +1265,7 @@ impl ModData {
         // clobbered by the disk tree the full load parsed.
         if self.manifest_tree.is_some() {
             full.manifest_tree.clone_from(&self.manifest_tree);
+            full.manifest_trivia.clone_from(&self.manifest_trivia);
         }
         if !self.config.is_empty() {
             full.config.clone_from(&self.config);
