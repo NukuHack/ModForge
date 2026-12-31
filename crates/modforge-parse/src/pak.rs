@@ -302,7 +302,6 @@ where
             }
         }
     }
-    drop(zip);
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(budget.max(1))
@@ -785,9 +784,49 @@ fn write_pak_inner(
         let order = write_order(entries, verbatim);
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
-        for (name, data) in &order {
-            zip.start_file(name, zip_options_for(name))?;
-            data.write_to(&mut zip)?;
+        // Parallel entry compression (measured 2026-12-31):
+        // deflate level 9 dominates large-pack time and entries
+        // are independent, so above a size threshold each entry
+        // is compressed into its own in-memory zip on the
+        // shared worker pool (largest first) and raw-copied in
+        // write order. Same options per entry, so the pak is
+        // byte-identical to the sequential writer (pinned by
+        // test); below the threshold the sequential path keeps
+        // small exports allocation- and thread-free. The cap
+        // bounds the compressed bytes held in RAM — a huge
+        // re-pack still streams.
+        let total: u64 = order.iter().map(|(_, data)| data.len().unwrap_or(0)).sum();
+        let parallel = order.len() >= 8
+            && (8 * 1024 * 1024..=512 * 1024 * 1024).contains(&total)
+            && std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) > 1;
+        if parallel {
+            let mut slots: Vec<usize> = (0..order.len()).collect();
+            slots.sort_by_key(|&i| std::cmp::Reverse(order[i].1.len().unwrap_or(0)));
+            let compressed = crate::util::parallel_slots(
+                &slots,
+                usize::MAX,
+                crate::util::PanicPolicy::Resume,
+                |i| -> Result<Vec<u8>> {
+                    let (name, data) = &order[i];
+                    let mut cursor = std::io::Cursor::new(Vec::new());
+                    let mut one = zip::ZipWriter::new(&mut cursor);
+                    one.start_file(name, zip_options_for(name))?;
+                    data.write_to(&mut one)?;
+                    one.finish()?;
+                    Ok(cursor.into_inner())
+                },
+            );
+            for slot in compressed {
+                let bytes = slot.expect("parallel_slots fills every slot")?;
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+                let entry = archive.by_index(0)?;
+                zip.raw_copy_file(entry)?;
+            }
+        } else {
+            for (name, data) in &order {
+                zip.start_file(name, zip_options_for(name))?;
+                data.write_to(&mut zip)?;
+            }
         }
         let file = zip.finish()?;
         file.sync_all()?;

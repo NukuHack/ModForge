@@ -1266,7 +1266,10 @@ through a folder — and without silently renaming inner paths to canonical casi
 *Technical:* paks are ZIP; writing is deflate level 9, streaming media
 (`.ogg`/`.bk2`/`.mp3`) stored uncompressed like the official tool, sorted entries,
 timestamps clamped to the ZIP epoch — deterministic output, same input → same
-bytes. Pack streams files from disk (the folder is never held in RAM)
+bytes. Large packs (8+ entries, 8-512 MiB) compress entries in
+parallel and raw-copy them in order — same bytes, less wall time;
+the compressed entries are held in RAM for that path. Otherwise pack
+streams files from disk (the folder is never held in RAM)
 and a source changing mid-pack fails read-back verification instead of
 shipping torn bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
 paths, duplicate/case-colliding entries and zip bombs rejected before anything is

@@ -597,7 +597,12 @@ the current path hurts, then a before/after number.
 
 - Persistent on-disk vanilla index keyed by game version / pak
   mtimes. Parallel filtered loading fixed minute-long startup; a
-  cache adds invalidation complexity.
+  cache adds invalidation complexity. Measured 2026-12-31, not
+  landed: metadata/index scan of 200 mods (50-entry pak each)
+  70 ms incl. process start (`--list-mods`), full parse scan of
+  40 paks / 2,000 entries / 400k items 0.46 s (`--scan-paks`) —
+  rebuilding the index is not the startup cost; revisit only
+  with a full-game profile showing otherwise.
 - Scan/audit: borrowed count/shape helpers instead of deep-cloning
   trees, parallel per-pak. Single-threaded today; full-game audit
   completes in seconds-to-minutes.
@@ -609,10 +614,16 @@ the current path hurts, then a before/after number.
   zip handle in pak entry reads, relation-index chunk merge).
   Clone/allocation audit via benches + flamegraph on full-game
   load, fix top offenders only.
-- Parallel entry compression on export (`raw_copy_file`).
-  Deflate stays level 9: measured 23 MB synthetic table XML,
-  level 6 ~2× faster (213 vs 442 ms) but +5.8% size; mod exports
-  are small, size wins.
+- Parallel entry compression on export: landed 2026-12-31.
+  Entries ≥8 and 8-512 MiB total compress per-entry on the
+  worker pool (largest first) into in-memory zips, raw-copied
+  in write order; byte-identical output pinned by test.
+  Measured synthetic 200-entry / 39.6 MiB table-XML pak
+  (re-pack): 11.71 s → 8.96 s dev profile (-23%) on the
+  1.5-shared-CPU sandbox, identical md5. Deflate stays
+  level 9: measured 23 MB synthetic table XML, level 6 ~2×
+  faster (213 vs 442 ms) but +5.8% size; mod exports are
+  small, size wins.
 - Concrete hot spots found by audit (2026-12-17; line refs dropped
   2026-12-19 as they churn — grep the symbol), each 📊 before/after.
   Remaining: pak unpack/merge-execute all-RAM by signature
@@ -660,9 +671,14 @@ the current path hurts, then a before/after number.
   Each remaining item has an
   in-repo cached precedent; fix opportunistically, measure the
   big ones.
-- Binary-size experiment: `opt-level = "s"` vs `3` + fat LTO,
-  size against perf timings. Keep `panic = "unwind"`
-  (`catch_unwind` job isolation).
+- Binary-size experiment: measured 2026-12-31, kept
+  `opt-level = 3` + fat LTO. `opt-level = "s"` (same fat LTO):
+  28,684,952 → 21,494,264 B (-25%; gzip -9 12.82 → 9.69 MB),
+  but `--scan-paks` 40 paks/400k items 0.457 → 0.509 s
+  median (+11%) and 39.6 MiB re-pack 1.76 → 1.82 s (+3%);
+  `--list-mods` unchanged (70 ms). ~3 MB download saving is
+  not worth double-digit parse cost at base-game scale.
+  Keep `panic = "unwind"` (`catch_unwind` job isolation).
 
 ## Tier 6 — Code health
 
