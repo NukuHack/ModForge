@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>Mannequin 伴隨檔案編輯器</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald 任務/對話圖</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>唯讀圖：拖動平移，Ctrl+滾輪或 +/- 縮放，點擊節點查看詳情。邊僅在引用屬性命名同一條目中的另一個節點時出現——未知形狀只顯示條目節點，絕不虛構邊。結構編輯在下方 Raw Form 樹 | Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>搜尋節點…</Cell>
+	</Row>
 </Table>

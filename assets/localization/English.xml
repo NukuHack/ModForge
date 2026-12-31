@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Mannequin companion editor</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald quest/dialog graph</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Read-only graph: drag to pan, Ctrl+scroll or +/- to zoom, click a node for detail. An edge exists only where a reference attribute names another node in the same entry — unknown shapes show entry nodes, never fabricated edges. Structural edits live in the Raw Form tree | Text below.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Search nodes…</Cell>
+	</Row>
 </Table>

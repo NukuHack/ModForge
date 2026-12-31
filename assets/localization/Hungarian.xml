@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>Mannequin kísérőfájl-szerkesztő</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald küldetés/párbeszéd gráf</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Csak olvasható gráf: húzás pásztázáshoz, Ctrl+görgetés vagy +/- nagyításhoz, kattintás csomópontra a részletekért. Él csak ott van, ahol hivatkozási attribútum ugyanazon bejegyzés másik csomópontját nevezi meg — ismeretlen alakok bejegyzés-csomópontokat mutatnak, sosem kitalált éleket. Szerkezeti szerkesztés a Raw Form fa | Text részben lent.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Csomópontok keresése…</Cell>
+	</Row>
 </Table>

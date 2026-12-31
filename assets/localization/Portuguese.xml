@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Editor de arquivos complementares Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Grafo de missões/diálogos Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Grafo somente leitura: arraste para mover, Ctrl+rolagem ou +/- para zoom, clique num nó para detalhes. Uma aresta só existe quando um atributo de referência nomeia outro nó da mesma entrada — formas desconhecidas mostram nós de entrada, nunca arestas inventadas. Edições estruturais ficam na árvore Raw Form | Text abaixo.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Pesquisar nós…</Cell>
+	</Row>
 </Table>

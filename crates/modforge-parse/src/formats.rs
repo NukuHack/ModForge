@@ -892,6 +892,9 @@ pub use scene::{
 mod typed;
 pub use typed::{typed_summary, TypedKind, TypedSummary};
 
+mod skald_graph;
+pub use skald_graph::{skald_graph, SkaldGraph, SkaldGraphEdge, SkaldGraphNode};
+
 #[cfg(test)]
 mod tests;
 

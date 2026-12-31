@@ -570,3 +570,61 @@ fn typed_summary_database_sections_and_companions() {
     assert!(typed_summary(&crate::xml::parse_str("<Database/>").unwrap(), 10).is_none());
     assert!(typed_summary(&crate::xml::parse_str("<Prefab/>").unwrap(), 10).is_none());
 }
+
+#[test]
+fn skald_graph_nodes_edges_and_no_fabrication() {
+    let root = crate::xml::parse_str(
+        r#"<Database><Skald>
+          <Quest name="q1">
+            <Nodes>
+              <Node id="start" next="mid"/>
+              <Node id="mid"><Node id="inner" next="end"/></Node>
+              <Node id="end"/>
+              <Node id="end"/>
+              <Node next="nowhere"/>
+            </Nodes>
+            <EdgeVertices><Edge from="start" to="end"/></EdgeVertices>
+            <Text><Line id="not-a-node"/></Text>
+          </Quest>
+          <Dialog name="d1"><Dialogue><Line id="start" next="q1"/></Dialogue></Dialog>
+        </Skald></Database>"#,
+    )
+    .unwrap();
+    let graph = skald_graph(&root, 100).unwrap();
+    // Entry + 4 identified Nodes (dup kept as a node) + dialog entry/line.
+    assert_eq!(graph.total_nodes, 8);
+    assert_eq!(graph.nodes[0].label, "q1");
+    assert_eq!(graph.nodes[0].layer, 0);
+    assert_eq!(graph.nodes[1].label, "start");
+    assert_eq!(graph.nodes[1].path, [0, 0, 0, 0]);
+    assert!(graph
+        .warnings
+        .iter()
+        .any(|w| w.contains("duplicate node identity")));
+    let edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|e| {
+            (
+                graph.nodes[e.from].label.as_str(),
+                graph.nodes[e.to].label.as_str(),
+                e.via.as_str(),
+            )
+        })
+        .collect();
+    assert!(edges.contains(&("start", "mid", "next")), "{edges:?}");
+    assert!(edges.contains(&("inner", "end", "next")), "{edges:?}");
+    assert!(edges.contains(&("start", "end", "to")), "{edges:?}");
+    // Cross-entry reference (dialog line -> q1) and dangling
+    // next="nowhere" fabricate nothing; Text ids are not nodes.
+    assert!(!edges
+        .iter()
+        .any(|(from, to, _)| *from == "start" && *to == "q1"));
+    assert!(!graph.nodes.iter().any(|n| n.label == "not-a-node"));
+    // Cap bounds nodes; total still covers the document.
+    let capped = skald_graph(&root, 2).unwrap();
+    assert_eq!(capped.nodes.len(), 2);
+    assert_eq!(capped.total_nodes, 8);
+    assert!(skald_graph(&crate::xml::parse_str("<database/>").unwrap(), 10).is_none());
+    assert!(skald_graph(&crate::xml::parse_str("<Database/>").unwrap(), 10).is_none());
+}

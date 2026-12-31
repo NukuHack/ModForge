@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cel
 		<Cell/>
 		<Cell>Editor file companion Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Grafo missioni/dialoghi Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Grafo in sola lettura: trascina per spostare, Ctrl+rotella o +/- per zoom, clicca un nodo per i dettagli. Un arco esiste solo se un attributo di riferimento nomina un altro nodo della stessa voce — le forme sconosciute mostrano nodi voce, mai archi inventati. Le modifiche strutturali sono nell'albero Raw Form | Text sotto.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Cerca nodi…</Cell>
+	</Row>
 </Table>

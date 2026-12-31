@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>Éditeur de fichiers compagnons Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Graphe quêtes/dialogues Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Graphe en lecture seule : glisser pour déplacer, Ctrl+molette ou +/- pour zoomer, cliquer un nœud pour le détail. Une arête n'existe que si un attribut de référence nomme un autre nœud de la même entrée — les formes inconnues montrent les nœuds d'entrée, jamais d'arêtes inventées. Les modifications structurelles sont dans l'arbre Raw Form | Text ci-dessous.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Rechercher des nœuds…</Cell>
+	</Row>
 </Table>

@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>Mannequin コンパニオンエディター</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald クエスト/ダイアロググラフ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>読み取り専用グラフ：ドラッグでパン、Ctrl+スクロールまたは +/- でズーム、ノードをクリックで詳細。エッジは参照属性が同じエントリの別ノードを指す場合のみ存在します——未知の形状はエントリノードのみ表示し、エッジを捏造しません。構造編集は下の Raw Form ツリー | Text で。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>ノードを検索…</Cell>
+	</Row>
 </Table>

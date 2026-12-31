@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell/>
 		<Cell>Редактор сопутствующих файлов Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Граф заданий/диалогов Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Граф только для чтения: перетаскивание — панорама, Ctrl+колесо или +/- — масштаб, клик по узлу — детали. Ребро существует только когда ссылочный атрибут называет другой узел той же записи — неизвестные формы показывают узлы записей, никогда выдуманные рёбра. Структурные правки — в Raw Form дереве | Text ниже.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Поиск узлов…</Cell>
+	</Row>
 </Table>

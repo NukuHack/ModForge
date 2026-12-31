@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>Mannequin-Begleitdatei-Editor</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald Quest-/Dialoggraph</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Nur-Lese-Graph: Ziehen zum Schwenken, Strg+Scrollen oder +/- zum Zoomen, Knoten anklicken für Details. Eine Kante existiert nur, wenn ein Referenzattribut einen anderen Knoten desselben Eintrags nennt — unbekannte Formen zeigen Eintragsknoten, nie erfundene Kanten. Strukturelle Edits stehen im Raw Form-Baum | Text unten.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Knoten suchen…</Cell>
+	</Row>
 </Table>

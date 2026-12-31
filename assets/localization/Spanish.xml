@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>Editor de archivos complementarios Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Grafo de misiones/diálogos Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Grafo de solo lectura: arrastra para desplazar, Ctrl+rueda o +/- para zoom, haz clic en un nodo para ver detalle. Una arista solo existe cuando un atributo de referencia nombra otro nodo de la misma entrada — las formas desconocidas muestran nodos de entrada, nunca aristas inventadas. Las ediciones estructurales están en el árbol Raw Form | Text de abajo.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Buscar nodos…</Cell>
+	</Row>
 </Table>

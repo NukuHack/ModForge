@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 		<Cell/>
 		<Cell>Mannequin 伴随文件编辑器</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald 任务/对话图</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>只读图：拖动平移，Ctrl+滚轮或 +/- 缩放，点击节点查看详情。边仅在引用属性命名同一条目中的另一个节点时出现——未知形状只显示条目节点，绝不虚构边。结构编辑在下方 Raw Form 树 | Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>搜索节点…</Cell>
+	</Row>
 </Table>

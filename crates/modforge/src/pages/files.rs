@@ -1242,6 +1242,7 @@ impl App {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files
             && !self.delta_detail_ui(ui, target, entry)
+            && !self.skald_detail_ui(ui, target, entry)
             && !self.movie_detail_ui(ui, target, entry)
         {
             self.typed_preview_ui(ui, target, entry);
@@ -1565,6 +1566,290 @@ impl App {
         if let Some(reference) = clicked_ref {
             self.goto_scene_ref(&reference);
         }
+        true
+    }
+
+    /// Skald quest/dialog graph (read-only MVP): nodes are
+    /// entries plus identified `Nodes`/`Elements`/`Dialogue`
+    /// descendants, edges only where a reference attribute
+    /// names another node in the same entry — unknown
+    /// shapes show entry nodes, never fabricated edges.
+    /// Pan/zoom/search/select with a detail panel; safe
+    /// identity field edits land in the same DOM the Raw
+    /// Form/Text section serializes. No structural graph
+    /// editing. View state lives in egui memory keyed by
+    /// file, so layout is stable across frames and nothing
+    /// autoloads (the detail parse already happened on the
+    /// file worker).
+    fn skald_detail_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        entry: &IndexedFile,
+    ) -> bool {
+        use modforge_core::formats::{scene_row_mut, skald_graph, SceneField};
+        let is_skald = self
+            .files_state(target)
+            .detail
+            .as_ref()
+            .and_then(|d| d.xml.as_ref())
+            .is_some_and(|xml| skald_graph(&xml.root, 1).is_some());
+        if !is_skald {
+            return false;
+        }
+        let (title, hint, search_hint, text_mode_note) = (
+            self.t("ui_skald_graph"),
+            self.t("ui_skald_hint"),
+            self.t("ui_skald_search"),
+            self.t("ui_scene_text_mode"),
+        );
+        #[derive(Clone, Default)]
+        struct GraphView {
+            pan: egui::Vec2,
+            zoom: f32,
+            search: String,
+            selected: Option<Vec<usize>>,
+        }
+        let view_id = egui::Id::unique(("skald_graph", &entry.inner));
+        let mut view: GraphView = ui.data_mut(|data| data.get_temp(view_id).unwrap_or_default());
+        if view.zoom <= 0.0 {
+            view.zoom = 1.0;
+        }
+        let Some(mut detail) = self.files_state_mut(target).detail.take() else {
+            return true;
+        };
+        let mut changed = false;
+        if let Some(xml) = &mut detail.xml
+            && let Some(graph) = skald_graph(&xml.root, 400)
+        {
+            ui.label(egui::RichText::new(&title).strong().color(ACCENT));
+            muted_small(
+                ui,
+                format!(
+                    "{} node(s) · {} edge(s)",
+                    graph.total_nodes,
+                    graph.edges.len()
+                ),
+            );
+            warning_line(ui, "Skald", &graph.warnings);
+            muted_small(ui, hint);
+            let text_mode = detail.text.is_some();
+            if text_mode {
+                ui.label(
+                    egui::RichText::new(text_mode_note)
+                        .color(WARNING)
+                        .size(12.0),
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut view.search)
+                        .hint_text(&search_hint)
+                        .desired_width(220.0),
+                );
+                if ui.button("−").clicked() {
+                    view.zoom = (view.zoom / 1.25).clamp(0.2, 3.0);
+                }
+                if ui.button("+").clicked() {
+                    view.zoom = (view.zoom * 1.25).clamp(0.2, 3.0);
+                }
+                if ui.button("Reset view").clicked() {
+                    view.pan = egui::Vec2::ZERO;
+                    view.zoom = 1.0;
+                }
+            });
+            // Search matches select (and reveal in the
+            // detail panel); the canvas highlight follows.
+            let query = view.search.trim().to_lowercase();
+            if !query.is_empty() {
+                let mut shown = 0;
+                for node in &graph.nodes {
+                    if shown >= 20 {
+                        break;
+                    }
+                    if node.label.to_lowercase().contains(&query)
+                        || node.kind.to_lowercase().contains(&query)
+                    {
+                        shown += 1;
+                        let selected = view.selected.as_ref() == Some(&node.path);
+                        if ui
+                            .selectable_label(
+                                selected,
+                                format!("{} — {} · {}", node.label, node.kind, node.section),
+                            )
+                            .clicked()
+                        {
+                            view.selected = Some(node.path.clone());
+                        }
+                    }
+                }
+            }
+            let node_size = egui::vec2(170.0, 26.0);
+            let pos_of = |node: &modforge_core::formats::SkaldGraphNode| {
+                egui::pos2(
+                    16.0 + node.layer as f32 * 210.0,
+                    16.0 + node.row as f32 * 36.0,
+                )
+            };
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 300.0),
+                egui::Sense::click_and_drag(),
+            );
+            if response.dragged() {
+                view.pan += response.drag_delta();
+            }
+            if response.hovered() {
+                let (scroll, ctrl) = ui.input(|input| {
+                    (
+                        input.smooth_scroll_delta.y,
+                        input.modifiers.ctrl || input.modifiers.command,
+                    )
+                });
+                if ctrl && scroll != 0.0 {
+                    view.zoom = (view.zoom * (scroll * 0.001).exp()).clamp(0.2, 3.0);
+                }
+            }
+            let to_screen = |pos: egui::Pos2| rect.min + view.pan + (pos.to_vec2() * view.zoom);
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
+            {
+                view.selected = graph
+                    .nodes
+                    .iter()
+                    .rev()
+                    .find(|node| {
+                        egui::Rect::from_min_size(to_screen(pos_of(node)), node_size * view.zoom)
+                            .contains(pointer)
+                    })
+                    .map(|node| node.path.clone());
+            }
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+            for edge in &graph.edges {
+                let (Some(from), Some(to)) = (graph.nodes.get(edge.from), graph.nodes.get(edge.to))
+                else {
+                    continue;
+                };
+                let start = to_screen(pos_of(from) + egui::vec2(node_size.x, node_size.y / 2.0));
+                let end = to_screen(pos_of(to) + egui::vec2(0.0, node_size.y / 2.0));
+                painter.line_segment([start, end], egui::Stroke::new(1.0_f32, MUTED));
+                painter.circle_filled(end, 2.5, MUTED);
+            }
+            for node in &graph.nodes {
+                let node_rect =
+                    egui::Rect::from_min_size(to_screen(pos_of(node)), node_size * view.zoom);
+                if !rect.intersects(node_rect) {
+                    continue;
+                }
+                let selected = view.selected.as_ref() == Some(&node.path);
+                let matched = !query.is_empty() && node.label.to_lowercase().contains(&query);
+                let fill = if selected {
+                    ACCENT
+                } else if node.layer == 0 {
+                    ui.visuals().widgets.active.bg_fill
+                } else {
+                    ui.visuals().widgets.inactive.bg_fill
+                };
+                painter.rect_filled(node_rect, 4.0, fill);
+                if matched && !selected {
+                    painter.rect_stroke(
+                        node_rect,
+                        4.0,
+                        egui::Stroke::new(1.5_f32, WARNING),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let text_color = if selected {
+                    egui::Color32::WHITE
+                } else {
+                    ui.visuals().text_color()
+                };
+                painter.text(
+                    node_rect.min + egui::vec2(6.0, node_rect.height() / 2.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{} · {}", node.label, node.kind),
+                    egui::FontId::proportional(12.0 * view.zoom.clamp(0.6, 1.4)),
+                    text_color,
+                );
+            }
+            if graph.total_nodes > graph.nodes.len() {
+                muted_small(
+                    ui,
+                    self.tf(
+                        "ui_scene_more",
+                        &[&(graph.total_nodes - graph.nodes.len()).to_string()],
+                    ),
+                );
+            }
+            // Detail panel: identity fields editable in
+            // place (present attributes only), everything
+            // else read-only here and editable in Raw below.
+            if let Some(path) = view.selected.clone()
+                && let Some(node) = graph.nodes.iter().find(|node| node.path == path)
+            {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} — {} · {}",
+                        node.label, node.kind, node.section
+                    ))
+                    .strong(),
+                );
+                if let Some(element) = scene_row_mut(&mut xml.root, &path) {
+                    if !text_mode {
+                        for attr in ["name", "Name", "id", "Id", "guid", "Guid"] {
+                            if let Some(value) = element.attr(attr) {
+                                let field = SceneField {
+                                    attr: attr.to_owned(),
+                                    value: value.to_owned(),
+                                    numeric: false,
+                                };
+                                changed |= scene_field_ui(ui, element, &field);
+                            }
+                        }
+                    }
+                    let attrs: Vec<String> = element
+                        .attrs
+                        .iter()
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect();
+                    if !attrs.is_empty() {
+                        muted_small(ui, attrs.join(" · "));
+                    }
+                    if !element.children.is_empty() {
+                        muted_small(
+                            ui,
+                            element
+                                .children
+                                .iter()
+                                .map(|child| {
+                                    if child.children.is_empty() {
+                                        format!("<{}>", child.tag)
+                                    } else {
+                                        format!("<{}> ({})", child.tag, child.children.len())
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        );
+                    }
+                }
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(view_id, view));
+        if changed && let Some(xml) = &detail.xml {
+            let text = xml.serialize();
+            detail.dirty = detail
+                .saved_text
+                .as_ref()
+                .is_some_and(|saved| text != *saved);
+            detail.preview = FilePreview::Text {
+                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+            };
+            detail.novel = xml.novel_shapes();
+        }
+        self.files_state_mut(target).detail = Some(detail);
         true
     }
 

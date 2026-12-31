@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>Editor doprovodných souborů Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Graf úkolů/dialogů Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Graf jen pro čtení: táhněte pro posun, Ctrl+kolečko nebo +/- pro zoom, klikněte na uzel pro detail. Hrana vznikne jen když referenční atribut pojmenuje jiný uzel téhož záznamu — neznámé tvary ukazují jen uzly záznamů, nikdy vymyšlené hrany. Strukturální úpravy jsou v Raw Form stromu | Text níže.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Hledat uzly…</Cell>
+	</Row>
 </Table>

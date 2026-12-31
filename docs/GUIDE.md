@@ -929,7 +929,20 @@ fall back to the canonical writer. STORM documents patch the same way
 same way when a single source table contributed the language.
 Skald databases and GameXml-registry documents carry exact
 backings too: ordered children/text and unknown sections stay
-in position on an edited save, unedited is byte-identical.
+in position on an edited save, unedited is byte-identical. A Skald
+`<Database>` also gets a read-only quest/dialog graph in Files
+detail: entry nodes plus identified `Nodes`/`Elements`/`Dialogue`
+descendants, pan (drag) / zoom (Ctrl+scroll or +/−) / search /
+click-to-select with a detail panel whose identity fields
+(`name`/`id`/`guid`, present attributes only) edit in place like
+the typed delta. An edge exists only where a reference attribute
+(`from`/`to`/`next`/`parent`/…) names another node in the same
+entry — with no real Skald corpus to prove node/edge spellings
+against, unknown shapes show entry nodes and never fabricated
+edges, and duplicate node identities are named (edges use the
+first). 400 nodes shown, counts cover the whole file; no
+structural graph editing — that stays in the Raw Form tree | Text
+below, and Text mode pauses the identity fields.
 An edited manifest save patches known fields into the original
 document the same way (comments, formatting, declaration encoding
 and unknown fields/elements survive; the text-mode seed shows the

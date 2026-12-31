@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Edytor plików towarzyszących Mannequin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Graf zadań/dialogów Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Graf tylko do odczytu: przeciągaj, aby przesuwać, Ctrl+scroll lub +/- aby powiększać, kliknij węzeł po szczegóły. Krawędź istnieje tylko, gdy atrybut referencji nazywa inny węzeł tego samego wpisu — nieznane kształty pokazują węzły wpisów, nigdy wymyślonych krawędzi. Edycje strukturalne są w drzewie Raw Form | Text poniżej.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Szukaj węzłów…</Cell>
+	</Row>
 </Table>

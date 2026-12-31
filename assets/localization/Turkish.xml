@@ -2060,4 +2060,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>Mannequin eşlik dosyası düzenleyicisi</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald görev/diyalog grafı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Salt okunur graf: kaydırmak için sürükle, yakınlaştırmak için Ctrl+kaydırma veya +/-, ayrıntı için düğüme tıkla. Kenar yalnızca başvuru özniteliği aynı girdideki başka bir düğümü adlandırdığında vardır — bilinmeyen şekiller girdi düğümlerini gösterir, asla uydurma kenar göstermez. Yapısal düzenlemeler aşağıdaki Raw Form ağacı | Text bölümünde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Düğüm ara…</Cell>
+	</Row>
 </Table>
