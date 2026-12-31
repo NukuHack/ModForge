@@ -636,7 +636,20 @@ game folder (loose `Data/` and `Data/*.pak` entries) and
 `--xsd-check <schema> <file.xml>` validates one document against one
 schema (exit 1 on violations). `xs:pattern` facets are named as
 unverifiable rather than guessed (no regex engine in the tree, and
-XSD patterns are implicitly anchored). UUIDs are kept verbatim — the game is more forgiving than the UUID
+XSD patterns are implicitly anchored). The Files detail also has a
+schema-derived editor form (2026-12-31): **Load schema form…**
+(explicit click, nothing autoloads) discovers the document's schema
+— declared `noNamespaceSchemaLocation` first, else file-stem match —
+in the already-loaded index and the game folder on a worker, then
+every schema-declared element renders as a typed form row (enum
+combo, boolean checkbox, numeric/text fields, required `*` with an
+Add button seeding fixed/default/first-enum, remove for optional
+attributes) with live enum/range/type/length problems in the same
+wording `--validate` uses. Edits touch exactly one attribute in the
+same DOM the Raw Form tree | Text section serializes, so unknown
+attributes (shown as preserved), unknown elements, comments and
+layout survive via the trivia serializer; pattern facets show as
+not verified. Rows cap at 50 with the total named. UUIDs are kept verbatim — the game is more forgiving than the UUID
 standard and some mods abuse that. Nested XML attributes (a ClothingMaterial
 row can contain hundreds of nested `Material` nodes) get a bounded preview —
 name, a few scalar fields, child/descendant counts and the first child names —

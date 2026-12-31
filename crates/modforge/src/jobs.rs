@@ -236,6 +236,10 @@ pub enum JobMsg {
     /// XSD schema discovered+read on a worker for the
     /// Files-detail form (location, schema display name +
     /// schema or named failure).
+    XsdSchemaLoaded(
+        String,
+        Result<(String, modforge_core::xsd::XsdSchema), String>,
+    ),
     /// Texture replace encoded on a worker, awaiting the
     /// confirm modal (plan names every write/removal);
     /// bool = reload the Textures index after applying.

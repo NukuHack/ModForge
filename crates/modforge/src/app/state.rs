@@ -564,6 +564,7 @@ pub struct BrowserState {
     pub texture_thumb_pending: std::collections::HashSet<String>,
     /// XSD-derived editor form for one Files detail
     /// (explicit load click only, never autoloaded).
+    pub xsd_form: Option<XsdFormState>,
 
     /// Navigation-funnel selection waiting for its kind to
     /// load for its source (relation / editor jump / Show
@@ -699,6 +700,7 @@ impl Default for BrowserState {
             texture_compare_index: None,
             texture_thumbs: modforge_core::tex::thumbnail::LruCache::new(128, 4 * 1024 * 1024),
             texture_thumb_pending: std::collections::HashSet::new(),
+            xsd_form: None,
             pending_selection: None,
             row_raw: None,
             list_visible: None,
@@ -709,6 +711,16 @@ impl Default for BrowserState {
 
 /// Loaded schema for the XSD form in Files detail,
 /// keyed by the file location it was loaded for.
+pub struct XsdFormState {
+    pub location: String,
+    /// Display path of the discovered schema used.
+    pub schema_name: String,
+    pub schema: Option<modforge_core::xsd::XsdSchema>,
+    /// Named failure (no schema discovered / unreadable).
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
 /// One list thumbnail: uploaded handle, or `None` for a
 /// cached decode failure (placeholder shows, no retry
 /// until eviction).

@@ -38,6 +38,7 @@ pub struct XsdAttr {
     /// restriction at parse time.
     pub ty: String,
     pub required: bool,
+    pub default: Option<String>,
     pub fixed: Option<String>,
     pub enumeration: Vec<String>,
     pub pattern: Option<String>,
@@ -149,6 +150,7 @@ fn parse_attr(node: &XmlNode, simple: &BTreeMap<String, SimpleType>) -> Option<X
         name,
         ty,
         required: node.attr("use") == Some("required"),
+        default: node.attr("default").map(str::to_owned),
         fixed: node.attr("fixed").map(str::to_owned),
         enumeration: restriction.map_or_else(Vec::new, |r| r.enumeration.clone()),
         pattern: restriction.and_then(|r| r.pattern.clone()),
@@ -531,6 +533,205 @@ pub fn declared_schema_name(root: &XmlNode) -> Option<String> {
         (local(name) == "noNamespaceSchemaLocation")
             .then(|| value.rsplit(['/', '\\']).next().unwrap_or(value).to_owned())
     })
+}
+
+// --- Schema-derived editor form ------------------------------------
+//
+// The typed form behind "more .xsd-derived editors": any
+// discovered schema (not just item.xsd) yields editable
+// rows for the elements it declares, wherever they sit in
+// the document. Fields carry the schema facts the editor
+// renders (enum choices, numeric/boolean kind, required,
+// default/fixed) and the live validation problem for the
+// current value — the same `value_problem` the validator
+// uses, so form and `--validate` never disagree. Unknown
+// attributes/elements are listed as preserved, never
+// edited or dropped: applying an edit touches exactly one
+// attribute in the DOM, so the trivia-preserving
+// serializer keeps comments/layout/unknowns in place.
+
+/// How a form field edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormFieldKind {
+    Text,
+    Integer,
+    Number,
+    Boolean,
+    Enum,
+}
+
+impl XsdAttr {
+    #[must_use]
+    pub fn field_kind(&self) -> FormFieldKind {
+        if self.enumeration.is_empty() {
+            match self.ty.as_str() {
+                "boolean" => FormFieldKind::Boolean,
+                "decimal" | "float" | "double" => FormFieldKind::Number,
+                "byte" | "short" | "int" | "long" | "integer" | "nonNegativeInteger"
+                | "positiveInteger" | "unsignedByte" | "unsignedShort" | "unsignedInt"
+                | "unsignedLong" => FormFieldKind::Integer,
+                _ => FormFieldKind::Text,
+            }
+        } else {
+            FormFieldKind::Enum
+        }
+    }
+    /// Live problem for a candidate value (`None` value =
+    /// attribute absent): required-missing, enum/range/
+    /// type/length/fixed — validator-identical wording.
+    #[must_use]
+    pub fn problem_for(&self, value: Option<&str>) -> Option<String> {
+        match value {
+            None if self.required => Some(format!(
+                "required attribute \"{}\" ({}) is missing",
+                self.name, self.ty
+            )),
+            None => None,
+            Some(value) => value_problem(self, value),
+        }
+    }
+}
+
+/// One editable field of a form row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XsdFormField {
+    pub attr: XsdAttr,
+    pub value: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// One schema-declared element as a form row: DOM path
+/// (child indices from the root), human label, declared
+/// fields in schema order, and the unknown attributes
+/// present on the element (preserved verbatim).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XsdFormRow {
+    pub path: Vec<usize>,
+    pub label: String,
+    pub fields: Vec<XsdFormField>,
+    pub unknown_attrs: Vec<(String, String)>,
+}
+
+/// Form rows for every schema-declared element in the
+/// document (document order, capped at `cap` rows; second
+/// value is the uncapped total so the UI can name what it
+/// is not showing).
+#[must_use]
+pub fn form_rows(schema: &XsdSchema, root: &XmlNode, cap: usize) -> (Vec<XsdFormRow>, usize) {
+    fn walk(
+        schema: &XsdSchema,
+        node: &XmlNode,
+        path: &mut Vec<usize>,
+        rows: &mut Vec<XsdFormRow>,
+        total: &mut usize,
+        cap: usize,
+        depth: usize,
+    ) {
+        if depth > 64 {
+            return;
+        }
+        if let Some(element) = schema.element(&node.tag) {
+            *total += 1;
+            if rows.len() < cap {
+                let fields = element
+                    .attrs
+                    .iter()
+                    .map(|attr| {
+                        let value = node.attr(&attr.name).map(str::to_owned);
+                        let problem = attr.problem_for(value.as_deref());
+                        XsdFormField {
+                            attr: attr.clone(),
+                            value,
+                            problem,
+                        }
+                    })
+                    .collect();
+                let unknown_attrs = node
+                    .attrs
+                    .iter()
+                    .filter(|(name, _)| {
+                        !name.starts_with("xmlns")
+                            && !name.contains(':')
+                            && !element.attrs.iter().any(|a| &a.name == name)
+                    })
+                    .cloned()
+                    .collect();
+                rows.push(XsdFormRow {
+                    path: path.clone(),
+                    label: row_label(node),
+                    fields,
+                    unknown_attrs,
+                });
+            }
+        }
+        for (i, child) in node.children.iter().enumerate() {
+            path.push(i);
+            walk(schema, child, path, rows, total, cap, depth + 1);
+            path.pop();
+        }
+    }
+    let mut rows = Vec::new();
+    let mut total = 0;
+    walk(schema, root, &mut Vec::new(), &mut rows, &mut total, cap, 0);
+    (rows, total)
+}
+
+/// Apply one form edit at a row path: set (`Some`) or
+/// remove (`None`) exactly that attribute, preserving
+/// attribute order and every unknown attribute/element.
+/// False when the path no longer resolves (stale form).
+pub fn apply_form_edit(
+    root: &mut XmlNode,
+    path: &[usize],
+    attr_name: &str,
+    value: Option<&str>,
+) -> bool {
+    let mut node = root;
+    for &index in path {
+        let Some(child) = node.children.get_mut(index) else {
+            return false;
+        };
+        node = child;
+    }
+    match value {
+        Some(value) => node.set_attr(attr_name, value.to_owned()),
+        None => node.attrs.retain(|(name, _)| name != attr_name),
+    }
+    true
+}
+
+/// Which discovered schema a document uses: its declared
+/// `noNamespaceSchemaLocation` first, else a schema whose
+/// stem matches the document's file stem (`item.xml` →
+/// `item.xsd`), case-insensitively. `available` are
+/// display paths from [`discover_schemas`] or an index;
+/// the returned value is the matching entry verbatim.
+#[must_use]
+pub fn schema_for_document(root: &XmlNode, inner: &str, available: &[String]) -> Option<String> {
+    let file_name = |path: &str| {
+        path.rsplit(['/', '\\', ':'])
+            .next()
+            .unwrap_or(path)
+            .to_owned()
+    };
+    if let Some(declared) = declared_schema_name(root)
+        && let Some(found) = available
+            .iter()
+            .find(|candidate| file_name(candidate).eq_ignore_ascii_case(&declared))
+    {
+        return Some(found.clone());
+    }
+    let stem = file_name(inner);
+    let stem = stem.rsplit_once('.').map_or(stem.as_str(), |(s, _)| s);
+    available
+        .iter()
+        .find(|candidate| {
+            let name = file_name(candidate);
+            name.rsplit_once('.').is_some_and(|(s, ext)| {
+                ext.eq_ignore_ascii_case("xsd") && s.eq_ignore_ascii_case(stem)
+            })
+        })
+        .cloned()
 }
 
 /// Discover `.xsd` files in a game folder: loose under

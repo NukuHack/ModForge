@@ -91,3 +91,97 @@ fn discovery_finds_loose_schemas() {
     assert!(schema.element("Widget").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn form_rows_fields_problems_and_unknown_preserved() {
+    let schema = parse_xsd(
+        br#"<?xml version="1.0"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:simpleType name="Quality">
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="low"/><xs:enumeration value="high"/>
+            </xs:restriction>
+          </xs:simpleType>
+          <xs:element name="Widget">
+            <xs:complexType>
+              <xs:attribute name="Id" type="xs:string" use="required"/>
+              <xs:attribute name="Count" type="xs:int" default="1">
+                <xs:simpleType><xs:restriction base="xs:int">
+                  <xs:minInclusive value="0"/><xs:maxInclusive value="10"/>
+                </xs:restriction></xs:simpleType>
+              </xs:attribute>
+              <xs:attribute name="Quality" type="Quality"/>
+              <xs:attribute name="Enabled" type="xs:boolean"/>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>"#,
+        "widget.xsd",
+    )
+    .expect("schema");
+    let mut root = parse(
+        br#"<database><!-- keep me --><Group><Widget Id="w1" Count="99" Quality="mid" Custom="keep"/></Group></database>"#,
+    )
+    .expect("doc");
+    let (rows, total) = form_rows(&schema, &root, 10);
+    assert_eq!(total, 1);
+    let row = &rows[0];
+    assert_eq!(row.path, vec![0, 0]);
+    assert_eq!(row.unknown_attrs, vec![("Custom".into(), "keep".into())]);
+    let field = |name: &str| row.fields.iter().find(|f| f.attr.name == name).expect(name);
+    assert_eq!(field("Count").attr.field_kind(), FormFieldKind::Integer);
+    assert_eq!(field("Count").attr.default.as_deref(), Some("1"));
+    assert!(field("Count")
+        .problem
+        .as_deref()
+        .is_some_and(|p| p.contains("<= 10")));
+    assert_eq!(field("Quality").attr.field_kind(), FormFieldKind::Enum);
+    assert!(field("Quality").problem.is_some());
+    assert_eq!(field("Enabled").attr.field_kind(), FormFieldKind::Boolean);
+    assert!(field("Enabled").problem.is_none());
+    // Edit exactly one attribute; unknown + order survive.
+    assert!(apply_form_edit(&mut root, &row.path, "Count", Some("3")));
+    assert!(apply_form_edit(
+        &mut root,
+        &row.path,
+        "Enabled",
+        Some("true")
+    ));
+    let (rows, _) = form_rows(&schema, &root, 10);
+    assert!(rows[0]
+        .fields
+        .iter()
+        .all(|f| f.problem.is_none() || f.attr.name == "Quality"));
+    assert_eq!(rows[0].unknown_attrs.len(), 1);
+    let widget = &root.children[0].children[0];
+    assert_eq!(widget.attr("Custom"), Some("keep"));
+    assert_eq!(widget.attrs[0].0, "Id");
+    // Removal + stale path.
+    assert!(apply_form_edit(&mut root, &row.path, "Enabled", None));
+    assert!(!apply_form_edit(&mut root, &[9, 9], "Count", Some("1")));
+    // Cap names the total.
+    let (capped, total) = form_rows(&schema, &root, 0);
+    assert!(capped.is_empty() && total == 1);
+}
+
+#[test]
+fn schema_for_document_declared_then_stem() {
+    let available = vec![
+        "Data/Tables.pak:Libs/Tables/item.xsd".to_owned(),
+        "Data/preset.xsd".to_owned(),
+    ];
+    let declared = parse(
+        br#"<database xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="InventoryPreset.xsd"/>"#,
+    )
+    .expect("doc");
+    // Declared but not discovered: stem fallback only.
+    assert_eq!(
+        schema_for_document(&declared, "Libs/preset.xml", &available).as_deref(),
+        Some("Data/preset.xsd")
+    );
+    let plain = parse(b"<database/>").expect("doc");
+    assert_eq!(
+        schema_for_document(&plain, "Libs/Tables/item.xml", &available).as_deref(),
+        Some("Data/Tables.pak:Libs/Tables/item.xsd")
+    );
+    assert!(schema_for_document(&plain, "Libs/other.xml", &available).is_none());
+}

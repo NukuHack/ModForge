@@ -3068,6 +3068,21 @@ impl App {
                         .texture_thumbs
                         .insert(location, TextureThumb { handle }, size);
                 }
+                JobMsg::XsdSchemaLoaded(location, result) => {
+                    if let Some(state) = &mut self.browser.xsd_form
+                        && state.location == location
+                    {
+                        state.pending = false;
+                        match result {
+                            Ok((name, schema)) => {
+                                state.schema_name = name;
+                                state.schema = Some(schema);
+                                state.error = None;
+                            }
+                            Err(error) => state.error = Some(error),
+                        }
+                    }
+                }
                 JobMsg::TextureReplacePlanned(result, reload_after) => match result {
                     Ok(plan) => {
                         let body = plan.describe();

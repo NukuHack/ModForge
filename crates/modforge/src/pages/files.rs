@@ -1290,6 +1290,9 @@ impl App {
         {
             self.typed_preview_ui(ui, target, entry);
         }
+        if self.browser.kind == BrowserKind::Files {
+            self.xsd_form_ui(ui, target, entry);
+        }
         let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
         self.handle_file_action(ui, target, entry, action.as_ref());
         if textures && modforge_core::files::is_texture_file(&entry.inner) {
@@ -1328,6 +1331,210 @@ impl App {
                 );
             }
         }
+    }
+
+    /// XSD-derived editor form in Files detail: explicit
+    /// load click discovers a schema (declared
+    /// noNamespaceSchemaLocation, else stem match) in the
+    /// loaded index / game folder on a worker — nothing
+    /// autoloads — then declared elements render as typed
+    /// fields (enum combo, boolean checkbox, numeric/text
+    /// with live enum/range/type problems, required-missing
+    /// named with an Add button). Edits touch exactly one
+    /// attribute in the same DOM the Raw Form|Text section
+    /// serializes, so unknown attributes/elements and
+    /// trivia survive; unknown attrs show as preserved.
+    fn xsd_form_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        let has_xml = self
+            .files_state(target)
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.xml.is_some() && !d.show_raw);
+        if !has_xml {
+            return;
+        }
+        let location = entry.location();
+        let (title, load_label, hint) = (
+            self.t("ui_xsd_form"),
+            self.t("ui_xsd_form_load"),
+            self.t("ui_xsd_form_hint"),
+        );
+        let state_matches = self
+            .browser
+            .xsd_form
+            .as_ref()
+            .is_some_and(|s| s.location == location);
+        if !state_matches {
+            ui.horizontal(|ui| {
+                if ui.button(load_label).on_hover_text(hint).clicked() {
+                    self.load_xsd_schema(target, entry);
+                }
+            });
+            return;
+        }
+        let Some(state) = &self.browser.xsd_form else {
+            return;
+        };
+        if state.pending {
+            muted_small(ui, format!("{title}: loading schema…"));
+            return;
+        }
+        if let Some(error) = &state.error {
+            ui.label(
+                egui::RichText::new(format!("{title}: {error}"))
+                    .color(WARNING)
+                    .size(12.0),
+            );
+            if ui.button(load_label).clicked() {
+                self.load_xsd_schema(target, entry);
+            }
+            return;
+        }
+        let Some(schema) = state.schema.clone() else {
+            return;
+        };
+        let schema_name = state.schema_name.clone();
+        let Some(mut detail) = self.files_state_mut(target).detail.take() else {
+            return;
+        };
+        let mut edits: Vec<(Vec<usize>, String, Option<String>)> = Vec::new();
+        if let Some(xml) = &detail.xml {
+            let (rows, total) = modforge_core::xsd::form_rows(&schema, &xml.root, 50);
+            ui.label(
+                egui::RichText::new(format!("{title} — {schema_name}"))
+                    .strong()
+                    .color(ACCENT),
+            );
+            muted_small(
+                ui,
+                format!(
+                    "{total} schema-declared row(s){}",
+                    if total > rows.len() {
+                        format!(" (showing {})", rows.len())
+                    } else {
+                        String::new()
+                    }
+                ),
+            );
+            if rows.is_empty() {
+                muted_small(
+                    ui,
+                    "This schema declares no element present in the document; the Raw Form tree | Text below still edits everything.",
+                );
+            }
+            for row in &rows {
+                egui::CollapsingHeader::new(&row.label)
+                    .id_salt(("xsd_row", &location, &row.path))
+                    .default_open(rows.len() <= 3)
+                    .show(ui, |ui| {
+                        for field in &row.fields {
+                            xsd_field_ui(ui, &location, row, field, &mut edits);
+                        }
+                        for (name, value) in &row.unknown_attrs {
+                            muted_small(
+                                ui,
+                                format!("{name}=\"{value}\" (not in schema — preserved)"),
+                            );
+                        }
+                    });
+            }
+        }
+        let mut changed = false;
+        if let Some(xml) = &mut detail.xml {
+            for (path, attr, value) in &edits {
+                changed |= modforge_core::xsd::apply_form_edit(
+                    &mut xml.root,
+                    path,
+                    attr,
+                    value.as_deref(),
+                );
+            }
+        }
+        if changed && let Some(xml) = &detail.xml {
+            let text = xml.serialize();
+            detail.dirty = detail
+                .saved_text
+                .as_ref()
+                .is_some_and(|saved| text != *saved);
+            detail.preview = FilePreview::Text {
+                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
+                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
+            };
+            detail.novel = xml.novel_shapes();
+        }
+        self.files_state_mut(target).detail = Some(detail);
+    }
+
+    /// Discover + read the schema for this document on a
+    /// worker: candidates from the already-loaded index
+    /// (`.xsd` entries) plus game-folder discovery;
+    /// declared location wins, else stem match.
+    fn load_xsd_schema(&mut self, target: FilesTarget, entry: &IndexedFile) {
+        let location = entry.location();
+        let Some(root) = self
+            .files_state(target)
+            .detail
+            .as_ref()
+            .and_then(|d| d.xml.as_ref())
+            .map(|xml| xml.root.clone())
+        else {
+            return;
+        };
+        let candidates: Vec<IndexedFile> = self
+            .files_state(target)
+            .entries
+            .iter()
+            .filter(|candidate| {
+                modforge_core::util::ends_with_ignore_case(&candidate.inner, ".xsd")
+            })
+            .cloned()
+            .collect();
+        let inner = entry.inner.clone();
+        let game_dir = self.settings.game_dir.trim().to_owned();
+        self.browser.xsd_form = Some(crate::app::XsdFormState {
+            location: location.clone(),
+            schema_name: String::new(),
+            schema: None,
+            error: None,
+            pending: true,
+        });
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            use modforge_core::xsd::{
+                discover_schemas, parse_xsd, read_schema, schema_for_document,
+            };
+            let result = (|| -> Result<(String, modforge_core::xsd::XsdSchema), String> {
+                let mut available: Vec<String> =
+                    candidates.iter().map(|c| c.inner.clone()).collect();
+                let discovered = if game_dir.is_empty() {
+                    Vec::new()
+                } else {
+                    discover_schemas(std::path::Path::new(&game_dir))
+                };
+                available.extend(discovered.iter().cloned());
+                let chosen = schema_for_document(&root, &inner, &available).ok_or_else(|| {
+                    format!(
+                        "no schema discovered for {inner} ({} candidate(s) in index/game folder)",
+                        available.len()
+                    )
+                })?;
+                // Index candidate first (already-loaded
+                // source wins), else game-folder schema.
+                if let Some(candidate) = candidates.iter().find(|c| c.inner == chosen) {
+                    let bytes = read_indexed(candidate).map_err(|e| e.to_string())?;
+                    let schema = parse_xsd(&bytes, &chosen).map_err(|e| e.to_string())?;
+                    return Ok((chosen, schema));
+                }
+                let schema = read_schema(std::path::Path::new(&game_dir), &chosen)
+                    .map_err(|e| e.to_string())?;
+                Ok((chosen, schema))
+            })();
+            let _ = tx.send(JobMsg::XsdSchemaLoaded(location, result));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Typed preview in the Files detail: what the file
@@ -5349,4 +5556,96 @@ fn xml_element_ui(
         *anchor.scroll_pending = false;
     }
     remove_self
+}
+
+/// One XSD form field row: label (+ required `*`, type),
+/// typed editor, live problem. Edits collect into
+/// `edits` (path, attr, value) for the caller to apply.
+fn xsd_field_ui(
+    ui: &mut egui::Ui,
+    location: &str,
+    row: &modforge_core::xsd::XsdFormRow,
+    field: &modforge_core::xsd::XsdFormField,
+    edits: &mut Vec<(Vec<usize>, String, Option<String>)>,
+) {
+    use modforge_core::xsd::FormFieldKind;
+    let attr = &field.attr;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [150.0, 20.0],
+            egui::Label::new(format!(
+                "{}{} ({})",
+                attr.name,
+                if attr.required { " *" } else { "" },
+                attr.ty
+            )),
+        );
+        match (&field.value, attr.field_kind()) {
+            (None, _) => {
+                muted_small(ui, "(absent)");
+                if ui.button("Add").clicked() {
+                    let value = attr
+                        .fixed
+                        .clone()
+                        .or_else(|| attr.default.clone())
+                        .or_else(|| attr.enumeration.first().cloned())
+                        .unwrap_or_default();
+                    edits.push((row.path.clone(), attr.name.clone(), Some(value)));
+                }
+            }
+            (Some(value), FormFieldKind::Enum) => {
+                let mut chosen = value.clone();
+                egui::ComboBox::from_id_salt(("xsd_enum", location, &row.path, &attr.name))
+                    .selected_text(chosen.clone())
+                    .show_ui(ui, |ui| {
+                        for option in &attr.enumeration {
+                            ui.selectable_value(&mut chosen, option.clone(), option);
+                        }
+                    });
+                if chosen != *value {
+                    edits.push((row.path.clone(), attr.name.clone(), Some(chosen)));
+                }
+            }
+            (Some(value), FormFieldKind::Boolean) => {
+                let mut checked = matches!(value.as_str(), "true" | "1");
+                if ui.checkbox(&mut checked, "").changed() {
+                    edits.push((
+                        row.path.clone(),
+                        attr.name.clone(),
+                        Some(if checked { "true" } else { "false" }.into()),
+                    ));
+                }
+            }
+            (Some(value), _) => {
+                let mut text = value.clone();
+                let width = (ui.available_width() - 70.0).max(80.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(width)
+                        .id(egui::Id::unique((
+                            "xsd_field",
+                            location,
+                            &row.path,
+                            &attr.name,
+                        ))),
+                );
+                if response.changed() {
+                    edits.push((row.path.clone(), attr.name.clone(), Some(text)));
+                }
+            }
+        }
+        if field.value.is_some() && !attr.required && ui.button("✕").clicked() {
+            edits.push((row.path.clone(), attr.name.clone(), None));
+        }
+    });
+    if let Some(problem) = &field.problem {
+        ui.label(
+            egui::RichText::new(format!("⚠ {problem}"))
+                .color(WARNING)
+                .size(12.0),
+        );
+    }
+    if let Some(pattern) = &attr.pattern {
+        muted_small(ui, format!("pattern {pattern} (not verified)"));
+    }
 }
