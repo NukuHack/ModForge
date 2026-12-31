@@ -700,7 +700,12 @@ The Files body preset to `dds,dds.*,tif,tiff`, one list row per
 split-DDS set (main `.dds` + `.1…N` larger mips + `.a` alpha
 companion + `.1a…`, total size and part count on the row; the same
 inner path in two paks stays two rows) plus raster `.tif`/`.tiff`
-textures. The Files kind still lists parts individually for raw
+textures. Each row carries a 20px thumbnail decoded on a worker
+from the smallest mip (≤64px) of the main part alone — the
+`.1…N` larger mips are never read for the list, off-screen rows
+decode nothing, and a bounded LRU cache (128 entries / 4 MiB,
+failures cached as placeholders) evicts least-recently-used
+thumbnails as you scroll. The Files kind still lists parts individually for raw
 access. BC6H/float DDS (cubemap env probes) preview via HDR
 tonemapping. Select a set and the detail pane shows the decoded
 image over a checkerboard (alpha reads as transparency): the split

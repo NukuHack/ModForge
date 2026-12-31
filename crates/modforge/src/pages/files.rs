@@ -314,6 +314,16 @@ impl App {
         let mut load_clicked = false;
         let scroll = self.take_list_scroll("files_list");
         let mut visible = 0..0;
+        // List thumbnails (Textures): visible rows collect
+        // decode wants here; workers spawn after the list
+        // renders, so off-screen rows never decode.
+        let thumb_wanted: std::cell::RefCell<Vec<IndexedFile>> =
+            std::cell::RefCell::new(Vec::new());
+        let thumb_hover = if textures {
+            self.t("ui_tex_thumbnail_hover")
+        } else {
+            String::new()
+        };
         ui.horizontal_top(|ui| {
             let list_width = list_width(ui);
             list_column_ui(ui, list_width, |ui| {
@@ -364,14 +374,44 @@ impl App {
                             };
                             ui.horizontal(|ui| {
                                 let full = entry.location();
-                                if list_selectable(
-                                    ui,
-                                    selected == Some(idx),
-                                    label,
-                                    list_width - 150.0,
-                                )
-                                .on_hover_text(full)
-                                .clicked()
+                                // Fixed 20px thumbnail cell on
+                                // Textures rows (placeholder
+                                // until the worker lands), so
+                                // layout never shifts.
+                                let label_width = if texture_rows.is_some() {
+                                    let location = entry.location();
+                                    if let Some(handle) = self
+                                        .browser
+                                        .texture_thumbs
+                                        .peek(&location)
+                                        .and_then(|thumb| thumb.handle.as_ref())
+                                    {
+                                        ui.add(
+                                            egui::Image::new(handle)
+                                                .fit_to_exact_size(egui::vec2(20.0, 20.0)),
+                                        )
+                                        .on_hover_text(&thumb_hover);
+                                    } else {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(20.0, 20.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            2.0,
+                                            ui.visuals().extreme_bg_color,
+                                        );
+                                        if !self.browser.texture_thumbs.contains(&location) {
+                                            thumb_wanted.borrow_mut().push(entry.clone());
+                                        }
+                                    }
+                                    list_width - 174.0
+                                } else {
+                                    list_width - 150.0
+                                };
+                                if list_selectable(ui, selected == Some(idx), label, label_width)
+                                    .on_hover_text(full)
+                                    .clicked()
                                 {
                                     select = Some(idx);
                                 }
@@ -416,6 +456,9 @@ impl App {
             });
         });
         self.note_list_visible("files_list", visible);
+        if textures {
+            self.spawn_texture_thumbs(thumb_wanted.into_inner());
+        }
         if load_clicked {
             self.load_files_source(target, kind, &pointed);
         }
@@ -3524,6 +3567,44 @@ impl App {
         }
     }
 
+    /// Spawn thumbnail decodes for visible Textures rows
+    /// (smallest mip, main part alone) on one worker;
+    /// pending is capped so a fast scroll queues at most
+    /// a screenful, and cached/pending rows never respawn.
+    fn spawn_texture_thumbs(&mut self, wanted: Vec<IndexedFile>) {
+        let mut batch: Vec<IndexedFile> = Vec::new();
+        for entry in wanted {
+            let location = entry.location();
+            if self.browser.texture_thumbs.contains(&location)
+                || self.browser.texture_thumb_pending.contains(&location)
+            {
+                continue;
+            }
+            if self.browser.texture_thumb_pending.len() >= 24 {
+                break;
+            }
+            self.browser.texture_thumb_pending.insert(location);
+            batch.push(entry);
+        }
+        if batch.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            for entry in &batch {
+                let location = entry.location();
+                let rgba = decode_thumbnail_entry(entry);
+                if tx.send(JobMsg::TextureThumbLoaded(location, rgba)).is_err() {
+                    break;
+                }
+            }
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
     fn ensure_texture_preview(&mut self, target: FilesTarget, entry: &IndexedFile) {
         if self
             .browser
@@ -4768,6 +4849,31 @@ fn export_texture_set(
 /// is possible. Classification, format detection and set
 /// diagnosis are the typed set unit's — the same facts
 /// `--validate` and `tex info` report.
+/// List thumbnail for one texture row: smallest-mip
+/// decode from the main part alone (split `.1..N` larger
+/// mips are never read); raster textures downscale after
+/// a size-capped decode. `None` = placeholder.
+fn decode_thumbnail_entry(entry: &IndexedFile) -> Option<modforge_core::tex::codec::Rgba> {
+    use modforge_core::tex::set::{part_kind, PartKind};
+    if entry.size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = read_indexed(entry).ok()?;
+    match part_kind(&entry.inner) {
+        Some((_, PartKind::Main)) => {
+            modforge_core::tex::thumbnail::decode_thumbnail_dds(&bytes, false, 48).ok()
+        }
+        Some((_, PartKind::AlphaMain)) => {
+            modforge_core::tex::thumbnail::decode_thumbnail_dds(&bytes, true, 48).ok()
+        }
+        Some(_) => None,
+        None => {
+            let rgba = modforge_core::tex::codec::decode_raster(&bytes).ok()?;
+            Some(modforge_core::tex::thumbnail::downscale(rgba, 48))
+        }
+    }
+}
+
 fn decode_texture_set(
     set: Vec<IndexedFile>,
 ) -> Result<(Vec<modforge_core::tex::codec::Rgba>, String), String> {

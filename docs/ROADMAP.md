@@ -92,11 +92,10 @@ bespoke editors must beat that to justify themselves.
 | Item | Effort | Gate / done means |
 |---|---|---|
 | Blacksmith recipe-builder wizard: landed 2026-12-30 (GUIDE) — Recipe builder page + `--blacksmith-recipe` JSON CLI generating Document sketch + `BlacksmithRecipes` + perk + perk_script (+ `perk_recipe` when a template carries one) + `ui_nm/ui_in_recipe_*` rows as patch tables, vanilla template clone shape-for-shape from loaded game data (registry-minimal fallback warns), ingredient/product picker over the loaded pool (no autoload, manual ids always), live validation + dry-run plan naming every row/file/key, collision/invalid-ref errors named, English localisation default with per-language overrides or copy-to-all, apply with snapshot rollback in memory / folder backup + export + folder checker + rollback headless, provenance file. Gap vs KCD2 Recipe Builder 0.2 by jigsawpizzle credited; its unlicensed bundled JSON not used. Remaining: 🎮 generated bundle applies in game (sketch teaches, forge lists/crafts; exact vanilla attribute/child spellings unverified without game data — template clone is the mitigation), 🖥️ wizard GUI eyeball | L | 🎮 Generated bundle applies in game; 🖥️ GUI eyeball |
-| DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert landed as the Browser Textures kind, cross-links both ways, replace in place, compare and bulk export landed; list thumbnails remain | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
+| DDS handling hardening + texture replace/compare/cross-links (detail below): browse/preview/clone/convert landed as the Browser Textures kind, cross-links both ways, replace in place, compare, bulk export and list thumbnails (2026-12-31, detail below) landed | M | 🖥️ GUI eyeball on real Data; 🎮 replaced texture loads in game. Depends on existing tex engine, not a new codec stack |
 | Prefab / `.cdf` editors: landed 2026-12-30 as the typed delta over generic XML in Browser Files (object/attachment rows, safe field edits, clickable model/material/texture refs, scene warnings; GUIDE) — a separate kind did not beat the raw Form tree \| Text both already had. Remaining: GUI eyeball on real prefab/.cdf data | M each | 🖥️ GUI eyeball |
 | BehaviorTree / level-Objects / database-table / Mannequin-companion editors: landed 2026-12-31 as the same typed delta over generic XML in Browser Files (named rows, safe present-attribute field edits, clickable refs, duplicate/transform/shape warnings; no new Browser kinds; GUIDE). Remaining: GUI eyeball on real BehaviorTree/level/database/Mannequin data; deeper structural editing only if the delta proves painful in use | M each | 🖥️ GUI eyeball |
 | Skald quest/dialog graph editor: MVP landed 2026-12-31 — read-only graph in Browser Files (entry + identified Nodes/Elements/Dialogue nodes, edges only on reference attributes naming a same-entry node, pan/zoom/search/select, detail panel with safe identity field edits; no structural graph editing; GUIDE). Remaining: GUI eyeball + real Skald corpus to prove node/edge spellings (none available here, so extraction is deliberately conservative), structural editing only if the MVP proves painful | L | 🖥️ GUI eyeball + real data |
-| More `.xsd`-derived editors + schema validation beyond item.xsd: schema validation landed 2026-12-30 (GUIDE) — generic engine (elements/complexTypes/attribute types+use+fixed/simpleType enumeration+range+length; pattern named unverifiable), `--validate` checks table XML against schemas the mod ships (declared location or stem match, named errors, unknown-attr warning), `--xsd-list` discovery in game `Data/`+paks, `--xsd-check` one document. Remaining: schema-derived *editor* surfaces beyond item.xsd (typed forms from a discovered schema) and 🎮 real game schemas beyond item.xsd exercised (none in repo; synthetic fixtures only) | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads): read-only header metadata landed 2026-12-30 (Files preview + `--validate` header check; GUIDE). Remaining: any decoding/playback, if ever | M | 🎮🖥️ Real .gfx/.bk2 eyeballed; decoding needs its own justification |
 | Model export MVP: stage 1 landed 2026-12-30 — `.cgf`/`.cga` (`.skin`/`.chr` same path, rigged warning) → GLB / Open in Blender via an external converter, Browser Files actions + `--export-glb` + Settings paths (detail below). Remaining: 🖥️ real-model verification | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
 | Rigged model export: stage 2 landed 2026-12-31 — `.cdf` CA_SKIN multi-part → part GLBs + generated Blender script (proxies segregated, duplicate armatures merged), `.skin`/`.chr` skeleton resolution, provable UV injection, unproven shapes warned by name (detail below). Remaining: 🖥️ real character/animal verification | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
@@ -127,7 +126,7 @@ Still missing from the original page sketch:
   format/BC/sRGB + mip count + novel/odd header notes +
   set diagnosis in the preview note, one row per split set
   in the list (Files kind keeps parts individually).
-  Remaining: list thumbnails (below).
+  List thumbnails landed 2026-12-31 (below).
 - Import/replace texture in place: landed 2026-12-30 —
   PNG/TGA/TIFF/JPEG, BC encode by profile (destination suffix,
   manual override), mip generation, split (`.1…N`/`.a`) or
@@ -188,13 +187,17 @@ first two before the page so preview/validation share them):
   from name+header, diagnosis, disassembly), reused by
   `--validate`, `tex info` and the importer. Merge still
   groups by name (its units are whole sets by construction).
-- Thumbnail caching + lazy decode at base-game scale: index from
-  central directories only (landed), bounded cache + worker
-  decode for the selected preview (landed 2026-12-30: one
-  texture, all mips). Remaining: list thumbnails — decode
-  smallest mip first, no full-res decode for off-screen
-  rows; needs a bounded multi-entry cache with eviction
-  measured on real Data before it earns its RAM.
+- Thumbnail caching + lazy decode at base-game scale: landed
+  2026-12-31 — index from central directories only, bounded
+  cache + worker decode for the selected preview (2026-12-30),
+  and list thumbnails: visible Textures rows only (virtualized
+  list), smallest-mip (≤64) decode from the split main part
+  alone (`.1..N` larger mips never read, no full-res decode
+  for off-screen rows), worker batch with capped pending,
+  bounded multi-entry LRU cache (128 entries / 4 MiB, failures
+  cached as placeholders) with eviction measured on a
+  synthetic 5,000-thumbnail scroll in tests. Remaining:
+  🖥️ eyeball + eviction behaviour on real Data.
 - `.dds.*` part assembly/disassembly as a typed core unit:
   landed 2026-12-30 (same `tex::set`; missing/extra/inert/
   orphan parts and mip sizes diagnosed, importer writes its

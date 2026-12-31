@@ -229,6 +229,13 @@ pub enum JobMsg {
         String,
         Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
     ),
+    /// List thumbnail decoded on a worker (location +
+    /// smallest-mip image, `None` = decode failed, cached
+    /// as a placeholder).
+    TextureThumbLoaded(String, Option<modforge_core::tex::codec::Rgba>),
+    /// XSD schema discovered+read on a worker for the
+    /// Files-detail form (location, schema display name +
+    /// schema or named failure).
     /// Texture replace encoded on a worker, awaiting the
     /// confirm modal (plan names every write/removal);
     /// bool = reload the Textures index after applying.

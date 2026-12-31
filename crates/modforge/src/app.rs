@@ -3045,6 +3045,29 @@ impl App {
                 JobMsg::TexturePreviewLoaded(location, result) => {
                     self.on_texture_preview_loaded(ctx, location, result);
                 }
+                JobMsg::TextureThumbLoaded(location, rgba) => {
+                    self.browser.texture_thumb_pending.remove(&location);
+                    let (handle, size) = match &rgba {
+                        Some(rgba) => {
+                            let image = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width as usize, rgba.height as usize],
+                                &rgba.pixels,
+                            );
+                            (
+                                Some(ctx.load_texture(
+                                    format!("browser-thumb-{location}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                )),
+                                rgba.pixels.len(),
+                            )
+                        }
+                        None => (None, 64),
+                    };
+                    self.browser
+                        .texture_thumbs
+                        .insert(location, TextureThumb { handle }, size);
+                }
                 JobMsg::TextureReplacePlanned(result, reload_after) => match result {
                     Ok(plan) => {
                         let body = plan.describe();

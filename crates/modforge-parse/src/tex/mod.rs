@@ -6,6 +6,8 @@
 //! * [`replace`] – replace-in-place plan/apply (encode, confirm, backup)
 //! * [`set`]     – typed split-set unit: part kinds,
 //!   header/format detection, diagnosis, disassembly
+//! * [`thumbnail`] – list thumbnails: smallest-mip
+//!   decode (split main part alone) + bounded LRU cache
 //!
 //! All `BCn` work is delegated to `rusty_dds`; nothing in here implements a codec.
 
@@ -14,6 +16,7 @@ pub mod convert;
 pub mod kcd;
 pub mod replace;
 pub mod set;
+pub mod thumbnail;
 
 /// Assembled DDS type (GUI export/compare hold one).
 pub use rusty_dds::Dds;

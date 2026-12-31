@@ -554,6 +554,16 @@ pub struct BrowserState {
     /// (collecting base-game Data per click would re-walk
     /// every pak; one index, replaced when source changes).
     pub texture_compare_index: Option<(PageSource, std::sync::Arc<Vec<IndexedFile>>)>,
+    /// List thumbnails (Textures kind): bounded multi-entry
+    /// LRU (128 entries / 4 MiB), smallest-mip decodes for
+    /// visible rows only, failures cached as empty entries
+    /// so a broken texture is not re-decoded per frame.
+    pub texture_thumbs: modforge_core::tex::thumbnail::LruCache<String, TextureThumb>,
+    /// Locations with a thumbnail decode running (worker);
+    /// capped by the spawner, cleared on landing.
+    pub texture_thumb_pending: std::collections::HashSet<String>,
+    /// XSD-derived editor form for one Files detail
+    /// (explicit load click only, never autoloaded).
 
     /// Navigation-funnel selection waiting for its kind to
     /// load for its source (relation / editor jump / Show
@@ -687,12 +697,23 @@ impl Default for BrowserState {
             texture_compare: None,
             texture_compare_pending: None,
             texture_compare_index: None,
+            texture_thumbs: modforge_core::tex::thumbnail::LruCache::new(128, 4 * 1024 * 1024),
+            texture_thumb_pending: std::collections::HashSet::new(),
             pending_selection: None,
             row_raw: None,
             list_visible: None,
             list_scroll: None,
         }
     }
+}
+
+/// Loaded schema for the XSD form in Files detail,
+/// keyed by the file location it was loaded for.
+/// One list thumbnail: uploaded handle, or `None` for a
+/// cached decode failure (placeholder shows, no retry
+/// until eviction).
+pub struct TextureThumb {
+    pub handle: Option<egui::TextureHandle>,
 }
 
 /// One decoded texture preview: `handle` is `None` when the
