@@ -1316,11 +1316,12 @@ impl App {
                 .map_or(loose_overrides_setting, |pending| {
                     pending.loose_overrides_last
                 });
-        self.spawn_job("ui_loading", move |tx| {
+        let sink = self.begin_labelled_job(super::MergeJobKind::Export, 9);
+        let spawned = self.spawn_job("ui_loading", move |tx| {
             // One core call owns manifest/config/packing/
             // version bump/post-merge check, so headless
             // --export produces exactly this output.
-            let outcome = modforge_core::services::export_mod_full(
+            let outcome = modforge_core::services::export_mod_full_progress(
                 &mut m,
                 &game_dir,
                 &config_dir,
@@ -1336,12 +1337,16 @@ impl App {
                         copies: &pending.copies,
                         provenance: &pending.provenance,
                     }),
+                Some(&sink),
             );
             // Failure hands the merge prefiles back for the
             // retry; success consumes them.
             let returned = outcome.is_err().then_some(prefiles).flatten();
             let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome, returned));
         });
+        if !spawned {
+            self.merge.job = None;
+        }
     }
 
     pub fn delete_mod(&mut self, index: usize) {

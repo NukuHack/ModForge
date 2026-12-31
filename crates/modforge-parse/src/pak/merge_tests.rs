@@ -143,3 +143,51 @@ fn plan_merge_streaming_verdicts_match_strict_read() {
     assert_eq!(planned, strict);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn merge_progress_and_cancel() {
+    let dir = crate::util::temp_dir("merge-progress");
+    let a = dir.join("a.pak");
+    let b = dir.join("b.pak");
+    write_pak(&a, &[("x.txt".into(), b"a".to_vec())]).unwrap();
+    write_pak(&b, &[("y.txt".into(), b"b".to_vec())]).unwrap();
+    // Cancel during analyze: named, nothing written.
+    let cancel: PakProgressSink = std::sync::Arc::new(|_, _, _| false);
+    let err = plan_merge_progress(&[a.clone(), b.clone()], Some(&cancel)).unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    // Progress reports phases; cancel during execute
+    // leaves no destination pak.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = std::sync::Arc::clone(&seen);
+    let sink: PakProgressSink = std::sync::Arc::new(move |phase, done, total| {
+        seen2.lock().unwrap().push((phase, done, total));
+        true
+    });
+    let plan = plan_merge_progress(&[a, b], Some(&sink)).unwrap();
+    let dest = dir.join("merged.pak");
+    let err = execute_merge_custom_progress(
+        &plan,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        &dest,
+        Some(&cancel),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert!(!dest.exists(), "cancelled merge writes no pak");
+    let report = execute_merge_custom_progress(
+        &plan,
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        &dest,
+        Some(&sink),
+    )
+    .unwrap();
+    assert_eq!(report.entries, 2);
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(p, _, _)| *p == "Writing merged pak"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

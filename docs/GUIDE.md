@@ -1355,11 +1355,19 @@ holds for a result that lands after you moved on: if the
 selection, picks, strategy or manifest form changed while
 Analyze or the build ran, the landing is discarded with a
 warning instead of overwriting your newer picks or exporting a
-merge the page no longer shows. The export after a finished
-build is the ordinary export job (busy spinner, no cancel);
-the check's scratch-export step likewise finishes once started,
-and its Cancel disables there instead of promising a stop it
-cannot do. unique or identical content
+merge the page no longer shows. The export phase itself (merge
+to a chosen folder, installed merge export, and ordinary Mods
+exports) likewise shows phase progress with **Cancel** at phase
+checkpoints (items/icons/localization/packing/pruning);
+cancelling there is a named partial export — paks already
+written stay recorded and the pre-export rollback backup is
+named — never a silent half-state. The legacy **Merge .pak
+files** section analyzes per source pak and merges per source
+with the same progress row and Cancel; its destination pak
+writes only after every entry is collected, so cancelling it
+leaves no partial pak. The check's scratch-export step finishes
+once started, and its Cancel disables there instead of promising
+a stop it cannot do. unique or identical content
 (items, config, text, icons, loose files under `Data/`/`Localization/` and
 mod-root extras) merges on its own; disagreements are conflicts you resolve
 per key/attribute/file — nothing is silently dropped. The same item id under

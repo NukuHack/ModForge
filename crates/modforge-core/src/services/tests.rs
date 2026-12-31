@@ -3908,3 +3908,45 @@ fn loose_overrides_last_refuses_single_data_pak() {
     assert_eq!(loose_pak_stem("my_mod", true), "zzz_my_mod_loose");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn export_progress_and_cancel() {
+    let (dir, game, config, mut m) = full_export_fixture("export-progress");
+    let game_dir = game.to_str().unwrap();
+    // Cancel at the first checkpoint: named error, no
+    // version bump, retry without cancel succeeds.
+    let cancel: ExportProgressSink = std::sync::Arc::new(|_, _, _| false);
+    let err = export_mod_full_progress(
+        &mut m,
+        game_dir,
+        &config,
+        ExportOptions::default(),
+        None,
+        Some(&cancel),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("export cancelled"), "{err}");
+    assert_eq!(m.mod_version, "1.0");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = std::sync::Arc::clone(&seen);
+    let sink: ExportProgressSink = std::sync::Arc::new(move |phase, done, total| {
+        seen2.lock().unwrap().push((phase, done, total));
+        true
+    });
+    export_mod_full_progress(
+        &mut m,
+        game_dir,
+        &config,
+        ExportOptions::default(),
+        None,
+        Some(&sink),
+    )
+    .unwrap();
+    let phases = seen.lock().unwrap().clone();
+    assert!(
+        phases.iter().any(|(p, _, _)| *p == "Packing Data paks"),
+        "{phases:?}"
+    );
+    assert!(phases.iter().all(|(_, done, total)| done <= total));
+    let _ = std::fs::remove_dir_all(&dir);
+}

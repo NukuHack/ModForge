@@ -1410,11 +1410,42 @@ fn hash_entries_streaming(
     Ok(())
 }
 
+/// Legacy Merge Paks progress callback: `(phase, done,
+/// total)` per source (analyze) / per entry (merge).
+/// Returning `false` cancels at that checkpoint; analyze
+/// writes nothing, merge writes only at the very end
+/// (`write_pak`), so a cancelled merge leaves no partial
+/// destination pak.
+pub type PakProgressSink = std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync>;
+
+fn pak_checkpoint(
+    sink: Option<&PakProgressSink>,
+    phase: &'static str,
+    done: usize,
+    total: usize,
+) -> Result<()> {
+    match sink {
+        Some(sink) if !sink(phase, done, total) => {
+            Err(Error::msg(format!("pak merge cancelled during {phase}")))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
+    plan_merge_progress(sources, None)
+}
+
+/// [`plan_merge`] with progress/cancel per source pak.
+pub fn plan_merge_progress(
+    sources: &[PathBuf],
+    progress: Option<&PakProgressSink>,
+) -> Result<MergePlan> {
     let mut entries: std::collections::BTreeMap<String, Vec<MergeCandidate>> =
         std::collections::BTreeMap::new();
     let mut display_names = std::collections::BTreeMap::new();
     for (source, path) in sources.iter().enumerate() {
+        pak_checkpoint(progress, "Analyzing paks", source, sources.len())?;
         hash_entries_streaming(path, |name, fingerprint| {
             let key = name.to_lowercase();
             if !display_names.contains_key(&key) {
@@ -1496,6 +1527,20 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
     custom: &std::collections::HashMap<String, String, T>,
     dest: &Path,
 ) -> Result<MergeReport> {
+    execute_merge_custom_progress(plan, choices, custom, dest, None)
+}
+
+/// [`execute_merge_custom`] with progress/cancel per
+/// source read; the destination pak writes only after
+/// every entry is collected, so cancel leaves no partial
+/// output.
+pub fn execute_merge_custom_progress<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
+    plan: &MergePlan,
+    choices: &std::collections::HashMap<String, usize, S>,
+    custom: &std::collections::HashMap<String, String, T>,
+    dest: &Path,
+    progress: Option<&PakProgressSink>,
+) -> Result<MergeReport> {
     let mut custom_keys: Vec<&String> = custom.keys().collect();
     custom_keys.sort_unstable();
     for key in &custom_keys {
@@ -1543,7 +1588,9 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
         wanted.entry(winner).or_default().push((key, *candidate));
     }
     let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
-    for (source, keys) in wanted {
+    let wanted_total = wanted.len();
+    for (done, (source, keys)) in wanted.into_iter().enumerate() {
+        pak_checkpoint(progress, "Reading merged entries", done, wanted_total)?;
         let Some(path) = plan.sources.get(source) else {
             return Err(Error::msg(format!("merge plan has no source {source}")));
         };
@@ -1585,6 +1632,7 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
             .unwrap_or_else(|| (*key).clone());
         merged.push((display, custom[*key].clone().into_bytes()));
     }
+    pak_checkpoint(progress, "Writing merged pak", wanted_total, wanted_total)?;
     merged.sort_by_cached_key(|a| a.0.to_lowercase());
     merged.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
     let report = MergeReport {

@@ -1045,6 +1045,17 @@ impl App {
     /// through. The caller clears `merge.job` when the
     /// spawn is refused, and the landing clears it via
     /// [`Self::finish_merge_job`].
+    pub(crate) fn begin_labelled_job(
+        &mut self,
+        kind: MergeJobKind,
+        total: usize,
+    ) -> std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync> {
+        let job = MergeJobState::new(kind, total);
+        let sink = job.labelled_sink();
+        self.merge.job = Some(job);
+        sink
+    }
+
     fn begin_merge_job(&mut self, kind: MergeJobKind, total: usize) -> mm::MergeProgressSink {
         let job = MergeJobState::new(kind, total);
         let sink = job.sink();
@@ -1057,7 +1068,7 @@ impl App {
     /// result that raced past the last checkpoint is
     /// discarded on landing, so Cancel always means
     /// nothing was applied).
-    fn finish_merge_job(&mut self, kind: MergeJobKind) -> bool {
+    pub(crate) fn finish_merge_job(&mut self, kind: MergeJobKind) -> bool {
         match self.merge.job.take() {
             Some(job) if job.kind == kind => job.cancelling,
             other => {
@@ -1101,11 +1112,15 @@ impl App {
                 );
             }
             let can_cancel = cancellable && !cancelling;
+            let cancel_hover = if kind == MergeJobKind::Export {
+                self.t("ui_cancel_export_hover")
+            } else {
+                "Stops at the next checkpoint. Nothing is written and your selection and picks stay as they are."
+                    .to_owned()
+            };
             if ui
                 .add_enabled(can_cancel, egui::Button::new("Cancel"))
-                .on_hover_text(
-                    "Stops at the next checkpoint. Nothing is written and your selection and picks stay as they are.",
-                )
+                .on_hover_text(cancel_hover)
                 .clicked()
                 && let Some(job) = &mut self.merge.job
             {
@@ -1172,8 +1187,9 @@ impl App {
                 out,
             } => {
                 let single_data_pak = kind == MergePlanKind::Pak;
+                let sink = self.begin_labelled_job(MergeJobKind::Export, 9);
                 let spawned = self.spawn_job("ui_loading", move |tx| {
-                    let result = modforge_core::services::export_merged_to_folder(
+                    let result = modforge_core::services::export_merged_to_folder_progress(
                         &out.data,
                         &game_dir,
                         &config_dir,
@@ -1188,6 +1204,7 @@ impl App {
                             pak_split_limit: None,
                             loose_overrides_last: out.loose_overrides_last,
                         },
+                        Some(&sink),
                     )
                     .map(|exported| exported.outcome);
                     let _ = tx.send(JobMsg::MergeFolderExported {
@@ -1200,6 +1217,7 @@ impl App {
                     });
                 });
                 if !spawned {
+                    self.merge.job = None;
                     self.warn(
                         "Merged mod built but its export could not start (another job is running); merge again to export it."
                             .to_owned(),
@@ -1772,6 +1790,7 @@ impl App {
         choices_rev: u64,
         result: Result<modforge_core::services::FullExportOutcome, modforge_core::error::Error>,
     ) {
+        self.finish_merge_job(MergeJobKind::Export);
         match result {
             Ok(full) => {
                 // Only clear the form the merge ran from:
@@ -2230,7 +2249,12 @@ impl App {
                 self.merge_overlap_note(ui, &overlap_inputs);
             }
         }
-        self.merge_job_progress_ui(ui);
+        if !matches!(
+            self.merge.job.as_ref().map(|job| job.kind),
+            Some(MergeJobKind::PakAnalyze | MergeJobKind::PakMerge)
+        ) {
+            self.merge_job_progress_ui(ui);
+        }
         self.merge_mods_plan_section(ui);
     }
 
@@ -4467,10 +4491,21 @@ impl App {
             // plan_merge reads every entry of every source pak:
             // worker thread, result via JobMsg::MergePlanDone.
             let sources = self.merge.sources.clone();
-            self.spawn_job("ui_loading", move |tx| {
-                let result = modforge_core::pak::plan_merge(&sources).map(Box::new);
+            let sink = self.begin_labelled_job(MergeJobKind::PakAnalyze, sources.len());
+            let spawned = self.spawn_job("ui_loading", move |tx| {
+                let result =
+                    modforge_core::pak::plan_merge_progress(&sources, Some(&sink)).map(Box::new);
                 let _ = tx.send(JobMsg::MergePlanDone(result));
             });
+            if !spawned {
+                self.merge.job = None;
+            }
+        }
+        if matches!(
+            self.merge.job.as_ref().map(|job| job.kind),
+            Some(MergeJobKind::PakAnalyze | MergeJobKind::PakMerge)
+        ) {
+            self.merge_job_progress_ui(ui);
         }
         // Take the plan so rendering needs no clones; restored at
         // the end of the page. Conflict keys borrow from it.
@@ -4619,10 +4654,16 @@ impl App {
             let dest = PathBuf::from(self.merge.output.trim());
             let choices = self.merge.choices.clone();
             let custom = self.merge.pak_custom.clone();
+            let sink = self.begin_labelled_job(MergeJobKind::PakMerge, plan.sources.len());
             // busy was checked above, so spawn cannot refuse.
             self.spawn_job("ui_loading", move |tx| {
-                let result =
-                    modforge_core::pak::execute_merge_custom(&plan, &choices, &custom, &dest);
+                let result = modforge_core::pak::execute_merge_custom_progress(
+                    &plan,
+                    &choices,
+                    &custom,
+                    &dest,
+                    Some(&sink),
+                );
                 let _ = tx.send(JobMsg::MergeDone(dest, result));
             });
             return;

@@ -1406,6 +1406,14 @@ pub enum MergeJobKind {
     Analyze,
     Build,
     Check,
+    /// Export phase after a merge build (or a plain
+    /// Mods-page export): progress + cancel checkpoints
+    /// inside the export sequence.
+    Export,
+    /// Legacy Merge Paks analyze.
+    PakAnalyze,
+    /// Legacy Merge Paks merge/write.
+    PakMerge,
 }
 
 impl MergeJobKind {
@@ -1414,6 +1422,9 @@ impl MergeJobKind {
             Self::Analyze => "Analyzing",
             Self::Build => "Building merged mod",
             Self::Check => "Checking merged result",
+            Self::Export => "Exporting",
+            Self::PakAnalyze => "Analyzing paks",
+            Self::PakMerge => "Merging paks",
         }
     }
 }
@@ -1460,6 +1471,24 @@ impl MergeJobState {
     /// Core progress sink for the worker: records the
     /// phase/counts for the page and answers the cancel
     /// flag at every checkpoint.
+    /// Labelled sink for export / legacy pak jobs, whose
+    /// phases are plain labels (same progress cell).
+    pub fn labelled_sink(
+        &self,
+    ) -> std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync> {
+        let cancel = std::sync::Arc::clone(&self.cancel);
+        let progress = std::sync::Arc::clone(&self.progress);
+        std::sync::Arc::new(move |label, done, total| {
+            if let Ok(mut cell) = progress.lock() {
+                cell.label = label;
+                cell.done = done;
+                cell.total = total;
+                cell.cancellable = true;
+            }
+            !cancel.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
     pub fn sink(&self) -> modforge_core::mod_merge::MergeProgressSink {
         let cancel = std::sync::Arc::clone(&self.cancel);
         let progress = std::sync::Arc::clone(&self.progress);

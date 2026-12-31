@@ -3415,6 +3415,7 @@ impl App {
         outcome: Result<modforge_core::services::FullExportOutcome, CoreError>,
         pending: Option<crate::pages::PendingMergeCopies>,
     ) {
+        self.finish_merge_job(crate::pages::MergeJobKind::Export);
         // A failed export hands the merge prefiles back so
         // the retry still copies the merged loose files.
         if pending.is_some() && self.merge.pending_copies.is_none() {
@@ -3530,6 +3531,7 @@ impl App {
     }
 
     fn on_merge_plan_done(&mut self, result: Result<Box<MergePlan>, CoreError>) {
+        self.finish_merge_job(crate::pages::MergeJobKind::PakAnalyze);
         match result {
             Ok(plan) => {
                 self.merge.choices.clear();
@@ -3542,6 +3544,7 @@ impl App {
     }
 
     fn on_merge_done(&mut self, dest: &Path, result: Result<MergeReport, CoreError>) {
+        self.finish_merge_job(crate::pages::MergeJobKind::PakMerge);
         match result {
             Ok(report) => {
                 // Fresh pak-merge state: the plan was

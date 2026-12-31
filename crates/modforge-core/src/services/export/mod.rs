@@ -18,6 +18,31 @@ use crate::validate::{is_patch_table_name, patch_tbl_renamed};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// Export progress callback: `(phase, done, total)`
+/// at phase boundaries inside the export sequence.
+/// Returning `false` cancels at that checkpoint: the
+/// export stops before the next phase, paks already
+/// written are recorded (never orphaned), and the error
+/// names the cancellation plus the rollback backup —
+/// a cancelled export is a partial export, said plainly,
+/// never a silent half-state.
+pub type ExportProgressSink =
+    std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync>;
+
+fn export_checkpoint(
+    sink: Option<&ExportProgressSink>,
+    phase: &'static str,
+    done: usize,
+    total: usize,
+) -> Result<()> {
+    match sink {
+        Some(sink) if !sink(phase, done, total) => Err(Error::msg(format!(
+            "export cancelled during {phase} ({done}/{total} phases done);              paks already written were recorded and the pre-export              rollback backup is in the config Backups folder"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 use super::icons::write_mod_icons;
 use super::items::{
     dup_pak_stem, dup_stem_remap, export_stem, read_items_from_xml, remapped_stem, sanitize_stem,
@@ -2087,6 +2112,18 @@ pub fn export_mod_with_options(
     config_dir: &Path,
     options: ExportOptions,
 ) -> Result<ExportOutcome> {
+    export_mod_with_options_progress(mod_data, game_dir, config_dir, options, None)
+}
+
+/// [`export_mod_with_options`] with progress/cancel
+/// checkpoints between export phases.
+pub fn export_mod_with_options_progress(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+    progress: Option<&ExportProgressSink>,
+) -> Result<ExportOutcome> {
     let ensured = ensured_clone(mod_data);
     let mod_data = &*ensured;
     if mod_data.is_metadata() {
@@ -2157,12 +2194,14 @@ pub fn export_mod_with_options(
     let mut exported: Vec<PathBuf> = Vec::new();
     let mut warnings: Vec<String> = sources.warnings.clone();
     let sequence = |exported: &mut Vec<PathBuf>, warnings: &mut Vec<String>| -> Result<()> {
+        export_checkpoint(progress, "Writing items", 0, 9)?;
         write_mod_items(mod_data, game_dir)?;
         starting_inventory_write_table(
             &mod_data.staging_in(game_dir).join(&mod_data.id),
             &mod_data.id,
             &sources.starting_inventory,
         )?;
+        export_checkpoint(progress, "Writing icons", 1, 9)?;
         write_mod_icons(mod_data, game_dir)?;
         // Localization paks whose content already matches the
         // model are preserved byte-for-byte, not regenerated
@@ -2170,15 +2209,21 @@ pub fn export_mod_with_options(
         // front: they are exported paks even if a later step
         // fails.
         exported.extend(sources.preserved_loc().into_iter().map(|(_, pak)| pak));
+        export_checkpoint(progress, "Writing localization", 2, 9)?;
         write_mod_localization(mod_data, game_dir, &sources.localization)?;
         // Destination/entry collisions abort before any pak is
         // written (existing paks and loose sources stay untouched).
         check_export_collisions(mod_data, game_dir, &sources)?;
+        export_checkpoint(progress, "Packing Data paks", 3, 9)?;
         create_mod_paks(mod_data, game_dir, &sources, exported)?;
+        export_checkpoint(progress, "Packing localization", 4, 9)?;
         pack_localization(mod_data, game_dir, &sources.localization, exported)?;
+        export_checkpoint(progress, "Packing voiceovers", 5, 9)?;
         pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
+        export_checkpoint(progress, "Packing loose files", 6, 9)?;
         pack_loose_data(mod_data, game_dir, &sources, exported)?;
         rename_loose_patch_tbls(mod_data, &folder, warnings);
+        export_checkpoint(progress, "Packing carried paks", 7, 9)?;
         pack_carried_paks(mod_data, &sources, exported)?;
         // Renamed-away destination paks: entries landed in
         // `<modid>.pak` above; the old pak must not stay
@@ -2265,6 +2310,7 @@ pub fn export_mod_with_options(
         if let Some(limit) = options.pak_split_limit.filter(|n| *n > 0) {
             split_oversize_data_paks(mod_data, &folder, config_dir, limit, exported, warnings)?;
         }
+        export_checkpoint(progress, "Pruning stale paks", 8, 9)?;
         prune_stale_exported_paks(
             mod_data,
             game_dir,
@@ -2352,6 +2398,18 @@ pub fn export_mod_full(
     options: ExportOptions,
     prefiles: Option<MergePrefiles<'_>>,
 ) -> Result<FullExportOutcome> {
+    export_mod_full_progress(mod_data, game_dir, config_dir, options, prefiles, None)
+}
+
+/// [`export_mod_full`] with export-phase progress/cancel.
+pub fn export_mod_full_progress(
+    mod_data: &mut ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+    prefiles: Option<MergePrefiles<'_>>,
+    progress: Option<&ExportProgressSink>,
+) -> Result<FullExportOutcome> {
     // In place: the caller's mod becomes the full one, so
     // its pools/badges are truthful after the export too.
     mod_data.ensure_content_loaded(super::icons::IconLoading::All);
@@ -2379,7 +2437,9 @@ pub fn export_mod_full(
     }
     let before = pak_fingerprint(&folder);
     let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
-    let mut outcome = export_mod_with_options(mod_data, game_dir, config_dir, options)?;
+    export_checkpoint(progress, "Manifest and config", 0, 1)?;
+    let mut outcome =
+        export_mod_with_options_progress(mod_data, game_dir, config_dir, options, progress)?;
     let after = pak_fingerprint(&folder);
     let mut bumped_version = None;
     if had_paks && after != before {
@@ -2504,13 +2564,44 @@ pub fn export_merged_to_folder(
     prefiles: MergePrefiles<'_>,
     options: ExportOptions,
 ) -> Result<MergedFolderExport> {
+    export_merged_to_folder_progress(
+        mod_data,
+        game_dir,
+        config_dir,
+        output_root,
+        prefiles,
+        options,
+        None,
+    )
+}
+
+/// [`export_merged_to_folder`] with export-phase
+/// progress/cancel (cancel leaves the partial folder,
+/// named in the error like any mid-export failure).
+#[allow(clippy::too_many_arguments, reason = "one argument per export input")]
+pub fn export_merged_to_folder_progress(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    output_root: &Path,
+    prefiles: MergePrefiles<'_>,
+    options: ExportOptions,
+    progress: Option<&ExportProgressSink>,
+) -> Result<MergedFolderExport> {
     let dest = merge_output_dest(game_dir, output_root, &mod_data.id)?;
     std::fs::create_dir_all(&dest)?;
     let mut target = mod_data.clone();
     target.source_folder = None;
     target.target_folder = Some(dest.clone());
     let scoped_config = export_as::scoped_export_config(config_dir, &dest);
-    match export_mod_full(&mut target, game_dir, &scoped_config, options, Some(prefiles)) {
+    match export_mod_full_progress(
+        &mut target,
+        game_dir,
+        &scoped_config,
+        options,
+        Some(prefiles),
+        progress,
+    ) {
         Ok(outcome) => Ok(MergedFolderExport { dest, outcome }),
         Err(e)
             if std::fs::read_dir(&dest).is_ok_and(|mut entries| entries.next().is_some()) =>
