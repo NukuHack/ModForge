@@ -42,6 +42,7 @@ mod skin;
 mod textures;
 mod widgets;
 
+pub use config::ConfigPageCtx;
 use files::{RawActions, RawSection, RowRawRequest, RowResolve};
 pub use recipe::RecipeState;
 

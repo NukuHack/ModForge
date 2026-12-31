@@ -1061,10 +1061,11 @@ mod smoke_tests {
         use modforge_core::cfg::CfgDocument;
         let mut app = test_app();
         let original = "a=1\nb=2\na=3\n; c=4\nd=5\nd=6\n";
-        app.config_doc = Some(CfgDocument::parse(original));
-        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        app.config.doc = Some(CfgDocument::parse(original));
+        app.config.history = crate::editors::History::new(app.config.doc.clone().expect("doc set"));
         let render = |app: &App| {
-            app.config_doc
+            app.config
+                .doc
                 .as_ref()
                 .expect("doc set")
                 .lines
@@ -1084,26 +1085,26 @@ mod smoke_tests {
         app.config_push_line(modforge_core::cfg::CfgLine::Raw("; added".to_owned()));
         app.config_set_line_value(1, "9");
         app.config_clear_duplicates();
-        assert!(app.config_history.can_undo());
+        assert!(app.config.history.can_undo());
         assert_ne!(render(&app), before);
         // Undo every step back to the original document.
         let mut steps = 0;
-        while let Some(doc) = app.config_history.undo() {
-            app.config_doc = Some(doc);
+        while let Some(doc) = app.config.history.undo() {
+            app.config.doc = Some(doc);
             steps += 1;
             assert!(steps <= 10, "undo loop runaway");
         }
         assert_eq!(steps, 5, "expected one step per button edit, got {steps}");
         assert_eq!(render(&app), before);
         // Redo reapplies.
-        assert!(app.config_history.can_redo());
+        assert!(app.config.history.can_redo());
         // A no-op edit adds no step.
         let mut app = test_app();
-        app.config_doc = Some(CfgDocument::parse(original));
-        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        app.config.doc = Some(CfgDocument::parse(original));
+        app.config.history = crate::editors::History::new(app.config.doc.clone().expect("doc set"));
         assert!(!app.config_edit(|doc| doc.comment_out(3)));
         app.config_set_line_value(0, "1");
-        assert!(!app.config_history.can_undo());
+        assert!(!app.config.history.can_undo());
     }
 
     #[test]
@@ -1233,9 +1234,9 @@ mod smoke_tests {
                 "Config (.cfg)",
                 "'/tmp/user.cfg'",
                 Box::new(|app| {
-                    app.config_doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
-                    app.config_path = Some(PathBuf::from("/tmp/user.cfg"));
-                    app.config_dirty = true;
+                    app.config.doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
+                    app.config.path = Some(PathBuf::from("/tmp/user.cfg"));
+                    app.config.dirty = true;
                 }),
             ),
             (

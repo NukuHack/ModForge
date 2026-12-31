@@ -231,32 +231,7 @@ pub struct App {
     pub recipe: crate::pages::RecipeState,
     pub merge: crate::pages::MergeState,
     pub scripts: crate::pages::ScriptsState,
-    pub config_doc: Option<modforge_core::cfg::CfgDocument>,
-    pub config_path: Option<PathBuf>,
-    pub config_dirty: bool,
-    /// Config text-mode buffer; cfg text always parses
-    /// (unknown lines stay raw), so no error state.
-    pub config_text: Option<crate::pages::TextBuffer>,
-    /// Rendered cfg as loaded/last saved, for text-mode
-    /// derived dirty.
-    pub config_saved_text: Option<String>,
-    pub config_history: crate::editors::History<modforge_core::cfg::CfgDocument>,
-    pub config_search: String,
-    pub config_catalog_search: String,
-    /// None = all categories (was the magic string "All").
-    pub config_catalog_category: Option<&'static str>,
-    pub config_selected: Option<usize>,
-    pub config_selected_catalog: Option<String>,
-    pub config_issues_only: bool,
-    pub config_duplicates_only: bool,
-    pub config_add_comments: bool,
-    pub config_dump: Vec<modforge_core::cfg::DumpedCvar>,
-    pub config_dump_path: Option<PathBuf>,
-    pub config_merge_open: bool,
-    pub config_merge_decisions:
-        std::collections::HashMap<String, crate::pages::ConfigDuplicateDecision>,
-    pub config_merge_expanded: std::collections::HashSet<usize>,
-    pub config_cache: crate::pages::ConfigCache,
+    pub config: crate::pages::ConfigPageCtx,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
     pub kcd: KcdPrefs,
@@ -416,26 +391,7 @@ impl App {
             recipe: crate::pages::RecipeState::default(),
             merge: crate::pages::MergeState::default(),
             scripts: crate::pages::ScriptsState::default(),
-            config_doc: None,
-            config_path: None,
-            config_dirty: false,
-            config_text: None,
-            config_saved_text: None,
-            config_history: crate::editors::History::default(),
-            config_search: String::new(),
-            config_catalog_search: String::new(),
-            config_catalog_category: None,
-            config_selected: None,
-            config_selected_catalog: None,
-            config_issues_only: false,
-            config_duplicates_only: false,
-            config_add_comments: true,
-            config_dump: Vec::new(),
-            config_dump_path: None,
-            config_merge_open: false,
-            config_merge_decisions: Default::default(),
-            config_merge_expanded: Default::default(),
-            config_cache: Default::default(),
+            config: Default::default(),
             archive: Default::default(),
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
@@ -1471,7 +1427,7 @@ impl App {
         out.set(DirtySource::Files, self.files.dirty());
         out.set(DirtySource::Textures, self.textures.dirty());
         out.set(DirtySource::Adb, self.adb.dirty);
-        out.set(DirtySource::Config, self.config_dirty);
+        out.set(DirtySource::Config, self.config.dirty);
         out.set(DirtySource::ModForm, self.mod_form_dirty());
         out.set(DirtySource::Settings, self.settings_dirty());
         out.set(DirtySource::Loadouts, self.loadouts_dirty());
@@ -1645,7 +1601,8 @@ impl App {
                 }
                 DirtySource::Config => {
                     let path = self
-                        .config_path
+                        .config
+                        .path
                         .as_ref()
                         .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
                     out.push((source, format!("{}: '{path}'", page(Page::Config))));
@@ -1882,8 +1839,8 @@ impl App {
                 self.scripts.text
             );
         }
-        if self.config_dirty
-            && let Some(doc) = &self.config_doc
+        if self.config.dirty
+            && let Some(doc) = &self.config.doc
         {
             let _ = writeln!(out, "== {} ==\n{doc}\n", reason_for(DirtySource::Config));
         }
