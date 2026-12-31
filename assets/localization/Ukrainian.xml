@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 		<Cell/>
 		<Cell>Резервний ланцюжок:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Вільні перевизначення завантажуються останніми (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Необов'язково, типово вимкнено. Вільні файли Data пакуються в Data/zzz_&lt;modid&gt;_loose.pak замість data.pak, щоб у лексикографічному порядку застосовуватися після інших Data-pak цього мода. Те, що pak zzz_ перемагає, — висновок із порядку назв файлів, не доведений у грі (всередині мода, проти інших модів/mod_order.txt і для патч-таблиць). Один Data-pak (об'єднання pak / Workshop) відхиляє комбінацію; розділення pak зберігає префікс zzz_ у кожній частині. Без цієї опції наявні назви не змінюються.</Cell>
+	</Row>
 </Table>

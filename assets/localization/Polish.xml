@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Łańcuch zastępczy:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Luźne nadpisania ładują się ostatnie (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opcjonalne, domyślnie wyłączone. Luźne pliki Data pakowane są do Data/zzz_&lt;modid&gt;_loose.pak zamiast data.pak, aby w kolejności leksykograficznej stosowały się po pozostałych pakach Data tego moda. To, że pak zzz_ wygrywa, jest wnioskiem z kolejności nazw plików, nieudowodnionym w grze (w obrębie moda, wobec innych modów/mod_order.txt i dla tabel łatek). Pojedynczy pak Data (łączenie paków / Workshop) odrzuca tę kombinację; dzielenie paków zachowuje prefiks zzz_ w każdej części. Bez tej opcji istniejące nazwy się nie zmieniają.</Cell>
+	</Row>
 </Table>

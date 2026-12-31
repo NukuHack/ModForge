@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>Náhradní řetězec:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Volná přepsání se načítají poslední (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Volitelné, ve výchozím stavu vypnuté. Volné soubory Data se balí do Data/zzz_&lt;modid&gt;_loose.pak místo data.pak, takže se v lexikografickém pořadí uplatní po ostatních pacích Data tohoto modu. Že pak zzz_ vyhrává, je závěr z pořadí názvů souborů, ve hře neprokázaný (uvnitř modu, proti jiným modům/mod_order.txt i pro patch tabulky). Jeden pak Data (sloučení paků / Workshop) kombinaci odmítá; dělení paků zachovává předponu zzz_ u každé části. Bez této volby se stávající názvy nemění.</Cell>
+	</Row>
 </Table>

@@ -1186,6 +1186,7 @@ impl App {
                             allow_incomplete_load: false,
                             single_data_pak,
                             pak_split_limit: None,
+                            loose_overrides_last: out.loose_overrides_last,
                         },
                     )
                     .map(|exported| exported.outcome);
@@ -1238,6 +1239,9 @@ impl App {
             if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
                 m.allow_large_load = true;
             }
+        }
+        if self.loose_overrides_refused(ids.len() == 1) {
+            return;
         }
         let Some(options) = self.merge_options() else {
             return;
@@ -1571,6 +1575,9 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let folder_mode = self.merge.folder_mode;
         let choices_rev = self.merge.choices_rev;
+        if self.loose_overrides_refused(kind == MergePlanKind::Pak) {
+            return false;
+        }
         let Some(options) = self.merge_options() else {
             return false;
         };
@@ -1739,6 +1746,7 @@ impl App {
             copies: out.copies,
             provenance: out.provenance,
             single_data_pak: kind == MergePlanKind::Pak,
+            loose_overrides_last: out.loose_overrides_last,
         });
         // pending_copies stays: the export needs it.
         self.clear_finished_merge(folder_mode);
@@ -1823,6 +1831,9 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let choices_rev = self.merge.choices_rev;
         let choices = self.merge.mod_choices.clone();
+        if self.loose_overrides_refused(kind == MergePlanKind::Pak) {
+            return;
+        }
         let Some(options) = self.merge_options() else {
             return;
         };
@@ -1899,6 +1910,7 @@ impl App {
                             allow_incomplete_load: false,
                             single_data_pak: kind == MergePlanKind::Pak,
                             pak_split_limit: None,
+                            loose_overrides_last: options.loose_overrides_last,
                         },
                     )
                     .map(Box::new);
@@ -2208,6 +2220,7 @@ impl App {
         self.seed_merge_options();
         self.merge_loose_strategy_row(ui);
         self.merge_loc_fallback_row(ui);
+        self.merge_loose_overrides_row(ui);
         self.merge_bundle_default_row(ui);
         if ids.len() == 1 {
             self.merge_pak_panel(ui, &ids[0]);
@@ -2272,6 +2285,7 @@ impl App {
         Some(mm::MergeOptions {
             loose: self.merge.loose_strategy,
             loc_fallback,
+            loose_overrides_last: self.merge.loose_overrides_last,
         })
     }
 
@@ -2285,6 +2299,7 @@ impl App {
         if let Some(forge) = &self.forge {
             self.merge.loc_fallback = forge.user_config.merge_loc_fallback;
             self.merge.loc_fallback_chain = forge.user_config.merge_loc_fallback_chain.clone();
+            self.merge.loose_overrides_last = forge.user_config.loose_overrides_last;
         }
     }
 
@@ -2349,6 +2364,44 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Loose-overrides-last toggle: zzz pak naming,
+    /// honest inference wording, refused for pak merge
+    /// (single Data pak) at Analyze/Build.
+    fn merge_loose_overrides_row(&mut self, ui: &mut egui::Ui) {
+        let (label, note) = (
+            self.t("ui_loose_overrides_last"),
+            self.t("ui_loose_overrides_last_note"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut self.merge.loose_overrides_last,
+                    egui::RichText::new(label).color(TEXT),
+                )
+                .on_hover_text(note)
+                .changed()
+            {
+                self.merge_mods_reset_plan();
+            }
+        });
+    }
+
+    /// Pak merge (one mod) exports as a single Data pak,
+    /// which has no load order for loose overrides to
+    /// win: refuse the combination by name instead of
+    /// silently dropping the toggle.
+    fn loose_overrides_refused(&mut self, single: bool) -> bool {
+        if single && self.merge.loose_overrides_last {
+            self.warn(
+                "Loose overrides load last contradicts pak merge's single Data pak (one pak has no load order to win) — turn it off or select at least two mods."
+                    .to_owned(),
+            );
+            true
+        } else {
+            false
+        }
     }
 
     /// Merge-wide bundle default: whole-row picks take

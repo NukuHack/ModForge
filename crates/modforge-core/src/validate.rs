@@ -385,6 +385,13 @@ pub enum FindingKind {
     /// attributes item.xsd omits), so this is a prompt to
     /// check, not proof of a broken row.
     SchemaUnknownAttribute,
+    /// `zzz_<modid>_loose.pak` pak-priority naming
+    /// (loose overrides load last): the zzz-wins claim is
+    /// a lexicographic pak-order inference, unproven in
+    /// game. Detail names the interactions present:
+    /// patch tables inside it, split parts, and the
+    /// multiple-Data-paks/Workshop shape.
+    LooseOverridesPak,
 }
 
 impl FindingKind {
@@ -420,6 +427,7 @@ impl FindingKind {
             | Self::SoundPackProblem
             | Self::AnimationPatchProblem
             | Self::SchemaUnknownAttribute
+            | Self::LooseOverridesPak
             | Self::InvalidMovieHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
@@ -538,6 +546,9 @@ impl FindingKind {
             }
             Self::SchemaUnknownAttribute => {
                 "attribute is not declared in the shipped .xsd schema (schemas can lag the game; check the spelling)"
+            }
+            Self::LooseOverridesPak => {
+                "zzz_ loose-overrides pak: that it loads last is a lexicographic pak-order inference, unproven in game (within a mod, against other mods/mod_order.txt, patch tables applying) — detail names the interactions in this mod"
             }
         }
     }
@@ -1546,6 +1557,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
     }
 
     check_pak_split_sets(&mut collector, &data_pak_names);
+    check_loose_overrides_paks(&mut collector, &data_pak_names, &scan);
     if data_pak_names.len() > 1 {
         collector.push(
             FindingKind::MultipleDataPaks,
@@ -2144,6 +2156,65 @@ mod tests;
 /// `<stem>-part<N>.pak` sets among Data paks: indices
 /// must start at 0, be contiguous, share one width, and
 /// the unsplit `<stem>.pak` must not ship beside parts.
+/// `zzz_<modid>_loose.pak` (optionally split `-part<N>`):
+/// the loose-overrides-last naming. One warning per such
+/// pak, detail naming what interacts in this mod: patch
+/// tables inside it (their `__<modid>` application under
+/// zzz ordering is part of the unproven claim), split
+/// parts (order stays lexicographic across parts), and
+/// sibling Data paks (Workshop allows one; single-pak
+/// export refuses the combination).
+fn check_loose_overrides_paks(
+    collector: &mut Collector,
+    data_pak_names: &[String],
+    scan: &ScanState,
+) {
+    for name in data_pak_names {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        let stem = file
+            .rsplit_once('.')
+            .map_or(file, |(stem, _)| stem)
+            .to_ascii_lowercase();
+        let base = stem
+            .rsplit_once("-part")
+            .filter(|(_, part)| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+            .map_or(stem.as_str(), |(base, _)| base);
+        if !(base.starts_with("zzz_") && base.ends_with("_loose")) {
+            continue;
+        }
+        let mut notes: Vec<String> = Vec::new();
+        let patch_tables = scan
+            .pak_inner_paths
+            .values()
+            .filter(|(inner, paks)| paks.contains(name) && is_patch_table_name(inner))
+            .count();
+        if patch_tables > 0 {
+            notes.push(format!(
+                "{patch_tables} patch table(s) inside it (patch application under zzz ordering unproven)"
+            ));
+        }
+        if base != stem {
+            notes.push("split part (zzz_ prefix kept, part order lexicographic)".into());
+        }
+        if data_pak_names.len() > 1 {
+            notes.push(format!(
+                "{} Data paks total (Steam Workshop allows one; single-Data-pak export refuses loose-overrides-last)",
+                data_pak_names.len()
+            ));
+        }
+        collector.push(
+            FindingKind::LooseOverridesPak,
+            name.clone(),
+            Origin::Pak(name.clone()),
+            if notes.is_empty() {
+                "no patch tables, split parts or sibling Data paks interact here".into()
+            } else {
+                notes.join("; ")
+            },
+        );
+    }
+}
+
 fn check_pak_split_sets(collector: &mut Collector, data_pak_names: &[String]) {
     let mut sets: BTreeMap<String, Vec<(u64, usize, String)>> = BTreeMap::new();
     let mut unsplit: BTreeSet<String> = BTreeSet::new();

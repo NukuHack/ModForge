@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>Cadena alternativa:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Las sustituciones sueltas se cargan al final (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desactivado por defecto. Los archivos Data sueltos se empaquetan en Data/zzz_&lt;modid&gt;_loose.pak en lugar de data.pak, para aplicarse después de los demás paks Data de este mod en orden lexicográfico. Que un pak zzz_ gane es una inferencia del orden de nombres, no probada en el juego (dentro de un mod, frente a otros mods/mod_order.txt y para tablas parche). El pak Data único (fusión de paks / Workshop) rechaza la combinación; la división de paks mantiene el prefijo zzz_ en cada parte. Sin esta opción, los nombres existentes no cambian.</Cell>
+	</Row>
 </Table>

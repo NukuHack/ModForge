@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>Tartaléklánc:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>A laza felülírások töltődnek utoljára (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opcionális, alapból kikapcsolva. A laza Data fájlok data.pak helyett Data/zzz_&lt;modid&gt;_loose.pak fájlba csomagolódnak, így lexikografikus pak-sorrendben e mod többi Data pakja után érvényesülnek. Hogy egy zzz_ pak nyer, az a fájlnévsorrendből levont következtetés, játékban nem bizonyított (modon belül, más modokkal/mod_order.txt-vel szemben és patch tábláknál sem). Az egyetlen Data pak (pak-egyesítés / Workshop) elutasítja a kombinációt; a pak-darabolás minden részen megtartja a zzz_ előtagot. E nélkül a meglévő elnevezés változatlan.</Cell>
+	</Row>
 </Table>

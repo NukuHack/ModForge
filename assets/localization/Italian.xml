@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cel
 		<Cell/>
 		<Cell>Catena di riserva:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Le sostituzioni libere si caricano per ultime (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Facoltativo, disattivato per impostazione predefinita. I file Data liberi vengono impacchettati in Data/zzz_&lt;modid&gt;_loose.pak invece di data.pak, così in ordine lessicografico si applicano dopo gli altri pak Data di questa mod. Che un pak zzz_ vinca è un'inferenza dall'ordine dei nomi, non provata in gioco (dentro una mod, contro altre mod/mod_order.txt e per le tabelle patch). Il pak Data singolo (unione pak / Workshop) rifiuta la combinazione; la divisione dei pak mantiene il prefisso zzz_ su ogni parte. Senza questa opzione i nomi esistenti restano invariati.</Cell>
+	</Row>
 </Table>

@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>Yedek zincir:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Serbest geçersiz kılmalar son yüklenir (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>İsteğe bağlı, varsayılan olarak kapalı. Serbest Data dosyaları data.pak yerine Data/zzz_&lt;modid&gt;_loose.pak içine paketlenir; böylece sözlüksel pak sırasına göre bu modun diğer Data paklarından sonra uygulanır. Bir zzz_ pakının kazandığı, dosya adı sırasından çıkarılan bir sonuçtur ve oyunda kanıtlanmamıştır (mod içinde, diğer modlara/mod_order.txt'ye karşı ve yama tabloları için). Tek Data pakı (pak birleştirme / Workshop) bu birleşimi reddeder; pak bölme her parçada zzz_ önekini korur. Bu seçenek kapalıyken mevcut adlandırma değişmez.</Cell>
+	</Row>
 </Table>

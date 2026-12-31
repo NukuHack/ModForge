@@ -1548,6 +1548,9 @@ pub struct MergeState {
     /// Fallback chain text (`es, fr, de, en`), parsed at
     /// Analyze/Build; English appended when missing.
     pub loc_fallback_chain: String,
+    /// Loose-overrides-last pak naming for this merge
+    /// (opt-in, seeded once from Settings).
+    pub loose_overrides_last: bool,
     /// Settings defaults already seeded into the two
     /// fields above (once per session, so a per-merge
     /// toggle is never overwritten by re-rendering).
@@ -1646,6 +1649,7 @@ impl Default for MergeState {
             loose_strategy: modforge_core::mod_merge::LooseStrategy::default(),
             loc_fallback: false,
             loc_fallback_chain: "es, fr, de, en".into(),
+            loose_overrides_last: false,
             merge_options_seeded: false,
             mod_name: String::new(),
             mod_id: String::new(),
@@ -1714,6 +1718,10 @@ pub struct PendingMergeCopies {
     pub provenance: String,
     /// Pak merge: export as exactly one Data/<modid>.pak.
     pub single_data_pak: bool,
+    /// Loose-overrides-last naming the merge was built
+    /// with; its export packs loose files into the zzz
+    /// pak (never with single_data_pak).
+    pub loose_overrides_last: bool,
 }
 
 /// Scripts page tab (was `show_entities: bool`).

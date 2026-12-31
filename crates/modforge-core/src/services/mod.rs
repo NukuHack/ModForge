@@ -18,8 +18,8 @@ pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding
 pub use export::{
     export_as_plan, export_as_plan_with_options, export_merged_to_folder, export_mod,
     export_mod_as, export_mod_full, export_mod_with_options, export_plan, export_plan_with_options,
-    merge_output_dest, validate_merged_output, ExportOptions, ExportOutcome, ExportPlan,
-    FullExportOutcome, MergePrefiles, MergedFolderExport,
+    loose_pak_stem, merge_output_dest, validate_merged_output, ExportOptions, ExportOutcome,
+    ExportPlan, FullExportOutcome, MergePrefiles, MergedFolderExport,
 };
 pub use forge::{mod_name_sort_key, sort_mods_by_name, Forge, GameData};
 pub use icons::{

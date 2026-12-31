@@ -279,6 +279,7 @@ pub fn export_plan_cli(
     single_data_pak: bool,
     allow_large_mod: bool,
     pak_split_mib: Option<u64>,
+    loose_overrides_last: bool,
 ) -> std::process::ExitCode {
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
@@ -318,6 +319,7 @@ pub fn export_plan_cli(
                 Some(mib) => Some(mib * 1024 * 1024),
                 None => config.pak_split_limit_bytes(),
             },
+            loose_overrides_last: loose_overrides_last || config.loose_overrides_last,
         },
     );
     println!("Export plan for {} (dry-run, nothing written):", m.id);
@@ -477,6 +479,7 @@ pub fn export_preset_cli(name: &str, json: bool) -> std::process::ExitCode {
             allow_incomplete_load: preset.allow_incomplete_load,
             single_data_pak: false,
             pak_split_limit: None,
+            loose_overrides_last: false,
         },
     )
 }

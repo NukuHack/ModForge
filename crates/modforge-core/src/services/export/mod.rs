@@ -198,6 +198,26 @@ pub(super) fn single_data_dest(mod_data: &ModData, game_dir: &str) -> PathBuf {
         .join(format!("{}.pak", sanitize_stem(&mod_data.id)))
 }
 
+/// Stem of the pak loose `Data/` files pack into:
+/// `data` by default, `zzz_<modid>_loose` with the opt-in
+/// loose-overrides-last naming. The `zzz_` form is a
+/// lexicographic inference — Data paks open in filename
+/// order with the last copy of an inner path winning
+/// (game log), so a `zzz_` pak should apply after the
+/// mod's other paks — but that this naming wins in game
+/// (within a mod, against other mods/`mod_order.txt`,
+/// patch tables still applying) is unproven, which is
+/// why it is off by default and existing naming is
+/// unchanged without it.
+#[must_use]
+pub fn loose_pak_stem(mod_id: &str, loose_overrides_last: bool) -> String {
+    if loose_overrides_last {
+        format!("zzz_{}_loose", sanitize_stem(mod_id))
+    } else {
+        "data".to_owned()
+    }
+}
+
 /// Every Data pak in destination + source folders,
 /// alphabetical by filename (pak load order), deduped.
 fn all_data_paks(mod_data: &ModData, game_dir: &str) -> Vec<PathBuf> {
@@ -740,10 +760,14 @@ fn check_export_collisions(
                 claims.extend(loose);
                 check_entry_claims(&single_data_dest(mod_data, game_dir), claims)?;
             } else {
-                claim_dest("data/data.pak".to_owned(), "loose Data files")?;
+                let stem = loose_pak_stem(&mod_data.id, sources.loose_overrides_last);
+                claim_dest(
+                    format!("data/{}.pak", stem.to_lowercase()),
+                    "loose Data files",
+                )?;
                 let mut claims = staged_data;
                 claims.extend(loose);
-                check_entry_claims(&data.join("data.pak"), claims)?;
+                check_entry_claims(&data.join(format!("{stem}.pak")), claims)?;
             }
         }
     }
@@ -1149,6 +1173,9 @@ pub(super) struct ExportSources {
     /// staged/loose/carried Data entry lands in
     /// `Data/<modid>.pak`, other Data paks prune.
     pub single_data_pak: bool,
+    /// Loose Data files pack into `zzz_<modid>_loose.pak`
+    /// instead of `data.pak` (see [`loose_pak_stem`]).
+    pub loose_overrides_last: bool,
     /// Old-identity pak stems renamed into `<modid>.pak`
     /// (see [`renamed_stems`]).
     pub renamed_stems: Vec<String>,
@@ -1291,6 +1318,7 @@ pub(super) fn export_sources(
     mod_data: &ModData,
     game_dir: &str,
     single_data_pak: bool,
+    loose_overrides_last: bool,
 ) -> ExportSources {
     let folder = mod_data.folder_in(game_dir);
     // Staged stems, mirroring write_mod_items: duplicate
@@ -1520,6 +1548,12 @@ pub(super) fn export_sources(
             }
         }
     }
+    let loose_stem = loose_pak_stem(&mod_data.id, loose_overrides_last);
+    // The other loose-pak name: entries packed under it by
+    // an earlier export (option toggled since) carry into
+    // the current name, and the old destination pak
+    // prunes — toggling never ships both copies racing.
+    let loose_alt_stem = loose_pak_stem(&mod_data.id, !loose_overrides_last);
     let loose = if loose_files.is_empty() {
         LooseData::None
     } else {
@@ -1527,7 +1561,7 @@ pub(super) fn export_sources(
             dest: if single_data_pak {
                 single_data_dest(mod_data, game_dir)
             } else {
-                data.join("data.pak")
+                data.join(format!("{loose_stem}.pak"))
             },
             files: loose_files,
         }
@@ -1547,7 +1581,8 @@ pub(super) fn export_sources(
             claimed.insert(format!("data/{}.pak", sanitize_stem(stem).to_lowercase()));
         }
         if let LooseData::Pack { .. } = &loose {
-            claimed.insert("data/data.pak".to_owned());
+            claimed.insert(format!("data/{}.pak", loose_stem.to_lowercase()));
+            claimed.insert(format!("data/{}.pak", loose_alt_stem.to_lowercase()));
         }
     }
     for dest in localization
@@ -1590,6 +1625,16 @@ pub(super) fn export_sources(
                     let stem_remapped = kind == CarriedKind::Data && remap.contains_key(&stem);
                     let effective_stem = if renamed_away {
                         sanitize_stem(&mod_data.id)
+                    } else if kind == CarriedKind::Data
+                        && loose_overrides_last
+                        && stem.eq_ignore_ascii_case("data")
+                        && matches!(loose, LooseData::None)
+                    {
+                        // No loose files to pack: the existing
+                        // data.pak *is* the loose pak, so it
+                        // renames to the zzz form (entries
+                        // carried, old name prunes below).
+                        loose_stem.clone()
                     } else if kind == CarriedKind::Data {
                         remapped_stem(stem.clone(), &remap)
                     } else {
@@ -1605,7 +1650,10 @@ pub(super) fn export_sources(
                         // and carries this pak's entries
                         // (create_mod_paks); the destination
                         // copy then prunes.
-                        if (renamed_away || stem_remapped)
+                        let loose_alt = kind == CarriedKind::Data
+                            && matches!(loose, LooseData::Pack { .. })
+                            && stem.eq_ignore_ascii_case(&loose_alt_stem);
+                        if (renamed_away || stem_remapped || loose_alt)
                             && !is_source
                             && crate::pak::entry_index(&pak).is_ok()
                             && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
@@ -1625,7 +1673,11 @@ pub(super) fn export_sources(
                         warnings.push(format!("unreadable pak left untouched: {}", pak.display()));
                         continue;
                     }
-                    if (renamed_away || stem_remapped)
+                    let loose_renamed = kind == CarriedKind::Data
+                        && loose_overrides_last
+                        && stem.eq_ignore_ascii_case("data")
+                        && matches!(loose, LooseData::None);
+                    if (renamed_away || stem_remapped || loose_renamed)
                         && !is_source
                         && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
                     {
@@ -1644,7 +1696,8 @@ pub(super) fn export_sources(
                             });
                             if is_source
                                 && !renamed_away
-                                && !(single_data_pak && kind == CarriedKind::Data)
+                                && (kind != CarriedKind::Data || !single_data_pak)
+                                && !existing.stem.eq_ignore_ascii_case(&loose_stem)
                             {
                                 // Source spelling wins for
                                 // the generated pak name
@@ -1663,6 +1716,12 @@ pub(super) fn export_sources(
                         let dest_stem =
                             if (single_data_pak && kind == CarriedKind::Data) || renamed_away {
                                 sanitize_stem(&mod_data.id)
+                            } else if kind == CarriedKind::Data
+                                && loose_overrides_last
+                                && stem.eq_ignore_ascii_case("data")
+                                && matches!(loose, LooseData::None)
+                            {
+                                loose_stem.clone()
                             } else {
                                 remapped_stem(
                                     crate::paths::canonical_pak_stem(&stem)
@@ -1698,6 +1757,11 @@ pub(super) fn export_sources(
                 let origin_stem = entry.origin_stem().unwrap_or("data");
                 let dest_stem = if single_data_pak || is_renamed(origin_stem) {
                     sanitize_stem(&mod_data.id)
+                } else if loose_overrides_last
+                    && origin_stem.eq_ignore_ascii_case("data")
+                    && matches!(loose, LooseData::None)
+                {
+                    loose_stem.clone()
                 } else {
                     remapped_stem(
                         crate::paths::canonical_pak_stem(origin_stem)
@@ -1822,6 +1886,7 @@ pub(super) fn export_sources(
         source_folder: source,
         starting_inventory,
         single_data_pak,
+        loose_overrides_last,
         renamed_stems: renamed,
         renamed_away_paks,
     }
@@ -1859,7 +1924,12 @@ pub fn export_plan_with_options(
     let folder = mod_data.folder_in(game_dir);
     // Same discovery the real export consumes: the plan cannot
     // drift from export's stems/languages/folders/files.
-    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
+    let sources = export_sources(
+        mod_data,
+        game_dir,
+        options.single_data_pak,
+        options.loose_overrides_last,
+    );
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
     let mut writes = sources.writes(mod_data, game_dir);
     writes.sort();
@@ -1872,6 +1942,17 @@ pub fn export_plan_with_options(
         let Some(target) = stale_export_target(&folder, rel) else {
             continue;
         };
+        if sources
+            .renamed_away_paks
+            .iter()
+            .any(|pak| same_path(pak, &target))
+        {
+            // Entries land under the new name this export
+            // (renamed stem / loose-pak toggle): pruned
+            // whole, never rescued back beside it.
+            prunes.push(target);
+            continue;
+        }
         if options.single_data_pak && rel.replace('\\', "/").to_lowercase().starts_with("data/") {
             // Recorded Data pak the single pak replaces:
             // pruned whole (entries carried or deleted from
@@ -1924,6 +2005,23 @@ pub fn export_plan_with_options(
     if options.single_data_pak && options.pak_split_limit.is_some() {
         warnings.push("pak splitting + single-Data-pak contradict; export will refuse".to_owned());
     }
+    if options.loose_overrides_last {
+        warnings.push(format!(
+            "loose overrides load last: loose Data files pack into Data/{}.pak instead of data.pak (lexicographic pak order inference, unproven in game)",
+            loose_pak_stem(&mod_data.id, true)
+        ));
+        if options.single_data_pak {
+            warnings.push(
+                "loose-overrides-last + single-Data-pak contradict; export will refuse".to_owned(),
+            );
+        }
+        if options.pak_split_limit.is_some() {
+            warnings.push(
+                "pak splitting keeps the zzz_ prefix on every part; part order stays lexicographic"
+                    .to_owned(),
+            );
+        }
+    }
     if mod_data.is_metadata() {
         warnings.push(format!(
             "mod '{}' is not loaded into memory; export will refuse{}",
@@ -1967,6 +2065,16 @@ pub struct ExportOptions {
     /// are not split (language naming semantics), and
     /// combining with `single_data_pak` is refused.
     pub pak_split_limit: Option<u64>,
+    /// Opt-in pak priority naming: loose `Data/` files
+    /// pack into `zzz_<modid>_loose.pak` instead of
+    /// `data.pak`, so under lexicographic pak order they
+    /// apply after the mod's other Data paks (see
+    /// [`loose_pak_stem`] — inference, unproven in game).
+    /// Default off, existing naming unchanged. Combining
+    /// with `single_data_pak` is refused (one pak has no
+    /// order to win); pak splitting still applies and
+    /// keeps the `zzz_` prefix on every part.
+    pub loose_overrides_last: bool,
 }
 
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
@@ -2007,11 +2115,21 @@ pub fn export_mod_with_options(
             "pak splitting and single-Data-pak export contradict each other (one pak vs many); disable one",
         ));
     }
+    if options.single_data_pak && options.loose_overrides_last {
+        return Err(Error::msg(
+            "loose-overrides-last and single-Data-pak export contradict each other (one pak has no load order to win); disable one",
+        ));
+    }
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
     let folder = mod_data.folder_in(game_dir);
-    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
+    let sources = export_sources(
+        mod_data,
+        game_dir,
+        options.single_data_pak,
+        options.loose_overrides_last,
+    );
     // Before anything is overwritten: shapes in existing
     // regenerated entries that this export will not preserve.
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
@@ -3277,9 +3395,17 @@ fn pack_loose_data(
         if let Some(existing) = &existing {
             paks.push(existing.clone());
         }
-        for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
-            if !paks.iter().any(|p| same_path(p, &pak)) {
-                paks.push(pak);
+        // Both loose-pak names: entries packed under the
+        // other name by an earlier export carry into the
+        // current one (option toggled since).
+        for stem in [
+            loose_pak_stem(&mod_data.id, !sources.loose_overrides_last),
+            loose_pak_stem(&mod_data.id, sources.loose_overrides_last),
+        ] {
+            for pak in source_paks_for(mod_data, game_dir, "Data", &stem) {
+                if !paks.iter().any(|p| same_path(p, &pak)) {
+                    paks.push(pak);
+                }
             }
         }
     }
@@ -3290,8 +3416,15 @@ fn pack_loose_data(
         &mod_data.id,
         &sources.renamed_stems,
     )?;
+    let held_entries: Vec<&CarriedEntry> = [
+        loose_pak_stem(&mod_data.id, !sources.loose_overrides_last),
+        loose_pak_stem(&mod_data.id, sources.loose_overrides_last),
+    ]
+    .iter()
+    .flat_map(|stem| memory_entries(mod_data, "Data", Some(stem)))
+    .collect();
     let held = memory_pak_entries(
-        &memory_entries(mod_data, "Data", Some("data")),
+        &held_entries,
         &loose_names,
         &|_| false,
         &mod_data.id,

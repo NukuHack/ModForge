@@ -153,7 +153,16 @@ fn main() -> std::process::ExitCode {
             single_data_pak,
             allow_large_mod,
             pak_split_mib,
-        }) => return export_plan_cli(&mod_id, single_data_pak, allow_large_mod, pak_split_mib),
+            loose_overrides_last,
+        }) => {
+            return export_plan_cli(
+                &mod_id,
+                single_data_pak,
+                allow_large_mod,
+                pak_split_mib,
+                loose_overrides_last,
+            );
+        }
         Ok(Command::Export {
             mod_id,
             json,
@@ -162,13 +171,16 @@ fn main() -> std::process::ExitCode {
             single_data_pak,
             allow_large_mod,
             pak_split_mib,
+            loose_overrides_last,
         }) => {
             // Flag wins over the setting; 0 = off either way.
+            let config = load_config().1;
             let pak_split_limit = match pak_split_mib {
                 Some(0) => None,
                 Some(mib) => Some(mib * 1024 * 1024),
-                None => load_config().1.pak_split_limit_bytes(),
+                None => config.pak_split_limit_bytes(),
             };
+            let loose_overrides_last = loose_overrides_last || config.loose_overrides_last;
             return export_cli(
                 &mod_id,
                 json,
@@ -178,6 +190,7 @@ fn main() -> std::process::ExitCode {
                     allow_incomplete_load,
                     single_data_pak,
                     pak_split_limit,
+                    loose_overrides_last,
                 },
             );
         }
@@ -281,11 +294,11 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
-                 ModForge --export-plan MODID [--single-data-pak] [--pak-split-mib N]\n                               \
+                 ModForge --export-plan MODID [--single-data-pak] [--pak-split-mib N] [--loose-overrides-last]\n                               \
                  print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
                  ModForge --export MODID [--json] [--allow-incomplete-load]\n                               \
-                               [--allow-game-running] [--single-data-pak] [--pak-split-mib N]\n                               \
+                               [--allow-game-running] [--single-data-pak] [--pak-split-mib N] [--loose-overrides-last]\n                               \
                                export that mod exactly like the GUI Export\n                               \
                                button (manifest, mod.cfg, paks, version\n                               \
                                bump); refuses while the game runs or the\n                               \

@@ -233,6 +233,7 @@ mod smoke_tests {
     fn merge_output_fixture() -> Box<modforge_core::mod_merge::MergeOutput> {
         Box::new(modforge_core::mod_merge::MergeOutput {
             data: ModData::new("merged", "Merged", "", "me", "1.0", "2026"),
+            loose_overrides_last: false,
             copies: Vec::new(),
             stats: modforge_core::mod_merge::MergeStats::default(),
             provenance: String::new(),

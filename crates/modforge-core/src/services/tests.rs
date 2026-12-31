@@ -1255,6 +1255,7 @@ fn export_refuses_incomplete_load_unless_confirmed() {
             allow_incomplete_load: true,
             single_data_pak: false,
             pak_split_limit: None,
+            loose_overrides_last: false,
         },
     )
     .unwrap();
@@ -2840,6 +2841,7 @@ fn export_single_data_pak_consolidates_and_prunes() {
         allow_incomplete_load: false,
         single_data_pak: true,
         pak_split_limit: None,
+        loose_overrides_last: false,
     };
     let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, options);
     let write_names: Vec<String> = plan
@@ -3073,6 +3075,7 @@ fn export_as_after_source_deleted_matches_pre_delete() {
         allow_incomplete_load: false,
         single_data_pak: true,
         pak_split_limit: None,
+        loose_overrides_last: false,
     };
     let single_dest = dir.join("single/rich_mod");
     export_mod_as(&m, game.to_str().unwrap(), &config, &single_dest, single).unwrap();
@@ -3827,5 +3830,81 @@ fn localization_trivia_edited_export_patches_source() {
             .replace("<Cell>Z</Cell>", "<Cell>Z2</Cell>")
             .as_bytes()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loose_overrides_last_packs_zzz_and_toggles_back() {
+    let (dir, game) = game_fixture("zzz-loose");
+    let config = dir.join("config");
+    let loose = game.join("Mods/my_mod/Data/Scripts/loose.lua");
+    std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    std::fs::write(&loose, b"print(1)").unwrap();
+    let m = my_mod();
+    let zzz = ExportOptions {
+        loose_overrides_last: true,
+        ..ExportOptions::default()
+    };
+    // Plan names the zzz pak + honest inference warning.
+    let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, zzz);
+    assert!(
+        plan.writes
+            .contains(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")),
+        "{:?}",
+        plan.writes
+    );
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("unproven")),
+        "{:?}",
+        plan.warnings
+    );
+    export_mod_with_options(&m, game.to_str().unwrap(), &config, zzz).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/data.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")).unwrap();
+    assert!(entries.iter().any(|e| e.name == "Scripts/loose.lua"));
+    // Re-export with the option off and a new loose file:
+    // zzz entries carry into data.pak, zzz prunes — the
+    // toggle never ships both copies racing.
+    std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    std::fs::write(&loose, b"print(2)").unwrap();
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/data.pak")).unwrap();
+    let script = entries
+        .iter()
+        .find(|e| e.name == "Scripts/loose.lua")
+        .expect("loose script carried");
+    assert_eq!(script.data, b"print(2)");
+    // On again with no loose files: existing data.pak is
+    // the loose pak and renames to the zzz form.
+    export_mod_with_options(&m, game.to_str().unwrap(), &config, zzz).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/data.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")).unwrap();
+    assert!(entries.iter().any(|e| e.name == "Scripts/loose.lua"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loose_overrides_last_refuses_single_data_pak() {
+    let (dir, game) = game_fixture("zzz-single");
+    let config = dir.join("config");
+    let m = my_mod();
+    let both = ExportOptions {
+        single_data_pak: true,
+        loose_overrides_last: true,
+        ..ExportOptions::default()
+    };
+    let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, both);
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("contradict")),
+        "{:?}",
+        plan.warnings
+    );
+    let error = export_mod_with_options(&m, game.to_str().unwrap(), &config, both)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("contradict"), "{error}");
+    assert_eq!(loose_pak_stem("my_mod", false), "data");
+    assert_eq!(loose_pak_stem("my_mod", true), "zzz_my_mod_loose");
     let _ = std::fs::remove_dir_all(&dir);
 }

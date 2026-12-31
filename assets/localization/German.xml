@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>Fallback-Kette:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Lose Overrides zuletzt laden (zzz_-Pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Optional, standardmäßig aus. Lose Data-Dateien werden in Data/zzz_&lt;modid&gt;_loose.pak statt data.pak gepackt, sodass sie in lexikografischer Pak-Reihenfolge nach den anderen Data-Paks dieser Mod gelten. Dass ein zzz_-Pak gewinnt, ist eine Schlussfolgerung aus der Dateinamenreihenfolge und im Spiel unbewiesen (innerhalb einer Mod, gegen andere Mods/mod_order.txt und für Patch-Tabellen). Einzel-Data-Pak (Pak-Merge / Workshop) lehnt die Kombination ab; Pak-Splitting behält das zzz_-Präfix an jedem Teil. Ohne diese Option bleibt die bisherige Benennung unverändert.</Cell>
+	</Row>
 </Table>

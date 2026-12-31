@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Cadeia alternativa:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>As substituições soltas carregam por último (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desativado por predefinição. Os ficheiros Data soltos são empacotados em Data/zzz_&lt;modid&gt;_loose.pak em vez de data.pak, para se aplicarem depois dos outros paks Data deste mod em ordem lexicográfica. Que um pak zzz_ vença é uma inferência da ordem dos nomes, não provada no jogo (dentro de um mod, contra outros mods/mod_order.txt e para tabelas patch). O pak Data único (fusão de paks / Workshop) recusa a combinação; a divisão de paks mantém o prefixo zzz_ em cada parte. Sem esta opção, os nomes existentes não mudam.</Cell>
+	</Row>
 </Table>

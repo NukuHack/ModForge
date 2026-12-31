@@ -315,6 +315,31 @@ splitting off prunes the recorded parts (and vice versa).
 widths, or the unsplit pak shipping beside its parts. Whether
 split parts load in game is 🎮 to confirm on a real install.
 
+**Pak priority — loose overrides load last** (opt-in, off by
+default): Settings **Loose overrides load last**
+(`looseOverridesLast`), the merge-page toggle of the same name
+(seeded from Settings, recorded in `merge-provenance.txt`), and
+`--export`/`--export-plan --loose-overrides-last` pack loose
+`Data/` files into `Data/zzz_<modid>_loose.pak` instead of
+`Data/data.pak`, so under lexicographic pak order they apply
+after the mod's other Data paks. That a `zzz_` pak actually
+wins is an inference from filename order (Data paks open
+lexicographically, last copy of an inner path wins — game log),
+**unproven in game** within a mod, against other
+mods/`mod_order.txt`, and for patch tables applying; that is
+why it is off by default and existing naming is unchanged
+without it. Toggling carries entries packed under the other
+name into the current one and prunes the old pak (never both
+racing); with no loose files, an existing `data.pak` renames to
+the `zzz_` form. Interactions: single-Data-pak export (pak
+merge / Steam Workshop form) refuses the combination by name —
+one pak has no load order to win — pak splitting keeps the
+`zzz_` prefix on every part, and `--validate` warns
+`loose-overrides-pak` on such a pak, naming patch tables inside
+it, split parts, and sibling Data paks. There is no explicit
+pak-order list; `zzz_` naming is the whole knob. 🎮 Prove the
+naming wins in game before trusting it for a real override.
+
 ### Loadouts
 
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff

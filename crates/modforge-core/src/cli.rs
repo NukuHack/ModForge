@@ -28,6 +28,7 @@ pub enum Command {
         single_data_pak: bool,
         allow_large_mod: bool,
         pak_split_mib: Option<u64>,
+        loose_overrides_last: bool,
     },
     Export {
         mod_id: String,
@@ -37,6 +38,7 @@ pub enum Command {
         single_data_pak: bool,
         allow_large_mod: bool,
         pak_split_mib: Option<u64>,
+        loose_overrides_last: bool,
     },
     ExportPreset {
         name: String,
@@ -327,13 +329,17 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--scan-paks") => parse_scan(&args[1..]),
         Some("--export-plan") => {
             let usage =
-                "usage: ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod] [--pak-split-mib N]";
+                "usage: ModForge --export-plan <mod-id> [--single-data-pak] [--allow-large-mod] [--pak-split-mib N] [--loose-overrides-last]";
             let (rest, pak_split_mib) = extract_pak_split(&args[1..], usage)?;
             let (positional, flags) = parse_flags(
                 &rest,
                 "--export-plan",
                 usage,
-                &["--single-data-pak", "--allow-large-mod"],
+                &[
+                    "--single-data-pak",
+                    "--allow-large-mod",
+                    "--loose-overrides-last",
+                ],
             )?;
             match positional.as_slice() {
                 [mod_id] => Ok(Command::ExportPlan {
@@ -341,6 +347,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
                     single_data_pak: flags[0],
                     allow_large_mod: flags[1],
                     pak_split_mib,
+                    loose_overrides_last: flags[2],
                 }),
                 _ => Err(usage.into()),
             }
@@ -540,7 +547,7 @@ fn extract_pak_split(args: &[String], usage: &str) -> Result<(Vec<String>, Optio
 }
 
 fn parse_export(args: &[String]) -> Result<Command, String> {
-    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak] [--allow-large-mod] [--pak-split-mib N]";
+    let usage = "usage: ModForge --export <mod-id> [--json] [--allow-incomplete-load] [--allow-game-running] [--single-data-pak] [--allow-large-mod] [--pak-split-mib N] [--loose-overrides-last]";
     let (args, pak_split_mib) = extract_pak_split(args, usage)?;
     let (positional, flags) = parse_flags(
         &args,
@@ -552,6 +559,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             "--allow-game-running",
             "--single-data-pak",
             "--allow-large-mod",
+            "--loose-overrides-last",
         ],
     )?;
     match positional.as_slice() {
@@ -563,6 +571,7 @@ fn parse_export(args: &[String]) -> Result<Command, String> {
             single_data_pak: flags[3],
             allow_large_mod: flags[4],
             pak_split_mib,
+            loose_overrides_last: flags[5],
         }),
         _ => Err(usage.to_owned()),
     }

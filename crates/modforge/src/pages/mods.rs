@@ -1225,6 +1225,7 @@ impl App {
         let config_dir = forge.config_dir.clone();
         let game_dir = forge.user_config.game_dir.clone();
         let pak_split_limit = forge.user_config.pak_split_limit_bytes();
+        let loose_overrides_last = forge.user_config.loose_overrides_last;
         self.spawn_job("ui_loading", move |tx| {
             let outcome = export_mod_as(
                 &m,
@@ -1235,6 +1236,7 @@ impl App {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak: false,
                     pak_split_limit,
+                    loose_overrides_last,
                 },
             );
             let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
@@ -1277,6 +1279,7 @@ impl App {
         }
         let config_dir = forge.config_dir.clone();
         let pak_split_setting = forge.user_config.pak_split_limit_bytes();
+        let loose_overrides_setting = forge.user_config.loose_overrides_last;
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -1304,6 +1307,15 @@ impl App {
         } else {
             pak_split_setting
         };
+        // A merge export uses the naming the merge was
+        // built with; an ordinary export follows Settings.
+        // Single-Data-pak never combines (export refuses).
+        let loose_overrides_last = !single_data_pak
+            && prefiles
+                .as_ref()
+                .map_or(loose_overrides_setting, |pending| {
+                    pending.loose_overrides_last
+                });
         self.spawn_job("ui_loading", move |tx| {
             // One core call owns manifest/config/packing/
             // version bump/post-merge check, so headless
@@ -1316,6 +1328,7 @@ impl App {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak,
                     pak_split_limit,
+                    loose_overrides_last,
                 },
                 prefiles
                     .as_ref()

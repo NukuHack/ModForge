@@ -271,6 +271,12 @@ impl App {
                         .on_hover_text(self.t("ui_merge_loc_fallback_note"));
                     ui.label("");
                     ui.end_row();
+                    ui.label("");
+                    let loose_label = self.t("ui_loose_overrides_last");
+                    ui.checkbox(&mut self.settings.loose_overrides_last, loose_label)
+                        .on_hover_text(self.t("ui_loose_overrides_last_note"));
+                    ui.label("");
+                    ui.end_row();
                     ui.label(self.t("ui_merge_loc_fallback_chain"));
                     wide_text(
                         ui,

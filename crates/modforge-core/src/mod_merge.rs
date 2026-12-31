@@ -334,6 +334,14 @@ pub struct MergeOptions {
     /// opt-in and the filled text ships as ordinary text
     /// in that language's pak.
     pub loc_fallback: Vec<Language>,
+    /// Loose-overrides-last pak naming for the merged
+    /// mod's export (opt-in, default off): loose Data
+    /// files pack into `zzz_<modid>_loose.pak` instead of
+    /// `data.pak`. Recorded in provenance and carried on
+    /// [`MergeOutput`] so the export that follows the
+    /// merge uses it; refused with single-Data-pak (pak
+    /// merge) at export.
+    pub loose_overrides_last: bool,
 }
 
 impl MergeOptions {
@@ -584,6 +592,9 @@ pub struct MergeMeta {
 #[derive(Debug)]
 pub struct MergeOutput {
     pub data: ModData,
+    /// Export naming the merge was built with (see
+    /// [`MergeOptions::loose_overrides_last`]).
+    pub loose_overrides_last: bool,
     /// loose files to write into the new mod folder
     pub copies: Vec<LooseCopy>,
     pub stats: MergeStats,
@@ -4215,6 +4226,18 @@ fn provenance<S: std::hash::BuildHasher>(
         "Loose-file strategy: {} (per-file picks override; DDS textures are always picked manually).",
         options.loose.name()
     );
+    if options.loose_overrides_last {
+        let _ = writeln!(
+            text,
+            "Pak priority: loose overrides load last ON — loose Data files export into \
+             Data/zzz_{}_loose.pak instead of data.pak. That a zzz_ pak wins is a \
+             lexicographic pak-order inference (Data paks open in filename order, last \
+             copy of an inner path wins), unproven in game within a mod, against other \
+             mods/mod_order.txt, and for patch tables; single-Data-pak export refuses \
+             the combination.",
+            meta.id
+        );
+    }
     if !options.loc_fallback.is_empty() {
         let _ = writeln!(
             text,
@@ -4995,6 +5018,7 @@ pub fn build_sources_with_options_progress<S: std::hash::BuildHasher>(
     let provenance = provenance(&mods, meta, options, choices, &out, &r, base_note);
     Ok(MergeOutput {
         data: out,
+        loose_overrides_last: options.loose_overrides_last,
         copies,
         stats: r.stats,
         provenance,

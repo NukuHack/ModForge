@@ -2634,6 +2634,7 @@ fn pak_merge_exports_exactly_one_data_pak() {
             allow_incomplete_load: false,
             single_data_pak: true,
             pak_split_limit: None,
+            loose_overrides_last: false,
         },
         Some(crate::services::MergePrefiles {
             copies: &out.copies,
@@ -3875,6 +3876,7 @@ fn loc_fallback_fill_never_overwrites_and_reports() {
     let options = MergeOptions {
         loose: LooseStrategy::Manual,
         loc_fallback: parse_fallback_chain("es, fr, de, en").unwrap(),
+        loose_overrides_last: false,
     };
     let filled_plan = plan_with_options_progress(&mods, "", &options, None).unwrap();
     assert!(

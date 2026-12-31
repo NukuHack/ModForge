@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Fallback chain:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Loose overrides load last (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opt-in, off by default. Loose Data files pack into Data/zzz_&lt;modid&gt;_loose.pak instead of data.pak, so under lexicographic pak order they apply after this mod's other Data paks. That a zzz_ pak wins is an inference from filename order, unproven in game (within a mod, against other mods/mod_order.txt, and for patch tables). Single-Data-pak (pak merge / Workshop) refuses the combination; pak splitting keeps the zzz_ prefix on every part. Existing naming is unchanged while this is off.</Cell>
+	</Row>
 </Table>

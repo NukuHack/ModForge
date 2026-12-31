@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>Chaîne de repli :</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Les remplacements libres se chargent en dernier (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Optionnel, désactivé par défaut. Les fichiers Data libres sont emballés dans Data/zzz_&lt;modid&gt;_loose.pak au lieu de data.pak, afin de s'appliquer après les autres paks Data de ce mod dans l'ordre lexicographique. Qu'un pak zzz_ gagne est une déduction de l'ordre des noms de fichiers, non prouvée en jeu (dans un mod, face aux autres mods/mod_order.txt et pour les tables patch). Le pak Data unique (fusion de paks / Workshop) refuse la combinaison ; le découpage de pak garde le préfixe zzz_ sur chaque partie. Sans cette option, les noms existants sont inchangés.</Cell>
+	</Row>
 </Table>

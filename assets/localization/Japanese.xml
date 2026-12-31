@@ -2030,4 +2030,14 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>フォールバックチェーン:</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>ルース上書きを最後に読み込む (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>任意機能で、デフォルトではオフです。ルースな Data ファイルは data.pak ではなく Data/zzz_&lt;modid&gt;_loose.pak にパックされ、辞書順の pak 順序でこの mod の他の Data pak の後に適用されます。zzz_ pak が勝つというのはファイル名順序からの推論で、ゲーム内では未証明です（mod 内、他の mod/mod_order.txt に対して、パッチテーブルについて）。単一 Data pak（pak マージ / Workshop）はこの組み合わせを拒否します。pak 分割は各パートに zzz_ プレフィックスを保持します。オフの間、既存の命名は変わりません。</Cell>
+	</Row>
 </Table>

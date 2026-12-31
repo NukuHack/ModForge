@@ -901,6 +901,7 @@ fn const_enum_names_are_byte_identical() {
             "invalid-movie-header",
             "schema-violation",
             "schema-unknown-attribute",
+            "loose-overrides-pak",
         ]
     );
     assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
@@ -1640,4 +1641,50 @@ fn validate_schema_pass_names_violations() {
         .all(|f| f.detail.contains("widget.xsd")));
     assert!(report.has_errors(), "schema violations are errors");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn loose_overrides_pak_warns_with_interactions() {
+    let dir = temp("validate-zzz").join("my_mod");
+    manifest(&dir, "my_mod");
+    write_pak(
+        &dir.join("Data/my_mod.pak"),
+        &[("Scripts/Mods/my_mod.lua".into(), b"-- x".to_vec())],
+    )
+    .unwrap();
+    write_pak(
+        &dir.join("Data/zzz_my_mod_loose.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__my_mod.xml".into(),
+                b"<perks/>".to_vec(),
+            ),
+            ("Scripts/loose.lua".into(), b"-- y".to_vec()),
+        ],
+    )
+    .unwrap();
+    write_pak(
+        &dir.join("Data/zzz_my_mod_loose-part0.pak"),
+        &[("Scripts/part.lua".into(), b"-- z".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let zzz: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::LooseOverridesPak)
+        .collect();
+    assert_eq!(zzz.len(), 2, "{:?}", report.findings);
+    let main = zzz
+        .iter()
+        .find(|f| f.path.ends_with("zzz_my_mod_loose.pak"))
+        .expect("main zzz pak finding");
+    assert!(main.detail.contains("patch table"), "{}", main.detail);
+    assert!(main.detail.contains("Workshop"), "{}", main.detail);
+    assert!(main.message().contains("unproven"), "{}", main.message());
+    let part = zzz
+        .iter()
+        .find(|f| f.path.contains("-part0"))
+        .expect("split part finding");
+    assert!(part.detail.contains("split part"), "{}", part.detail);
 }
