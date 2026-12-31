@@ -1257,7 +1257,7 @@ impl App {
         .on_hover_text(location);
         let meta = format!(
             "{} · {} · {}{}",
-            entry.kind(),
+            entry.kind().label(),
             modforge_core::util::human_bytes(entry.size),
             entry.inner,
             if entry.loose.is_some() {
@@ -1596,7 +1596,7 @@ impl App {
                             ui,
                             format!(
                                 "{} file — Open in {} editor for the typed view.",
-                                entry.kind(),
+                                entry.kind().label(),
                                 self.t(kind.title_key())
                             ),
                         );

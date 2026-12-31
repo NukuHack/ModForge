@@ -900,7 +900,7 @@ including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
 Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
-filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`;
+filters by path, the type field by extension or kind label (`xml`, `dds`, `Lua`, `Binary table`, `Texture/Image` — the exact kind spellings the detail pane shows, case-insensitive;
 comma-separated alternatives like `lua,ent` match any).
 Selecting a file shows metadata plus a typed preview (DDS image,
 audio player, XML/material/ADB summary, Lua note) with

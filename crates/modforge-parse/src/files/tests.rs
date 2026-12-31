@@ -38,10 +38,11 @@ fn index_pak_and_loose_without_decompressing() {
         .unwrap();
     assert_eq!(&*perk.source, "Data/Tables.pak");
     assert_eq!(perk.size, 11);
-    assert_eq!(perk.kind(), "XML");
+    assert_eq!(perk.kind(), FileKind::Xml);
+    assert_eq!(perk.kind().label(), "XML");
     assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
     let tbl = index.iter().find(|f| f.extension() == "tbl").unwrap();
-    assert_eq!(tbl.kind(), "Binary table");
+    assert_eq!(tbl.kind(), FileKind::BinaryTable);
 
     // Lowercase data/ mod folder: loose inner is still
     // Data-relative, not `data/…`.
@@ -163,6 +164,114 @@ fn type_filter_accepts_comma_alternatives() {
     assert!(TypeFilter::parse("").matches(&file("Libs/c.xml")));
     assert!(TypeFilter::parse(" , ").matches(&file("Libs/c.xml")));
     assert!(TypeFilter::parse(" LUA , ent ").matches(&file("Scripts/a.lua")));
+    // Kind-label spellings with spaces/slashes, and an
+    // extension that happens to spell a kind label: both
+    // matched before the enum and must keep matching.
+    assert!(TypeFilter::parse("binary table").matches(&file("Libs/c.tbl")));
+    assert!(TypeFilter::parse("Texture/Image").matches(&file("Objects/tex.png")));
+    assert!(TypeFilter::parse("audio").matches(&file("Odd/a.audio")));
+    assert!(!TypeFilter::parse("audio").matches(&file("Odd/a.bin")));
+}
+
+#[test]
+fn file_kind_labels_round_trip_and_cover_every_extension() {
+    // The label table is the external spelling contract.
+    let labels: Vec<&str> = FileKind::ALL.iter().map(|k| k.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "XML",
+            "Lua",
+            "JSON",
+            "Text",
+            "Texture/Image",
+            "Audio",
+            "Video",
+            "Scaleform movie",
+            "Mesh",
+            "Animation",
+            "Binary table",
+            "Archive",
+            "Binary",
+        ]
+    );
+    for kind in FileKind::ALL {
+        assert_eq!(FileKind::from_label(kind.label()), Some(kind));
+        assert_eq!(
+            FileKind::from_label(&kind.label().to_ascii_lowercase()),
+            Some(kind)
+        );
+    }
+    assert_eq!(FileKind::from_label("dds"), None);
+    assert_eq!(FileKind::from_label(""), None);
+    // Every extension arm of kind_of, incl. case and the
+    // over-long-extension fallback.
+    let kind =
+        |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None).kind();
+    for (inner, want) in [
+        ("a.XML", FileKind::Xml),
+        ("a.ent", FileKind::Xml),
+        ("a.mtl", FileKind::Xml),
+        ("a.adb", FileKind::Xml),
+        ("a.manifest", FileKind::Xml),
+        ("a.ui", FileKind::Xml),
+        ("a.bspace", FileKind::Xml),
+        ("a.comb", FileKind::Xml),
+        ("a.chrparams", FileKind::Xml),
+        ("a.cdf", FileKind::Xml),
+        ("a.animevents", FileKind::Xml),
+        ("a.xsd", FileKind::Xml),
+        ("a.lua", FileKind::Lua),
+        ("a.json", FileKind::Json),
+        ("a.txt", FileKind::Text),
+        ("a.cfg", FileKind::Text),
+        ("a.md", FileKind::Text),
+        ("a.properties", FileKind::Text),
+        ("a.csv", FileKind::Text),
+        ("a.ini", FileKind::Text),
+        ("a.log", FileKind::Text),
+        ("a.dds", FileKind::TextureImage),
+        ("a.dds.1", FileKind::TextureImage),
+        ("a.png", FileKind::TextureImage),
+        ("a.jpg", FileKind::TextureImage),
+        ("a.jpeg", FileKind::TextureImage),
+        ("a.tga", FileKind::TextureImage),
+        ("a.bmp", FileKind::TextureImage),
+        ("a.tif", FileKind::TextureImage),
+        ("a.tiff", FileKind::TextureImage),
+        ("a.ogg", FileKind::Audio),
+        ("a.wav", FileKind::Audio),
+        ("a.mp3", FileKind::Audio),
+        ("a.fsb", FileKind::Audio),
+        ("a.bank", FileKind::Audio),
+        ("a.bk2", FileKind::Video),
+        ("a.mp4", FileKind::Video),
+        ("a.webm", FileKind::Video),
+        ("a.usm", FileKind::Video),
+        ("a.gfx", FileKind::ScaleformMovie),
+        ("a.cgf", FileKind::Mesh),
+        ("a.cgfm", FileKind::Mesh),
+        ("a.cga", FileKind::Mesh),
+        ("a.cax", FileKind::Mesh),
+        ("a.chr", FileKind::Mesh),
+        ("a.skin", FileKind::Mesh),
+        ("a.mesh", FileKind::Mesh),
+        ("a.anm", FileKind::Animation),
+        ("a.caf", FileKind::Animation),
+        ("a.dba", FileKind::Animation),
+        ("a.tbl", FileKind::BinaryTable),
+        ("a.pak", FileKind::Archive),
+        ("a.zip", FileKind::Archive),
+        ("a.rar", FileKind::Archive),
+        ("a.7z", FileKind::Archive),
+        ("a.bin", FileKind::Binary),
+        ("noext", FileKind::Binary),
+        ("a.verylongextensionname", FileKind::Binary),
+    ] {
+        assert_eq!(kind(inner), want, "{inner}");
+    }
+    // One byte per row instead of a fat pointer.
+    assert_eq!(size_of::<FileKind>(), 1);
 }
 
 /// Synthetic base-game-scale filter benchmark (1M rows):
@@ -193,7 +302,8 @@ fn bench_type_filter() {
                 continue;
             }
             any = true;
-            if extension_of(&e.inner).eq_ignore_ascii_case(alt) || e.kind.eq_ignore_ascii_case(alt)
+            if extension_of(&e.inner).eq_ignore_ascii_case(alt)
+                || e.kind.label().eq_ignore_ascii_case(alt)
             {
                 return true;
             }

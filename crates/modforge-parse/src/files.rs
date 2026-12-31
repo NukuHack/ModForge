@@ -10,10 +10,91 @@ use crate::xml::XmlNode;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Coarse file kind by extension, computed once at index
+/// time. The label spellings are the stable external form:
+/// the Files detail pane shows them and the type filter
+/// matches them case-insensitively (`xml`, `Audio`,
+/// `Texture/Image`, `Binary table`, …), so a filter typed
+/// against an older build keeps matching. Inventory
+/// (2026-12-31): these labels are the only file-kind
+/// spellings crossing core/GUI/CLI boundaries — no kind
+/// string is persisted (`userconfig.json` autoload toggles
+/// are per-kind bools, the type-filter text is session-only),
+/// and the neighbouring classifications are already enums
+/// (`inventory::ContentKind`, `BrowserKind`, scan kinds).
+/// `label`/`from_label` are the serde-compat pair if a kind
+/// ever does get saved: save the label, read it back here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    Xml,
+    Lua,
+    Json,
+    Text,
+    TextureImage,
+    Audio,
+    Video,
+    ScaleformMovie,
+    Mesh,
+    Animation,
+    BinaryTable,
+    Archive,
+    Binary,
+}
+
+impl FileKind {
+    /// Every kind, in label-table order.
+    pub const ALL: [FileKind; 13] = [
+        FileKind::Xml,
+        FileKind::Lua,
+        FileKind::Json,
+        FileKind::Text,
+        FileKind::TextureImage,
+        FileKind::Audio,
+        FileKind::Video,
+        FileKind::ScaleformMovie,
+        FileKind::Mesh,
+        FileKind::Animation,
+        FileKind::BinaryTable,
+        FileKind::Archive,
+        FileKind::Binary,
+    ];
+
+    /// Stable display/filter label (exact historical spelling).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            FileKind::Xml => "XML",
+            FileKind::Lua => "Lua",
+            FileKind::Json => "JSON",
+            FileKind::Text => "Text",
+            FileKind::TextureImage => "Texture/Image",
+            FileKind::Audio => "Audio",
+            FileKind::Video => "Video",
+            FileKind::ScaleformMovie => "Scaleform movie",
+            FileKind::Mesh => "Mesh",
+            FileKind::Animation => "Animation",
+            FileKind::BinaryTable => "Binary table",
+            FileKind::Archive => "Archive",
+            FileKind::Binary => "Binary",
+        }
+    }
+
+    /// Read a saved/typed label back, case-insensitively —
+    /// exactly the spellings the type filter has always
+    /// accepted as a kind alternative. `None` = not a kind
+    /// label (the filter then treats it as an extension).
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        FileKind::ALL
+            .into_iter()
+            .find(|kind| kind.label().eq_ignore_ascii_case(label))
+    }
+}
+
 /// One indexed file: a pak entry or a loose file. Per-row
 /// allocations are kept to `inner` (+ loose path): the pak
 /// path and source label are shared `Arc`s per pak, kind is a
-/// `&'static str` computed once, and there is no lowercased
+/// [`FileKind`] computed once, and there is no lowercased
 /// search haystack copy — matching is alloc-free
 /// case-insensitive contains over `inner`/`source`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +112,7 @@ pub struct IndexedFile {
     pub size: u64,
     /// Loose path on disk; `None` for pak entries.
     pub loose: Option<PathBuf>,
-    kind: &'static str,
+    kind: FileKind,
     /// Byte offset of the extension inside `inner`
     /// (`inner.len()` when none), computed once at index
     /// time: recomputing it per type-filter keystroke over
@@ -129,14 +210,14 @@ impl IndexedFile {
     /// Coarse kind for the detail pane / type filter,
     /// precomputed at index time.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> FileKind {
         self.kind
     }
 
     /// Extension suggests XML content worth structured editing.
     #[must_use]
-    pub fn is_xml_like(&self) -> bool {
-        self.kind == "XML"
+    pub const fn is_xml_like(&self) -> bool {
+        matches!(self.kind, FileKind::Xml)
     }
 
     /// Path filter match: case-insensitive substring over the
@@ -157,7 +238,11 @@ impl IndexedFile {
 /// match many, scan in parallel like the path search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeFilter {
-    alts: Vec<String>,
+    /// `(kind the alternative names, lowercased alternative)`:
+    /// an alternative matches by kind label or by extension,
+    /// and some spellings are both (`xml`, `lua`), so both
+    /// checks survive — precomputed once, not per row.
+    alts: Vec<(Option<FileKind>, String)>,
 }
 
 impl TypeFilter {
@@ -168,6 +253,7 @@ impl TypeFilter {
                 .split(',')
                 .map(|alt| alt.trim().to_ascii_lowercase())
                 .filter(|alt| !alt.is_empty())
+                .map(|alt| (FileKind::from_label(&alt), alt))
                 .collect(),
         }
     }
@@ -185,8 +271,8 @@ impl TypeFilter {
     #[must_use]
     pub fn matches(&self, file: &IndexedFile) -> bool {
         self.alts.is_empty()
-            || self.alts.iter().any(|alt| {
-                file.extension().eq_ignore_ascii_case(alt) || file.kind.eq_ignore_ascii_case(alt)
+            || self.alts.iter().any(|(kind, alt)| {
+                *kind == Some(file.kind) || file.extension().eq_ignore_ascii_case(alt)
             })
     }
 }
@@ -215,35 +301,35 @@ fn extension_span(inner: &str) -> (u32, bool) {
     }
 }
 
-fn kind_of(inner: &str) -> &'static str {
+fn kind_of(inner: &str) -> FileKind {
     // Lowercase the short extension into a stack buffer and
     // match once, instead of scanning option lists with
     // case-insensitive compares per row (~1M rows at load).
     let ext = extension_of(inner);
     let mut buf = [0u8; 16];
     if ext.len() > buf.len() {
-        return "Binary";
+        return FileKind::Binary;
     }
     for (dst, src) in buf.iter_mut().zip(ext.bytes()) {
         *dst = src.to_ascii_lowercase();
     }
     match std::str::from_utf8(&buf[..ext.len()]).unwrap_or("") {
         "xml" | "ent" | "mtl" | "adb" | "manifest" | "ui" | "bspace" | "comb" | "chrparams"
-        | "cdf" | "animevents" | "xsd" => "XML",
-        "lua" => "Lua",
-        "json" => "JSON",
-        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => "Text",
+        | "cdf" | "animevents" | "xsd" => FileKind::Xml,
+        "lua" => FileKind::Lua,
+        "json" => FileKind::Json,
+        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => FileKind::Text,
         "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" | "tiff" => {
-            "Texture/Image"
+            FileKind::TextureImage
         }
-        "ogg" | "wav" | "mp3" | "fsb" | "bank" => "Audio",
-        "bk2" | "mp4" | "webm" | "usm" => "Video",
-        "gfx" => "Scaleform movie",
-        "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => "Mesh",
-        "anm" | "caf" | "dba" => "Animation",
-        "tbl" => "Binary table",
-        "pak" | "zip" | "rar" | "7z" => "Archive",
-        _ => "Binary",
+        "ogg" | "wav" | "mp3" | "fsb" | "bank" => FileKind::Audio,
+        "bk2" | "mp4" | "webm" | "usm" => FileKind::Video,
+        "gfx" => FileKind::ScaleformMovie,
+        "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => FileKind::Mesh,
+        "anm" | "caf" | "dba" => FileKind::Animation,
+        "tbl" => FileKind::BinaryTable,
+        "pak" | "zip" | "rar" | "7z" => FileKind::Archive,
+        _ => FileKind::Binary,
     }
 }
 
