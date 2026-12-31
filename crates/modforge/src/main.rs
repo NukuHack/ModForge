@@ -336,7 +336,9 @@ fn main() -> std::process::ExitCode {
                  ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>]\n                               \
                                [--converter <path>] [--blender <path>]\n                               \
                                [--open-blender] [--overwrite]\n                               \
-                               convert a .cgf/.cga/.skin/.chr model to GLB via an\n                               \
+                               convert a .cgf/.cga/.skin/.chr model (or a .cdf\n                               \
+                               character's CA_SKIN parts into a folder named\n                               \
+                               by the output stem) to GLB via an\n                               \
                                external Cryengine Converter (never bundled;\n                               \
                                converterPath/blenderPath settings or discovery);\n                               \
                                companions/material/textures resolve from\n                               \

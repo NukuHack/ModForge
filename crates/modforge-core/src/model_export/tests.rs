@@ -26,6 +26,64 @@ fn glb_bytes(meshes: usize) -> Vec<u8> {
     out
 }
 
+/// GLB with one primitive: POSITION count `vertices`, no
+/// TEXCOORD_0 (the converter build that drops skin UVs).
+fn glb_without_uv(vertices: usize) -> Vec<u8> {
+    let json = format!(
+        "{{\"asset\":{{\"version\":\"2.0\"}},\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}}}}]}}],\"accessors\":[{{\"componentType\":5126,\"count\":{vertices},\"type\":\"VEC3\"}}],\"buffers\":[{{\"byteLength\":0}}]}}"
+    );
+    let mut json = json.into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let total = 12 + 8 + json.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out
+}
+
+/// A `.skin` chunk table: one mesh chunk (vertex count at
+/// header offset 8, UV chunk id referenced at offset 36,
+/// colors id slot at 40) plus a headed UV chunk.
+fn skin_with_uvs(uvs: &[(f32, f32)]) -> Vec<u8> {
+    let mut mesh = vec![0u8; 64];
+    mesh[8..12].copy_from_slice(&(uvs.len() as i32).to_le_bytes());
+    mesh[36..40].copy_from_slice(&9i32.to_le_bytes()); // UV chunk id
+    let mut uv_payload = Vec::new();
+    for value in [0, 3, uvs.len() as i32, 8, 0, 0] {
+        uv_payload.extend_from_slice(&value.to_le_bytes());
+    }
+    for (u, v) in uvs {
+        uv_payload.extend_from_slice(&u.to_le_bytes());
+        uv_payload.extend_from_slice(&v.to_le_bytes());
+    }
+    let chunks: [(i16, i32, Vec<u8>); 2] = [(0x1000, 1, mesh), (0x1017, 9, uv_payload)];
+    let table_end = 16 + chunks.len() * 16;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"CrCh");
+    out.extend_from_slice(&0x746i32.to_le_bytes());
+    out.extend_from_slice(&(chunks.len() as i32).to_le_bytes());
+    out.extend_from_slice(&16i32.to_le_bytes());
+    let mut offset = table_end;
+    for (chunk_type, id, payload) in &chunks {
+        out.extend_from_slice(&chunk_type.to_le_bytes());
+        out.extend_from_slice(&0x800i16.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+        out.extend_from_slice(&(offset as i32).to_le_bytes());
+        offset += payload.len();
+    }
+    for (_, _, payload) in &chunks {
+        out.extend_from_slice(payload);
+    }
+    out
+}
+
 /// A `CrCh` model with one MtlName chunk carrying `name`.
 fn model_with_mtl_name(name: &str) -> Vec<u8> {
     let mut payload = name.as_bytes().to_vec();
@@ -50,6 +108,7 @@ fn model_kinds_and_companions() {
     assert_eq!(model_kind("Objects/rock.CGA"), Some(ModelKind::Static));
     assert_eq!(model_kind("Objects/hero.skin"), Some(ModelKind::Rigged));
     assert_eq!(model_kind("Objects/hero.chr"), Some(ModelKind::Rigged));
+    assert_eq!(model_kind("Objects/hero.cdf"), Some(ModelKind::Character));
     // Companions are staged, never standalone exports.
     assert_eq!(model_kind("Objects/rock.cgfm"), None);
     assert_eq!(model_kind("Objects/hero.skina"), None);
@@ -263,18 +322,20 @@ fn fake_converter(dir: &Path, mode: &str, record: &Path) -> PathBuf {
     let script = dir.join("fake-converter.py");
     let glb = glb_bytes(1);
     let glb_literal = format!("bytes({glb:?})");
+    let uv_glb = glb_without_uv(3);
     std::fs::write(
         &script,
         format!(
             "#!/usr/bin/env python3\n\
              import os, sys, time\n\
+             UVGLB = {uv_glb:?}\n\
              record = {record:?}\n\
              staged = []\n\
              for root, _dirs, files in os.walk(os.getcwd()):\n\
              \x20   for name in files:\n\
              \x20       path = os.path.join(root, name)\n\
              \x20       staged.append(os.path.relpath(path) + ':' + str(os.path.getsize(path)))\n\
-             with open(record, 'w') as f:\n\
+             with open(record, 'a') as f:\n\
              \x20   f.write('argv=' + repr(sys.argv[1:]) + '\\n')\n\
              \x20   f.write('staged=' + repr(sorted(staged)) + '\\n')\n\
              mode = {mode:?}\n\
@@ -286,6 +347,8 @@ fn fake_converter(dir: &Path, mode: &str, record: &Path) -> PathBuf {
              out = os.path.splitext(model)[0] + '.glb'\n\
              if mode == 'ok':\n\
              \x20   open(out, 'wb').write({glb_literal})\n\
+             elif mode == 'uvglb':\n\
+             \x20   open(out, 'wb').write(bytes(UVGLB))\n\
              elif mode == 'garbage':\n\
              \x20   open(out, 'wb').write(b'not a glb at all........')\n\
              elif mode == 'noglb':\n\
@@ -293,6 +356,7 @@ fn fake_converter(dir: &Path, mode: &str, record: &Path) -> PathBuf {
              print('fake converter done')\n",
             record = record.display().to_string(),
             mode = mode,
+            uv_glb = uv_glb,
         ),
     )
     .unwrap();
@@ -568,11 +632,25 @@ fn export_carried_bytes_and_rigged_warning() {
     )
     .unwrap();
     assert_eq!(report.kind, ModelKind::Rigged);
+    // No skeleton in the source and no provable UVs: both
+    // named, and the explicit import script is written.
     assert!(
-        report.warnings.iter().any(|w| w.contains("stage 2")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("no skeleton resolved")),
         "{:?}",
         report.warnings
     );
+    assert!(
+        report.warnings.iter().any(|w| w.contains("UV")),
+        "{:?}",
+        report.warnings
+    );
+    let script = report.blender_script.expect("rigged script written");
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains("ModForge Proxies"), "{text}");
+    assert!(text.contains("hero.glb"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -613,5 +691,234 @@ fn indexed_source_loose_wins_and_folder_listing() {
     folder.sort();
     assert_eq!(folder.len(), 3);
     assert!(source.read("Objects/rock/absent.mtl").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cdf_parse_parts_skeleton_and_skipped() {
+    let info = parse_cdf(
+        b"<CharacterDefinition><Model File=\"Objects/hero/hero.chr\" Material=\"hero_mat\"/>          <AttachmentList>          <Attachment Type=\"CA_SKIN\" AName=\"body\" Binding=\"Objects/hero/body.skin\" Material=\"body_mat\"/>          <Attachment Type=\"CA_BONE\" AName=\"hat\" Binding=\"Objects/hat.cgf\"/>          <Attachment Type=\"CA_SKIN\" AName=\"head\"/>          </AttachmentList></CharacterDefinition>",
+    )
+    .unwrap();
+    assert_eq!(info.skeleton_ref.as_deref(), Some("Objects/hero/hero.chr"));
+    assert_eq!(info.attachments.len(), 3);
+    assert_eq!(info.skin_parts().count(), 2);
+    assert_eq!(info.attachments[0].material.as_deref(), Some("body_mat"));
+    parse_cdf(b"<NotACharacter/>").unwrap_err();
+    parse_cdf(b"not xml").unwrap_err();
+}
+
+#[test]
+fn skeleton_resolution_order_and_ambiguity() {
+    // .chr is its own skeleton.
+    let source = MapModelSource::new();
+    let found = resolve_skeleton(&source, "Objects/hero/hero.chr", b"chr");
+    assert_eq!(found.found.unwrap().2, SkeletonHow::Itself);
+
+    // Same-stem .chr.
+    let mut source = MapModelSource::new();
+    source.insert("Objects/hero/body.chr", b"chr".to_vec());
+    let found = resolve_skeleton(&source, "Objects/hero/body.skin", b"skin");
+    assert_eq!(found.found.unwrap().2, SkeletonHow::SameStem);
+
+    // Folder .cdf referencing the skin -> its Model.
+    let mut source = MapModelSource::new();
+    source.insert(
+        "Objects/hero/hero.cdf",
+        b"<CharacterDefinition><Model File=\"Objects/hero/skeleton.chr\"/>          <AttachmentList><Attachment Type=\"CA_SKIN\" AName=\"body\"           Binding=\"Objects/hero/body.skin\"/></AttachmentList></CharacterDefinition>"
+            .to_vec(),
+    );
+    source.insert("Objects/hero/skeleton.chr", b"chr".to_vec());
+    let found = resolve_skeleton(&source, "Objects/hero/body.skin", b"skin");
+    let (inner, _, how) = found.found.unwrap();
+    assert_eq!(inner, "Objects/hero/skeleton.chr");
+    assert_eq!(how, SkeletonHow::CharacterDefinition);
+
+    // Only .chr in folder; two .chr is ambiguous, named.
+    let mut source = MapModelSource::new();
+    source.insert("Objects/hero/only.chr", b"chr".to_vec());
+    let found = resolve_skeleton(&source, "Objects/hero/body.skin", b"skin");
+    assert_eq!(found.found.unwrap().2, SkeletonHow::OnlyInFolder);
+    source.insert("Objects/hero/other.chr", b"chr".to_vec());
+    let found = resolve_skeleton(&source, "Objects/hero/body.skin", b"skin");
+    assert!(found.found.is_none());
+    assert!(
+        found
+            .warnings
+            .iter()
+            .any(|w| w.contains("only.chr") && w.contains("other.chr")),
+        "{:?}",
+        found.warnings
+    );
+}
+
+#[test]
+fn skin_uv_proof_and_glb_injection() {
+    let skin = skin_with_uvs(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
+    assert_eq!(skin_uvs(&skin).unwrap().len(), 3);
+    // All-zero UVs are padding, not proof.
+    skin_uvs(&skin_with_uvs(&[(0.0, 0.0), (0.0, 0.0)])).unwrap_err();
+    // No chunk table: named, not guessed.
+    assert!(skin_uvs(b"junk").unwrap_err().contains("chunk"));
+
+    let glb = glb_without_uv(3);
+    let (injected, outcome, warning) = inject_skin_uvs(&glb, &skin);
+    assert_eq!(outcome, UvOutcome::Injected { vertices: 3 });
+    assert!(warning.is_none());
+    validate_glb(&injected).unwrap();
+    let text = String::from_utf8_lossy(&injected);
+    assert!(text.contains("TEXCOORD_0"), "{text}");
+    // Injecting again sees the UVs already present.
+    let (_, outcome, _) = inject_skin_uvs(&injected, &skin);
+    assert_eq!(outcome, UvOutcome::AlreadyPresent);
+    // Vertex-count mismatch: unproven, original kept.
+    let (kept, outcome, warning) = inject_skin_uvs(&glb_without_uv(4), &skin);
+    assert_eq!(outcome, UvOutcome::Unproven);
+    assert_eq!(kept, glb_without_uv(4));
+    assert!(warning.unwrap().contains("3 UVs"));
+}
+
+#[test]
+fn blender_rigged_script_segregates_and_merges() {
+    let script = blender_rigged_script(
+        &["body__body.glb".to_owned(), "head__head.glb".to_owned()],
+        Some("Objects/hero/hero.chr"),
+        &["part 'hat' not converted".to_owned()],
+    );
+    assert!(script.contains("body__body.glb"), "{script}");
+    assert!(script.contains("ModForge Proxies"), "{script}");
+    assert!(script.contains("hide_render"), "{script}");
+    assert!(script.contains("bone set differs"), "{script}");
+    assert!(script.contains("Objects/hero/hero.chr"), "{script}");
+    assert!(script.contains("part 'hat' not converted"), "{script}");
+}
+
+#[cfg(unix)]
+#[test]
+fn character_export_converts_each_skin_part() {
+    let dir = crate::util::temp_dir("model-character");
+    let record = dir.join("record.txt");
+    let converter = fake_converter(&dir, "uvglb", &record);
+    let mut source = MapModelSource::new();
+    let cdf = b"<CharacterDefinition><Model File=\"Objects/hero/hero.chr\"/>        <AttachmentList>        <Attachment Type=\"CA_SKIN\" AName=\"body\" Binding=\"Objects/hero/body.skin\" Material=\"body_mat\"/>        <Attachment Type=\"CA_SKIN\" AName=\"head\" Binding=\"Objects/hero/head.skin\"/>        <Attachment Type=\"CA_BONE\" AName=\"hat\" Binding=\"Objects/hat.cgf\"/>        <Attachment Type=\"CA_SKIN\" AName=\"gone\" Binding=\"Objects/hero/gone.skin\"/>        </AttachmentList></CharacterDefinition>"
+        .to_vec();
+    source.insert("Objects/hero/hero.cdf", cdf.clone());
+    source.insert("Objects/hero/hero.chr", vec![2u8; 16]);
+    let skin = skin_with_uvs(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]);
+    source.insert("Objects/hero/body.skin", skin.clone());
+    source.insert("Objects/hero/head.skin", skin);
+    source.insert(
+        "Objects/hero/body_mat.mtl",
+        mtl("textures/hero/body_dif.tif"),
+    );
+    let output = dir.join("hero.glb");
+    let report = export_glb(
+        &source,
+        "Objects/hero/hero.cdf",
+        Some(cdf),
+        &output,
+        &ExportOptions::new(converter.clone()),
+    )
+    .unwrap();
+    assert_eq!(report.kind, ModelKind::Character);
+    assert_eq!(report.output, dir.join("hero"));
+    assert_eq!(report.parts.len(), 2);
+    assert_eq!(
+        report.skeleton,
+        Some(("Objects/hero/hero.chr".to_owned(), SkeletonHow::CdfModel))
+    );
+    for part in &report.parts {
+        assert!(part.output.is_file(), "{}", part.output.display());
+        assert_eq!(part.uv, UvOutcome::Injected { vertices: 3 });
+        validate_glb(&std::fs::read(&part.output).unwrap()).unwrap();
+    }
+    assert_eq!(
+        report.parts[0].material,
+        Some((
+            "Objects/hero/body_mat.mtl".to_owned(),
+            MaterialHow::AttachmentMaterial
+        ))
+    );
+    // Skipped/unresolved attachments named, never silent.
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("'hat'") && w.contains("CA_BONE")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings.iter().any(|w| w.contains("'gone'")),
+        "{:?}",
+        report.warnings
+    );
+    // Skeleton + .cdf staged beside each part conversion.
+    let record_text = std::fs::read_to_string(&record).unwrap();
+    assert!(record_text.contains("hero.chr"), "{record_text}");
+    assert!(record_text.contains("hero.cdf"), "{record_text}");
+    assert_eq!(record_text.matches("argv=").count(), 2, "{record_text}");
+    // Explicit script inside the folder, importing both parts.
+    let script = report.blender_script.expect("script written");
+    assert_eq!(script, dir.join("hero/modforge-import.py"));
+    let text = std::fs::read_to_string(&script).unwrap();
+    assert!(text.contains("body.glb"), "{text}");
+    assert!(text.contains("head.glb"), "{text}");
+    // Non-empty folder refuses without overwrite; with it, a
+    // stale GLB is named and left in place.
+    let err = export_glb(
+        &source,
+        "Objects/hero/hero.cdf",
+        None,
+        &output,
+        &ExportOptions::new(converter.clone()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("refusing to overwrite"), "{err}");
+    std::fs::write(dir.join("hero/stale.glb"), b"old").unwrap();
+    let options = ExportOptions {
+        overwrite: true,
+        ..ExportOptions::new(converter)
+    };
+    let report = export_glb(&source, "Objects/hero/hero.cdf", None, &output, &options).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("stale.glb")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(std::fs::read(dir.join("hero/stale.glb")).unwrap(), b"old");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn rigged_skin_export_stages_skeleton_and_injects_uvs() {
+    let dir = crate::util::temp_dir("model-rigged-skin");
+    let record = dir.join("record.txt");
+    let converter = fake_converter(&dir, "uvglb", &record);
+    let mut source = MapModelSource::new();
+    source.insert(
+        "Objects/hero/body.skin",
+        skin_with_uvs(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]),
+    );
+    source.insert("Objects/hero/body.chr", vec![3u8; 16]);
+    let output = dir.join("body.glb");
+    let report = export_glb(
+        &source,
+        "Objects/hero/body.skin",
+        None,
+        &output,
+        &ExportOptions::new(converter),
+    )
+    .unwrap();
+    assert_eq!(
+        report.skeleton,
+        Some(("Objects/hero/body.chr".to_owned(), SkeletonHow::SameStem))
+    );
+    assert_eq!(report.parts[0].uv, UvOutcome::Injected { vertices: 3 });
+    assert!(report.staged.iter().any(|s| s == "Objects/hero/body.chr"));
+    let record_text = std::fs::read_to_string(&record).unwrap();
+    assert!(record_text.contains("body.chr"), "{record_text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

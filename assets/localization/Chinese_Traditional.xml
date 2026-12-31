@@ -1676,6 +1676,16 @@
 		<Cell>匯出 GLB（外部 Cryengine Converter），並用一次性匯入腳本在 Blender 中開啟。不會安裝任何外掛程式。</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>將此 .cdf 角色的 CA_SKIN 部件轉換為 GLB，放入以輸出檔名命名的資料夾，並暫存骨骼及產生 Blender 匯入腳本（分離代理、合併重複骨架）。使用外部 Cryengine Converter，絕不捆綁；缺失的部件/材質/紋理會被指出。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>匯出此 .cdf 角色的部件，並用產生的匯入腳本在 Blender 中開啟（分離代理、合併重複骨架）。不安裝任何外掛。</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cryengine Converter 路徑</Cell>

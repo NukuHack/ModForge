@@ -731,10 +731,11 @@ fn parse_repack(args: &[String]) -> Result<Command, String> {
 
 /// `--export-glb <model> <output.glb> [--objectdir <root>]
 /// [--converter <path>] [--blender <path>] [--open-blender]
-/// [--overwrite]`: model export stage 1 headless. Overwrite
+/// [--overwrite]`: model export headless (.cdf writes a
+/// part folder named by the output stem). Overwrite
 /// is never implied (the GUI confirm's spelling).
 fn parse_export_glb(args: &[String]) -> Result<Command, String> {
-    let usage = "usage: ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>] [--converter <path>] [--blender <path>] [--open-blender] [--overwrite]";
+    let usage = "usage: ModForge --export-glb <model.cgf|.skin|.chr|.cdf> <output.glb> [--objectdir <root>] [--converter <path>] [--blender <path>] [--open-blender] [--overwrite]";
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut objectdir: Option<PathBuf> = None;
     let mut converter: Option<PathBuf> = None;

@@ -1005,7 +1005,7 @@ pub fn repack_cli(
 
 /// `--export-glb <model> <output.glb> [--objectdir <root>]
 /// [--converter <path>] [--blender <path>] [--open-blender]
-/// [--overwrite]`: model export stage 1 headless — the same
+/// [--overwrite]`: model export headless — the same
 /// core pipeline as the Browser Files actions. The source
 /// root (game dir / Data / mod folder / extracted tree) is
 /// indexed pak-central-directory-only; without `--objectdir`
@@ -1025,8 +1025,8 @@ pub fn export_glb_cli(
     overwrite: bool,
 ) -> std::process::ExitCode {
     use modforge_core::model_export::{
-        discover_tool, export_glb, open_in_blender, ExportOptions, IndexedModelSource,
-        ToolDiscovery, ToolKind,
+        discover_tool, export_glb, open_in_blender, open_in_blender_script, ExportOptions,
+        IndexedModelSource, ToolDiscovery, ToolKind, UvOutcome,
     };
     let config_dir = modforge_core::paths::config_dir();
     let (_, config) = load_config();
@@ -1118,17 +1118,40 @@ pub fn export_glb_cli(
             }
             if let Some((inner, how)) = &report.material {
                 println!("material: {inner} ({})", how.describe());
-            } else {
+            } else if report.parts.len() <= 1 {
                 println!("material: none resolved");
             }
-            println!(
-                "staged {} file(s); GLB meshes: {}",
-                report.staged.len(),
-                report.glb.meshes
-            );
+            if let Some((inner, how)) = &report.skeleton {
+                println!("skeleton: {inner} ({})", how.describe());
+            }
+            for part in &report.parts {
+                let uv = match &part.uv {
+                    UvOutcome::Injected { vertices } => {
+                        format!("; UVs injected ({vertices} vertices)")
+                    }
+                    UvOutcome::AlreadyPresent => "; UVs present".to_owned(),
+                    UvOutcome::Unproven => "; UVs unproven (see warnings)".to_owned(),
+                    UvOutcome::NotApplicable => String::new(),
+                };
+                println!(
+                    "part {}: {} -> {} ({} mesh(es){uv})",
+                    part.name,
+                    part.model_inner,
+                    part.output.display(),
+                    part.glb.meshes
+                );
+            }
+            println!("staged {} file(s)", report.staged.len());
             println!("wrote {}", report.output.display());
+            if let Some(script) = &report.blender_script {
+                println!("Blender import script: {}", script.display());
+            }
             if let Some(blender) = blender_path {
-                match open_in_blender(&blender, &report.output) {
+                let opened = match &report.blender_script {
+                    Some(script) => open_in_blender_script(&blender, script),
+                    None => open_in_blender(&blender, &report.output),
+                };
+                match opened {
                     Ok(script) => {
                         println!("opened in Blender (import script {})", script.display());
                         std::process::ExitCode::SUCCESS

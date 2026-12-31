@@ -1676,6 +1676,16 @@
 		<Cell>Esporta GLB (Cryengine Converter esterno) e aprilo in Blender con uno script di importazione una tantum. Nessun componente aggiuntivo viene installato.</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Converti le parti CA_SKIN di questo personaggio .cdf in GLB in una cartella con il nome di output, con lo scheletro preparato e uno script di importazione Blender generato (proxy separati, armature duplicate unite). Cryengine Converter esterno, mai incluso; parti/materiali/texture mancanti nominati.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Esporta le parti di questo personaggio .cdf e aprili in Blender con lo script di importazione generato (proxy separati, armature duplicate unite). Nessun componente aggiuntivo viene installato.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Percorso di Cryengine Converter</Cell>

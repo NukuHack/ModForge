@@ -2033,15 +2033,22 @@ impl App {
             if extract.clicked() {
                 action = Some(FileAction::Extract);
             }
-            // Model export stage 1: Files kind only, model
-            // files only (.cgfm/.skina companions never get
-            // a standalone export button).
+            // Model export: Files kind only, model files
+            // only (.cgfm/.skina companions never get a
+            // standalone export button; .cdf characters
+            // export their CA_SKIN parts).
             if self.browser.kind == BrowserKind::Files
                 && modforge_core::model_export::model_kind(&entry.inner).is_some()
             {
                 ui.separator();
+                let character = modforge_core::model_export::model_kind(&entry.inner)
+                    == Some(modforge_core::model_export::ModelKind::Character);
                 let export_label = self.t("ui_export_glb");
-                let export_hover = self.t("ui_export_glb_hover");
+                let export_hover = if character {
+                    self.t("ui_export_character_hover")
+                } else {
+                    self.t("ui_export_glb_hover")
+                };
                 if ui
                     .button(export_label)
                     .on_hover_text(export_hover)
@@ -2050,7 +2057,11 @@ impl App {
                     action = Some(FileAction::ExportGlb);
                 }
                 let blender_label = self.t("ui_open_in_blender");
-                let blender_hover = self.t("ui_open_in_blender_hover");
+                let blender_hover = if character {
+                    self.t("ui_open_character_blender_hover")
+                } else {
+                    self.t("ui_open_in_blender_hover")
+                };
                 if ui
                     .button(blender_label)
                     .on_hover_text(blender_hover)
@@ -4328,12 +4339,21 @@ impl App {
             open_blender,
         };
         // The Blender cache file is ModForge's own; a user
-        // file from the save dialog confirms first.
-        if !open_blender && output.exists() {
+        // file from the save dialog confirms first. A .cdf
+        // character writes into the folder named by the
+        // output stem, so that folder confirms instead.
+        let character = modforge_core::model_export::model_kind(&entry.inner)
+            == Some(modforge_core::model_export::ModelKind::Character);
+        let confirm_path = if character {
+            output.with_extension("")
+        } else {
+            output
+        };
+        if !open_blender && confirm_path.exists() {
             self.pending_model_export = Some(pending);
             self.confirm(
                 "Overwrite existing file?".to_owned(),
-                format!("{} already exists. Overwrite it?", output.display()),
+                format!("{} already exists. Overwrite it?", confirm_path.display()),
                 super::ConfirmAction::OverwriteGlb,
             );
             return;
@@ -4382,8 +4402,10 @@ impl App {
         };
         // Relevant index slice for the worker: the model
         // folder (companions, folder .mtl), every .mtl
-        // (embedded/MaterialRef targets) and every texture
-        // (material references) — not the whole ~1M index.
+        // (embedded/MaterialRef targets), every texture
+        // (material references) and every model/.cdf
+        // (character parts and skeletons may live outside
+        // the model folder) — not the whole ~1M index.
         let folder = modforge_core::model_export::folder_of(&pending.entry.inner).to_owned();
         let entries: Vec<IndexedFile> = self
             .files_state(pending.target)
@@ -4397,6 +4419,8 @@ impl App {
                     || [".png", ".tga", ".jpg", ".jpeg", ".bmp"].iter().any(|ext| {
                         modforge_core::util::ends_with_ignore_case(&candidate.inner, ext)
                     })
+                    || modforge_core::model_export::model_kind(&candidate.inner).is_some()
+                    || modforge_core::model_export::is_model_companion(&candidate.inner)
             })
             .cloned()
             .collect();
@@ -4440,19 +4464,36 @@ impl App {
                 }
                 let material = match &report.material {
                     Some((inner, how)) => format!("material {inner} ({})", how.describe()),
+                    None if report.parts.len() > 1 => {
+                        format!("{} part(s)", report.parts.len())
+                    }
                     None => "no material resolved".to_owned(),
                 };
+                let skeleton = match &report.skeleton {
+                    Some((inner, how)) => {
+                        format!(", skeleton {inner} ({})", how.describe())
+                    }
+                    None => String::new(),
+                };
                 self.success(format!(
-                    "Exported {} to {} ({material}, {} file(s) staged, {} mesh(es))",
+                    "Exported {} to {} ({material}{skeleton}, {} file(s) staged, {} mesh(es))",
                     report.model_inner,
                     report.output.display(),
                     report.staged.len(),
                     report.glb.meshes
                 ));
                 if let Some(blender) = blender {
-                    match modforge_core::model_export::open_in_blender(&blender, &report.output) {
+                    let opened = match &report.blender_script {
+                        Some(script) => {
+                            modforge_core::model_export::open_in_blender_script(&blender, script)
+                        }
+                        None => {
+                            modforge_core::model_export::open_in_blender(&blender, &report.output)
+                        }
+                    };
+                    match opened {
                         Ok(script) => self.success(format!(
-                            "Opened in Blender (one-shot import script {})",
+                            "Opened in Blender (import script {})",
                             script.display()
                         )),
                         Err(e) => self.error(e.to_string()),

@@ -1,7 +1,9 @@
-//! Model export stage 1 (ROADMAP Tier 3): `.cgf` (and, through
-//! the same path, `.cga` / `.skin` / `.chr`) → GLB by invoking
-//! an external Cryengine Converter, plus "Open in Blender"
-//! launching Blender with a one-shot import script.
+//! Model export stages 1–2 (ROADMAP Tier 3): `.cgf` / `.cga`
+//! → GLB, rigged `.skin` / `.chr` with skeleton resolution and
+//! provable UV injection, and `.cdf` multi-part characters
+//! (one GLB per `CA_SKIN` part plus an explicit Blender import
+//! script), all by invoking an external Cryengine Converter,
+//! plus "Open in Blender" launching Blender with that script.
 //!
 //! Licensing boundary, deliberate: Cryengine Converter is
 //! GPL-2.0, so ModForge only ever runs a user-installed copy as
@@ -29,16 +31,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Which model family an inner path is. Stage 1 exports both
-/// through the same converter path; rigged output (skeleton,
-/// weights, UV injection, proxy segregation) is stage 2, so
-/// rigged exports carry a warning saying so.
+/// Which model family an inner path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
-    /// `.cgf` / `.cga`.
+    /// `.cgf` / `.cga`: one GLB.
     Static,
-    /// `.skin` / `.chr` (stage 2 territory; same path for now).
+    /// `.skin` / `.chr`: one GLB, skeleton resolved and
+    /// staged beside it, missing UVs injected when provable.
     Rigged,
+    /// `.cdf`: a multi-part character — one GLB per
+    /// `CA_SKIN` attachment in a folder beside the chosen
+    /// output stem, plus a generated Blender import script
+    /// that segregates proxies and merges duplicate
+    /// armatures.
+    Character,
 }
 
 /// Model kind for an inner path, `None` for anything else —
@@ -52,6 +58,8 @@ pub fn model_kind(inner: &str) -> Option<ModelKind> {
         Some(ModelKind::Static)
     } else if ext.eq_ignore_ascii_case("skin") || ext.eq_ignore_ascii_case("chr") {
         Some(ModelKind::Rigged)
+    } else if ext.eq_ignore_ascii_case("cdf") {
+        Some(ModelKind::Character)
     } else {
         None
     }
@@ -267,6 +275,24 @@ pub fn embedded_material_name(model_bytes: &[u8]) -> Option<String> {
 /// bounded and corrupt-tolerant: any inconsistency is
 /// `None`, never a panic or a huge allocation.
 fn chunk_table(data: &[u8]) -> Option<Vec<(i16, &[u8])>> {
+    chunk_table_full(data).map(|chunks| {
+        chunks
+            .into_iter()
+            .map(|chunk| (chunk.chunk_type, chunk.payload))
+            .collect()
+    })
+}
+
+/// One `CrCh` chunk with its table identity (the mesh
+/// header references sibling chunks by id, which is how a
+/// UV chunk is proven to belong to the mesh).
+struct Chunk<'a> {
+    chunk_type: i16,
+    id: i32,
+    payload: &'a [u8],
+}
+
+fn chunk_table_full(data: &[u8]) -> Option<Vec<Chunk<'_>>> {
     if data.len() < 16 || &data[..4] != b"CrCh" {
         return None;
     }
@@ -284,13 +310,18 @@ fn chunk_table(data: &[u8]) -> Option<Vec<(i16, &[u8])>> {
     for i in 0..count as usize {
         let at = table_offset as usize + i * 16;
         let chunk_type = i16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?);
+        let id = read_i32(at + 4)?;
         let size = read_i32(at + 8)?;
         let offset = read_i32(at + 12)?;
         if size < 0 || offset < 0 {
             return None;
         }
         let payload = data.get(offset as usize..offset as usize + size as usize)?;
-        chunks.push((chunk_type, payload));
+        chunks.push(Chunk {
+            chunk_type,
+            id,
+            payload,
+        });
     }
     Some(chunks)
 }
@@ -351,6 +382,8 @@ pub enum MaterialHow {
     SameStem,
     /// The only `.mtl` in the model's folder.
     OnlyInFolder,
+    /// A `.cdf` attachment's `Material` attribute named it.
+    AttachmentMaterial,
 }
 
 impl MaterialHow {
@@ -360,6 +393,7 @@ impl MaterialHow {
             MaterialHow::EmbeddedName => "embedded material name",
             MaterialHow::SameStem => "same stem as the model",
             MaterialHow::OnlyInFolder => "only .mtl in the model folder",
+            MaterialHow::AttachmentMaterial => ".cdf attachment Material",
         }
     }
 }
@@ -383,8 +417,27 @@ pub fn resolve_material(
     model_inner: &str,
     model_bytes: &[u8],
 ) -> std::result::Result<ResolvedMaterial, String> {
+    resolve_material_named(source, model_inner, model_bytes, None)
+}
+
+/// [`resolve_material`] with an explicit material name
+/// (a `.cdf` attachment's `Material`) taking the embedded
+/// name's place in the search order.
+pub fn resolve_material_named(
+    source: &dyn ModelSource,
+    model_inner: &str,
+    model_bytes: &[u8],
+    named: Option<&str>,
+) -> std::result::Result<ResolvedMaterial, String> {
     let folder = folder_of(model_inner);
-    let embedded = embedded_material_name(model_bytes);
+    let embedded = named
+        .map(str::to_owned)
+        .or_else(|| embedded_material_name(model_bytes));
+    let named_how = if named.is_some() {
+        MaterialHow::AttachmentMaterial
+    } else {
+        MaterialHow::EmbeddedName
+    };
     if let Some(name) = &embedded {
         let normalized = name.replace('\\', "/");
         let normalized = normalized.trim_start_matches('/');
@@ -407,7 +460,7 @@ pub fn resolve_material(
                 return Ok(ResolvedMaterial {
                     inner,
                     bytes,
-                    how: MaterialHow::EmbeddedName,
+                    how: named_how,
                 });
             }
         }
@@ -441,7 +494,7 @@ pub fn resolve_material(
         }
         0 => Err(match &embedded {
             Some(name) => format!(
-                "no .mtl found: embedded material name '{name}' did not resolve, \
+                "no .mtl found: material name '{name}' did not resolve, \
                  no same-stem {same_stem}, no .mtl in the model folder"
             ),
             None => format!(
@@ -945,21 +998,96 @@ impl ExportOptions {
     }
 }
 
+/// How a rigged export's skeleton was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkeletonHow {
+    /// The `.cdf` `<Model File>` reference.
+    CdfModel,
+    /// A `.chr` path string embedded in the `.skin`.
+    EmbeddedPath,
+    /// Same stem `.chr` beside the `.skin`.
+    SameStem,
+    /// A `.cdf` in the folder referencing this `.skin`;
+    /// its `<Model>` is the skeleton.
+    CharacterDefinition,
+    /// The only `.chr` in the model's folder.
+    OnlyInFolder,
+    /// The model is its own skeleton (`.chr`).
+    Itself,
+}
+
+impl SkeletonHow {
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            SkeletonHow::CdfModel => ".cdf Model reference",
+            SkeletonHow::EmbeddedPath => "embedded .chr path",
+            SkeletonHow::SameStem => "same-stem .chr",
+            SkeletonHow::CharacterDefinition => ".cdf in the model folder",
+            SkeletonHow::OnlyInFolder => "only .chr in the model folder",
+            SkeletonHow::Itself => "the model itself (.chr)",
+        }
+    }
+}
+
+/// What happened to a part's UVs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UvOutcome {
+    /// Static part: no UV injection attempted.
+    NotApplicable,
+    /// The converter's GLB already carried `TEXCOORD_0`.
+    AlreadyPresent,
+    /// Missing UVs injected from the `.skin` chunk data
+    /// (vertex count proven to match the GLB primitive).
+    Injected { vertices: usize },
+    /// UVs could not be proven from the chunk data / GLB
+    /// shape; the reason is also in the report warnings.
+    Unproven,
+}
+
+/// One converted part of an export (the only part for
+/// static/rigged single models, one per `CA_SKIN`
+/// attachment for a `.cdf` character).
+#[derive(Debug, Clone)]
+pub struct ExportedPart {
+    /// Attachment `AName` for character parts, else the
+    /// model stem.
+    pub name: String,
+    pub model_inner: String,
+    pub output: PathBuf,
+    pub material: Option<(String, MaterialHow)>,
+    pub glb: GlbInfo,
+    pub uv: UvOutcome,
+}
+
 /// What one export did, for the GUI toast/modal and CLI.
 #[derive(Debug, Clone)]
 pub struct ExportReport {
+    /// The GLB file, or for a `.cdf` character the folder
+    /// holding the part GLBs + import script.
     pub output: PathBuf,
     pub model_inner: String,
     pub kind: ModelKind,
-    /// Resolved material inner path + how, when one was found.
+    /// Resolved material inner path + how, when one was
+    /// found (single-model exports; character parts carry
+    /// theirs per part).
     pub material: Option<(String, MaterialHow)>,
     /// Inner paths staged beside the model (companions,
-    /// material(s), textures), sorted.
+    /// skeleton, material(s), textures), sorted.
     pub staged: Vec<String>,
     /// Texture references no source entry satisfied, named.
     pub missing_textures: Vec<String>,
     pub warnings: Vec<String>,
+    /// First/only part's GLB facts (totals are per part).
     pub glb: GlbInfo,
+    pub parts: Vec<ExportedPart>,
+    /// Resolved skeleton inner path + how, for rigged and
+    /// character exports.
+    pub skeleton: Option<(String, SkeletonHow)>,
+    /// Generated Blender import script written beside the
+    /// output (rigged/character exports; explicit, never
+    /// installed into Blender's config).
+    pub blender_script: Option<PathBuf>,
     /// Converter output tail (for the log/report).
     pub converter_output: String,
 }
@@ -1036,83 +1164,71 @@ fn safe_inner_path(inner: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Export one model to GLB through the external converter.
-///
-/// `model_bytes` overrides the source read (carried bytes /
-/// a loose file the caller already holds); companions,
-/// material and textures still resolve through `source`.
-/// The converter runs in the staging root with
-/// `-glb -objectdir <staging> -embedtextures` and
-/// `-material <staged .mtl>` when a material resolved (the
-/// flag spelling the ROADMAP pipeline uses); its output
-/// `.glb` is located in the staging tree, validated, then
-/// written to `output` atomically. Staging is removed on
-/// every path.
-pub fn export_glb(
+/// One converter run's result, before the caller writes
+/// it anywhere (character parts convert several).
+struct Converted {
+    glb_bytes: Vec<u8>,
+    glb: GlbInfo,
+    material: Option<(String, MaterialHow)>,
+    staged: Vec<String>,
+    missing_textures: Vec<String>,
+    warnings: Vec<String>,
+    converter_output: String,
+}
+
+/// Stage one model (+ companions, `extra_stage` skeleton /
+/// `.cdf` bytes, material, textures) and run the converter
+/// on it — the stage-1 pipeline every part goes through.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one staging request, spelled out"
+)]
+fn convert_one(
     source: &dyn ModelSource,
     model_inner: &str,
-    model_bytes: Option<Vec<u8>>,
-    output: &Path,
+    model_bytes: &[u8],
+    material_name: Option<&str>,
+    extra_stage: &[(String, Vec<u8>)],
     options: &ExportOptions,
-) -> Result<ExportReport> {
-    let kind = model_kind(model_inner).ok_or_else(|| {
-        Error::msg(format!(
-            "{model_inner} is not an exportable model (.cgf/.cga/.skin/.chr; \
-             .cgfm/.skina companions are staged, never exported alone)"
-        ))
-    })?;
-    if !output
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
-    {
-        return Err(Error::msg(format!(
-            "GLB output must end in .glb: {}",
-            output.display()
-        )));
-    }
-    if output.exists() && !options.overwrite {
-        return Err(Error::msg(format!(
-            "{} already exists; refusing to overwrite without confirmation",
-            output.display()
-        )));
-    }
-    let (model_inner, model_bytes) = match model_bytes {
-        Some(bytes) => (model_inner.replace('\\', "/"), bytes),
-        None => source
-            .read(model_inner)
-            .ok_or_else(|| Error::msg(format!("model {model_inner} not readable in the source")))?,
-    };
-
+) -> Result<Converted> {
     let staging = StagingDir::create(options.staging_parent.as_deref())?;
     let mut staged: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
-    if kind == ModelKind::Rigged {
-        warnings.push(
-            "rigged model exported through the stage-1 static path: skeleton, \
-             weights and UV fix-ups are stage 2 (ROADMAP), so the GLB may be \
-             unrigged or missing UVs"
-                .to_owned(),
-        );
+    let model_path = staging.write_inner(model_inner, model_bytes)?;
+    staged.push(model_inner.to_owned());
+    for (inner, bytes) in extra_stage {
+        if staged.iter().any(|s| s.eq_ignore_ascii_case(inner)) {
+            continue;
+        }
+        staging.write_inner(inner, bytes)?;
+        staged.push(inner.clone());
     }
-    let model_path = staging.write_inner(&model_inner, &model_bytes)?;
-    staged.push(model_inner.clone());
-
-    // Companions beside the model, same stem.
-    let folder = folder_of(&model_inner).to_owned();
-    let stem = stem_of(&model_inner).to_owned();
-    for ext in COMPANION_EXTS {
-        let candidate = join_inner(&folder, &format!("{stem}.{ext}"));
-        if let Some((inner, bytes)) = source.read(&candidate) {
-            staging.write_inner(&inner, &bytes)?;
-            staged.push(inner);
+    // Companions beside the model and beside every staged
+    // extra (the skeleton's `.skina` rides with it), same stem.
+    let mut companion_bases: Vec<String> = vec![model_inner.to_owned()];
+    companion_bases.extend(extra_stage.iter().map(|(inner, _)| inner.clone()));
+    for base in &companion_bases {
+        let folder = folder_of(base);
+        let stem = stem_of(base);
+        for ext in COMPANION_EXTS {
+            let candidate = join_inner(folder, &format!("{stem}.{ext}"));
+            if staged.iter().any(|s| s.eq_ignore_ascii_case(&candidate)) {
+                continue;
+            }
+            if let Some((inner, bytes)) = source.read(&candidate) {
+                staging.write_inner(&inner, &bytes)?;
+                staged.push(inner);
+            }
         }
     }
+    let folder = folder_of(model_inner).to_owned();
+    let stem = stem_of(model_inner).to_owned();
 
     // Material + its textures (MaterialRef chain included).
     let mut material: Option<(String, MaterialHow)> = None;
     let mut material_path: Option<PathBuf> = None;
     let mut missing_textures: Vec<String> = Vec::new();
-    match resolve_material(source, &model_inner, &model_bytes) {
+    match resolve_material_named(source, model_inner, model_bytes, material_name) {
         Ok(resolved) => {
             material_path = Some(staging.write_inner(&resolved.inner, &resolved.bytes)?);
             staged.push(resolved.inner.clone());
@@ -1189,30 +1305,169 @@ pub fn export_glb(
     if glb.meshes == 0 {
         warnings.push("GLB contains no meshes (geometry-less output)".to_owned());
     }
-    // Re-check overwrite at write time: the file may have
-    // appeared while the converter ran.
-    if output.exists() && !options.overwrite {
-        return Err(Error::msg(format!(
-            "{} appeared while converting; refusing to overwrite without confirmation",
-            output.display()
-        )));
-    }
-    crate::util::write_atomic(output, &glb_bytes)?;
     staged.sort_by_key(|inner| inner.to_ascii_lowercase());
     staged.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     missing_textures.sort();
     missing_textures.dedup();
-    Ok(ExportReport {
-        output: output.to_path_buf(),
-        model_inner,
-        kind,
+    Ok(Converted {
+        glb_bytes,
+        glb,
         material,
         staged,
         missing_textures,
         warnings,
-        glb,
         converter_output: run.output_tail(1200),
     })
+}
+
+/// Export one model to GLB through the external converter.
+///
+/// `model_bytes` overrides the source read (carried bytes /
+/// a loose file the caller already holds); companions,
+/// skeleton, material and textures still resolve through
+/// `source`. The converter runs in the staging root with
+/// `-glb -objectdir <staging> -embedtextures` and
+/// `-material <staged .mtl>` when a material resolved (the
+/// flag spelling the ROADMAP pipeline uses); its output
+/// `.glb` is located in the staging tree, validated, then
+/// written to `output` atomically. Staging is removed on
+/// every path.
+///
+/// Rigged `.skin` / `.chr`: the skeleton is resolved and
+/// staged beside the part, missing UVs are injected when
+/// provable from the chunk data (else a named warning),
+/// and an explicit Blender import script is written beside
+/// the GLB. `.cdf`: `output` names a stem — parts land in
+/// the sibling folder `<stem>/` (one GLB per `CA_SKIN`
+/// attachment) with the import script inside it.
+pub fn export_glb(
+    source: &dyn ModelSource,
+    model_inner: &str,
+    model_bytes: Option<Vec<u8>>,
+    output: &Path,
+    options: &ExportOptions,
+) -> Result<ExportReport> {
+    let kind = model_kind(model_inner).ok_or_else(|| {
+        Error::msg(format!(
+            "{model_inner} is not an exportable model (.cgf/.cga/.skin/.chr/.cdf; \
+             .cgfm/.skina companions are staged, never exported alone)"
+        ))
+    })?;
+    if !output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+    {
+        return Err(Error::msg(format!(
+            "GLB output must end in .glb: {}",
+            output.display()
+        )));
+    }
+    let (model_inner, model_bytes) = match model_bytes {
+        Some(bytes) => (model_inner.replace('\\', "/"), bytes),
+        None => source
+            .read(model_inner)
+            .ok_or_else(|| Error::msg(format!("model {model_inner} not readable in the source")))?,
+    };
+    match kind {
+        ModelKind::Character => {
+            rigged::export_character(source, &model_inner, &model_bytes, output, options)
+        }
+        ModelKind::Static | ModelKind::Rigged => {
+            if output.exists() && !options.overwrite {
+                return Err(Error::msg(format!(
+                    "{} already exists; refusing to overwrite without confirmation",
+                    output.display()
+                )));
+            }
+            let mut warnings: Vec<String> = Vec::new();
+            let mut extra_stage: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut skeleton: Option<(String, SkeletonHow)> = None;
+            if kind == ModelKind::Rigged {
+                let resolution = resolve_skeleton(source, &model_inner, &model_bytes);
+                warnings.extend(resolution.warnings);
+                if let Some((inner, bytes, how)) = resolution.found {
+                    if !inner.eq_ignore_ascii_case(&model_inner) {
+                        extra_stage.push((inner.clone(), bytes));
+                    }
+                    skeleton = Some((inner, how));
+                }
+            }
+            let mut converted = convert_one(
+                source,
+                &model_inner,
+                &model_bytes,
+                None,
+                &extra_stage,
+                options,
+            )?;
+            warnings.append(&mut converted.warnings);
+            let uv = if kind == ModelKind::Rigged {
+                let (bytes, outcome, warning) = inject_skin_uvs(&converted.glb_bytes, &model_bytes);
+                if let Some(warning) = warning {
+                    warnings.push(format!("{model_inner}: {warning}"));
+                }
+                if outcome != UvOutcome::Unproven {
+                    converted.glb_bytes = bytes;
+                    converted.glb = validate_glb(&converted.glb_bytes)?;
+                }
+                outcome
+            } else {
+                UvOutcome::NotApplicable
+            };
+            // Re-check overwrite at write time: the file may
+            // have appeared while the converter ran.
+            if output.exists() && !options.overwrite {
+                return Err(Error::msg(format!(
+                    "{} appeared while converting; refusing to overwrite without confirmation",
+                    output.display()
+                )));
+            }
+            crate::util::write_atomic(output, &converted.glb_bytes)?;
+            let blender_script = if kind == ModelKind::Rigged {
+                let file_name = output.file_name().map_or_else(
+                    || "model.glb".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                let script = blender_rigged_script(
+                    &[file_name],
+                    skeleton.as_ref().map(|(inner, _)| inner.as_str()),
+                    &warnings,
+                );
+                let path = output.with_extension("modforge-import.py");
+                match rigged::write_generated_script(&path, &script, options.overwrite) {
+                    Ok(()) => Some(path),
+                    Err(e) => {
+                        warnings.push(e.to_string());
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let part = ExportedPart {
+                name: stem_of(&model_inner).to_owned(),
+                model_inner: model_inner.clone(),
+                output: output.to_path_buf(),
+                material: converted.material.clone(),
+                glb: converted.glb.clone(),
+                uv,
+            };
+            Ok(ExportReport {
+                output: output.to_path_buf(),
+                model_inner,
+                kind,
+                material: converted.material,
+                staged: converted.staged,
+                missing_textures: converted.missing_textures,
+                warnings,
+                glb: converted.glb,
+                parts: vec![part],
+                skeleton,
+                blender_script,
+                converter_output: converted.converter_output,
+            })
+        }
+    }
 }
 
 /// Locate the converter's `.glb` in the staging tree: the
@@ -1628,18 +1883,54 @@ pub fn blender_import_script(glb: &Path) -> String {
 /// Returns the script path. Blender itself is spawned
 /// detached (its GUI lifetime is the user's).
 pub fn open_in_blender(blender: &Path, glb: &Path) -> Result<PathBuf> {
+    if glb.is_dir() {
+        // A character export folder: its generated script
+        // is the entry point, never regenerated silently.
+        let script_path = glb.join("modforge-import.py");
+        if !script_path.is_file() {
+            return Err(Error::msg(format!(
+                "character export folder {} has no modforge-import.py; re-export the .cdf",
+                glb.display()
+            )));
+        }
+        return open_in_blender_script(blender, &script_path);
+    }
     if !glb.is_file() {
         return Err(Error::msg(format!(
             "GLB to open does not exist: {}",
             glb.display()
         )));
     }
-    let script_path = glb.with_extension("modforge-import.py");
+    // A rigged export's generated script beside the GLB
+    // (proxy segregation / armature merge) wins over the
+    // plain one-shot import.
+    let rigged_script = glb.with_extension("modforge-import.py");
+    if rigged_script.is_file()
+        && std::fs::read_to_string(&rigged_script)
+            .is_ok_and(|text| text.contains(rigged::SCRIPT_MARKER))
+    {
+        return open_in_blender_script(blender, &rigged_script);
+    }
+    let script_path = rigged_script;
     crate::util::write_atomic(&script_path, blender_import_script(glb).as_bytes())?;
+    open_in_blender_script(blender, &script_path)
+}
+
+/// Launch Blender with an existing generated import script
+/// (rigged/character exports). The script is explicit and
+/// user-inspectable; nothing is installed into Blender's
+/// config and no add-on/IPC is involved.
+pub fn open_in_blender_script(blender: &Path, script_path: &Path) -> Result<PathBuf> {
+    if !script_path.is_file() {
+        return Err(Error::msg(format!(
+            "Blender import script does not exist: {}",
+            script_path.display()
+        )));
+    }
     let mut command = std::process::Command::new(blender);
     command
         .arg("--python")
-        .arg(&script_path)
+        .arg(script_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -1654,8 +1945,14 @@ pub fn open_in_blender(blender: &Path, glb: &Path) -> Result<PathBuf> {
             blender.display()
         ))
     })?;
-    Ok(script_path)
+    Ok(script_path.to_path_buf())
 }
+
+mod rigged;
+pub use rigged::{
+    blender_rigged_script, inject_skin_uvs, parse_cdf, resolve_skeleton, skin_uvs, CdfAttachment,
+    CdfInfo, SkeletonResolution,
+};
 
 #[cfg(test)]
 mod tests;

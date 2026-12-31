@@ -1676,6 +1676,16 @@
 		<Cell>Export GLB (external Cryengine Converter) and open it in Blender with a one-shot import script. No add-on is installed.</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Convert this .cdf character's CA_SKIN parts to GLBs in a folder named by the output stem, with the skeleton staged and a generated Blender import script (proxies segregated, duplicate armatures merged). External Cryengine Converter, never bundled; missing parts/materials/textures are named.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Export this .cdf character's parts and open them in Blender with the generated import script (proxies segregated, duplicate armatures merged). No add-on is installed.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cryengine Converter path</Cell>

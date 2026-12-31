@@ -1676,6 +1676,16 @@
 		<Cell>GLB를 내보내고(외부 Cryengine Converter) 일회성 가져오기 스크립트로 Blender에서 엽니다. 애드온은 설치되지 않습니다.</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>이 .cdf 캐릭터의 CA_SKIN 파트를 출력 이름의 폴더에 GLB로 변환하고, 스켈레톤을 준비하며 Blender 가져오기 스크립트를 생성합니다(프록시 분리, 중복 아마추어 병합). 외부 Cryengine Converter를 사용하며 번들하지 않습니다. 누락된 파트/머티리얼/텍스처는 이름으로 표시됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>이 .cdf 캐릭터의 파트를 내보내고 생성된 가져오기 스크립트로 Blender에서 엽니다(프록시 분리, 중복 아마추어 병합). 애드온은 설치되지 않습니다.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cryengine Converter 경로</Cell>

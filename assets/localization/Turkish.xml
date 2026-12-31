@@ -1676,6 +1676,16 @@
 		<Cell>GLB dışa aktar (harici Cryengine Converter) ve tek seferlik içe aktarma betiğiyle Blender'da aç. Eklenti kurulmaz.</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Bu .cdf karakterinin CA_SKIN parçalarını, çıktı adıyla adlandırılan bir klasöre GLB olarak dönüştürür; iskelet hazırlanır ve bir Blender içe aktarma betiği oluşturulur (proxy'ler ayrılır, yinelenen armatürler birleştirilir). Harici Cryengine Converter, asla birlikte gelmez; eksik parçalar/malzemeler/dokular adlandırılır.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Bu .cdf karakterinin parçalarını dışa aktarır ve oluşturulan içe aktarma betiğiyle Blender'da açar (proxy'ler ayrılır, yinelenen armatürler birleştirilir). Eklenti kurulmaz.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cryengine Converter yolu</Cell>

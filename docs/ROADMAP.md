@@ -99,7 +99,7 @@ bespoke editors must beat that to justify themselves.
 | More `.xsd`-derived editors + schema validation beyond item.xsd: schema validation landed 2026-12-30 (GUIDE) — generic engine (elements/complexTypes/attribute types+use+fixed/simpleType enumeration+range+length; pattern named unverifiable), `--validate` checks table XML against schemas the mod ships (declared location or stem match, named errors, unknown-attr warning), `--xsd-list` discovery in game `Data/`+paks, `--xsd-check` one document. Remaining: schema-derived *editor* surfaces beyond item.xsd (typed forms from a discovered schema) and 🎮 real game schemas beyond item.xsd exercised (none in repo; synthetic fixtures only) | M | Schema-driven, not hand-written per file |
 | Parse `.gfx` / `.bk2` (binary payloads): read-only header metadata landed 2026-12-30 (Files preview + `--validate` header check; GUIDE). Remaining: any decoding/playback, if ever | M | 🎮🖥️ Real .gfx/.bk2 eyeballed; decoding needs its own justification |
 | Model export MVP: stage 1 landed 2026-12-30 — `.cgf`/`.cga` (`.skin`/`.chr` same path, rigged warning) → GLB / Open in Blender via an external converter, Browser Files actions + `--export-glb` + Settings paths (detail below). Remaining: 🖥️ real-model verification | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
-| Rigged model export: `.cdf` / `.skin` / `.chr` → GLB / Blender with skeleton, weights, UVs and multi-part characters (detail below) | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
+| Rigged model export: stage 2 landed 2026-12-31 — `.cdf` CA_SKIN multi-part → part GLBs + generated Blender script (proxies segregated, duplicate armatures merged), `.skin`/`.chr` skeleton resolution, provable UV injection, unproven shapes warned by name (detail below). Remaining: 🖥️ real character/animal verification | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
 | Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
 | Native (ASI) mod awareness: recognition/config landed 2026-12-30 (detail below); packaging a native mod for distribution remains | M | 🎮🖥️ Windows game install with a real ASI mod; no building/hooking |
 | Framework authoring support: validation/scaffolding landed 2026-12-30 (detail below); runtime stays detect-and-link-out | M | 🎮 Authored pack/patch loads in game with framework installed |
@@ -271,8 +271,9 @@ vertex-color hiding groups. Stage 1 below landed 2026-12-30 (core
 `model_export`, GUI actions, `--export-glb`, Settings paths; GUIDE
 Files/Settings/CLI) with fake-converter tests only — no real converter
 or Blender exists in the sandbox, so real-model/converter-version/
-Blender verification is 🖥️ owed. There is still no geometry decoding,
-3D preview, rigged export (stage 2) or round-trip compile (stage 3).
+Blender verification is 🖥️ owed. Stage 2 landed 2026-12-31 (below) with fake-converter tests only.
+There is still no geometry decoding, 3D preview or round-trip
+compile (stage 3).
 
 How the reference pipeline works:
 
@@ -332,15 +333,29 @@ Proposed ModForge stages, in order:
    mod model referencing vanilla textures needs the base-game source);
    cross-source resolution is a possible follow-up if 🖥️ use shows it
    matters.
-2. **Rigged export.** `.cdf` multi-part characters, `.skin` and `.chr`:
-   parse `CA_SKIN` attachments and skeleton reference, resolve the
-   skeleton for loose `.skin` files, convert each part, inject missing
-   `.skin` UVs into GLBs, and import into Blender with proxies
-   segregated and duplicate armatures merged. This is where a small
-   ModForge Blender add-on may become justified for material rebuilds
-   and scene setup; installing it into Blender's config must be an
-   explicit user action, never silent. Do not copy ModMaster's
-   unauthenticated localhost IPC design without an auth/ownership story.
+2. **Rigged export — landed 2026-12-31, 🖥️ verification owed.**
+   `.cdf` multi-part characters, `.skin` and `.chr`: parse `CA_SKIN`
+   attachments and the `<Model File>` skeleton reference, resolve the
+   skeleton for loose `.skin` files (embedded `.chr` path → same-stem
+   → referencing folder `.cdf` → only folder `.chr`; ambiguity named),
+   convert each part through the stage-1 pipeline with skeleton +
+   `.cdf` staged beside it (attachment `Material` honoured), inject
+   missing `.skin` UVs into GLBs only when provable from the chunk
+   data (one mesh chunk, one referenced UV-shaped chunk, vertex count
+   matching the single GLB primitive; else a named warning), and
+   import into Blender with an explicit generated script (never an
+   installed add-on): proxies segregated into a render-hidden
+   collection, duplicate armatures merged only when bone sets match.
+   Character output is a folder named by the chosen stem (part GLBs +
+   `modforge-import.py`); non-`CA_SKIN` attachments, unresolved parts
+   and stale GLBs are named, never silent. Fake-converter tests only —
+   no real converter/Blender in the sandbox. Remaining: 🖥️ a real
+   character opens rigged in Blender (skeleton staging sufficiency,
+   UV chunk shape on real `.skin`, script behaviour across Blender
+   versions); a small add-on for material rebuilds only if that
+   verification shows the script is not enough, installed only by
+   explicit user action. Do not copy ModMaster's unauthenticated
+   localhost IPC design without an auth/ownership story.
 3. **Round-trip compile.** Blender add-on "Export to KCD2": FBX for
    static, DAE for rigged, official `rc.exe` discovery across Steam
    libraries, texture compile to DDS, `.mtl` generation in compiled

@@ -1676,6 +1676,16 @@
 		<Cell>GLBをエクスポート（外部Cryengine Converter）し、一回限りのインポートスクリプトでBlenderで開きます。アドオンはインストールされません。</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>この .cdf キャラクターの CA_SKIN パーツを、出力名のフォルダーへ GLB として変換します。スケルトンを配置し、Blender インポートスクリプトを生成します（プロキシ分離、重複アーマチュア統合）。外部 Cryengine Converter を使用し、同梱しません。不足するパーツ/マテリアル/テクスチャは名前で示されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>この .cdf キャラクターのパーツをエクスポートし、生成されたインポートスクリプトで Blender に開きます（プロキシ分離、重複アーマチュア統合）。アドオンはインストールされません。</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cryengine Converterのパス</Cell>

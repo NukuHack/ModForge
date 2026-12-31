@@ -1676,6 +1676,16 @@
 		<Cell>Exportovať GLB (externý Cryengine Converter) a otvoriť ho v Blenderi jednorazovým importným skriptom. Žiadny doplnok sa neinštaluje.</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Previesť časti CA_SKIN tejto postavy .cdf na GLB do priečinka pomenovaného podľa výstupného kmeňa, s pripravenou kostrou a vygenerovaným importným skriptom pre Blender (proxy oddelené, duplicitné armatúry zlúčené). Externý Cryengine Converter, nikdy pribalený; chýbajúce časti/materiály/textúry sú pomenované.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportovať časti tejto postavy .cdf a otvoriť ich v Blenderi vygenerovaným importným skriptom (proxy oddelené, duplicitné armatúry zlúčené). Žiadny doplnok sa neinštaluje.</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_converter_path</Cell>
 		<Cell/>
 		<Cell>Cesta ku Cryengine Converter</Cell>
