@@ -738,15 +738,19 @@ generic/formats serializer also stopped dropping mixed text
 entirely (it now moves before the children, like `.mtl`/`.adb`).
 cfg: unedited save is byte-exact (BOM/CRLF/spacing/no trailing
 newline, even non-UTF8 bytes) via an original-bytes snapshot;
-edited save normalizes spacing/markers and is refused over a
-non-UTF8 original instead of mangling it; `save_mod_config`
-patches settings into the existing document (binds/raw/comments
-survive, unedited file byte-identical, non-UTF8 refused). Lua:
+edited save patches only touched lines into the original bytes
+(2026-12-31: untouched spacing/markers/endings byte-preserved,
+non-UTF8 byte-patches unless a touched line holds non-UTF8
+bytes, then refused by line); `save_mod_config` patches settings
+the same way (binds/raw/comments survive, unedited file
+byte-identical, non-UTF8 mod.cfg still refused outright). Lua:
 strict UTF-8 reads (loose and pak) and byte-exact unedited
 save (BOM/CRLF preserved; the editor notes editing may
 normalize line endings). `.ent`: unedited render/save is the
 original byte-for-byte (comments/children/CRLF included);
-edited render is canonical with the dropped shapes named.
+edited render patches changed attributes into the original
+document via trivia (2026-12-31), canonical + named drops
+only for forgiving-loader-only shapes.
 Manifest/table/localization/item-editor regeneration is covered
 too (2026-12-20): an edited manifest save returns its lossy
 shapes (UTF-8 declaration preserved, not flagged), and the
@@ -767,12 +771,12 @@ Per-format gaps to close:
 
 | Format | Gap |
 |---|---|
-| Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` structural edits still re-render canonically (lossy shapes named, not preserved) — patch in place |
+| Lua / `.ent` | Byte-exact unedited save done (stage 1); `.ent` edited renders patch changed attributes in place via trivia (landed 2026-12-31; comments/children/CRLF survive, forgiving-loader-only shapes canonical + named). Lua edited save still normalizes line endings (noted in editor) |
 | `.mtl` / `.adb` | Done 2026-12-30 (stage 3, trivia backing + verified diff sync, merge inherits vanilla backing) |
 | Prefab / `.cdf` / blend / commands | Done 2026-12-30 (typed models + scene fields via trivia; rootless command fragments keep fragment form) |
 | Animation JSON | Done 2026-12-30 (stage 5, raw-token tree: ordered keys, trailing commas, number/string spelling, unknown keys; duplicate keys canonical) |
 | Skald / GameXml registry | Done 2026-12-30 (stage 4, exact backings, trivia-first parse without baseline clone; forgiving-loader-only shapes canonical) |
-| cfg | Byte-exact unedited save done (stage 1, incl. BOM/non-UTF8 bytes; edited non-UTF8 save refused); edited lines still normalize spacing/markers file-wide |
+| cfg | Done 2026-12-31: byte-exact unedited save (BOM/non-UTF8 bytes) and edited saves patch only touched lines (spacing/markers/endings elsewhere byte-preserved; non-UTF8 byte-patch or named refusal) |
 | Localization XML | Done 2026-12-30 (stage 4, single-source languages patch only edited rows; multi-file merged keys regenerate canonical + warnings; unedited pak byte-preserved) |
 | Manifest | Done 2026-12-30 (stage 4, edited save patches the original document; duplicate known fields / dropped version attrs / non-bool modifies_level named; forgiving-loader-only shapes canonical + warnings) |
 | Table XML / STORM | Done 2026-12-30 (stage 4, single-file staging patches the source document; duplicate extras split canonical into `_dup`, multi-source/merge staging canonical + warnings) |

@@ -175,45 +175,62 @@ fn bom_and_non_utf8_and_case_variant_merge() {
 }
 
 #[test]
-fn unedited_save_is_byte_exact_edited_non_utf8_refused() {
+fn unedited_save_is_byte_exact_edited_save_patches_touched_lines() {
     let dir = crate::util::temp_dir("cfg-byte-exact");
     // BOM + CRLF + spacing + no trailing newline.
     let original = "\u{feff}foo = 1 ; note\r\nbind  f1   cmd\r\n; tail";
     std::fs::write(dir.join("a.cfg"), original).unwrap();
     let mut doc = CfgDocument::load(&dir.join("a.cfg"));
     assert!(doc.is_unedited());
-    assert!(!doc.lossy_warnings().is_empty());
+    assert!(
+        doc.lossy_warnings().is_empty(),
+        "{:?}",
+        doc.lossy_warnings()
+    );
     doc.save(&dir.join("a.cfg")).unwrap();
     assert_eq!(
         std::fs::read(dir.join("a.cfg")).unwrap(),
         original.as_bytes()
     );
-    // Edited: normalized rendering, BOM/CRLF gone.
+    // Edited: only the touched line is rewritten; BOM,
+    // CRLF, spacing and the no-trailing-newline tail are
+    // byte-preserved.
     doc.set("foo", "2", None);
     assert!(!doc.is_unedited());
     doc.save(&dir.join("a.cfg")).unwrap();
-    let saved = std::fs::read_to_string(dir.join("a.cfg")).unwrap();
-    assert!(saved.contains("foo=2"), "{saved:?}");
-    assert!(
-        !saved.contains('\r') && !saved.starts_with('\u{feff}'),
-        "{saved:?}"
+    assert_eq!(
+        std::fs::read(dir.join("a.cfg")).unwrap(),
+        "\u{feff}foo=2 ; note\r\nbind  f1   cmd\r\n; tail".as_bytes()
     );
-    // Non-UTF8: unedited byte-exact, edited refused and
-    // the file untouched (was: lossy decode saved back
-    // over it, mangling the legacy bytes silently).
+    // Non-UTF8: unedited byte-exact; an edit elsewhere
+    // byte-patches (legacy bytes untouched); an edit
+    // touching the non-UTF8 line itself is refused and
+    // the file untouched.
     std::fs::write(dir.join("b.cfg"), b"; caf\xe9\nfoo = 1\n").unwrap();
     let mut doc = CfgDocument::load(&dir.join("b.cfg"));
+    assert!(
+        doc.lossy_warnings().iter().any(|w| w.contains("not UTF-8")),
+        "{:?}",
+        doc.lossy_warnings()
+    );
     doc.save(&dir.join("b.cfg")).unwrap();
     assert_eq!(
         std::fs::read(dir.join("b.cfg")).unwrap(),
         b"; caf\xe9\nfoo = 1\n"
     );
     doc.set("foo", "2", None);
-    let err = doc.save(&dir.join("b.cfg")).unwrap_err().to_string();
-    assert!(err.contains("non-UTF8"), "{err}");
+    doc.save(&dir.join("b.cfg")).unwrap();
     assert_eq!(
         std::fs::read(dir.join("b.cfg")).unwrap(),
-        b"; caf\xe9\nfoo = 1\n",
+        b"; caf\xe9\nfoo=2\n"
+    );
+    let mut doc = CfgDocument::load(&dir.join("b.cfg"));
+    doc.lines[0] = CfgLine::Raw("; cafe".to_owned());
+    let err = doc.save(&dir.join("b.cfg")).unwrap_err().to_string();
+    assert!(err.contains("non-UTF8") && err.contains("line 1"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("b.cfg")).unwrap(),
+        b"; caf\xe9\nfoo=2\n",
         "refused save must not touch the file"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -314,7 +331,9 @@ fn save_preserves_binds_raw_and_comments() {
         "bar = 1",
         ";baz = 2",
         "console_command arg",
-        "foo=old ; inline",
+        // Untouched duplicate keeps its exact spacing
+        // (edited-line preservation, not canonicalized).
+        "foo = old ; inline",
         "foo=new",
         "added=1",
     ] {
@@ -431,4 +450,54 @@ fn marker_lookalikes_in_values_are_not_comments() {
             .map(String::as_str),
         Some("val")
     );
+}
+
+#[test]
+fn edited_save_preserves_untouched_spacing_markers_and_endings() {
+    let dir = crate::util::temp_dir("cfg-patch-lines");
+    // Mixed spacing/markers/endings; edit one setting,
+    // delete one, append one.
+    let original = "; head  \r\nfoo   =   1 ; keep\nbar=2 -- dashes\r\n// invalid\nbaz = 3";
+    std::fs::write(dir.join("a.cfg"), original).unwrap();
+    let mut doc = CfgDocument::load(&dir.join("a.cfg"));
+    doc.set("bar", "20", None);
+    doc.remove("baz");
+    doc.set("added", "1", None);
+    doc.save(&dir.join("a.cfg")).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("a.cfg")).unwrap(),
+        // foo line byte-identical, bar rewritten with its
+        // CRLF, invalid marker converted surgically, baz
+        // gone, appended line takes the dominant ending
+        // and no trailing newline is invented.
+        "; head  \r\nfoo   =   1 ; keep\nbar=20 -- dashes\r\n; invalid\nadded=1".as_bytes()
+    );
+    // Scattered duplicate resolution: untouched lines
+    // between the duplicates keep their spacing.
+    let original = "foo = 1\nkeep   =   x\nfoo = 2\n";
+    std::fs::write(dir.join("b.cfg"), original).unwrap();
+    let mut doc = CfgDocument::load(&dir.join("b.cfg"));
+    doc.remove_earlier_duplicates();
+    doc.save(&dir.join("b.cfg")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b.cfg")).unwrap(),
+        "keep   =   x\nfoo = 2\n"
+    );
+    // save_mod_config patches only the synced lines.
+    let mod_dir = dir.join("mymod");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.cfg"),
+        "; keep  me\r\nfoo   =   old\r\nbind  f1  cmd\r\n",
+    )
+    .unwrap();
+    let mut cfg = Config::new();
+    cfg.insert("foo".into(), "new".into());
+    cfg.insert("added".into(), "1".into());
+    save_mod_config(&mod_dir, "mymod", &cfg).unwrap();
+    assert_eq!(
+        std::fs::read(mod_dir.join("mod.cfg")).unwrap(),
+        "; keep  me\r\nfoo=new\r\nbind  f1  cmd\r\nadded=1\r\n".as_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

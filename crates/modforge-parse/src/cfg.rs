@@ -655,19 +655,22 @@ pub fn save_mod_config(dir: &Path, mod_id: &str, config: &Config) -> Result<()> 
     }
     let mut doc = CfgDocument::parse(existing.as_deref().unwrap_or(""));
     doc.sync_settings(config);
-    let rendered = doc.to_string();
+    // Edited-line preservation: only the synced setting
+    // lines are rewritten; spacing/markers/endings
+    // elsewhere in the existing file stay byte-preserved.
+    let rendered = doc.render_bytes()?;
     // Header-only output is only reachable with an existing
     // file (empty config + no file returned above, and a
     // non-empty config renders its settings): its settings
     // were cleared and nothing else remains. A new file
     // gets its settings alone, never the header.
-    let out = if rendered.trim().is_empty() {
-        HEADER.to_owned()
+    let out = if String::from_utf8_lossy(&rendered).trim().is_empty() {
+        HEADER.as_bytes().to_vec()
     } else {
         rendered
     };
     std::fs::create_dir_all(dir)?;
-    crate::util::write_atomic(&path, out.as_bytes())
+    crate::util::write_atomic(&path, &out)
 }
 
 #[cfg(test)]
@@ -677,7 +680,7 @@ mod tests;
 
 /// One line of a cfg file: a setting, a key bind, or a verbatim line
 /// (comment/blank/block-commented/anything unparseable) kept as written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CfgLine {
     Setting {
         key: String,
@@ -854,10 +857,13 @@ pub enum CfgDuplicateOthers {
 /// survive a load/edit/save round-trip. When the parsed
 /// lines still match the original snapshot, [`Self::save`]
 /// writes the original bytes byte-for-byte (BOM, CRLF,
-/// spacing, no trailing newline — even non-UTF8 bytes);
+/// spacing, no trailing newline — even non-UTF8 bytes).
+/// An edited save patches only the touched lines into the
+/// original bytes: untouched lines keep their exact
+/// spacing, markers and endings, and a non-UTF8 original
+/// byte-patches safely unless a touched line itself holds
+/// non-UTF8 bytes (then the save is refused, named).
 /// [`std::fmt::Display`] stays the normalized rendering.
-/// An edited save over a non-UTF8 original is refused
-/// instead of mangling it through the lossy decode.
 #[derive(Debug, Clone, Default)]
 pub struct CfgDocument {
     pub lines: Vec<CfgLine>,
@@ -907,6 +913,156 @@ fn parse_typed_line(line: &str, setting_first: bool) -> Option<CfgLine> {
         setting().or_else(bind)
     } else {
         bind().or_else(setting)
+    }
+}
+
+/// One line-diff step between the snapshot lines and the
+/// edited lines.
+#[derive(Debug, Clone, Copy)]
+enum LineOp {
+    Equal(usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+/// Diff snapshot vs edited lines: common prefix/suffix
+/// trimmed, the middle matched by LCS (unique-line anchors
+/// recurse first when the middle is too large for the DP
+/// table, so scattered edits in a huge cfg still patch
+/// line-by-line instead of replacing the whole middle).
+fn diff_cfg_lines(old: &[CfgLine], new: &[CfgLine]) -> Vec<LineOp> {
+    let mut ops = Vec::new();
+    diff_cfg_range(old, 0, new, 0, &mut ops, 0);
+    ops
+}
+
+fn diff_cfg_range(
+    old: &[CfgLine],
+    old_at: usize,
+    new: &[CfgLine],
+    new_at: usize,
+    ops: &mut Vec<LineOp>,
+    depth: usize,
+) {
+    let shared = old.len().min(new.len());
+    let mut prefix = 0usize;
+    while prefix < shared && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < shared - prefix && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix] {
+        suffix += 1;
+    }
+    for i in 0..prefix {
+        ops.push(LineOp::Equal(old_at + i));
+    }
+    let old_mid = &old[prefix..old.len() - suffix];
+    let new_mid = &new[prefix..new.len() - suffix];
+    diff_cfg_middle(
+        old_mid,
+        old_at + prefix,
+        new_mid,
+        new_at + prefix,
+        ops,
+        depth,
+    );
+    for i in 0..suffix {
+        ops.push(LineOp::Equal(old_at + old.len() - suffix + i));
+    }
+}
+
+fn diff_cfg_middle(
+    old: &[CfgLine],
+    old_at: usize,
+    new: &[CfgLine],
+    new_at: usize,
+    ops: &mut Vec<LineOp>,
+    depth: usize,
+) {
+    if old.is_empty() || new.is_empty() {
+        ops.extend((0..old.len()).map(|i| LineOp::Delete(old_at + i)));
+        ops.extend((0..new.len()).map(|i| LineOp::Insert(new_at + i)));
+        return;
+    }
+    const MAX_DP_CELLS: usize = 1_000_000;
+    if old.len().saturating_mul(new.len()) > MAX_DP_CELLS && depth < 32 {
+        // Anchor on lines unique in both middles, in
+        // increasing order; recurse between anchors. No
+        // anchors = a wholesale rewrite of the middle,
+        // replaced as one region.
+        let mut old_pos: crate::util::FastMap<&CfgLine, Option<usize>> = Default::default();
+        for (i, line) in old.iter().enumerate() {
+            match old_pos.get_mut(line) {
+                Some(slot) => *slot = None,
+                None => {
+                    old_pos.insert(line, Some(i));
+                }
+            }
+        }
+        let mut anchors: Vec<(usize, usize)> = Vec::new();
+        let mut seen_new: crate::util::FastSet<&CfgLine> = Default::default();
+        for (j, line) in new.iter().enumerate() {
+            if seen_new.insert(line)
+                && let Some(Some(i)) = old_pos.get(line)
+                && anchors.last().is_none_or(|(last_i, _)| *i > *last_i)
+            {
+                anchors.push((*i, j));
+            }
+        }
+        if anchors.is_empty() {
+            ops.extend((0..old.len()).map(|i| LineOp::Delete(old_at + i)));
+            ops.extend((0..new.len()).map(|i| LineOp::Insert(new_at + i)));
+            return;
+        }
+        let (mut oi, mut ni) = (0usize, 0usize);
+        for (ai, aj) in anchors {
+            diff_cfg_range(
+                &old[oi..ai],
+                old_at + oi,
+                &new[ni..aj],
+                new_at + ni,
+                ops,
+                depth + 1,
+            );
+            ops.push(LineOp::Equal(old_at + ai));
+            oi = ai + 1;
+            ni = aj + 1;
+        }
+        diff_cfg_range(
+            &old[oi..],
+            old_at + oi,
+            &new[ni..],
+            new_at + ni,
+            ops,
+            depth + 1,
+        );
+        return;
+    }
+    // LCS lengths, then walk: deletes before inserts in a
+    // replaced region (ending pairing relies on it).
+    let mut lcs = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            lcs[i][j] = if old[i] == new[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            ops.push(LineOp::Equal(old_at + i));
+            i += 1;
+            j += 1;
+        } else if i < old.len() && (j == new.len() || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            ops.push(LineOp::Delete(old_at + i));
+            i += 1;
+        } else {
+            ops.push(LineOp::Insert(new_at + j));
+            j += 1;
+        }
     }
 }
 
@@ -997,10 +1153,12 @@ impl CfgDocument {
     pub fn is_unedited(&self) -> bool {
         self.original.as_ref().is_none_or(|o| o.lines == self.lines)
     }
-    /// What an edited save changes beyond the edit itself
-    /// (BOM/CRLF dropped, spacing/markers normalized, or a
-    /// non-UTF8 original that refuses edited saves); empty
-    /// when the rendering already matches the original.
+    /// What an edited save changes beyond the edit itself.
+    /// Edited saves patch only touched lines into the
+    /// original bytes, so BOM/CRLF/spacing/markers elsewhere
+    /// survive; what remains is the invalid-marker
+    /// conversion (surgical, as on an unedited save) and
+    /// the non-UTF8 touched-line refusal.
     #[must_use]
     pub fn lossy_warnings(&self) -> Vec<String> {
         let Some(original) = &self.original else {
@@ -1009,42 +1167,171 @@ impl CfgDocument {
         let mut out = invalid_comment_warnings(&String::from_utf8_lossy(&original.bytes));
         if std::str::from_utf8(&original.bytes).is_err() {
             out.push(
-                "file is not UTF-8: unedited save is byte-exact, edited save is refused".to_owned(),
+                "file is not UTF-8: untouched lines byte-patch exactly; an edit                  touching a line with non-UTF8 bytes is refused instead of                  mangling it"
+                    .to_owned(),
             );
         }
-        if original.bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            out.push("byte-order mark dropped on edited save".to_owned());
-        }
-        if original.bytes.windows(2).any(|w| w == b"\r\n") {
-            out.push("CRLF line endings rewritten as LF on edited save".to_owned());
-        }
-        out.push("spacing/comment markers normalized on edited save".to_owned());
         out
     }
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(original) = &self.original {
-            if original.lines == self.lines {
-                // Unedited: byte-exact, except invalid
-                // `//`/`#` markers auto-convert to `;`
-                // surgically (BOM/CRLF/spacing preserved).
-                // Non-UTF8 originals stay byte-exact rather
-                // than mangling through a lossy decode.
-                if let Ok(text) = std::str::from_utf8(&original.bytes) {
-                    let rewritten = rewrite_invalid_comment_markers(text);
-                    if rewritten != text {
-                        return crate::util::write_atomic(path, rewritten.as_bytes());
-                    }
-                }
-                return crate::util::write_atomic(path, &original.bytes);
+
+    /// The bytes [`Self::save`] writes: original bytes
+    /// byte-for-byte when unedited (invalid `//`/`#`
+    /// markers auto-converted surgically on a UTF-8
+    /// original), else the original bytes with only the
+    /// touched lines rewritten — untouched lines keep
+    /// their exact spacing, comment markers and line
+    /// endings, BOM and trailing-newline shape included.
+    /// A non-UTF8 original byte-patches the same way
+    /// unless a touched (deleted/replaced) line itself
+    /// holds non-UTF8 bytes, which is refused by line
+    /// number rather than mangled through the lossy decode.
+    pub fn render_bytes(&self) -> Result<Vec<u8>> {
+        let Some(original) = &self.original else {
+            return Ok(self.to_string().into_bytes());
+        };
+        if original.lines == self.lines {
+            if let Ok(text) = std::str::from_utf8(&original.bytes) {
+                return Ok(rewrite_invalid_comment_markers(text).into_bytes());
             }
-            if std::str::from_utf8(&original.bytes).is_err() {
-                return Err(Error::msg(format!(
-                    "refusing to overwrite non-UTF8 cfg {} (edited save would mangle it)",
-                    path.display()
-                )));
+            return Ok(original.bytes.clone());
+        }
+        self.render_patched(original)
+    }
+
+    fn render_patched(&self, original: &CfgOriginal) -> Result<Vec<u8>> {
+        let (bom, body) = match original.bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            Some(rest) => (true, rest),
+            None => (false, original.bytes.as_slice()),
+        };
+        // Raw line chunks (content, ending) aligned 1:1
+        // with the parsed snapshot lines.
+        let mut chunks: Vec<(&[u8], &[u8])> = Vec::new();
+        let mut rest = body;
+        while !rest.is_empty() {
+            if let Some(at) = rest.iter().position(|b| *b == b'\n') {
+                let (chunk, tail) = rest.split_at(at + 1);
+                let (content, ending) = if chunk.ends_with(b"\r\n") {
+                    (&chunk[..chunk.len() - 2], &chunk[chunk.len() - 2..])
+                } else {
+                    (&chunk[..chunk.len() - 1], &chunk[chunk.len() - 1..])
+                };
+                chunks.push((content, ending));
+                rest = tail;
+            } else {
+                chunks.push((rest, &[]));
+                break;
             }
         }
-        crate::util::write_atomic(path, self.to_string().as_bytes())
+        if chunks.len() != original.lines.len() {
+            // Alignment unprovable (should not happen: the
+            // snapshot parsed from these bytes). UTF-8
+            // falls back to the normalized rendering;
+            // non-UTF8 refuses rather than mangle.
+            if std::str::from_utf8(&original.bytes).is_ok() {
+                return Ok(self.to_string().into_bytes());
+            }
+            return Err(Error::msg(
+                "refusing to overwrite non-UTF8 cfg (line alignment unprovable)",
+            ));
+        }
+        let ops = diff_cfg_lines(&original.lines, &self.lines);
+        let crlf = chunks.iter().filter(|(_, e)| *e == b"\r\n").count();
+        let lf = chunks.iter().filter(|(_, e)| *e == b"\n").count();
+        let dominant: &[u8] = if crlf > lf { b"\r\n" } else { b"\n" };
+        let trailing_ending = chunks.last().is_some_and(|(_, e)| !e.is_empty());
+        // Output pieces: raw chunks verbatim, inserted
+        // lines rendered, each with its ending decided
+        // after grouping (paired deleted line's ending,
+        // else the dominant one).
+        enum Piece {
+            Raw(Vec<u8>),
+            Inserted(Vec<u8>, Option<Vec<u8>>),
+        }
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut i = 0usize;
+        while i < ops.len() {
+            match ops[i] {
+                LineOp::Equal(old) => {
+                    let (content, ending) = chunks[old];
+                    let mut piece = content.to_vec();
+                    piece.extend_from_slice(ending);
+                    pieces.push(Piece::Raw(piece));
+                    i += 1;
+                }
+                LineOp::Delete(_) | LineOp::Insert(_) => {
+                    let mut deleted_endings: Vec<Vec<u8>> = Vec::new();
+                    let mut inserted: Vec<usize> = Vec::new();
+                    while i < ops.len() {
+                        match ops[i] {
+                            LineOp::Delete(old) => {
+                                if std::str::from_utf8(chunks[old].0).is_err() {
+                                    return Err(Error::msg(format!(
+                                        "refusing to overwrite non-UTF8 cfg: edited                                          line {} holds non-UTF8 bytes (untouched                                          lines would byte-patch safely)",
+                                        old + 1
+                                    )));
+                                }
+                                deleted_endings.push(chunks[old].1.to_vec());
+                                i += 1;
+                            }
+                            LineOp::Insert(new) => {
+                                inserted.push(new);
+                                i += 1;
+                            }
+                            LineOp::Equal(_) => break,
+                        }
+                    }
+                    for (n, new) in inserted.into_iter().enumerate() {
+                        pieces.push(Piece::Inserted(
+                            self.lines[new].render().into_bytes(),
+                            deleted_endings.get(n).cloned(),
+                        ));
+                    }
+                }
+            }
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(original.bytes.len() + 64);
+        if bom {
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        let last = pieces.len().saturating_sub(1);
+        for (index, piece) in pieces.into_iter().enumerate() {
+            match piece {
+                Piece::Raw(bytes) => {
+                    out.extend_from_slice(&bytes);
+                    // A raw chunk that lost its ending to a
+                    // following insertion (EOF line gaining
+                    // a successor) needs one now.
+                    if index != last && !out.ends_with(b"\n") {
+                        out.extend_from_slice(dominant);
+                    }
+                }
+                Piece::Inserted(bytes, paired_ending) => {
+                    out.extend_from_slice(&bytes);
+                    let ending: &[u8] = match &paired_ending {
+                        Some(ending) if !ending.is_empty() => ending,
+                        _ if index != last || trailing_ending => dominant,
+                        _ => &[],
+                    };
+                    out.extend_from_slice(ending);
+                }
+            }
+        }
+        // Invalid markers convert surgically on a UTF-8
+        // original, exactly as on an unedited save; a
+        // non-UTF8 original keeps its untouched bytes
+        // verbatim (the unedited policy).
+        if std::str::from_utf8(&original.bytes).is_ok() {
+            let text = String::from_utf8(out).expect("UTF-8 original + rendered lines");
+            return Ok(rewrite_invalid_comment_markers(&text).into_bytes());
+        }
+        Ok(out)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let bytes = self
+            .render_bytes()
+            .map_err(|e| Error::msg(format!("{e} ({})", path.display())))?;
+        crate::util::write_atomic(path, &bytes)
     }
     /// Effective value: cvar names are case-insensitive and the last
     /// assignment in the file wins.

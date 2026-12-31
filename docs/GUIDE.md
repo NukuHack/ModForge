@@ -955,8 +955,10 @@ existing table/localization entries the export regenerates
 canonically — trivia-preserved, carried entries and ModForge's own
 canonical output never warn, so a foreign mod warns once, on its
 first export. Unedited Lua, `.ent` and cfg saves are
-byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
-save over a non-UTF8 file is refused instead of mangling it.
+byte-exact (BOM/CRLF/no trailing newline preserved); an edited cfg
+save rewrites only the touched lines, spacing/markers/endings
+elsewhere byte-preserved, and a non-UTF8 cfg byte-patches safely
+unless a touched line itself holds non-UTF8 bytes (refused, named).
 Prefab XML (`<Prefab>`) and `.cdf` character definitions get a typed
 detail above the raw section — the delta over the generic tree, not a
 second editor: object/attachment counts, one expandable row per object
@@ -1764,13 +1766,18 @@ source so uncertain guide data stays visible.
 
 *Technical:* the document is a list of typed lines (setting/bind/comment/blank),
 not a map — so round-tripping a hand-edited config doesn't destroy its comments.
-Writing normalizes settings to `cvar=value`, the form the game documents.
+An edited save patches only the touched lines into the original bytes
+(untouched spacing, comment markers, BOM, CRLF/LF endings and
+trailing-newline shape byte-preserved; a rewritten setting renders
+`cvar=value`, the form the game documents, keeping its line ending).
 A value starting with `--`/`//` (`key = --flag`) is a value regardless of
 spacing around `=`; only a marker after value content starts a comment, and
 only paired quotes protect markers inside a value (an apostrophe in `don't`
-does not swallow the trailing comment). A UTF-8 BOM is stripped and a
-non-UTF8 file decodes lossily on load instead of loading as empty (saving
-`mod.cfg` over a non-UTF8 file is still refused). `autoexec.cfg`/`user.cfg`
+does not swallow the trailing comment). A UTF-8 BOM is preserved on save and a
+non-UTF8 file decodes lossily on load instead of loading as empty; an
+edited save byte-patches untouched lines exactly and is refused only
+when a touched line itself holds non-UTF8 bytes (saving `mod.cfg`
+settings over a non-UTF8 file is still refused outright). `autoexec.cfg`/`user.cfg`
 merge case-insensitively, user winning. The
 English catalog is `assets/cfg/kcd2-cvars.en.tsv`; semantics follow CryEngine's
 console/config documentation, with per-row cleanup.cfg/community-guide sources.
