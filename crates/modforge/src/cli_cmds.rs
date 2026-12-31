@@ -1891,3 +1891,60 @@ pub fn tbl_info_cli(file: &std::path::Path, json: bool) -> std::process::ExitCod
         }
     }
 }
+
+/// `--native-package <folder> <output.zip>
+/// [--kcse-mod <mod>] [--apply]`: exact contents first
+/// (the confirmation), manifest included in the list;
+/// `--apply` writes the zip, never overwriting and never
+/// executing anything in the folder.
+pub fn native_package_cli(
+    folder: &std::path::Path,
+    output: &std::path::Path,
+    kcse_mod: Option<&str>,
+    apply: bool,
+) -> std::process::ExitCode {
+    let entries = match modforge_core::native_mod::plan_native_package(folder, kcse_mod) {
+        Ok(entries) => entries,
+        Err(problems) => {
+            eprintln!("refusing to package {}:", folder.display());
+            for problem in &problems {
+                eprintln!("  {problem}");
+            }
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let total: u64 = entries.iter().map(|e| e.size).sum();
+    println!(
+        "{} -> {} ({} file(s) + layout manifest, {total} bytes before compression)",
+        folder.display(),
+        output.display(),
+        entries.len()
+    );
+    for entry in &entries {
+        println!(
+            "  {} [{}] {} bytes",
+            entry.archive_name,
+            entry.kind.name(),
+            entry.size
+        );
+    }
+    println!(
+        "  {} [manifest]",
+        modforge_core::native_mod::NATIVE_PACKAGE_MANIFEST
+    );
+    if !apply {
+        println!("dry-run; re-run with --apply to write exactly this archive (never overwrites)");
+        return std::process::ExitCode::SUCCESS;
+    }
+    let source_name = folder.file_name().map_or_else(
+        || "native-mod".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    match modforge_core::native_mod::apply_native_package(&source_name, &entries, output) {
+        Ok(()) => {
+            println!("written {}", output.display());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

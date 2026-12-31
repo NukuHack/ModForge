@@ -47,9 +47,9 @@ use cli_cmds::{
     delete_export_preset_cli, export_cli, export_glb_cli, export_plan_cli, export_preset_cli,
     fix_ptf_cli, hotpak_cli, hotpak_point_cli, install_blender_addon_cli, list_export_presets_cli,
     list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
-    native_mods_cli, native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
-    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, tbl_info_cli, validate_cli,
-    xsd_check_cli, xsd_list_cli,
+    native_mods_cli, native_package_cli, native_toggle_cli, print_scan_help, repack_cli,
+    save_export_preset_cli, scaffold_sound_pack_cli, scan_paks, set_setting, show_settings,
+    tbl_info_cli, validate_cli, xsd_check_cli, xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -290,6 +290,14 @@ fn main() -> std::process::ExitCode {
         }) => return native_ini_set_cli(&path, &section, &key, &value, apply),
         Ok(Command::NativeInstall { archive, apply }) => {
             return native_install_cli(&archive, apply);
+        }
+        Ok(Command::NativePackage {
+            folder,
+            output,
+            kcse_mod,
+            apply,
+        }) => {
+            return native_package_cli(&folder, &output, kcse_mod.as_deref(), apply);
         }
         Ok(Command::ScaffoldSoundPack { folder, apply }) => {
             return scaffold_sound_pack_cli(&folder, apply);

@@ -114,6 +114,16 @@ pub enum Command {
         archive: PathBuf,
         apply: bool,
     },
+    /// Package a native-mod folder into a distribution
+    /// zip with a layout manifest. Dry-run (exact contents
+    /// listed) unless `--apply`; never overwrites, never
+    /// executes anything.
+    NativePackage {
+        folder: PathBuf,
+        output: PathBuf,
+        kcse_mod: Option<String>,
+        apply: bool,
+    },
     /// Detect KCD2Tools HotPak (dev tool) in the game
     /// folder: ASI/INI/log + current `Paks=` value.
     HotPak {
@@ -428,6 +438,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
                 _ => Err(usage.into()),
             }
         }
+        Some("--native-package") => parse_native_package(&args[1..]),
         Some("--hotpak") => json_flag(&args[1..], "--hotpak").map(|json| Command::HotPak { json }),
         Some("--hotpak-point") => {
             let usage = "usage: ModForge --hotpak-point <exported.pak> [--apply]";
@@ -505,6 +516,46 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         // --extract-rar is intercepted by the binary before
         // parse_args (args_os, so non-UTF8 paths survive).
         Some(other) => Err(format!("unknown argument: {other} (try --help)")),
+    }
+}
+
+/// `--native-package <folder> <output.zip>
+/// [--kcse-mod <mod-folder>] [--apply]`.
+fn parse_native_package(args: &[String]) -> Result<Command, String> {
+    let usage =
+        "usage: ModForge --native-package <folder> <output.zip> [--kcse-mod <mod-folder>] [--apply]";
+    let mut rest = Vec::new();
+    let mut kcse_mod = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == "--kcse-mod" {
+            Some(
+                iter.next()
+                    .ok_or_else(|| format!("error: --kcse-mod needs a value\n{usage}"))?
+                    .clone(),
+            )
+        } else {
+            arg.strip_prefix("--kcse-mod=").map(str::to_owned)
+        };
+        match value {
+            Some(value) => {
+                if kcse_mod.is_some() {
+                    return Err(format!("error: duplicate --kcse-mod\n{usage}"));
+                }
+                kcse_mod = Some(value);
+            }
+            None => rest.push(arg.clone()),
+        }
+    }
+    let (positional, flags) = parse_flags(&rest, "--native-package", usage, &["--apply"])?;
+    match positional.as_slice() {
+        [folder, output] => Ok(Command::NativePackage {
+            folder: PathBuf::from(folder),
+            output: PathBuf::from(output),
+            kcse_mod,
+            apply: flags[0],
+        }),
+        _ => Err(usage.into()),
     }
 }
 

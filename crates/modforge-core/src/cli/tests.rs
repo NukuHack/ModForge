@@ -472,3 +472,30 @@ fn tbl_info_args() {
     parse_args(&argv(&["--tbl-info"])).unwrap_err();
     parse_args(&argv(&["--tbl-info", "a.tbl", "b.tbl"])).unwrap_err();
 }
+
+#[test]
+fn native_package_args() {
+    assert!(matches!(
+        parse_args(&argv(&["--native-package", "folder", "out.zip", "--apply"])),
+        Ok(Command::NativePackage {
+            apply: true,
+            kcse_mod: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--native-package",
+            "folder",
+            "out.zip",
+            "--kcse-mod",
+            "fw_mod"
+        ])),
+        Ok(Command::NativePackage {
+            kcse_mod: Some(ref m),
+            ..
+        }) if m == "fw_mod"
+    ));
+    parse_args(&argv(&["--native-package", "folder"])).unwrap_err();
+    parse_args(&argv(&["--native-package", "f", "o", "--kcse-mod"])).unwrap_err();
+}

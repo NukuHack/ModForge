@@ -148,7 +148,21 @@ destinations only when the archive layout is unambiguous (root
 `.asi`/INI/loader files to the unique `Bin/<build>/` holding
 `WHGame.dll`, `Bin/…` or `Mods/<mod>/KCSE/Plugins/…` trees, one
 wrapper folder stripped) and refuses whole, naming every problem
-entry, otherwise; it never overwrites an existing file. Layout
+entry, otherwise; it never overwrites an existing file.
+`--native-package <folder> <output.zip> [--kcse-mod <mod>] [--apply]`
+packages a native mod folder for distribution: game-relative
+`Bin/<build>/…` / `Mods/<mod>/KCSE/Plugins/…` trees keep their
+paths, flat `.asi`+loader+`.ini` (plus `plugins/`/`scripts/`) stay
+at the archive root, flat non-loader DLLs need `--kcse-mod` to name
+their `Mods/<mod>/KCSE/Plugins/` home (ambiguous otherwise), and
+README/LICENSE/CHANGELOG docs ride along. Anything else — `.exe`,
+data files, disabled binaries, symlinks, unknown trees — refuses
+the whole plan, named. The dry-run lists the exact archive contents
+(name, kind, size) plus the generated `modforge-native-package.json`
+layout manifest; `--apply` writes exactly that zip (read-back
+verified, never overwrites an existing output, nothing executed),
+and `--native-install` accepts the result (manifest/docs skipped,
+never installed). Layout
 references: [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools)
 and [DetourModKit](https://github.com/tkhquang/DetourModKit) (MIT;
 read for layout semantics, no code copied). A native binary shipped

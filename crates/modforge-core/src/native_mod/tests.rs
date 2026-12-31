@@ -183,3 +183,90 @@ fn archive_apply_never_clobbers() {
     let err = apply_native_archive(&archive, &steps).unwrap_err();
     assert!(err.to_string().contains("never clobber"), "{err}");
 }
+
+#[test]
+fn package_flat_asi_mod_round_trips_through_install_plan() {
+    let dir = temp("native-package").join("mymod");
+    write(&dir.join("MyMod.asi"), b"asi-bytes");
+    write(&dir.join("MyMod.ini"), b"[MyMod]\nenabled=1\n");
+    write(&dir.join("dinput8.dll"), b"loader");
+    write(&dir.join("plugins/Extra.asi"), b"extra");
+    write(&dir.join("README.md"), b"# MyMod\n");
+    let entries = plan_native_package(&dir, None).unwrap();
+    let names: Vec<&str> = entries.iter().map(|e| e.archive_name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "MyMod.asi",
+            "MyMod.ini",
+            "README.md",
+            "dinput8.dll",
+            "plugins/Extra.asi"
+        ]
+    );
+    let manifest = native_package_manifest("mymod", &entries);
+    let parsed: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(parsed["format"], "modforge-native-package");
+    assert_eq!(parsed["files"].as_array().unwrap().len(), 5);
+
+    let output = temp("native-package-out").join("mymod.zip");
+    apply_native_package("mymod", &entries, &output).unwrap();
+    // Never overwrites.
+    apply_native_package("mymod", &entries, &output).unwrap_err();
+    let archive_names = zip_entry_names(&output).unwrap();
+    assert!(archive_names.iter().any(|n| n == NATIVE_PACKAGE_MANIFEST));
+    // The packaged archive installs through the same plan
+    // (manifest + README skipped, exact destinations).
+    let game = temp("native-package-game");
+    write(
+        &game.join("Bin/Win64MasterMasterSteamPGO/WHGame.dll"),
+        b"game",
+    );
+    let steps = plan_native_archive(&archive_names, &game).unwrap();
+    assert_eq!(steps.len(), 4);
+    assert!(steps.iter().all(|s| s
+        .dest
+        .starts_with(game.join("Bin/Win64MasterMasterSteamPGO"))));
+}
+
+#[test]
+fn package_kcse_and_refusals() {
+    let dir = temp("native-package-kcse").join("fw");
+    write(&dir.join("fw.dll"), b"dll");
+    write(&dir.join("fw.ini"), b"[fw]\n");
+    // Flat DLL without --kcse-mod is ambiguous: refuse.
+    let err = plan_native_package(&dir, None).unwrap_err();
+    assert!(err.iter().any(|p| p.contains("--kcse-mod")), "{err:?}");
+    let entries = plan_native_package(&dir, Some("fw_mod")).unwrap();
+    let names: Vec<&str> = entries.iter().map(|e| e.archive_name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Mods/fw_mod/KCSE/Plugins/fw.dll",
+            "Mods/fw_mod/KCSE/Plugins/fw.ini"
+        ]
+    );
+    // Game-relative tree keeps its paths.
+    let tree = temp("native-package-tree").join("tree");
+    write(&tree.join("Bin/Win64/Foo.asi"), b"asi");
+    write(&tree.join("Bin/Win64/Foo.ini"), b"[Foo]\n");
+    let entries = plan_native_package(&tree, None).unwrap();
+    assert_eq!(entries[0].archive_name, "Bin/Win64/Foo.asi");
+    // Unknown/executable/disabled content refuses whole.
+    for (file, needle) in [
+        ("setup.exe", "not a recognised"),
+        ("Foo.asi.disabled", "disabled binary"),
+        ("data.txt", "not a recognised"),
+        ("modforge-native-package.json", "reserved"),
+    ] {
+        let bad = temp("native-package-bad").join(file.replace('.', "_"));
+        write(&bad.join("Foo.asi"), b"asi");
+        write(&bad.join(file), b"x");
+        let err = plan_native_package(&bad, None).unwrap_err();
+        assert!(err.iter().any(|p| p.contains(needle)), "{file}: {err:?}");
+    }
+    // Loader alone is not a mod.
+    let lone = temp("native-package-lone").join("lone");
+    write(&lone.join("dinput8.dll"), b"loader");
+    plan_native_package(&lone, None).unwrap_err();
+}

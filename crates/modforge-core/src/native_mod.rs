@@ -719,6 +719,14 @@ pub fn plan_native_archive(
     let mut steps = Vec::new();
     let mut loading = 0usize;
     for name in &names {
+        // A ModForge-packaged archive carries a layout
+        // manifest and root docs for the human; neither is
+        // installed. Anything else unknown still refuses.
+        if name.eq_ignore_ascii_case(NATIVE_PACKAGE_MANIFEST)
+            || (!name.contains('/') && is_doc_name(name))
+        {
+            continue;
+        }
         if name.split('/').any(|p| p == ".." || p.is_empty()) {
             problems.push(format!("{name}: unsafe path"));
             continue;
@@ -730,9 +738,16 @@ pub fn plan_native_archive(
                 && lower
                     .windows(2)
                     .any(|w| w[0] == "kcse" && w[1] == "plugins"));
+        // Root files and loader subfolders (plugins/,
+        // scripts/) land in the unique Bin/<build>/.
+        let loader_relative = parts.len() == 1
+            || (parts.len() == 2
+                && lower
+                    .first()
+                    .is_some_and(|p| p == "plugins" || p == "scripts"));
         let dest_rel: Option<String> = if keep_rel {
             Some(name.clone())
-        } else if parts.len() == 1 {
+        } else if loader_relative {
             if let Some(bin) = unique_bin_dir(game_dir) {
                 let rel =
                     crate::util::rel_slash(&bin, game_dir).unwrap_or_else(|| "Bin".to_owned());
@@ -851,6 +866,296 @@ pub fn apply_native_archive(archive: &Path, steps: &[NativeInstallStep]) -> Resu
         written.push(dest);
     }
     Ok(written)
+}
+
+// ── Packaging for distribution ──────────────────────────
+
+/// Layout manifest written at the archive root by
+/// [`apply_native_package`]; [`plan_native_archive`]
+/// skips it (and root README/LICENSE/CHANGELOG docs) so a
+/// packaged archive installs through the same plan.
+pub const NATIVE_PACKAGE_MANIFEST: &str = "modforge-native-package.json";
+
+/// What one packaged file is. Docs ride along for the
+/// human; everything else must be a recognised native
+/// file or packaging refuses whole, named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, const_enum::VariantName)]
+#[name_case = "kebab-case"]
+pub enum NativePackageKind {
+    Asi,
+    LoaderDll,
+    KcsePlugin,
+    IniConfig,
+    Doc,
+}
+
+impl NativePackageKind {
+    #[must_use]
+    pub const fn loads(self) -> bool {
+        matches!(self, Self::Asi | Self::KcsePlugin)
+    }
+}
+
+/// One file in a native-package plan: exact source,
+/// exact archive name, kind and size — the confirmation
+/// list shown before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePackageEntry {
+    pub source: PathBuf,
+    pub archive_name: String,
+    pub kind: NativePackageKind,
+    pub size: u64,
+}
+
+fn is_doc_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.rsplit_once('.').map_or(lower.as_str(), |(s, _)| s);
+    (ends_with_ignore_case(name, ".md") || ends_with_ignore_case(name, ".txt"))
+        && ["readme", "license", "licence", "changelog", "copying"]
+            .iter()
+            .any(|doc| {
+                stem == *doc
+                    || stem.starts_with(&format!("{doc}-"))
+                    || stem.starts_with(&format!("{doc}_"))
+            })
+}
+
+/// Plan packaging a native mod folder into a distribution
+/// archive. Recognised source shapes, mirroring
+/// [`plan_native_archive`] so the result installs:
+///
+/// - game-relative `Bin/<build>/…` and
+///   `Mods/<mod>/KCSE/Plugins/…` trees keep their paths;
+/// - flat `.asi` + loader DLL + same-folder `.ini`
+///   (+ `plugins/`/`scripts/` subfolders) stay at the
+///   archive root, where install resolves the unique
+///   `Bin/<build>/`;
+/// - flat non-loader DLLs are ambiguous (KCSE plugin or
+///   inert?) and refuse unless `kcse_mod` names the
+///   `Mods/<kcse_mod>/KCSE/Plugins/` home for them;
+/// - README/LICENSE/CHANGELOG docs ride at their path;
+/// - anything else (`.exe`, `.pak`, data files, disabled
+///   binaries, symlinks, unknown trees) refuses the whole
+///   plan, named. At least one loading binary is required.
+///
+/// Nothing is executed, loaded or inspected beyond name
+/// and size.
+pub fn plan_native_package(
+    source: &Path,
+    kcse_mod: Option<&str>,
+) -> std::result::Result<Vec<NativePackageEntry>, Vec<String>> {
+    let mut problems = Vec::new();
+    if let Some(kcse) = kcse_mod
+        && (kcse.is_empty() || kcse.contains(['/', '\\', ':']) || kcse == "." || kcse == "..")
+    {
+        problems.push(format!(
+            "--kcse-mod {kcse:?} is not a single mod folder name"
+        ));
+    }
+    if !source.is_dir() {
+        problems.push(format!("{} is not a folder", source.display()));
+        return Err(problems);
+    }
+    // Walk sorted for a deterministic plan; symlinks are
+    // refused, never followed into the archive.
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![source.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            problems.push(format!("{} cannot be read", dir.display()));
+            continue;
+        };
+        let mut children: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        children.sort();
+        for child in children {
+            match child.symlink_metadata() {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    problems.push(format!(
+                        "{}: symlink; packaging never follows links",
+                        child.display()
+                    ));
+                }
+                Ok(meta) if meta.is_dir() => stack.push(child),
+                Ok(meta) if meta.is_file() => files.push(child),
+                _ => problems.push(format!("{}: not a regular file", child.display())),
+            }
+        }
+    }
+    files.sort();
+
+    let mut entries: Vec<NativePackageEntry> = Vec::new();
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for file in &files {
+        let rel = crate::util::rel_slash(file, source).unwrap_or_default();
+        let size = file.metadata().map_or(0, |m| m.len());
+        let name = file_name(&rel).to_owned();
+        if rel.eq_ignore_ascii_case(NATIVE_PACKAGE_MANIFEST) {
+            problems.push(format!(
+                "{rel}: reserved for the generated layout manifest; rename it"
+            ));
+            continue;
+        }
+        let parts: Vec<&str> = rel.split('/').collect();
+        let lower: Vec<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
+        let game_relative = (lower.first().is_some_and(|p| p == "bin") && parts.len() >= 3)
+            || (lower.first().is_some_and(|p| p == "mods")
+                && lower
+                    .windows(2)
+                    .any(|w| w[0] == "kcse" && w[1] == "plugins"));
+        let loader_subfolder = parts.len() == 2
+            && lower
+                .first()
+                .is_some_and(|p| p == "plugins" || p == "scripts");
+        let placed: Option<(String, NativePackageKind)> = if is_doc_name(&name) && parts.len() == 1
+        {
+            Some((rel.clone(), NativePackageKind::Doc))
+        } else if game_relative || parts.len() == 1 || loader_subfolder {
+            match classify_native_path(&rel) {
+                Some(NativeKind::Asi) => Some((rel.clone(), NativePackageKind::Asi)),
+                Some(NativeKind::LoaderDll) => Some((rel.clone(), NativePackageKind::LoaderDll)),
+                Some(NativeKind::KcsePlugin) => Some((rel.clone(), NativePackageKind::KcsePlugin)),
+                Some(NativeKind::Disabled) => {
+                    problems.push(format!(
+                        "{rel}: disabled binary; enable it (rename off .disabled) before packaging, or remove it"
+                    ));
+                    None
+                }
+                Some(NativeKind::InertBinary)
+                    if loader_subfolder && ends_with_ignore_case(&name, ".asi") =>
+                {
+                    // plugins//scripts/ beside the loader:
+                    // the loader loads these subfolders.
+                    Some((rel.clone(), NativePackageKind::Asi))
+                }
+                Some(NativeKind::InertBinary) if parts.len() == 1 => {
+                    // Flat non-loader DLL: only kcse_mod
+                    // disambiguates it.
+                    if let Some(kcse) = kcse_mod {
+                        Some((
+                            format!("Mods/{kcse}/KCSE/Plugins/{name}"),
+                            NativePackageKind::KcsePlugin,
+                        ))
+                    } else {
+                        problems.push(format!(
+                            "{rel}: flat DLL is ambiguous (KCSE plugin or inert?); pass --kcse-mod <mod-folder> to package it under Mods/<mod>/KCSE/Plugins/, or move it into that tree"
+                        ));
+                        None
+                    }
+                }
+                _ if ends_with_ignore_case(&name, ".ini") => {
+                    // Flat INI with kcse_mod belongs beside
+                    // the KCSE DLL it configures.
+                    if parts.len() == 1
+                        && let Some(kcse) = kcse_mod
+                    {
+                        Some((
+                            format!("Mods/{kcse}/KCSE/Plugins/{name}"),
+                            NativePackageKind::IniConfig,
+                        ))
+                    } else {
+                        Some((rel.clone(), NativePackageKind::IniConfig))
+                    }
+                }
+                _ => {
+                    problems.push(format!(
+                        "{rel}: not a recognised native-mod file (.asi/loader DLL/KCSE DLL/.ini/doc); refusing to package it silently"
+                    ));
+                    None
+                }
+            }
+        } else {
+            problems.push(format!(
+                "{rel}: layout not recognised (expected Bin/<build>/…, Mods/<mod>/KCSE/Plugins/…, flat .asi/.ini/loader files, or plugins//scripts/ subfolders)"
+            ));
+            None
+        };
+        let Some((archive_name, kind)) = placed else {
+            continue;
+        };
+        if let Some(other) = seen.insert(archive_name.to_ascii_lowercase(), rel.clone()) {
+            problems.push(format!(
+                "{rel}: archive name {archive_name} collides with {other} (case-insensitive)"
+            ));
+            continue;
+        }
+        entries.push(NativePackageEntry {
+            source: file.clone(),
+            archive_name,
+            kind,
+            size,
+        });
+    }
+    if !entries.iter().any(|e| e.kind.loads()) && problems.is_empty() {
+        problems.push(
+            "no .asi or KCSE plugin DLL in the folder; nothing here loads as a native mod"
+                .to_owned(),
+        );
+    }
+    entries.sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
+    if problems.is_empty() {
+        Ok(entries)
+    } else {
+        problems.sort();
+        Err(problems)
+    }
+}
+
+/// The layout manifest JSON for a plan: exact contents
+/// with kinds and sizes, so a downloader (or a future
+/// ModForge) can see what the archive claims to be
+/// before installing anything.
+#[must_use]
+pub fn native_package_manifest(source_name: &str, entries: &[NativePackageEntry]) -> String {
+    let files: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "path": e.archive_name,
+                "kind": e.kind.name(),
+                "size": e.size,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "format": "modforge-native-package",
+        "version": 1,
+        "name": source_name,
+        "files": files,
+        "note": "Native (ASI/DLL) mod: install destinations are Bin/<build>/ (ASI + loader + INI) or Mods/<mod>/KCSE/Plugins/ (KCSE DLLs). Native mods hook game internals; expect breakage after game patches.",
+    })
+    .to_string()
+}
+
+/// Write a planned native package to `output` (a zip;
+/// entry names verbatim, read-back verified by the pak
+/// writer). Refuses to overwrite an existing output —
+/// a distribution archive is never clobbered silently.
+/// The manifest rides at the archive root.
+pub fn apply_native_package(
+    source_name: &str,
+    entries: &[NativePackageEntry],
+    output: &Path,
+) -> Result<()> {
+    if output.symlink_metadata().is_ok() {
+        return Err(Error::msg(format!(
+            "refusing to overwrite existing {}; remove or rename it first",
+            output.display()
+        )));
+    }
+    // The manifest is generated bytes; stage it beside the
+    // output so the streamed verbatim writer can include
+    // it, and always clean the staging file up.
+    let manifest = native_package_manifest(source_name, entries);
+    let staging = output.with_extension(format!("manifest.tmp-{}", std::process::id()));
+    std::fs::write(&staging, manifest)?;
+    let mut staged: Vec<(String, PathBuf)> = entries
+        .iter()
+        .map(|e| (e.archive_name.clone(), e.source.clone()))
+        .collect();
+    staged.push((NATIVE_PACKAGE_MANIFEST.to_owned(), staging.clone()));
+    let result = crate::pak::write_pak_verbatim_files(output, &staged);
+    let _ = std::fs::remove_file(&staging);
+    result
 }
 
 #[cfg(test)]
