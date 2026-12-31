@@ -36,9 +36,11 @@ fn export_checkpoint(
     total: usize,
 ) -> Result<()> {
     match sink {
-        Some(sink) if !sink(phase, done, total) => Err(Error::msg(format!(
-            "export cancelled during {phase} ({done}/{total} phases done);              paks already written were recorded and the pre-export              rollback backup is in the config Backups folder"
-        ))),
+        Some(sink) if !sink(phase, done, total) => Err(Error::Cancelled {
+            detail: format!(
+                "export cancelled during {phase} ({done}/{total} phases done);              paks already written were recorded and the pre-export              rollback backup is in the config Backups folder"
+            ),
+        }),
         _ => Ok(()),
     }
 }

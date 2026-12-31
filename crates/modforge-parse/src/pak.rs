@@ -1425,9 +1425,9 @@ fn pak_checkpoint(
     total: usize,
 ) -> Result<()> {
     match sink {
-        Some(sink) if !sink(phase, done, total) => {
-            Err(Error::msg(format!("pak merge cancelled during {phase}")))
-        }
+        Some(sink) if !sink(phase, done, total) => Err(Error::Cancelled {
+            detail: format!("pak merge cancelled during {phase}"),
+        }),
         _ => Ok(()),
     }
 }

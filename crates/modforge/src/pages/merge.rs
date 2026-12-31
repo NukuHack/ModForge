@@ -1824,6 +1824,9 @@ impl App {
                     self.warn(format!("…and {} more merge warnings", total - 10));
                 }
             }
+            // A user-cancelled export is not a failure:
+            // same text, warning toast instead of error.
+            Err(error) if error.is_cancelled() => self.warn(error.to_string()),
             Err(error) => self.error(error.to_string()),
         }
     }

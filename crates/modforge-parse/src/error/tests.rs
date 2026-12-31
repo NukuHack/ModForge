@@ -43,3 +43,16 @@ fn typed_kinds_display_english_fallback() {
         "item.xsd: malformed"
     );
 }
+
+#[test]
+fn cancelled_kind_keeps_exact_text() {
+    let e = Error::Cancelled {
+        detail: "export cancelled during paks (1/9 phases done)".to_owned(),
+    };
+    assert!(e.is_cancelled());
+    assert_eq!(
+        e.to_string(),
+        "export cancelled during paks (1/9 phases done)"
+    );
+    assert!(!Error::msg("export cancelled").is_cancelled());
+}
