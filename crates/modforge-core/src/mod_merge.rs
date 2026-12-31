@@ -242,6 +242,10 @@ pub struct AdbFileDiff {
     /// Merged-result text preview (XML/Lua detailed merge):
     /// seeds the manual editor. `None` for `.adb`.
     pub preview: Option<String>,
+    /// Comment/PI nodes carried into the merged output
+    /// with fragments inserted from non-base sources
+    /// (provenance note; 0 when none were carried).
+    pub carried_comments: usize,
 }
 
 /// Text variants of one file conflict, for the manual
@@ -3442,6 +3446,7 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
                     agreed: db.fragment_count(),
                     identical_to_vanilla: true,
                     preview: None,
+                    carried_comments: 0,
                 });
             }
         }
@@ -3556,6 +3561,7 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
         // every absence (older-base mods lack
         // ~1k entries) buried the useful lines.
         let n_deletions = diff.deletions.len();
+        let carried_comments = diff.carried_comments;
         r.adb_diffs.push(diff);
         r.loose_notes.push(format!(
         "adb smart merge: {dest_s} <- {} ({n_groups} groups, {n_fragments} fragments, {n_blends} blends, {auto} auto-merged vs vanilla, {conflicted} conflict(s), {picked} picked, {n_deletions} deletion(s)/absence(s){})",
@@ -3569,6 +3575,11 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
             ", canonical layout (no trivia-carrying source)"
         },
     ));
+        if carried_comments > 0 {
+            r.loose_notes.push(format!(
+                "merge comment attachment: {dest_s}: {carried_comments} comment(s) carried with fragments inserted from non-base sources"
+            ));
+        }
         let contributors: Vec<usize> = dbs.iter().map(|(mi, _)| *mi).collect();
         emit_generated(
             r,
@@ -3667,6 +3678,12 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
         if merged.diff.identical_to_vanilla {
             r.warnings.push(format!(
                 "Merged {dest_s} ends up identical to the base-game version, so it changes nothing in game."
+            ));
+        }
+        if merged.diff.carried_comments > 0 {
+            r.loose_notes.push(format!(
+                "merge comment attachment: {dest_s}: {} comment(s) carried with fragments inserted from non-base sources",
+                merged.diff.carried_comments
             ));
         }
         r.loose_notes.push(format!(

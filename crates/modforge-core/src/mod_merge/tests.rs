@@ -3947,3 +3947,100 @@ fn loc_fallback_does_not_invent_languages() {
     assert_eq!(out.data.localizations.len(), 1);
     assert_eq!(out.stats.loc_filled, 0);
 }
+
+#[test]
+fn merge_inserted_fragments_carry_their_comments() {
+    // .adb: mod a inserts a fragment (with attached and
+    // inner comments) vanilla lacks; mod b keeps vanilla.
+    // The merged output keeps vanilla's comment AND a's
+    // inserted-fragment comments, provenance counts them.
+    let dir = crate::util::temp_dir("merge-comment-attachment");
+    let game = dir.to_string_lossy().into_owned();
+    let frag = |guid: &str, anim: &str| {
+        format!(
+            r#"<Fragment GUID="{guid}"><AnimLayer><Animation name="{anim}"/></AnimLayer></Fragment>"#
+        )
+    };
+    let vanilla = format!(
+        "<AnimDB FragDef=\"f.xml\"><FragmentList><!-- vanilla door --><Door>{}</Door></FragmentList></AnimDB>",
+        frag("{1}", "one")
+    );
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    crate::pak::write_pak(
+        &dir.join("Data/Animations.pak"),
+        &[("Animations/db.adb".into(), vanilla.clone().into_bytes())],
+    )
+    .unwrap();
+    let a_db = format!(
+        "<AnimDB FragDef=\"f.xml\"><FragmentList><Door>{}\n<!-- a's new fragment -->\n<Fragment GUID=\"{{3}}\"><!-- inner note --><AnimLayer><Animation name=\"three\"/></AnimLayer></Fragment></Door></FragmentList></AnimDB>",
+        frag("{1}", "one")
+    );
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Animations/db.adb", a_db.as_bytes()),
+            ("b", "Data/Animations/db.adb", vanilla.as_bytes()),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.adb_diffs[0].carried_comments, 2, "{:?}", p.adb_diffs[0]);
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    assert!(
+        out.provenance.contains("merge comment attachment")
+            && out.provenance.contains("2 comment(s) carried"),
+        "{}",
+        out.provenance
+    );
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
+    assert!(text.contains("<!-- vanilla door -->"), "{text}");
+    assert!(text.contains("<!-- a's new fragment -->"), "{text}");
+    assert!(text.contains("<!-- inner note -->"), "{text}");
+    assert!(text.contains("\"three\""), "{text}");
+
+    // Detailed XML: same shape — inserted preset carries
+    // its comment, vanilla layout/comment survive.
+    std::fs::create_dir_all(dir.join("Data/Libs/Tables")).unwrap();
+    std::fs::write(
+        dir.join("Data/Libs/Tables/InventoryPresets.xml"),
+        "<InventoryPresets><!-- vanilla presets --><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset></InventoryPresets>",
+    )
+    .unwrap();
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset>\n<!-- bandit gear -->\n<Preset name=\"bandit\"><Item id=\"dagger\" count=\"2\"/></Preset></InventoryPresets>",
+            ),
+            (
+                "b",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"2\"/></Preset></InventoryPresets>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.xml_diffs[0].carried_comments, 1, "{:?}", p.xml_diffs[0]);
+    let preview = p.xml_diffs[0].preview.as_deref().unwrap();
+    assert!(preview.contains("<!-- vanilla presets -->"), "{preview}");
+    assert!(preview.contains("<!-- bandit gear -->"), "{preview}");
+    assert!(
+        preview.contains("bandit") && preview.contains("count=\"2\""),
+        "{preview}"
+    );
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    assert!(
+        out.provenance.contains("1 comment(s) carried"),
+        "{}",
+        out.provenance
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

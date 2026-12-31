@@ -852,6 +852,54 @@ impl TriviaDoc {
             + usize::from(self.bom) * 3
     }
 
+    /// [`Self::sync_from_projection`] with insertion
+    /// grafts: an inserted child equal to a graft's
+    /// projection is spliced in as the graft's nodes
+    /// (its source comments/layout) instead of rendering
+    /// canonically. Merge uses this so fragments inserted
+    /// from non-base sources carry their comments.
+    pub fn sync_from_projection_with_grafts(
+        &mut self,
+        baseline: &XmlNode,
+        current: &XmlNode,
+        grafts: Vec<InsertionGraft>,
+    ) -> bool {
+        match self.root_mut() {
+            Some(root) => {
+                sync_element(root, baseline, current, &mut GraftPool(grafts));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// [`Self::sync_from_typed_projection`] with insertion
+    /// grafts (see [`Self::sync_from_projection_with_grafts`]).
+    pub fn sync_from_typed_projection_with_grafts(
+        &mut self,
+        baseline: &XmlNode,
+        current: &XmlNode,
+        grafts: Vec<InsertionGraft>,
+    ) -> bool {
+        let mut pool = GraftPool(grafts);
+        if self.rootless {
+            let mut container = TriviaElement {
+                tag: "modforge-fragment".to_owned(),
+                attrs: Vec::new(),
+                children: std::mem::take(&mut self.nodes),
+                open_tail: String::new(),
+                close_tail: Some(String::new()),
+            };
+            let ok = sync_typed_element(&mut container, baseline, current, &mut pool);
+            self.nodes = container.children;
+            return ok;
+        }
+        match self.root_mut() {
+            Some(root) => sync_typed_element(root, baseline, current, &mut pool),
+            None => false,
+        }
+    }
+
     /// Patch this document from a semantic-projection edit:
     /// `baseline` is the projection the document was parsed
     /// to, `current` is the edited projection (a form
@@ -871,7 +919,7 @@ impl TriviaDoc {
     pub fn sync_from_projection(&mut self, baseline: &XmlNode, current: &XmlNode) -> bool {
         match self.root_mut() {
             Some(root) => {
-                sync_element(root, baseline, current);
+                sync_element(root, baseline, current, &mut GraftPool(Vec::new()));
                 true
             }
             None => false,
@@ -926,12 +974,17 @@ impl TriviaDoc {
                 open_tail: String::new(),
                 close_tail: Some(String::new()),
             };
-            let ok = sync_typed_element(&mut container, baseline, current);
+            let ok = sync_typed_element(
+                &mut container,
+                baseline,
+                current,
+                &mut GraftPool(Vec::new()),
+            );
             self.nodes = container.children;
             return ok;
         }
         match self.root_mut() {
-            Some(root) => sync_typed_element(root, baseline, current),
+            Some(root) => sync_typed_element(root, baseline, current, &mut GraftPool(Vec::new())),
             None => false,
         }
     }
@@ -959,6 +1012,10 @@ pub struct TypedTrivia {
     // Mutex, not RefCell: typed models are shared across
     // collect/scan worker threads.
     cache: std::sync::Mutex<Option<TypedRender>>,
+    /// Insertion grafts for merge renders (fragments from
+    /// non-base sources carrying their comments); empty
+    /// for ordinary edited saves.
+    grafts: Vec<InsertionGraft>,
     /// Unedited render, filled lazily: rendering walks
     /// every trivia node, cloning the cached text does not
     /// (measured ~4x on a 1.25 MB `.adb`).
@@ -970,6 +1027,7 @@ impl Clone for TypedTrivia {
         TypedTrivia {
             doc: self.doc.clone(),
             baseline: self.baseline.clone(),
+            grafts: self.grafts.clone(),
             cache: std::sync::Mutex::new(None),
             unedited: std::sync::Mutex::new(None),
         }
@@ -1011,6 +1069,7 @@ impl TypedTrivia {
             .then_some(TypedTrivia {
                 doc,
                 baseline: Some(baseline),
+                grafts: Vec::new(),
                 cache: std::sync::Mutex::new(None),
                 unedited: std::sync::Mutex::new(None),
             })
@@ -1027,6 +1086,7 @@ impl TypedTrivia {
         TriviaDoc::parse_bytes(bytes).ok().map(|doc| TypedTrivia {
             doc,
             baseline: None,
+            grafts: Vec::new(),
             cache: std::sync::Mutex::new(None),
             unedited: std::sync::Mutex::new(None),
         })
@@ -1036,6 +1096,7 @@ impl TypedTrivia {
         TriviaDoc::parse_str(text).ok().map(|doc| TypedTrivia {
             doc,
             baseline: None,
+            grafts: Vec::new(),
             cache: std::sync::Mutex::new(None),
             unedited: std::sync::Mutex::new(None),
         })
@@ -1101,7 +1162,11 @@ impl TypedTrivia {
         }
         let baseline = self.projection()?;
         let mut patched = self.doc.clone();
-        let rendered = if patched.sync_from_typed_projection(&baseline, current) {
+        let rendered = if patched.sync_from_typed_projection_with_grafts(
+            &baseline,
+            current,
+            self.grafts.clone(),
+        ) {
             let text = patched.render();
             verify(&text).then(|| {
                 let bytes = patched.encode_rendered(&text);
@@ -1115,6 +1180,14 @@ impl TypedTrivia {
             rendered: rendered.clone(),
         });
         rendered
+    }
+
+    /// Attach insertion grafts (merge: fragments inserted
+    /// from non-base sources carry their comments into
+    /// the render). Clears the render cache.
+    pub fn set_grafts(&mut self, grafts: Vec<InsertionGraft>) {
+        self.grafts = grafts;
+        *self.lock_cache() = None;
     }
 
     #[must_use]
@@ -1177,7 +1250,11 @@ impl TypedTrivia {
         }
         let current = build();
         let mut patched = self.doc.clone();
-        let rendered = if patched.sync_from_typed_projection(baseline, &current) {
+        let rendered = if patched.sync_from_typed_projection_with_grafts(
+            baseline,
+            &current,
+            self.grafts.clone(),
+        ) {
             let text = patched.render();
             verify(&text).then(|| {
                 let bytes = patched.encode_rendered(&text);
@@ -1857,7 +1934,12 @@ fn node_hash(node: &XmlNode, hash: &mut u64) {
     mix(hash, b"/");
 }
 
-fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
+fn sync_element(
+    element: &mut TriviaElement,
+    baseline: &XmlNode,
+    current: &XmlNode,
+    grafts: &mut GraftPool,
+) {
     // No deep-equality early-out here: callers skip exact
     // matches, and the child trim below handles equality
     // in one walk instead of two.
@@ -1892,7 +1974,7 @@ fn sync_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNo
     if !current.children.is_empty() {
         element.ensure_paired();
     }
-    sync_children(element, baseline, current);
+    sync_children(element, baseline, current, grafts);
 }
 
 /// Match current children to baseline children:
@@ -1977,7 +2059,12 @@ fn match_current(
     (pair_for_cur, exact_for_cur, base_taken, prefix)
 }
 
-fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) {
+fn sync_children(
+    element: &mut TriviaElement,
+    baseline: &XmlNode,
+    current: &XmlNode,
+    grafts: &mut GraftPool,
+) {
     let base = &baseline.children;
     let cur = &current.children;
     let (pair_for_cur, exact_for_cur, base_taken, prefix) = match_current(base, cur);
@@ -2009,7 +2096,7 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             && let Some(&position) = element_positions.get(*base_index)
             && let Some(child_element) = element.children[position].as_element_mut()
         {
-            sync_element(child_element, &base[*base_index], &cur[cur_index]);
+            sync_element(child_element, &base[*base_index], &cur[cur_index], grafts);
         }
     }
 
@@ -2023,7 +2110,7 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             out_of_order
         });
     if moved {
-        rebuild_children(element, base, cur, &pair_for_cur, &base_taken);
+        rebuild_children(element, base, cur, &pair_for_cur, &base_taken, grafts);
         return;
     }
     // In-place: removals leave comments/whitespace behind;
@@ -2051,7 +2138,7 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             placed_ordinal = Some(ordinal_of_base[*base_index] + inserted_before);
             continue;
         }
-        let node = TriviaNode::Element(TriviaElement::from_xml_node(&cur[cur_index]));
+        let nodes = grafts.inserted_nodes(&cur[cur_index]);
         let positions: Vec<usize> = element
             .children
             .iter()
@@ -2067,7 +2154,7 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             } else {
                 element.children.len()
             };
-            element.children.insert(at, node);
+            element.children.splice(at..at, nodes);
             placed_ordinal = Some(0);
         } else if let Some(ordinal) = placed_ordinal {
             let anchor = positions[ordinal.min(positions.len() - 1)];
@@ -2076,9 +2163,13 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             match indent {
                 Some(ws) => {
                     element.children.insert(at, TriviaNode::Text(ws));
-                    element.children.insert(at + 1, node);
+                    for (offset, node) in nodes.into_iter().enumerate() {
+                        element.children.insert(at + 1 + offset, node);
+                    }
                 }
-                None => element.children.insert(at, node),
+                None => {
+                    element.children.splice(at..at, nodes);
+                }
             }
             placed_ordinal = Some(ordinal + 1);
         } else {
@@ -2087,9 +2178,10 @@ fn sync_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlN
             let anchor = positions[0];
             let at = attached_range(&element.children, anchor).start;
             let indent = indent_pattern(&element.children, anchor);
-            element.children.insert(at, node);
+            let count = nodes.len();
+            element.children.splice(at..at, nodes);
             if let Some(ws) = indent {
-                element.children.insert(at + 1, TriviaNode::Text(ws));
+                element.children.insert(at + count, TriviaNode::Text(ws));
             }
             placed_ordinal = Some(0);
         }
@@ -2128,6 +2220,7 @@ fn rebuild_children(
     cur: &[XmlNode],
     pair_for_cur: &[Option<usize>],
     base_taken: &[bool],
+    grafts: &mut GraftPool,
 ) {
     let old = std::mem::take(&mut element.children);
     // Segment per baseline element + trailing segment.
@@ -2173,9 +2266,7 @@ fn rebuild_children(
             if let Some(ws) = &indent {
                 out.push(TriviaNode::Text(ws.clone()));
             }
-            out.push(TriviaNode::Element(TriviaElement::from_xml_node(
-                &cur[cur_index],
-            )));
+            out.extend(grafts.inserted_nodes(&cur[cur_index]));
         }
     }
     // Removed elements: keep their comments/PIs and any
@@ -2312,7 +2403,12 @@ fn typed_children_match(nodes: &[TriviaNode], baseline: &XmlNode) -> bool {
 /// the document (nothing is written then beyond this
 /// element's own attribute/text diffs, and the caller's
 /// reparse verification rejects the render).
-fn sync_typed_element(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) -> bool {
+fn sync_typed_element(
+    element: &mut TriviaElement,
+    baseline: &XmlNode,
+    current: &XmlNode,
+    grafts: &mut GraftPool,
+) -> bool {
     if current.tag != baseline.tag {
         let _ = element.set_tag(&current.tag);
     }
@@ -2367,10 +2463,15 @@ fn sync_typed_element(element: &mut TriviaElement, baseline: &XmlNode, current: 
     if !current.children.is_empty() {
         element.ensure_paired();
     }
-    sync_typed_children(element, baseline, current)
+    sync_typed_children(element, baseline, current, grafts)
 }
 
-fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current: &XmlNode) -> bool {
+fn sync_typed_children(
+    element: &mut TriviaElement,
+    baseline: &XmlNode,
+    current: &XmlNode,
+    grafts: &mut GraftPool,
+) -> bool {
     let base = &baseline.children;
     let cur = &current.children;
     if base.is_empty() && cur.is_empty() {
@@ -2389,7 +2490,7 @@ fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current:
         if let Some(base_index) = pair
             && let Some(child) = element.children[mapping[*base_index]].as_element_mut()
         {
-            ok &= sync_typed_element(child, &base[*base_index], &cur[cur_index]);
+            ok &= sync_typed_element(child, &base[*base_index], &cur[cur_index], grafts);
         }
     }
     // A move is the model reordering matched children
@@ -2406,7 +2507,7 @@ fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current:
             out_of_order
         });
     if moved {
-        rebuild_typed_children(element, &mapping, cur, &pair_for_cur, &base_taken);
+        rebuild_typed_children(element, &mapping, cur, &pair_for_cur, &base_taken, grafts);
         return ok;
     }
     // In-place: removals leave comments/whitespace behind
@@ -2452,7 +2553,7 @@ fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current:
         if pair_for_cur[cur_index].is_some() {
             continue;
         }
-        let node = TriviaNode::Element(TriviaElement::from_xml_node(&cur[cur_index]));
+        let nodes = grafts.inserted_nodes(&cur[cur_index]);
         // Anchor after the previous placed sibling, else
         // before the next placed sibling's attached
         // comments, else at the end (keeping a sole
@@ -2480,9 +2581,14 @@ fn sync_typed_children(element: &mut TriviaElement, baseline: &XmlNode, current:
             element.children.insert(at, TriviaNode::Text(ws.clone()));
             inserted += 1;
         }
-        element.children.insert(at + inserted, node);
-        let node_position = at + inserted;
-        inserted += 1;
+        let element_offset = nodes
+            .iter()
+            .position(|node| node.as_element().is_some())
+            .unwrap_or(0);
+        let count = nodes.len();
+        element.children.splice(at + inserted..at + inserted, nodes);
+        let node_position = at + inserted + element_offset;
+        inserted += count;
         if !with_indent_before && let Some(ws) = &indent {
             element
                 .children
@@ -2511,6 +2617,7 @@ fn rebuild_typed_children(
     cur: &[XmlNode],
     pair_for_cur: &[Option<usize>],
     base_taken: &[bool],
+    grafts: &mut GraftPool,
 ) {
     let old = std::mem::take(&mut element.children);
     // Segment + element per baseline child, keyed through
@@ -2557,9 +2664,7 @@ fn rebuild_typed_children(
             if let Some(ws) = &indent {
                 out.push(TriviaNode::Text(ws.clone()));
             }
-            out.push(TriviaNode::Element(TriviaElement::from_xml_node(
-                &cur[cur_index],
-            )));
+            out.extend(grafts.inserted_nodes(&cur[cur_index]));
         }
     }
     for (base_index, segment) in segments.iter_mut().enumerate() {
@@ -2569,6 +2674,213 @@ fn rebuild_typed_children(
     }
     out.append(&mut trailing);
     element.children = out;
+}
+
+// ── Insertion grafts (merge comment attachment) ─────────────
+
+/// A fragment inserted into a merged document from a
+/// non-base source, carrying its source spelling: the
+/// attached comment/PI nodes plus the element itself
+/// (already diff-synced to the merged projection, so a
+/// fragment two mods both added with different fields
+/// still carries the first source's comments around the
+/// merged content). Sync splices these nodes in place of
+/// a canonical rendering when an inserted child equals
+/// `projection`.
+#[derive(Debug, Clone)]
+pub struct InsertionGraft {
+    pub projection: XmlNode,
+    pub nodes: Vec<TriviaNode>,
+    /// Comment/PI nodes carried (attached + inside the
+    /// fragment), for the merge provenance note.
+    pub comments: usize,
+}
+
+/// Grafts awaiting consumption by a sync, each used at
+/// most once (duplicate identical insertions each get
+/// their own graft from `collect_insertion_grafts`).
+struct GraftPool(Vec<InsertionGraft>);
+
+impl GraftPool {
+    fn inserted_nodes(&mut self, current: &XmlNode) -> Vec<TriviaNode> {
+        match self.0.iter().position(|graft| graft.projection == *current) {
+            Some(at) => self.0.remove(at).nodes,
+            None => vec![TriviaNode::Element(TriviaElement::from_xml_node(current))],
+        }
+    }
+}
+
+fn count_comments(nodes: &[TriviaNode]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            TriviaNode::Comment(_) | TriviaNode::Pi(_) => 1,
+            TriviaNode::Element(element) => count_comments(&element.children),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Child identity for graft matching: tag + key attribute
+/// (the same key attributes projection sync matches on).
+fn graft_identity(node: &XmlNode) -> (String, Option<(String, String)>) {
+    (
+        node.tag.clone(),
+        key_attr(node).map(|(name, value)| (name.to_owned(), value.to_owned())),
+    )
+}
+
+/// The source child corresponding to `current` among
+/// `source_children`: exact projection first, else the
+/// `occurrence`-th child with the same identity.
+fn source_child<'a>(
+    source_children: &'a [XmlNode],
+    current: &XmlNode,
+    occurrence: usize,
+) -> Option<(usize, &'a XmlNode)> {
+    if let Some(found) = source_children
+        .iter()
+        .enumerate()
+        .find(|(_, child)| *child == current)
+    {
+        return Some(found);
+    }
+    let identity = graft_identity(current);
+    source_children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| graft_identity(child) == identity)
+        .nth(occurrence)
+}
+
+/// Collect insertion grafts for a merge render: children
+/// of `current` that are not in `base` (recursively, by
+/// the same matching projection sync uses) are looked up
+/// in the non-base `sources` (trivia document + its
+/// projection); a found fragment grafts with its attached
+/// comments, diff-synced to the merged child so merged
+/// field picks win over the source spelling. Fragments no
+/// source carries render canonically, as before.
+#[must_use]
+pub fn collect_insertion_grafts(
+    base: &XmlNode,
+    current: &XmlNode,
+    sources: &[(&TriviaDoc, &XmlNode)],
+) -> Vec<InsertionGraft> {
+    let source_parents: Vec<(&TriviaElement, &XmlNode)> = sources
+        .iter()
+        .filter_map(|(doc, projection)| doc.root().map(|root| (root, *projection)))
+        .collect();
+    let mut grafts = Vec::new();
+    collect_grafts(base, current, &source_parents, &mut grafts, 0);
+    grafts
+}
+
+fn collect_grafts(
+    base: &XmlNode,
+    current: &XmlNode,
+    source_parents: &[(&TriviaElement, &XmlNode)],
+    grafts: &mut Vec<InsertionGraft>,
+    depth: usize,
+) {
+    if depth > 64 || current.children.is_empty() {
+        return;
+    }
+    let (pair_for_cur, _, _, _) = match_current(&base.children, &current.children);
+    for (cur_index, child) in current.children.iter().enumerate() {
+        let identity = graft_identity(child);
+        let occurrence = current.children[..cur_index]
+            .iter()
+            .filter(|sibling| graft_identity(sibling) == identity)
+            .count();
+        // Source parents mapped to this child's level.
+        let child_sources: Vec<(&TriviaElement, &XmlNode)> = source_parents
+            .iter()
+            .filter_map(|(element, projection)| {
+                let (index, source_node) = source_child(&projection.children, child, occurrence)?;
+                let mapping = match_typed_children(&element.children, projection, false)?;
+                let position = *mapping.get(index)?;
+                element.children[position]
+                    .as_element()
+                    .map(|child_element| (child_element, source_node))
+            })
+            .collect();
+        if let Some(base_index) = pair_for_cur[cur_index] {
+            collect_grafts(
+                &base.children[base_index],
+                child,
+                &child_sources,
+                grafts,
+                depth + 1,
+            );
+        } else {
+            // Inserted fragment: graft from the first
+            // source carrying it (exact projection
+            // preferred across sources).
+            let chosen = source_parents
+                .iter()
+                .enumerate()
+                .find_map(|(at, (_, projection))| {
+                    source_child(&projection.children, child, occurrence)
+                        .filter(|(_, node)| *node == child)
+                        .map(|found| (at, found))
+                })
+                .or_else(|| {
+                    source_parents
+                        .iter()
+                        .enumerate()
+                        .find_map(|(at, (_, projection))| {
+                            source_child(&projection.children, child, occurrence)
+                                .map(|found| (at, found))
+                        })
+                });
+            let Some((source_at, (child_index, source_node))) = chosen else {
+                continue;
+            };
+            let (source_element, source_projection) = source_parents[source_at];
+            let Some(mapping) =
+                match_typed_children(&source_element.children, source_projection, false)
+            else {
+                continue;
+            };
+            let Some(&position) = mapping.get(child_index) else {
+                continue;
+            };
+            let range = attached_range(&source_element.children, position);
+            let leading_ws = range
+                .clone()
+                .take_while(|i| source_element.children[*i].is_whitespace_text())
+                .count();
+            let mut nodes: Vec<TriviaNode> = source_element.children[range.clone()].to_vec();
+            while nodes.first().is_some_and(TriviaNode::is_whitespace_text) {
+                nodes.remove(0);
+            }
+            while nodes.last().is_some_and(TriviaNode::is_whitespace_text) {
+                nodes.pop();
+            }
+            // Diff-sync the grafted element to the
+            // merged child (nested insertions from
+            // other sources graft recursively), so
+            // merged picks win and only the comments /
+            // layout come from the source.
+            let element_at = position - range.start - leading_ws;
+            if let Some(element) = nodes
+                .get_mut(element_at)
+                .and_then(TriviaNode::as_element_mut)
+                && source_node != child
+            {
+                let mut nested = Vec::new();
+                collect_grafts(source_node, child, &child_sources, &mut nested, depth + 1);
+                sync_typed_element(element, source_node, child, &mut GraftPool(nested));
+            }
+            let comments = count_comments(&nodes);
+            grafts.push(InsertionGraft {
+                projection: child.clone(),
+                nodes,
+                comments,
+            });
+        }
+    }
 }
 
 #[cfg(test)]

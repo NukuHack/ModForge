@@ -1030,18 +1030,27 @@ pub(super) fn merge_adb<S: std::hash::BuildHasher>(
     // document (else the first source that carries one),
     // so that source's comments/layout survive the merge —
     // deleted entries leave their comments in place, moved
-    // entries carry theirs, inserted entries render
-    // canonically in position. No trivia source (all
+    // entries carry theirs, and fragments inserted from
+    // non-base sources carry their attached comments
+    // (insertion grafts). No trivia source (all
     // forgiving-loader-only shapes) keeps the canonical
     // serializer. Semantics are unchanged either way and
     // the render verifies by reparse before use.
-    if let Some(source) = dbs
+    let carried_comments = if let Some((base_at, (_, base))) = dbs
         .iter()
-        .map(|(_, db)| *db)
-        .find(|db| db.preserves_trivia())
+        .enumerate()
+        .find(|(_, (_, db))| db.preserves_trivia())
     {
-        out.inherit_trivia(source);
-    }
+        let sources: Vec<&AnimDb> = dbs
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != base_at)
+            .map(|(_, (_, db))| *db)
+            .collect();
+        out.inherit_trivia_grafted(base, &sources)
+    } else {
+        0
+    };
     conflicts.append(&mut ctx.conflicts);
     // Duplicate parents (same group twice in one mod) can
     // record the same absence twice; list each once.
@@ -1060,6 +1069,7 @@ pub(super) fn merge_adb<S: std::hash::BuildHasher>(
         agreed: ctx.agreed,
         identical_to_vanilla: vanilla.is_some_and(|v| *v == out),
         preview: None,
+        carried_comments,
     };
     (out, n_groups, n_fragments, n_blends, diff)
 }

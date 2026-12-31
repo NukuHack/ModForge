@@ -1097,8 +1097,10 @@ canonical reserialize with the **Edited save will drop/move**
 warning. Smart `.adb` merge output inherits the vanilla (else
 first source) document the same way — its comments/layout
 survive the merge, deleted entries leave their comments in
-place, inserted entries render canonically in position — and
-the merge provenance note says which layout was written.
+place, and fragments inserted from non-base sources carry
+their attached comments with them — and the merge provenance
+note says which layout was written and how many comments
+were carried.
 
 *Technical:* typed `.adb` parser in core (unknown elements/attributes
 preserved, numeric values verbatim; semantic round-trip);
@@ -1540,7 +1542,10 @@ identical dedupe), every packed texture and loose file copied or generated with 
 files name the smart/detailed/sum-by/manual merge behind them), identical
 files deduped and from whom they were copied/packed, loose-file collision
 handling, the detailed `.adb`/XML/Lua entries (picked vs auto-took, real
-deletions listed, absences counted), and every warning, skipped/dropped
+deletions listed, absences counted), merge comment attachment
+(fragments inserted from non-base sources carry their comments in
+smart `.adb` and detailed XML merges, counted in provenance), and
+every warning, skipped/dropped
 entries included. Empty sections say `none`, so a missing section never
 means "not checked". What is lost is only per-source provenance inside
 the data itself for non-conflicting rows (which mod each such row came

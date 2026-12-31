@@ -30,6 +30,7 @@ fn diff(entries: Vec<AdbEntryDiff>) -> AdbFileDiff {
         agreed: 0,
         identical_to_vanilla: false,
         preview: None,
+        carried_comments: 0,
     }
 }
 

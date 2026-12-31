@@ -519,7 +519,7 @@ What's actually missing:
 | Item | Effort | Gate / done means |
 |---|---|---|
 | Merge order preset from `mod_order.txt` landed 2026-12-30 (GUIDE): whitelist semantics (unlisted = disabled), `#` whole-line/inline comments, folder/id entries case-insensitive, ticked-but-unlisted appended alphabetically with a note, missing/duplicate lines warned by name, preset reorders only (never ticks/unticks), installed mode only. `;;` comments are read defensively — the game claim is unverified, so a file using them warns by name and ModForge still writes `#` only; accepting `;;` only affects preset reading. Loadout apply fixed to the same whitelist semantics 2026-12-30 (GUIDE Loadouts): exactly the loadout is written, outside entries removed + named with `.bak` backup, comments kept, empty loadout = empty whitelist instead of deletion/alphabetical; no Workshop carve-out existed or was added. Remaining: 🖥️ preset eyeballed against a real `mod_order.txt`, the `;;` game claim itself stays unverified, and 🎮 empty `mod_order.txt` read as empty whitelist (not alphabetical fallback) unproven | S | 🖥️ Preset order is the order *whatever* resolves in |
-| Detailed-merge remainders (2026-12-21): Lua without a vanilla copy stays whole-file + manual editor (no base to diff); pak-merge manual editor shipped 2026-12-21 for text-like entries (binary entries stay pick-only, no text seed); XML detailed merge rewrites canonical layout (comments/mixed text warned, manual editor verbatim) — trivia-preserving XML merge is the round-trip stages 2–5 item | M | 🖥️ Real InventoryPresets/Lua merges eyeballed on desktop; extend/shorten/glue cases from real mods |
+| Detailed-merge remainders (2026-12-21): Lua without a vanilla copy stays whole-file + manual editor (no base to diff); pak-merge manual editor shipped 2026-12-21 for text-like entries (binary entries stay pick-only, no text seed); XML detailed merge renders through the base document trivia with inserted fragments carrying their comments (landed 2026-12-31; canonical fallback verified by reparse, manual editor verbatim) | M | 🖥️ Real InventoryPresets/Lua merges eyeballed on desktop; extend/shorten/glue cases from real mods |
 | Folder-source merge + exclusion masks shipped 2026-12-28: Merge page source toggle (installed / folder), explicit Scan of `Source/<mod>/Data\|Localization` on a worker (no autoload), comma-separated wildcard masks (`_*`, `.*` default) applied on Scan, candidates ticked in folder order (select-all-except, ↑/↓/All/None/A–Z, one ticked = pak merge), skipped children listed with reasons (mask, not-a-folder, no manifest/Data/Localization, nested mods named, unsafe name via install staging's `safe_join`, symlink never followed, duplicate modid first-wins named), sources rooted at their own folders through the ordinary plan/conflict/bundle/check/output pipeline (install or output folder; output inside a source mod refused, beside the sources allowed), provenance without absolute paths, large-mod gate covers candidates, ffregad18 credited in README. Remaining: none known; archives in the source still need unzipping first (listed as skipped) | M | 🖥️ Real download folder merges on desktop (logic tested); nothing outside the source is touched |
 | Merge output to a chosen folder shipped 2026-12-25: output-root picker creating `<modid>/` under it through the same export pipeline, non-empty/file/inside-game target refused (never overwritten), nothing installed or added to the loaded mods, plan/picks kept on failure for retry; bundle reopens via manifest load in tests. Merge form manifest fields shipped 2026-12-21 (author/version/description editable, empty = config/`1.0`/auto listing). Remaining: `created_on` — checked 2026-12-30, no authoritative format found (no game spec for the field; the reference tool's ISO 8601 UTC timestamp is its own choice), so ModForge keeps today's date-only value rather than adopting an unverified format; revisit only with a real manifest corpus or game evidence | S | 🖥️ Bundle produced outside the game folder reopens/imports cleanly on desktop (logic tested) |
 | Localization fallback fill landed 2026-12-31 (GUIDE Merge): opt-in, off by default (Settings default + merge-page toggle/chain seeded from it), user-ordered chain always ending in English (appended when missing, unknown language refuses by name), fills only keys missing in a shipped language from the merged pools (no cascade, no invented languages), never overwrites a real translation (empty string counts), filled keys marked per language in plan + provenance. Remaining: 🎮 whether the game itself falls back for a missing key in the active language (if it does, this shrinks to non-English chains); 🖥️ toggle/chain eyeball |
@@ -708,8 +708,10 @@ forgiving-loader-only shapes fall back canonically with the
 stage-1 warnings. Smart `.adb` merge inherits the vanilla
 (else first source) backing, so merged output keeps that
 source's comments/layout (deleted entries' comments stay in
-place, moved carry, inserted canonical; provenance names
-the layout). Blend spaces and command lists (incl. rootless
+place, moved carry, fragments inserted from non-base sources
+carry their attached comments via insertion grafts — smart
+`.adb` and detailed XML merge, landed 2026-12-31; provenance
+names the layout and the carried-comment count). Blend spaces and command lists (incl. rootless
 fragments, which keep fragment form) are on the tree too.
 Table XML and STORM are on the tree (stage 4): per-source-file
 exact backings (no stored baseline clone), single-file staging
@@ -843,14 +845,14 @@ renderer unification for typed formats rides stages 3-4);
 2026-12-30**; corpus diff report each stage (synthetic in
 CI; real uploaded-archive corpus rerun 2026-12-31 above;
 full game install still to run when available). Remaining gaps,
-honestly: `.ent` structural edits canonical (shapes named),
-cfg edited lines normalize spacing/markers file-wide,
+honestly: `.ent` forgiving-loader-only shapes canonical (named),
+cfg wholesale-rewrite regions render canonically,
 table multi-source/merge staging and duplicate `_dup`
 splits canonical, localization multi-file languages
 canonical, duplicate-key animation JSON canonical,
 forgiving-loader-only XML shapes canonical + warnings
-everywhere, merge canonical except `.adb` layout
-inheritance. GUI surfaces not screenshot-verified in the
+everywhere, merge canonical except `.adb`/detailed-XML layout
+inheritance with comment grafts. GUI surfaces not screenshot-verified in the
 sandbox; in-game validation owed.
 
 > **Footnote — XML comments are their own sub-item, not a detail

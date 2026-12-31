@@ -464,6 +464,40 @@ impl AnimDb {
         self.trivia.clone_from(&source.trivia);
     }
 
+    /// [`Self::inherit_trivia`] plus insertion grafts:
+    /// fragments this (merged) database inserts relative
+    /// to `base` carry their attached comments from the
+    /// non-base `sources` into the render. Returns how
+    /// many comment/PI nodes were carried (provenance).
+    pub fn inherit_trivia_grafted(&mut self, base: &Self, sources: &[&Self]) -> usize {
+        self.inherit_trivia(base);
+        let Some(base_trivia) = &base.trivia else {
+            return 0;
+        };
+        let Some(baseline) = base_trivia.baseline() else {
+            return 0;
+        };
+        let source_parts: Vec<(&crate::xml::trivia::TriviaDoc, &XmlNode)> = sources
+            .iter()
+            .filter_map(|source| {
+                source
+                    .trivia
+                    .as_ref()
+                    .and_then(|t| t.baseline().map(|b| (t.doc(), b)))
+            })
+            .collect();
+        if source_parts.is_empty() {
+            return 0;
+        }
+        let grafts =
+            crate::xml::trivia::collect_insertion_grafts(baseline, &self.to_node(), &source_parts);
+        let comments = grafts.iter().map(|graft| graft.comments).sum();
+        if let Some(trivia) = &mut self.trivia {
+            trivia.set_grafts(grafts);
+        }
+        comments
+    }
+
     /// The typed projection as an [`XmlNode`] tree, in the
     /// canonical serializer's order (known attributes
     /// first, typed children then extra children).
