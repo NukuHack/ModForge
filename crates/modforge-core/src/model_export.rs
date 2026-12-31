@@ -518,6 +518,9 @@ pub enum ToolKind {
     /// Blender Toolkit's `KCD2-Convertor` build).
     Converter,
     Blender,
+    /// Official Warhorse `rc.exe` (KCD2 Modding Tools),
+    /// detect-never-redistribute (stage 3 compile).
+    Rc,
 }
 
 impl ToolKind {
@@ -526,6 +529,7 @@ impl ToolKind {
         match self {
             ToolKind::Converter => "Cryengine Converter",
             ToolKind::Blender => "Blender",
+            ToolKind::Rc => "rc.exe (KCD2 Modding Tools)",
         }
     }
     /// Setting key naming the configured path, for errors
@@ -535,6 +539,7 @@ impl ToolKind {
         match self {
             ToolKind::Converter => "converterPath",
             ToolKind::Blender => "blenderPath",
+            ToolKind::Rc => "rcPath",
         }
     }
 }
@@ -601,6 +606,9 @@ pub fn tool_file_names(kind: ToolKind, os: &str) -> Vec<&'static str> {
         ],
         (ToolKind::Blender, "windows") => vec!["blender.exe"],
         (ToolKind::Blender, _) => vec!["blender"],
+        // rc is a Windows binary on every OS; off Windows
+        // it is only ever run through explicit Wine.
+        (ToolKind::Rc, _) => vec!["rc.exe", "rc"],
     }
 }
 

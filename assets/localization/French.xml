@@ -2085,4 +2085,34 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>Rechercher des nœuds…</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>Chemin rc.exe (KCD2 Modding Tools)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>Installer l'extension Blender…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>Compiler le modèle (rc.exe)…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
 </Table>

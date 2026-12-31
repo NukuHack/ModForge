@@ -34,6 +34,7 @@ pub mod game_process;
 pub mod hotpak;
 pub mod mod_merge;
 pub mod model;
+pub mod model_compile;
 pub mod model_export;
 pub mod mods;
 pub mod native_mod;

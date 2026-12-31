@@ -68,9 +68,12 @@ fn steam_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Find the KCD2 install directory via Steam libraries, if present.
+/// Steam library roots (the Steam folder itself plus
+/// every `libraryfolders.vdf` library), deduped in
+/// discovery order. Shared by game detection and rc.exe
+/// official-tools discovery.
 #[must_use]
-pub fn detect_game_dir() -> Option<PathBuf> {
+pub fn steam_library_roots() -> Vec<PathBuf> {
     let mut libraries = Vec::new();
     for root in steam_roots() {
         libraries.push(root.clone());
@@ -79,15 +82,17 @@ pub fn detect_game_dir() -> Option<PathBuf> {
             libraries.extend(parse_library_paths(&text));
         }
     }
-    // Dedupe preserving discovery order: libraryfolders
-    // order is Steam's priority, and sorting alphabetically
-    // could pick a secondary library's install over the
-    // primary one when both have the game.
     let mut seen = crate::util::FastSet::default();
-    let libraries: Vec<PathBuf> = libraries
+    libraries
         .into_iter()
         .filter(|lib| seen.insert(lib.clone()))
-        .collect();
+        .collect()
+}
+
+/// Find the KCD2 install directory via Steam libraries, if present.
+#[must_use]
+pub fn detect_game_dir() -> Option<PathBuf> {
+    let libraries = steam_library_roots();
     for lib in libraries {
         let acf = lib
             .join("steamapps")

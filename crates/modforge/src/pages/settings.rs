@@ -231,9 +231,11 @@ impl App {
                     let tool_hint = self.t("ui_tool_path_placeholder");
                     let converter_label = self.t("ui_converter_path");
                     let blender_label = self.t("ui_blender_path");
+                    let rc_label = self.t("ui_rc_path");
                     for (label, field) in [
                         (converter_label, &mut self.settings.converter_path),
                         (blender_label, &mut self.settings.blender_path),
+                        (rc_label, &mut self.settings.rc_path),
                     ] {
                         ui.label(label);
                         wide_text(ui, field, &tool_hint);
@@ -244,6 +246,24 @@ impl App {
                         }
                         ui.end_row();
                     }
+                    // Stage 3: explicit add-on install +
+                    // rc.exe compile. Neither runs silently;
+                    // both are deliberate clicks with pickers.
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let install_label = self.t("ui_install_blender_addon");
+                        let install_hover = self.t("ui_install_blender_addon_hover");
+                        if ui.button(install_label).on_hover_text(install_hover).clicked() {
+                            self.install_blender_addon_clicked();
+                        }
+                        let compile_label = self.t("ui_compile_model");
+                        let compile_hover = self.t("ui_compile_model_hover");
+                        if ui.button(compile_label).on_hover_text(compile_hover).clicked() {
+                            self.compile_model_clicked();
+                        }
+                    });
+                    ui.label("");
+                    ui.end_row();
                     ui.label(self.t("ui_pak_split_limit"));
                     ui.add(
                         egui::DragValue::new(&mut self.settings.pak_split_limit_mib)
@@ -950,5 +970,100 @@ impl App {
             "Imported {count} changed row(s) from {} modified",
             modified.len()
         ));
+    }
+
+    /// Explicit Blender add-on install (stage 3): folder
+    /// picker seeded at the detected addons dir; a
+    /// differing existing add-on errors by name instead
+    /// of being silently replaced (CLI --overwrite is
+    /// the deliberate replace path).
+    fn install_blender_addon_clicked(&mut self) {
+        let detected = modforge_core::model_compile::blender_addons_dirs()
+            .into_iter()
+            .next();
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &detected {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(dir) = dialog.pick_folder() else {
+            return;
+        };
+        match modforge_core::model_compile::install_blender_addon(&dir, false) {
+            Ok(install) if install.already_current => {
+                self.success(format!(
+                    "Blender add-on already current: {}",
+                    install.path.display()
+                ));
+            }
+            Ok(install) => {
+                self.success(format!(
+                    "Installed {} — enable it in Blender Preferences > Add-ons",
+                    install.path.display()
+                ));
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Stage 3 compile: pick FBX/DAE, then the mod
+    /// folder; rc runs bounded on a worker, loose files
+    /// land under `<mod>/Data/Objects/…` for the normal
+    /// export path. Existing loose outputs are refused
+    /// (named) rather than overwritten from here.
+    fn compile_model_clicked(&mut self) {
+        let Some(source) = rfd::FileDialog::new()
+            .add_filter("Blender model export", &["fbx", "dae"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(mod_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let rc_setting = self.settings.rc_path.clone();
+        let game_dir = (!self.settings.game_dir.trim().is_empty())
+            .then(|| std::path::PathBuf::from(self.settings.game_dir.trim()));
+        self.spawn_job("ui_model_compiling", move |tx| {
+            use modforge_core::model_compile::{
+                compile_model, discover_rc, CompileOptions, ModelManifest,
+            };
+            let result = (|| -> Result<String, String> {
+                let rc = discover_rc(
+                    &rc_setting,
+                    &modforge_core::paths::config_dir(),
+                    game_dir.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+                let sidecar = source
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("modforge-model.json");
+                let manifest = if sidecar.is_file() {
+                    let bytes = std::fs::read(&sidecar)
+                        .map_err(|e| format!("could not read {}: {e}", sidecar.display()))?;
+                    Some(ModelManifest::parse(&bytes).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let report = compile_model(
+                    &source,
+                    manifest.as_ref(),
+                    &mod_dir,
+                    &CompileOptions::new(rc),
+                )
+                .map_err(|e| e.to_string())?;
+                let mut msg = format!(
+                    "Compiled {} loose file(s) into {}",
+                    report.written.len(),
+                    mod_dir.display()
+                );
+                for warning in &report.warnings {
+                    msg.push_str("\nwarning: ");
+                    msg.push_str(warning);
+                }
+                Ok(msg)
+            })();
+            let _ = tx.send(JobMsg::FileWritten(result));
+        });
     }
 }

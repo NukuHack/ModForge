@@ -100,7 +100,7 @@ bespoke editors must beat that to justify themselves.
 | Parse `.gfx` / `.bk2` (binary payloads): read-only header metadata landed 2026-12-30 (Files preview + `--validate` header check; GUIDE). Remaining: any decoding/playback, if ever | M | 🎮🖥️ Real .gfx/.bk2 eyeballed; decoding needs its own justification |
 | Model export MVP: stage 1 landed 2026-12-30 — `.cgf`/`.cga` (`.skin`/`.chr` same path, rigged warning) → GLB / Open in Blender via an external converter, Browser Files actions + `--export-glb` + Settings paths (detail below). Remaining: 🖥️ real-model verification | M | 🖥️ Real model opens in Blender with materials/textures; converter discovery + failure states clear |
 | Rigged model export: stage 2 landed 2026-12-31 — `.cdf` CA_SKIN multi-part → part GLBs + generated Blender script (proxies segregated, duplicate armatures merged), `.skin`/`.chr` skeleton resolution, provable UV injection, unproven shapes warned by name (detail below). Remaining: 🖥️ real character/animal verification | M–L | 🖥️ Character/animal opens rigged in Blender; proxies segregated, duplicate armatures merged |
-| Blender → KCD2 round-trip: add-on exports FBX/DAE, official `rc.exe` compiles `.cgf` / `.skin` + `.mtl` / `.cdf` / DDS (detail below) | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
+| Blender → KCD2 round-trip: landed 2026-12-31 (detail below) — generated add-on/script (explicit install only) exports FBX static / DAE rigged + sidecar manifest, `rc.exe` discovery (Steam/official-tools, detect-never-redistribute), bounded compile to loose `.cgf`/`.skin`+DDS+`.mtl` slot order+`.cdf`, helper/physics grafting when provable else named warnings, Windows-first/Wine-unproven wording, fake rc/Blender tests. Remaining: 🎮🖥️ real rc/Blender/in-game verification | L | 🎮🖥️ Edited static and rigged models load and behave in game, helpers/physics included |
 | Native (ASI) mod awareness: recognition/config landed 2026-12-30 (detail below); packaging a native mod for distribution remains | M | 🎮🖥️ Windows game install with a real ASI mod; no building/hooking |
 | Framework authoring support: validation/scaffolding landed 2026-12-30 (detail below); runtime stays detect-and-link-out | M | 🎮 Authored pack/patch loads in game with framework installed |
 | HotPak hot-reload integration: landed 2026-12-30 as feeding only (GUIDE Mods) — opt-in Settings toggle (off default, dev-only labelling), explicit Detect, `Paks=` shown + whole-value point at an exported pak with confirm naming old value + `.modforge.bak`, log tail verbatim, copy-path, link-out, `--hotpak/--hotpak-point`; list separator unproven upstream so never appended. Remaining: 🎮🖥️ Windows running-game reload eyeballed; multi-pak append if upstream documents the separator | S–M | 🎮🖥️ Windows, running game, HotPak installed; runtime mounting stays HotPak's, never ported |
@@ -272,8 +272,8 @@ vertex-color hiding groups. Stage 1 below landed 2026-12-30 (core
 Files/Settings/CLI) with fake-converter tests only — no real converter
 or Blender exists in the sandbox, so real-model/converter-version/
 Blender verification is 🖥️ owed. Stage 2 landed 2026-12-31 (below) with fake-converter tests only.
-There is still no geometry decoding, 3D preview or round-trip
-compile (stage 3).
+There is still no geometry decoding or 3D preview; round-trip
+compile (stage 3) landed 2026-12-31 (below), 🎮🖥️ unverified.
 
 How the reference pipeline works:
 
@@ -356,17 +356,30 @@ Proposed ModForge stages, in order:
    verification shows the script is not enough, installed only by
    explicit user action. Do not copy ModMaster's unauthenticated
    localhost IPC design without an auth/ownership story.
-3. **Round-trip compile.** Blender add-on "Export to KCD2": FBX for
-   static, DAE for rigged, official `rc.exe` discovery across Steam
-   libraries, texture compile to DDS, `.mtl` generation in compiled
-   material-slot order, `.cdf` generation against the original game
-   skeleton, helper-point editing via empties, and helper/physics
-   grafting from the base model. Output lands as loose mod files
-   (`Objects/...`) that the existing export/pack path can ship.
-   Windows-first because `rc.exe` is a Windows binary; Linux via
-   Wine/Proton is unproven and must not be promised until tested.
-   A native 3D preview inside ModForge is a separate, optional step
-   after GLB export works — the egui renderer cost is not assumed here.
+3. **Round-trip compile — landed 2026-12-31, 🎮🖥️ verification
+   owed.** As proposed: generated Blender add-on/script (explicit
+   install action only, never silent; differing add-on refused
+   without overwrite) exports FBX static / DAE rigged plus a
+   `modforge-model.json` sidecar (material slots in order, helper
+   empties `slt_*`/`pck_ir_*`/`plc_*`/`sharpening_center`, physics
+   proxies, textures, skeleton/inner path); official `rc.exe`
+   discovery (configured → Steam-library/official-tools candidates
+   → tools folders → `PATH`, detect-never-redistribute) and bounded
+   compile (no shell, timeout, captured output, CrCh validation of
+   the result) to loose mod files (`<mod>/Data/Objects/…`, existing
+   export path ships them): `.cgf`/`.skin`, DDS textures, `.mtl` in
+   slot order (differing rc material set kept + named), `.cdf`
+   against the original skeleton, helper/physics chunk grafting
+   from a supplied base model only when provable from chunk data
+   else named warnings. Windows-first; a `.exe` rc off Windows
+   runs only through explicitly configured Wine and the report
+   calls that unproven. Fake rc/Blender tests only — no real
+   Modding Tools/Blender in the sandbox. Remaining: 🖥️ real
+   rc flags/output placement + Blender add-on behaviour, 🎮 static
+   prop / weapon helpers+physics / rigged clothing in game. A
+   native 3D preview inside ModForge remains a separate, optional
+   step after GLB export is verified — the egui renderer cost is
+   not assumed here.
 
 Open questions / validation owed before calling any stage done:
 

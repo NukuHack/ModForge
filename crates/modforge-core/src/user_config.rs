@@ -99,6 +99,11 @@ macro_rules! define_user_config {
             /// Blender executable (or folder containing it)
             /// for Open in Blender; empty = auto-discover.
             pub blender_path: String,
+            /// Official rc.exe (or folder containing it)
+            /// for model round-trip compile; empty =
+            /// auto-discover (Steam libraries/official
+            /// tools, tools folder, PATH). Never bundled.
+            pub rc_path: String,
             pub language: Language,
             /// Export pak split limit in MiB (0 = off, the
             /// default). Data paks larger than this export
@@ -126,6 +131,7 @@ macro_rules! define_user_config {
                     nexus_mods_dir: String::new(),
                     converter_path: String::new(),
                     blender_path: String::new(),
+                    rc_path: String::new(),
                     language: Language::ENGLISH,
                     pak_split_limit_mib: 0,
                     merge_loc_fallback_chain: "es, fr, de, en".into(),
@@ -224,6 +230,9 @@ impl UserConfig {
         if let Some(v) = get_str("blenderPath") {
             cfg.blender_path = v;
         }
+        if let Some(v) = get_str("rcPath") {
+            cfg.rc_path = v;
+        }
         cfg.pak_split_limit_mib = obj
             .get("pakSplitLimitMiB")
             .and_then(serde_json::Value::as_u64)
@@ -257,6 +266,7 @@ impl UserConfig {
                         | "nexusModsDir"
                         | "converterPath"
                         | "blenderPath"
+                        | "rcPath"
                         | "language"
                         | "pakSplitLimitMiB"
                         | "mergeLocFallbackChain"
@@ -279,6 +289,7 @@ impl UserConfig {
         obj.insert("nexusModsDir".into(), self.nexus_mods_dir.clone().into());
         obj.insert("converterPath".into(), self.converter_path.clone().into());
         obj.insert("blenderPath".into(), self.blender_path.clone().into());
+        obj.insert("rcPath".into(), self.rc_path.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
         obj.insert("pakSplitLimitMiB".into(), self.pak_split_limit_mib.into());
         obj.insert(
@@ -307,6 +318,7 @@ impl UserConfig {
             ("nexusModsDir", self.nexus_mods_dir.clone()),
             ("converterPath", self.converter_path.clone()),
             ("blenderPath", self.blender_path.clone()),
+            ("rcPath", self.rc_path.clone()),
             ("language", self.language.iso_code().to_owned()),
             ("pakSplitLimitMiB", self.pak_split_limit_mib.to_string()),
             (
@@ -383,6 +395,10 @@ impl UserConfig {
             "blenderpath" => {
                 value.clone_into(&mut self.blender_path);
                 "blenderPath"
+            }
+            "rcpath" => {
+                value.clone_into(&mut self.rc_path);
+                "rcPath"
             }
             "paksplitlimitmib" => {
                 self.pak_split_limit_mib = value

@@ -1707,3 +1707,107 @@ pub fn blacksmith_recipe_cli(
         std::process::ExitCode::SUCCESS
     }
 }
+
+/// `--compile-model <model.fbx|.dae> <mod-folder> …`:
+/// stage 3 round-trip compile through the official
+/// rc.exe into loose mod files (existing export packs).
+#[allow(clippy::too_many_arguments, reason = "one flag per CLI option")]
+pub fn compile_model_cli(
+    source: &std::path::Path,
+    mod_dir: &std::path::Path,
+    rc: Option<&std::path::Path>,
+    wine: Option<&std::path::Path>,
+    base: Option<&std::path::Path>,
+    overwrite: bool,
+) -> std::process::ExitCode {
+    use modforge_core::model_compile::{compile_model, discover_rc, CompileOptions, ModelManifest};
+    let (_, config) = load_config();
+    let rc_setting = rc.map_or_else(|| config.rc_path.clone(), |p| p.display().to_string());
+    let game_dir = (!config.game_dir.trim().is_empty())
+        .then(|| std::path::PathBuf::from(config.game_dir.trim()));
+    let rc_path = match discover_rc(
+        &rc_setting,
+        &modforge_core::paths::config_dir(),
+        game_dir.as_deref(),
+    ) {
+        Ok(found) => found,
+        Err(e) => return runtime_error(&e.to_string()),
+    };
+    let sidecar = source
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("modforge-model.json");
+    let manifest = if sidecar.is_file() {
+        match std::fs::read(&sidecar)
+            .map_err(|e| format!("could not read {}: {e}", sidecar.display()))
+            .and_then(|bytes| ModelManifest::parse(&bytes).map_err(|e| e.to_string()))
+        {
+            Ok(manifest) => Some(manifest),
+            Err(e) => return runtime_error(&e),
+        }
+    } else {
+        None
+    };
+    let base_model = match base {
+        Some(path) => match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                return runtime_error(&format!("could not read {}: {e}", path.display()));
+            }
+        },
+        None => None,
+    };
+    let options = CompileOptions {
+        wine: wine.map(std::path::Path::to_path_buf),
+        overwrite,
+        base_model,
+        ..CompileOptions::new(rc_path)
+    };
+    match compile_model(source, manifest.as_ref(), mod_dir, &options) {
+        Ok(report) => {
+            for warning in &report.warnings {
+                eprintln!("warning: {warning}");
+            }
+            for name in &report.grafted {
+                println!("grafted helper/physics: {name}");
+            }
+            for (inner, path) in &report.written {
+                println!("wrote {inner} -> {}", path.display());
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}
+
+/// `--install-blender-addon [<dir>] [--overwrite]`: the
+/// explicit add-on install; nothing installs silently.
+pub fn install_blender_addon_cli(
+    dir: Option<&std::path::Path>,
+    overwrite: bool,
+) -> std::process::ExitCode {
+    use modforge_core::model_compile::{blender_addons_dirs, install_blender_addon};
+    let dir = match dir {
+        Some(dir) => dir.to_path_buf(),
+        None => match blender_addons_dirs().into_iter().next() {
+            Some(found) => found,
+            None => {
+                return runtime_error("no Blender addons folder detected; pass one explicitly");
+            }
+        },
+    };
+    match install_blender_addon(&dir, overwrite) {
+        Ok(install) => {
+            if install.already_current {
+                println!("already current: {}", install.path.display());
+            } else {
+                println!(
+                    "installed {} (enable it in Blender Preferences > Add-ons)",
+                    install.path.display()
+                );
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => runtime_error(&e.to_string()),
+    }
+}

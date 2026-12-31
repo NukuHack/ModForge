@@ -177,6 +177,21 @@ pub enum Command {
         /// Headless spelling of the GUI overwrite confirm.
         overwrite: bool,
     },
+    /// Stage 3 round-trip compile: Blender FBX/DAE +
+    /// sidecar manifest -> loose mod files via rc.exe.
+    CompileModel {
+        source: PathBuf,
+        mod_dir: PathBuf,
+        rc: Option<PathBuf>,
+        wine: Option<PathBuf>,
+        base: Option<PathBuf>,
+        overwrite: bool,
+    },
+    /// Explicit Blender add-on install (never silent).
+    InstallBlenderAddon {
+        dir: Option<PathBuf>,
+        overwrite: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -372,6 +387,8 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--convert-ptf") => parse_convert_ptf(&args[1..]),
         Some("--repack") => parse_repack(&args[1..]),
         Some("--export-glb") => parse_export_glb(&args[1..]),
+        Some("--compile-model") => parse_compile_model(&args[1..]),
+        Some("--install-blender-addon") => parse_install_addon(&args[1..]),
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
@@ -783,6 +800,93 @@ fn parse_export_glb(args: &[String]) -> Result<Command, String> {
             converter,
             blender,
             open_blender,
+            overwrite,
+        }),
+        _ => Err(usage.to_owned()),
+    }
+}
+
+/// `--compile-model <model.fbx|.dae> <mod-folder>
+/// [--rc <path>] [--wine <path>] [--base <model.cgf>]
+/// [--overwrite]`: stage 3 rc.exe compile into loose
+/// mod files. Overwrite never implied.
+fn parse_compile_model(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --compile-model <model.fbx|.dae> <mod-folder> [--rc <path>] [--wine <path>] [--base <base.cgf|.skin>] [--overwrite]";
+    let mut positional: Vec<PathBuf> = Vec::new();
+    let (mut rc, mut wine, mut base) = (None, None, None);
+    let mut overwrite = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--overwrite" => {
+                if std::mem::replace(&mut overwrite, true) {
+                    return Err("error: --overwrite given twice".into());
+                }
+            }
+            "--rc" | "--wine" | "--base" => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| format!("error: {arg} needs a path\n{usage}"))?;
+                let slot = match arg.as_str() {
+                    "--rc" => &mut rc,
+                    "--wine" => &mut wine,
+                    _ => &mut base,
+                };
+                if slot.replace(PathBuf::from(value)).is_some() {
+                    return Err(format!("error: {arg} given twice"));
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!(
+                    "error: unknown --compile-model option '{other}'\n{usage}"
+                ));
+            }
+            other => positional.push(PathBuf::from(other)),
+        }
+    }
+    match positional.as_slice() {
+        [source, mod_dir] => Ok(Command::CompileModel {
+            source: source.clone(),
+            mod_dir: mod_dir.clone(),
+            rc,
+            wine,
+            base,
+            overwrite,
+        }),
+        _ => Err(usage.to_owned()),
+    }
+}
+
+/// `--install-blender-addon [<addons-dir>] [--overwrite]`:
+/// the explicit add-on install; without a dir the newest
+/// detected Blender addons folder is used.
+fn parse_install_addon(args: &[String]) -> Result<Command, String> {
+    let usage = "usage: ModForge --install-blender-addon [<blender-addons-dir>] [--overwrite]";
+    let mut positional: Vec<PathBuf> = Vec::new();
+    let mut overwrite = false;
+    for arg in args {
+        match arg.as_str() {
+            "--overwrite" => {
+                if std::mem::replace(&mut overwrite, true) {
+                    return Err("error: --overwrite given twice".into());
+                }
+            }
+            other if other.starts_with("--") => {
+                return Err(format!(
+                    "error: unknown --install-blender-addon option '{other}'\n{usage}"
+                ));
+            }
+            other => positional.push(PathBuf::from(other)),
+        }
+    }
+    match positional.as_slice() {
+        [] => Ok(Command::InstallBlenderAddon {
+            dir: None,
+            overwrite,
+        }),
+        [dir] => Ok(Command::InstallBlenderAddon {
+            dir: Some(dir.clone()),
             overwrite,
         }),
         _ => Err(usage.to_owned()),

@@ -43,12 +43,13 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    anim_patch_cli, blacksmith_recipe_cli, conflicts_cli, convert_ptf_cli,
+    anim_patch_cli, blacksmith_recipe_cli, compile_model_cli, conflicts_cli, convert_ptf_cli,
     delete_export_preset_cli, export_cli, export_glb_cli, export_plan_cli, export_preset_cli,
-    fix_ptf_cli, hotpak_cli, hotpak_point_cli, list_export_presets_cli, list_mods_cli, load_config,
-    log_cli_error, native_ini_set_cli, native_install_cli, native_mods_cli, native_toggle_cli,
-    print_scan_help, repack_cli, save_export_preset_cli, scaffold_sound_pack_cli, scan_paks,
-    set_setting, show_settings, validate_cli, xsd_check_cli, xsd_list_cli,
+    fix_ptf_cli, hotpak_cli, hotpak_point_cli, install_blender_addon_cli, list_export_presets_cli,
+    list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
+    native_mods_cli, native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
+    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, validate_cli, xsd_check_cli,
+    xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -245,6 +246,26 @@ fn main() -> std::process::ExitCode {
                 overwrite,
             );
         }
+        Ok(Command::CompileModel {
+            source,
+            mod_dir,
+            rc,
+            wine,
+            base,
+            overwrite,
+        }) => {
+            return compile_model_cli(
+                &source,
+                &mod_dir,
+                rc.as_deref(),
+                wine.as_deref(),
+                base.as_deref(),
+                overwrite,
+            );
+        }
+        Ok(Command::InstallBlenderAddon { dir, overwrite }) => {
+            return install_blender_addon_cli(dir.as_deref(), overwrite);
+        }
         Ok(Command::NativeMods { json }) => return native_mods_cli(json),
         Ok(Command::HotPak { json }) => return hotpak_cli(json),
         Ok(Command::HotPakPoint { pak, apply }) => return hotpak_point_cli(&pak, apply),
@@ -344,6 +365,16 @@ fn main() -> std::process::ExitCode {
                                companions/material/textures resolve from\n                               \
                                --objectdir (game/Data/mod folder), else the\n                               \
                                model's folder; overwrite never implied\n  \
+                 ModForge --compile-model <model.fbx|.dae> <mod-folder>\n                               \
+                               [--rc <path>] [--wine <path>] [--base <model>] [--overwrite]\n                               \
+                               compile a Blender FBX (static) / DAE (rigged)\n                               \
+                               export + modforge-model.json sidecar via the\n                               \
+                               official rc.exe (rcPath setting, Steam/official-\n                               \
+                               tools discovery; never bundled) into loose mod\n                               \
+                               files; Windows-first, Wine unproven\n  \
+                 ModForge --install-blender-addon [<addons-dir>] [--overwrite]\n                               \
+                               explicitly install the generated Blender\n                               \
+                               export add-on (never installed silently)\n  \
                  ModForge --hotpak [--json]\n                               \
                                detect KCD2Tools HotPak (dev tool) + Paks=\n                               \
                                and log tail in the game folder\n  \

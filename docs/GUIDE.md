@@ -1056,7 +1056,39 @@ bone sets match (differing armatures are kept and printed).
 Non-`CA_SKIN` attachments and unresolved parts are named warnings;
 stale GLBs in the folder are named and left in place. Rigged single
 models likewise get a generated `<stem>.modforge-import.py` beside
-the GLB, which **Open in Blender** then uses. 🖥️ Not yet verified on
+the GLB, which **Open in Blender** then uses.
+
+Round-trip compile (stage 3, Settings + `--compile-model` /
+`--install-blender-addon`): **Install Blender add-on…** explicitly
+installs ModForge's generated export add-on into a Blender addons
+folder you pick (never installed silently; a differing existing
+add-on is refused, `--overwrite` is the deliberate replace; enable
+it in Blender Preferences > Add-ons). The add-on (also runnable as
+a standalone script) exports static scenes as FBX and rigged
+(armature) scenes as DAE plus a `modforge-model.json` sidecar —
+material slots in order, helper-point empties (`slt_*`, `pck_ir_*`,
+`plc_*`, `sharpening_center`), physics proxies, textures, skeleton
+and inner-path scene properties. **Compile model (rc.exe)…** (or
+`--compile-model <model.fbx|.dae> <mod-folder> [--rc <path>]
+[--wine <path>] [--base <base.cgf|.skin>] [--overwrite]`) runs the
+official `rc.exe` bounded (no shell, timeout, captured output;
+discovery: Settings rc path, Steam-library/official-tools folders,
+tools folder, `PATH`; detect-never-redistribute — never bundled)
+to compile `.cgf`/`.skin`, DDS textures, `.mtl` in Blender
+material-slot order (an rc `.mtl` with a differing material set is
+kept verbatim and named) and, for rigged models with a skeleton
+reference, `.cdf` against the original game skeleton. Helper/
+physics chunks graft verbatim from a supplied base model only when
+provable from the CrCh chunk data; anything ungraftable is a named
+warning, never a silent drop. Output is loose mod files under
+`<mod>/Data/Objects/…`, shipped by the normal export/pack path;
+existing loose outputs refuse without overwrite confirmation.
+Windows-first: `rc.exe` is a Windows binary, and Linux/macOS via
+an explicitly configured Wine is unproven (the report says so).
+🖥️🎮 Not yet verified with a real Modding Tools `rc.exe`, Blender
+version, or in game (fake rc/Blender tests only); rc flags/output
+placement and helper/physics behaviour are the first checks there.
+🖥️ Model export stages 1–2 likewise not yet verified on
 a real model, converter build or Blender version (none in the build
 sandbox); converter flag/output-placement differences, skeleton
 staging sufficiency, UV chunk shape and the Blender script are the
