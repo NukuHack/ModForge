@@ -64,6 +64,13 @@ fn stem(p: &Path) -> String {
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
+/// Direct `tiff` encoder, deliberately not `image`'s bundled
+/// one: measured 2026-12-31 on synthetic Gray8/RGBA8/
+/// RGBA32Float exports (1×1…255×17), `image`'s encoder writes
+/// 12 extra bytes — an added Predictor tag (317) in the IFD,
+/// shifting every strip — so output is not byte/tag-identical
+/// for any colour type ModForge writes. Keep the direct
+/// dependency until that tag can be suppressed upstream.
 fn encode_tiff<F: FnOnce(&mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> Result<()>>(
     f: F,
 ) -> Result<Vec<u8>> {
@@ -492,12 +499,18 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
 struct DecodedImage {
     width: u32,
     height: u32,
-    /// Source image, kept unconverted until RGBA8 is actually needed
-    /// (float normals never need it). `None` for float sources, whose
-    /// pixels live in `floats`.
-    img: Option<image::DynamicImage>,
-    /// Present when the source was a float image (exported normals).
-    floats: Option<Vec<f32>>,
+    pixels: Pixels,
+}
+
+/// Decoded source pixels, kept unconverted until RGBA8 is
+/// actually needed (float normals never need it). One enum
+/// instead of the old `img`/`floats` option pair, whose
+/// both/neither states were representable but meaningless.
+enum Pixels {
+    /// 8/16-bit source, as decoded.
+    Dynamic(image::DynamicImage),
+    /// Float source (exported normals), RGBA f32.
+    FloatRgba(Vec<f32>),
 }
 
 /// `image` crate float -> u8 conversion (NaN maps to 255).
@@ -506,23 +519,20 @@ fn float_to_u8(v: f32) -> u8 {
     (clamped * 255.0).round() as u8
 }
 
-impl DecodedImage {
-    fn into_rgba8(mut self) -> Vec<u8> {
-        let floats = self.floats.take();
-        self.materialize(floats.as_deref())
-    }
-    /// Convert to RGBA8 now (the lazy step). `floats` is the taken
-    /// float buffer for float sources, whose `img` is `None`.
-    fn materialize(&mut self, floats: Option<&[f32]>) -> Vec<u8> {
-        match self.img.take() {
-            Some(image::DynamicImage::ImageRgba8(buf)) => buf.into_raw(),
-            Some(img) => img.to_rgba8().into_raw(),
-            None => floats
-                .unwrap_or_default()
-                .iter()
-                .map(|v| float_to_u8(*v))
-                .collect(),
+impl Pixels {
+    /// Convert to RGBA8 now (the lazy step).
+    fn into_rgba8(self) -> Vec<u8> {
+        match self {
+            Pixels::Dynamic(image::DynamicImage::ImageRgba8(buf)) => buf.into_raw(),
+            Pixels::Dynamic(img) => img.to_rgba8().into_raw(),
+            Pixels::FloatRgba(floats) => floats.iter().map(|v| float_to_u8(*v)).collect(),
         }
+    }
+}
+
+impl DecodedImage {
+    fn into_rgba8(self) -> Vec<u8> {
+        self.pixels.into_rgba8()
     }
 }
 
@@ -538,26 +548,22 @@ fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     }
     .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
     let (width, height) = img.dimensions();
-    let (img, floats) = match img {
-        image::DynamicImage::ImageRgba32F(buf) => (None, Some(buf.into_raw())),
-        image::DynamicImage::ImageRgb32F(buf) => (
-            None,
-            Some(
-                buf.into_raw()
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
-                    .collect(),
-            ),
+    let pixels = match img {
+        image::DynamicImage::ImageRgba32F(buf) => Pixels::FloatRgba(buf.into_raw()),
+        image::DynamicImage::ImageRgb32F(buf) => Pixels::FloatRgba(
+            buf.into_raw()
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
         ),
-        img => (Some(img), None),
+        img => Pixels::Dynamic(img),
     };
     Ok(DecodedImage {
         width,
         height,
-        img,
-        floats,
+        pixels,
     })
 }
 
@@ -637,11 +643,8 @@ pub fn encode_import(input: &Path, opts: &Options, profile_name: &str) -> Result
     let profile = opts
         .profile
         .unwrap_or_else(|| FormatProfile::detect(profile_name));
-    let mut decoded = decode_image_file(input)?;
+    let decoded = decode_image_file(input)?;
     let (w, h) = (decoded.width, decoded.height);
-    let floats = decoded.floats.take();
-    // RGBA8 materialized on first need; float normals skip it entirely.
-    let mut pixels: Option<Vec<u8>> = None;
     if w == 0 || h == 0 {
         return Err(TexError::msg("image has zero size"));
     }
@@ -680,41 +683,50 @@ pub fn encode_import(input: &Path, opts: &Options, profile_name: &str) -> Result
         }
     }
     let is_id = profile == FormatProfile::Id;
-    if alpha_plane.is_none() && !is_id {
-        // merged gloss in the alpha channel splits back out
-        if profile == FormatProfile::Normal
-            && let Some(f) = &floats
-            && f.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| float_to_u8(p[3]) != 255)
-        {
-            alpha_plane = Some(
-                f.as_chunks::<4>()
+    // Merged gloss in the alpha channel splits back out.
+    // Float normals read alpha (and unpack) from the floats
+    // directly — RGBA8 is never materialized for them; every
+    // other shape materializes once and derives both the
+    // alpha plane and the encode pixels from it.
+    let pixels = match decoded.pixels {
+        Pixels::FloatRgba(floats) if profile == FormatProfile::Normal => {
+            if alpha_plane.is_none()
+                && !is_id
+                && floats
+                    .as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|p| float_to_u8(p[3]))
-                    .collect(),
-            );
+                    .any(|p| float_to_u8(p[3]) != 255)
+            {
+                alpha_plane = Some(
+                    floats
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| float_to_u8(p[3]))
+                        .collect(),
+                );
+            }
+            unpack_normal(w, h, &[], Some(&floats))
         }
-        if alpha_plane.is_none() && floats.is_none() || profile != FormatProfile::Normal {
-            let px = pixels.get_or_insert_with(|| decoded.materialize(floats.as_deref()));
-            if px.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+        pixels => {
+            let mut px = pixels.into_rgba8();
+            if alpha_plane.is_none() && !is_id && px.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+            {
                 alpha_plane = Some(px.as_chunks::<4>().0.iter().map(|p| p[3]).collect());
             }
+            if profile == FormatProfile::Normal {
+                unpack_normal(w, h, &px, None)
+            } else {
+                if alpha_plane.is_some() {
+                    for p in px.as_chunks_mut::<4>().0 {
+                        p[3] = 255;
+                    }
+                }
+                px
+            }
         }
-    }
-
-    let mut pixels = if profile == FormatProfile::Normal {
-        unpack_normal(w, h, pixels.as_deref().unwrap_or(&[]), floats.as_deref())
-    } else {
-        pixels.unwrap_or_else(|| decoded.materialize(floats.as_deref()))
     };
-    if profile != FormatProfile::Normal && alpha_plane.is_some() {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-    }
 
     let target = if w < 4 || h < 4 {
         Target::Rgba8
@@ -856,3 +868,6 @@ pub fn import_batch(
         import,
     )
 }
+
+#[cfg(test)]
+mod tests;
