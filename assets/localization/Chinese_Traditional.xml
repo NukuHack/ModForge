@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>配方 {0} 已產生到 {1} — 匯出以寫入</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>用回退鏈填充缺失的本地化</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>可選功能，預設關閉。合併後，已包含語言中缺失的鍵會從回退鏈中第一個擁有該鍵的語言複製（鏈以英語結尾）；真實譯文永不被覆蓋，填充的鍵會列在計劃和 merge-provenance.txt 中。遊戲本身是否會對缺失鍵回退尚未證實——填充文本作為普通文本包含，而非譯文。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>回退鏈：</Cell>
+	</Row>
 </Table>

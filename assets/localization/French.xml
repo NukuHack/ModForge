@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>Recette {0} créée dans {1} — exportez pour l'écrire</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Compléter la localisation manquante via la chaîne de repli</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Optionnel, désactivé par défaut. Après la fusion, une clé manquante dans une langue livrée est copiée depuis la première langue de la chaîne qui la possède (la chaîne se termine par l'anglais) ; les vraies traductions ne sont jamais écrasées et les clés remplies sont listées dans le plan et merge-provenance.txt. Le repli du jeu lui-même pour une clé manquante n'est pas prouvé — le texte rempli est livré comme texte ordinaire, pas comme traduction.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Chaîne de repli :</Cell>
+	</Row>
 </Table>

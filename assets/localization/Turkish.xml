@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>{0} tarifi {1} içine oluşturuldu — yazmak için dışa aktarın</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Eksik yerelleştirmeyi yedek zincirden doldur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>İsteğe bağlı, varsayılan olarak kapalı. Birleştirmeden sonra, gönderilen bir dilde eksik olan anahtar, zincirde ona sahip ilk dilden kopyalanır (zincir İngilizce ile biter); gerçek çeviriler asla üzerine yazılmaz ve doldurulan anahtarlar planda ve merge-provenance.txt içinde listelenir. Oyunun eksik anahtarda kendiliğinden başka dile başvurduğu kanıtlanmamıştır — doldurulan metin çeviri değil, sıradan metin olarak gönderilir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Yedek zincir:</Cell>
+	</Row>
 </Table>

@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>Recept {0} vytvořen do {1} — exportujte pro zápis</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Doplnit chybějící lokalizaci z náhradního řetězce</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Volitelné, ve výchozím stavu vypnuté. Po sloučení se klíč chybějící v dodaném jazyce zkopíruje z prvního jazyka řetězce, který ho má (řetězec končí angličtinou); skutečné překlady se nikdy nepřepisují a doplněné klíče jsou uvedeny v plánu a merge-provenance.txt. Není prokázáno, zda hra sama při chybějícím klíči sáhne po jiném jazyce — doplněný text se dodává jako běžný text, ne překlad.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Náhradní řetězec:</Cell>
+	</Row>
 </Table>

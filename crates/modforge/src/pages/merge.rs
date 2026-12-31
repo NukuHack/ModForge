@@ -1239,7 +1239,9 @@ impl App {
                 m.allow_large_load = true;
             }
         }
-        let strategy = self.merge.loose_strategy;
+        let Some(options) = self.merge_options() else {
+            return;
+        };
         let choices_rev = self.merge.choices_rev;
         // Merge always loads every icon raw, whatever the
         // preview setting says: fallback-only left the icon
@@ -1289,14 +1291,22 @@ impl App {
             } else {
                 let refs: Vec<&ModData> = sel.iter().collect();
                 let plan = match kind {
-                    MergePlanKind::Pak => {
-                        mm::plan_pak_merge_with_progress(&sel[0], &game_dir, strategy, Some(&sink))
-                    }
+                    MergePlanKind::Pak => mm::plan_pak_merge_with_options_progress(
+                        &sel[0],
+                        &game_dir,
+                        &options,
+                        Some(&sink),
+                    ),
                     MergePlanKind::Mods if folder_mode => {
-                        mm::plan_folder_mods_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                        mm::plan_folder_mods_with_options_progress(
+                            &refs,
+                            &game_dir,
+                            &options,
+                            Some(&sink),
+                        )
                     }
                     MergePlanKind::Mods => {
-                        mm::plan_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                        mm::plan_with_options_progress(&refs, &game_dir, &options, Some(&sink))
                     }
                 };
                 (sel, plan.ok().map(Box::new))
@@ -1307,7 +1317,7 @@ impl App {
                 ids,
                 kind,
                 choices_rev,
-                strategy,
+                options,
                 plan,
             });
         });
@@ -1321,6 +1331,7 @@ impl App {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_mod_merge_plan(
@@ -1330,7 +1341,7 @@ impl App {
         ids: Vec<String>,
         kind: MergePlanKind,
         choices_rev: u64,
-        strategy: LooseStrategy,
+        options: mm::MergeOptions,
         plan: Option<mm::ModMergePlan>,
     ) {
         let cancelling = self.finish_merge_job(MergeJobKind::Analyze);
@@ -1387,10 +1398,10 @@ impl App {
         // just made are newer work, never overwritten.
         if self.selected_mod_ids() != ids
             || self.merge.choices_rev != choices_rev
-            || self.merge.loose_strategy != strategy
+            || self.merge_options_quiet().as_ref() != Some(&options)
         {
             self.warn(
-                "Merge analyze discarded: the selection, picks or strategy changed while it ran. Find conflicts again."
+                "Merge analyze discarded: the selection, picks or merge options changed while it ran. Find conflicts again."
                     .to_owned(),
             );
             return;
@@ -1560,7 +1571,9 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let folder_mode = self.merge.folder_mode;
         let choices_rev = self.merge.choices_rev;
-        let strategy = self.merge.loose_strategy;
+        let Some(options) = self.merge_options() else {
+            return false;
+        };
         let output_root = self.merge.mod_output_root.trim().to_owned();
         let choices = self.merge.mod_choices.clone();
         let Some(sel) = self.merge_pool_clones(&ids) else {
@@ -1575,27 +1588,27 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             let refs: Vec<&ModData> = sel.iter().collect();
             let result = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
                     &sel[0],
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods => mm::build_with_progress(
+                MergePlanKind::Mods => mm::build_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
@@ -1606,7 +1619,7 @@ impl App {
                 ids,
                 kind,
                 choices_rev,
-                strategy,
+                options,
                 meta,
                 output_root,
                 game_dir,
@@ -1627,6 +1640,7 @@ impl App {
     /// [`PendingMergeExport`]).
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_merge_built(
@@ -1635,7 +1649,7 @@ impl App {
         ids: Vec<String>,
         kind: MergePlanKind,
         choices_rev: u64,
-        strategy: LooseStrategy,
+        options: mm::MergeOptions,
         meta: MergeMeta,
         output_root: String,
         game_dir: String,
@@ -1656,7 +1670,7 @@ impl App {
             || self.merge.mod_plan_ids != ids
             || self.selected_mod_ids() != ids
             || self.merge.choices_rev != choices_rev
-            || self.merge.loose_strategy != strategy
+            || self.merge_options_quiet().as_ref() != Some(&options)
             || self.merge.mod_output_root.trim() != output_root
             || !self.merge_meta_matches_form(&meta);
         if stale {
@@ -1809,7 +1823,9 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let choices_rev = self.merge.choices_rev;
         let choices = self.merge.mod_choices.clone();
-        let strategy = self.merge.loose_strategy;
+        let Some(options) = self.merge_options() else {
+            return;
+        };
         let config_dir = self.forge().config_dir.clone();
         let folder_mode = self.merge.folder_mode;
         let Some(sel) = self.merge_pool_clones(&ids) else {
@@ -1826,27 +1842,27 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             let refs: Vec<&ModData> = sel.iter().collect();
             let built = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
                     &sel[0],
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods => mm::build_with_progress(
+                MergePlanKind::Mods => mm::build_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
@@ -1906,6 +1922,7 @@ impl App {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_merge_validated(
@@ -2188,7 +2205,9 @@ impl App {
 
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
+        self.seed_merge_options();
         self.merge_loose_strategy_row(ui);
+        self.merge_loc_fallback_row(ui);
         self.merge_bundle_default_row(ui);
         if ids.len() == 1 {
             self.merge_pak_panel(ui, &ids[0]);
@@ -2226,6 +2245,82 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// Merge options from the page state; a bad fallback
+    /// chain warns by name and refuses (never a silently
+    /// shortened chain).
+    fn merge_options(&mut self) -> Option<mm::MergeOptions> {
+        if let Some(options) = self.merge_options_quiet() {
+            Some(options)
+        } else {
+            let chain = self.merge.loc_fallback_chain.clone();
+            let error = mm::parse_fallback_chain(&chain)
+                .err()
+                .unwrap_or_else(|| "invalid fallback chain".into());
+            self.warn(error);
+            None
+        }
+    }
+
+    fn merge_options_quiet(&self) -> Option<mm::MergeOptions> {
+        let loc_fallback = if self.merge.loc_fallback {
+            mm::parse_fallback_chain(&self.merge.loc_fallback_chain).ok()?
+        } else {
+            Vec::new()
+        };
+        Some(mm::MergeOptions {
+            loose: self.merge.loose_strategy,
+            loc_fallback,
+        })
+    }
+
+    /// Seed the per-merge option toggles from Settings
+    /// once; afterwards the page owns them.
+    fn seed_merge_options(&mut self) {
+        if self.merge.merge_options_seeded {
+            return;
+        }
+        self.merge.merge_options_seeded = true;
+        if let Some(forge) = &self.forge {
+            self.merge.loc_fallback = forge.user_config.merge_loc_fallback;
+            self.merge.loc_fallback_chain = forge.user_config.merge_loc_fallback_chain.clone();
+        }
+    }
+
+    /// Localization fallback fill toggle + chain. Off by
+    /// default; wording stays honest that the game's own
+    /// fallback is unproven.
+    fn merge_loc_fallback_row(&mut self, ui: &mut egui::Ui) {
+        let (label, note, chain_label) = (
+            self.t("ui_merge_loc_fallback"),
+            self.t("ui_merge_loc_fallback_note"),
+            self.t("ui_merge_loc_fallback_chain"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut self.merge.loc_fallback,
+                    egui::RichText::new(label).color(TEXT),
+                )
+                .on_hover_text(note)
+                .changed()
+            {
+                self.merge_mods_reset_plan();
+            }
+            ui.add_enabled_ui(self.merge.loc_fallback, |ui| {
+                ui.label(chain_label);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.merge.loc_fallback_chain)
+                            .desired_width(160.0),
+                    )
+                    .changed()
+                {
+                    self.merge_mods_reset_plan();
+                }
+            });
+        });
     }
 
     /// Loose-file collision strategy radios; changing the
@@ -2520,6 +2615,9 @@ impl App {
             cfg_badge(ui, &format!("{} items", st.items), MUTED);
             cfg_badge(ui, &format!("{} config", st.config), MUTED);
             cfg_badge(ui, &format!("{} text", st.localization), MUTED);
+            if st.loc_filled > 0 {
+                cfg_badge(ui, &format!("{} fallback-filled", st.loc_filled), WARNING);
+            }
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
             cfg_badge(ui, &format!("{} loose files", st.files), MUTED);
             for (n, label) in [
@@ -2591,6 +2689,38 @@ impl App {
                 );
             }
         });
+        if !plan.loc_fallback.is_empty() {
+            ui.add_space(4.0);
+            let total: usize = plan.loc_fallback.iter().map(|f| f.filled.len()).sum();
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!(
+                    "Localization fallback fill: {total} key(s) filled (copied text, not translations)"
+                ))
+                .color(WARNING),
+            )
+            .id_salt("merge_loc_fallback_filled")
+            .show(ui, |ui| {
+                for fill in &plan.loc_fallback {
+                    muted_small(
+                        ui,
+                        format!(
+                            "{}: {} filled",
+                            fill.language.name(),
+                            fill.filled.len()
+                        ),
+                    );
+                    for (key, from) in fill.filled.iter().take(50) {
+                        muted_small(ui, format!("• {key} ← {}", from.name()));
+                    }
+                    if fill.filled.len() > 50 {
+                        muted_small(
+                            ui,
+                            format!("…and {} more (all in merge-provenance.txt)", fill.filled.len() - 50),
+                        );
+                    }
+                }
+            });
+        }
         if !plan.warnings.is_empty() {
             ui.add_space(4.0);
             egui::CollapsingHeader::new(

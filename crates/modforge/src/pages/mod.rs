@@ -1542,6 +1542,16 @@ pub struct MergeState {
     pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
     /// Apply-all loose-file collision strategy (manual default).
     pub loose_strategy: modforge_core::mod_merge::LooseStrategy,
+    /// Localization fallback fill for this merge (opt-in,
+    /// seeded once from the Settings default).
+    pub loc_fallback: bool,
+    /// Fallback chain text (`es, fr, de, en`), parsed at
+    /// Analyze/Build; English appended when missing.
+    pub loc_fallback_chain: String,
+    /// Settings defaults already seeded into the two
+    /// fields above (once per session, so a per-merge
+    /// toggle is never overwritten by re-rendering).
+    pub merge_options_seeded: bool,
     pub mod_name: String,
     pub mod_id: String,
     /// Merge manifest fields; empty = the old defaults
@@ -1634,6 +1644,9 @@ impl Default for MergeState {
             mod_choices: std::collections::HashMap::new(),
             mod_custom: std::collections::HashMap::new(),
             loose_strategy: modforge_core::mod_merge::LooseStrategy::default(),
+            loc_fallback: false,
+            loc_fallback_chain: "es, fr, de, en".into(),
+            merge_options_seeded: false,
             mod_name: String::new(),
             mod_id: String::new(),
             mod_author: String::new(),

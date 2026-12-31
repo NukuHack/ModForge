@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>Rezept {0} in {1} erstellt — Export schreibt es</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Fehlende Lokalisierung aus Fallback-Kette füllen</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Optional, standardmäßig aus. Nach dem Zusammenführen wird ein in einer ausgelieferten Sprache fehlender Schlüssel aus der ersten Kettensprache kopiert, die ihn hat (Kette endet mit Englisch); echte Übersetzungen werden nie überschrieben und gefüllte Schlüssel stehen im Plan und in merge-provenance.txt. Ob das Spiel selbst bei fehlendem Schlüssel zurückfällt, ist unbewiesen — gefüllter Text wird als normaler Text ausgeliefert, nicht als Übersetzung.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Fallback-Kette:</Cell>
+	</Row>
 </Table>

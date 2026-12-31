@@ -2980,7 +2980,7 @@ impl App {
                     ids,
                     kind,
                     choices_rev,
-                    strategy,
+                    options,
                     plan,
                 } => {
                     self.on_mod_merge_plan(
@@ -2989,7 +2989,7 @@ impl App {
                         ids,
                         kind,
                         choices_rev,
-                        strategy,
+                        options,
                         plan.map(|plan| *plan),
                     );
                 }
@@ -2998,7 +2998,7 @@ impl App {
                     ids,
                     kind,
                     choices_rev,
-                    strategy,
+                    options,
                     meta,
                     output_root,
                     game_dir,
@@ -3009,7 +3009,7 @@ impl App {
                         ids,
                         kind,
                         choices_rev,
-                        strategy,
+                        options,
                         meta,
                         output_root,
                         game_dir,

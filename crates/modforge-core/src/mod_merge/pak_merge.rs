@@ -20,8 +20,8 @@
 //! what the game would load from the multi-pak mod.
 
 use super::{
-    build_sources_with_progress, plan_sources_with_progress, Choice, ConflictKey, LooseStrategy,
-    MergeBuildError, MergeCancelled, MergeMeta, MergeProgressSink,
+    build_sources_with_options_progress, plan_sources_with_options_progress, Choice, ConflictKey,
+    LooseStrategy, MergeBuildError, MergeCancelled, MergeMeta, MergeOptions, MergeProgressSink,
 };
 use super::{MergeOutput, MergeSource, ModMergePlan, SourceRoot};
 use crate::inventory::ModContentCounts;
@@ -553,9 +553,25 @@ pub fn plan_pak_merge_with_progress(
     loose: LooseStrategy,
     progress: Option<&MergeProgressSink>,
 ) -> Result<ModMergePlan, MergeCancelled> {
+    plan_pak_merge_with_options_progress(
+        mod_data,
+        game_dir,
+        &MergeOptions::with_loose(loose),
+        progress,
+    )
+}
+
+/// [`plan_pak_merge_with_progress`] with [`MergeOptions`]
+/// (fallback fill completes the base-seeded languages).
+pub fn plan_pak_merge_with_options_progress(
+    mod_data: &ModData,
+    game_dir: &str,
+    options: &MergeOptions,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
     let base = pak_merge_base(mod_data);
     let sources = sources_from(&base, game_dir);
-    plan_sources_with_progress(&sources, game_dir, loose, Some(&base), progress)
+    plan_sources_with_options_progress(&sources, game_dir, options, Some(&base), progress)
 }
 
 /// Build the consolidated single-pak mod. Fails while any
@@ -585,6 +601,25 @@ pub fn build_pak_merge_with_progress<S: std::hash::BuildHasher>(
     meta: &MergeMeta,
     progress: Option<&MergeProgressSink>,
 ) -> Result<MergeOutput, MergeBuildError> {
+    build_pak_merge_with_options_progress(
+        mod_data,
+        game_dir,
+        choices,
+        &MergeOptions::with_loose(loose),
+        meta,
+        progress,
+    )
+}
+
+/// [`build_pak_merge_with_progress`] with [`MergeOptions`].
+pub fn build_pak_merge_with_options_progress<S: std::hash::BuildHasher>(
+    mod_data: &ModData,
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    options: &MergeOptions,
+    meta: &MergeMeta,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     let base = pak_merge_base(mod_data);
     let sources = sources_from(&base, game_dir);
     if sources.is_empty() {
@@ -594,11 +629,11 @@ pub fn build_pak_merge_with_progress<S: std::hash::BuildHasher>(
         )
         .into());
     }
-    build_sources_with_progress(
+    build_sources_with_options_progress(
         &sources,
         game_dir,
         choices,
-        loose,
+        options,
         meta,
         Some(&base),
         Some(&base_note(&base)),

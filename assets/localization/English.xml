@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Recipe {0} built into {1} — export to write it</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Fill missing localization from fallback chain</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opt-in, off by default. After merging, a key missing in a shipped language is copied from the first chain language that has it (chain ends in English); real translations are never overwritten and filled keys are listed in the plan and merge-provenance.txt. Whether the game itself falls back for a missing key is unproven — filled text ships as ordinary text, not a translation.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Fallback chain:</Cell>
+	</Row>
 </Table>

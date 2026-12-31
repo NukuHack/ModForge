@@ -3821,3 +3821,127 @@ fn folder_source_plan_and_build_cancel() {
     assert_eq!(out.copies.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── localization fallback fill ──────────────────────────────
+
+fn lang(code: &str) -> Language {
+    Language::from_any(code).expect("known language")
+}
+
+fn loc_mod(id: &str, langs: &[(&str, &[(&str, &str)])]) -> ModData {
+    let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+    for (code, entries) in langs {
+        let mut map = indexmap::IndexMap::new();
+        for (k, v) in *entries {
+            map.insert((*k).to_owned(), (*v).to_owned());
+        }
+        m.localizations.insert(lang(code), map);
+    }
+    m
+}
+
+#[test]
+fn fallback_chain_parses_orders_and_ends_english() {
+    assert_eq!(
+        parse_fallback_chain("es, fr de").unwrap(),
+        vec![lang("es"), lang("fr"), lang("de"), Language::ENGLISH]
+    );
+    // Duplicates drop, English already present stays put,
+    // empty text is English alone, unknown names itself.
+    assert_eq!(
+        parse_fallback_chain("en, de, de").unwrap(),
+        vec![Language::ENGLISH, lang("de")]
+    );
+    assert_eq!(parse_fallback_chain("").unwrap(), vec![Language::ENGLISH]);
+    assert!(parse_fallback_chain("es, klingon")
+        .unwrap_err()
+        .contains("klingon"));
+}
+
+#[test]
+fn loc_fallback_fill_never_overwrites_and_reports() {
+    // a: en k1,k2 + de k1 (real) ; b: es k2, fr k3.
+    // Merged shipped languages: en, de, es, fr.
+    // Chain es -> fr -> de -> en.
+    let a = loc_mod(
+        "a",
+        &[
+            ("en", &[("k1", "one"), ("k2", "two")]),
+            ("de", &[("k1", "eins"), ("k_empty", "")]),
+        ],
+    );
+    let b = loc_mod("b", &[("es", &[("k2", "dos")]), ("fr", &[("k3", "trois")])]);
+    let mods = [&a, &b];
+    let options = MergeOptions {
+        loose: LooseStrategy::Manual,
+        loc_fallback: parse_fallback_chain("es, fr, de, en").unwrap(),
+    };
+    let filled_plan = plan_with_options_progress(&mods, "", &options, None).unwrap();
+    assert!(
+        filled_plan.conflicts.is_empty(),
+        "{:?}",
+        filled_plan.conflicts
+    );
+    // de: k2 from es, k3 from fr; k_empty present (empty
+    // is a real translation) so it is never filled over,
+    // but other languages fill it from de.
+    let de_fill = filled_plan
+        .loc_fallback
+        .iter()
+        .find(|f| f.language == lang("de"))
+        .expect("de fill reported");
+    assert_eq!(
+        de_fill.filled,
+        vec![("k2".to_owned(), lang("es")), ("k3".to_owned(), lang("fr"))]
+    );
+    assert_eq!(filled_plan.stats.loc_filled, {
+        filled_plan
+            .loc_fallback
+            .iter()
+            .map(|f| f.filled.len())
+            .sum::<usize>()
+    });
+    assert!(filled_plan.stats.loc_filled > 0);
+
+    let out =
+        build_with_options_progress(&mods, "", &HashMap::new(), &options, &meta(), None).unwrap();
+    let de = &out.data.localizations[&lang("de")];
+    assert_eq!(de["k1"], "eins", "real translation untouched");
+    assert_eq!(de["k_empty"], "", "empty translation untouched");
+    assert_eq!(de["k2"], "dos");
+    assert_eq!(de["k3"], "trois");
+    // English gains k3 from fr and k_empty from de.
+    let en = &out.data.localizations[&Language::ENGLISH];
+    assert_eq!(en["k3"], "trois");
+    assert_eq!(en["k_empty"], "");
+    // Provenance marks filled keys + honest wording.
+    assert!(out.provenance.contains("Localization fallback fill: ON"));
+    assert!(out.provenance.contains("unproven"));
+    assert!(out
+        .provenance
+        .contains("German: k2 filled from Spanish (fallback, not a translation)"));
+
+    // Off by default: no fill, no report, no section.
+    let plain = build(&mods, "", &HashMap::new(), &meta()).unwrap();
+    assert!(!plain.data.localizations[&lang("de")].contains_key("k2"));
+    assert_eq!(plain.stats.loc_filled, 0);
+    assert!(!plain.provenance.contains("fallback"));
+    let plain_plan = plan(&mods, "");
+    assert!(plain_plan.loc_fallback.is_empty());
+}
+
+#[test]
+fn loc_fallback_does_not_invent_languages() {
+    // Only English shipped: nothing to complete, chain
+    // languages are not created.
+    let a = loc_mod("a", &[("en", &[("k1", "one")])]);
+    let b = loc_mod("b", &[("en", &[("k2", "two")])]);
+    let options = MergeOptions {
+        loc_fallback: parse_fallback_chain("es, en").unwrap(),
+        ..MergeOptions::default()
+    };
+    let out = build_with_options_progress(&[&a, &b], "", &HashMap::new(), &options, &meta(), None)
+        .unwrap();
+    assert_eq!(out.data.localizations.len(), 1);
+    assert_eq!(out.stats.loc_filled, 0);
+}

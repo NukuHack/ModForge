@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>レシピ {0} を {1} に生成 — エクスポートで書込</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>不足しているローカライズをフォールバックチェーンで補う</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>任意機能で、デフォルトではオフです。マージ後、含まれる言語に不足しているキーは、チェーンの中でそのキーを持つ最初の言語からコピーされます（チェーンは英語で終わります）。実際の翻訳が上書きされることはなく、補われたキーはプランと merge-provenance.txt に一覧表示されます。不足キーに対してゲーム自体がフォールバックするかは未証明です。補われたテキストは翻訳ではなく通常のテキストとして含まれます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>フォールバックチェーン:</Cell>
+	</Row>
 </Table>

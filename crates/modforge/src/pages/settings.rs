@@ -265,6 +265,20 @@ impl App {
                         .on_hover_text(self.t("ui_hotpak_feeding_note"));
                     ui.label("");
                     ui.end_row();
+                    ui.label("");
+                    let loc_fallback_label = self.t("ui_merge_loc_fallback");
+                    ui.checkbox(&mut self.settings.merge_loc_fallback, loc_fallback_label)
+                        .on_hover_text(self.t("ui_merge_loc_fallback_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label(self.t("ui_merge_loc_fallback_chain"));
+                    wide_text(
+                        ui,
+                        &mut self.settings.merge_loc_fallback_chain,
+                        "es, fr, de, en",
+                    );
+                    ui.label("");
+                    ui.end_row();
                 });
         });
         match load_action {

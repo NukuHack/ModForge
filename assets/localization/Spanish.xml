@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>Receta {0} creada en {1} — exporta para escribirla</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Rellenar la localización que falta desde la cadena alternativa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desactivado por defecto. Tras fusionar, una clave que falta en un idioma incluido se copia del primer idioma de la cadena que la tenga (la cadena termina en inglés); las traducciones reales nunca se sobrescriben y las claves rellenadas se listan en el plan y en merge-provenance.txt. No está probado que el juego recurra a otro idioma si falta una clave: el texto rellenado se incluye como texto ordinario, no como traducción.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Cadena alternativa:</Cell>
+	</Row>
 </Table>

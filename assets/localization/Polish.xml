@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Receptura {0} utworzona w {1} — eksportuj, aby zapisać</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Uzupełnij brakującą lokalizację z łańcucha zastępczego</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opcjonalne, domyślnie wyłączone. Po połączeniu klucz brakujący w dołączonym języku jest kopiowany z pierwszego języka łańcucha, który go ma (łańcuch kończy się angielskim); prawdziwe tłumaczenia nigdy nie są nadpisywane, a uzupełnione klucze są wymienione w planie i merge-provenance.txt. Nie udowodniono, czy gra sama sięga po inny język przy brakującym kluczu — uzupełniony tekst trafia jako zwykły tekst, nie tłumaczenie.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Łańcuch zastępczy:</Cell>
+	</Row>
 </Table>

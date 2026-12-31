@@ -241,7 +241,7 @@ mod smoke_tests {
 
     #[test]
     fn merge_build_cancel_and_stale_landings_write_nothing() {
-        use modforge_core::mod_merge::{LooseStrategy, MergeBuildError};
+        use modforge_core::mod_merge::MergeBuildError;
         // Cancelled: plan, picks, selection, form intact;
         // no mod pushed, no export queued.
         let mut app = merge_landing_app();
@@ -254,7 +254,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -275,7 +275,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             6, // landing ran from an older pick revision
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -300,7 +300,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -313,7 +313,6 @@ mod smoke_tests {
 
     #[test]
     fn merge_build_success_queues_export_until_busy_frees() {
-        use modforge_core::mod_merge::LooseStrategy;
         // Installed: mod pushed, form cleared, export
         // queued — and it must not start while the build
         // job still owns the busy slot.
@@ -324,7 +323,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -358,7 +357,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             "/tmp/out".into(),
             String::new(),
@@ -375,7 +374,7 @@ mod smoke_tests {
 
     #[test]
     fn merge_analyze_cancel_and_stale_landings_preserve_picks() {
-        use modforge_core::mod_merge::{LooseStrategy, ModMergePlan};
+        use modforge_core::mod_merge::ModMergePlan;
         // Cancelled re-analyze: previous plan/picks stay.
         let mut app = merge_landing_app();
         app.on_mod_merge_plan(
@@ -384,7 +383,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             None,
         );
         assert!(app.merge.mod_plan.is_some(), "previous plan preserved");
@@ -399,7 +398,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             6,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             Some(ModMergePlan::default()),
         );
         assert!(app.merge.mod_plan.is_none(), "stale plan discarded");
@@ -415,7 +414,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             Some(ModMergePlan::default()),
         );
         assert!(app.merge.mod_plan.is_some(), "fresh plan applied");

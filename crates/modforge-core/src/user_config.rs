@@ -75,7 +75,10 @@ macro_rules! for_each_bool_field {
             hotpak_feeding, "hotpakFeeding", false,
                 "Dev only: detect KCD2Tools HotPak and offer to point its Paks= watch config at an exported pak. Off by default; runtime mounting stays HotPak's.";
             copy_modding_eula, "copyModdingEula", true,
-                "Copy modding_eula.txt from the game/tools install into a new mod on first save, when found (never fabricated)."
+                "Copy modding_eula.txt from the game/tools install into a new mod on first save, when found (never fabricated).";
+            merge_loc_fallback, "mergeLocFallback", false,
+                "Merge default: fill localization keys missing in a shipped language from the fallback chain (merge page can override per merge). Off by default; whether the game falls back on its own is unproven."
+
         }
     };
 }
@@ -99,6 +102,12 @@ macro_rules! define_user_config {
             /// default). Data paks larger than this export
             /// as `<name>-part0.pak`... (GUIDE Export).
             pub pak_split_limit_mib: u64,
+            /// Localization fallback chain for merge fill
+            /// (ISO codes/names, comma separated; English
+            /// appended when missing). Only read when
+            /// `merge_loc_fallback` or the merge-page
+            /// toggle is on.
+            pub merge_loc_fallback_chain: String,
             $(#[doc = $doc] pub $field: bool,)*
             /// Format version read from disk (never downgraded on save:
             /// a newer ModForge's file stays stamped as its own).
@@ -117,6 +126,7 @@ macro_rules! define_user_config {
                     blender_path: String::new(),
                     language: Language::ENGLISH,
                     pak_split_limit_mib: 0,
+                    merge_loc_fallback_chain: "es, fr, de, en".into(),
                     $($field: $default,)*
                     version: 1,
                     extra: Vec::new(),
@@ -149,6 +159,7 @@ macro_rules! define_setting_keys {
             ("blenderPath", "path (empty = auto-discover)"),
             ("language", "ISO code or name, e.g. en, hu, English"),
             ("pakSplitLimitMiB", "MiB 0..=4096, 0 = pak splitting off"),
+            ("mergeLocFallbackChain", "languages, e.g. es, fr, de, en"),
             $(($key, "true/false"),)*
         ];
     };
@@ -216,6 +227,9 @@ impl UserConfig {
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0)
             .min(4096);
+        if let Some(v) = get_str("mergeLocFallbackChain") {
+            cfg.merge_loc_fallback_chain = v;
+        }
         if let Some(code) = get_str("language") {
             cfg.language = Language::from_any(&code).unwrap_or(Language::ENGLISH);
         }
@@ -243,6 +257,7 @@ impl UserConfig {
                         | "blenderPath"
                         | "language"
                         | "pakSplitLimitMiB"
+                        | "mergeLocFallbackChain"
                 ) && !known.contains(&k.as_str())
             })
             .map(|(k, v)| (k.clone(), v.to_string()))
@@ -264,6 +279,10 @@ impl UserConfig {
         obj.insert("blenderPath".into(), self.blender_path.clone().into());
         obj.insert("language".into(), self.language.iso_code().into());
         obj.insert("pakSplitLimitMiB".into(), self.pak_split_limit_mib.into());
+        obj.insert(
+            "mergeLocFallbackChain".into(),
+            self.merge_loc_fallback_chain.clone().into(),
+        );
         for (key, value) in self.bool_fields() {
             obj.insert(key.into(), value.into());
         }
@@ -288,6 +307,10 @@ impl UserConfig {
             ("blenderPath", self.blender_path.clone()),
             ("language", self.language.iso_code().to_owned()),
             ("pakSplitLimitMiB", self.pak_split_limit_mib.to_string()),
+            (
+                "mergeLocFallbackChain",
+                self.merge_loc_fallback_chain.clone(),
+            ),
         ];
         out.extend(
             self.bool_fields()
@@ -369,6 +392,17 @@ impl UserConfig {
                         value: value.to_owned(),
                     })?;
                 "pakSplitLimitMiB"
+            }
+            "mergelocfallbackchain" => {
+                // Validate now so --set cannot store a chain
+                // every merge then refuses.
+                crate::mod_merge::parse_fallback_chain(value).map_err(|_| {
+                    SetSettingError::UnknownLanguage {
+                        value: value.to_owned(),
+                    }
+                })?;
+                value.clone_into(&mut self.merge_loc_fallback_chain);
+                "mergeLocFallbackChain"
             }
             "language" => {
                 self.language = Language::from_any(value.trim()).ok_or_else(|| {

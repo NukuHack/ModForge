@@ -157,7 +157,7 @@ pub enum JobMsg {
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
         choices_rev: u64,
-        strategy: modforge_core::mod_merge::LooseStrategy,
+        options: modforge_core::mod_merge::MergeOptions,
         plan: Option<Box<modforge_core::mod_merge::ModMergePlan>>,
     },
     /// Merge page: merged mod built on a worker (nothing
@@ -173,7 +173,7 @@ pub enum JobMsg {
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
         choices_rev: u64,
-        strategy: modforge_core::mod_merge::LooseStrategy,
+        options: modforge_core::mod_merge::MergeOptions,
         meta: modforge_core::mod_merge::MergeMeta,
         output_root: String,
         game_dir: String,

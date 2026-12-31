@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Receita {0} criada em {1} — exporte para gravar</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Preencher a localização em falta a partir da cadeia alternativa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desativado por predefinição. Após a fusão, uma chave em falta num idioma incluído é copiada do primeiro idioma da cadeia que a tenha (a cadeia termina em inglês); traduções reais nunca são substituídas e as chaves preenchidas são listadas no plano e em merge-provenance.txt. Não está provado que o jogo recorra a outro idioma quando falta uma chave — o texto preenchido é incluído como texto comum, não como tradução.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Cadeia alternativa:</Cell>
+	</Row>
 </Table>

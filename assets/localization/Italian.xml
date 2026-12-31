@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cel
 		<Cell/>
 		<Cell>Ricetta {0} creata in {1} — esporta per scriverla</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Riempi la localizzazione mancante dalla catena di riserva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Facoltativo, disattivato per impostazione predefinita. Dopo l'unione, una chiave mancante in una lingua inclusa viene copiata dalla prima lingua della catena che la possiede (la catena termina con l'inglese); le traduzioni vere non vengono mai sovrascritte e le chiavi riempite sono elencate nel piano e in merge-provenance.txt. Non è provato che il gioco ricorra a un'altra lingua per una chiave mancante: il testo riempito viene incluso come testo ordinario, non come traduzione.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Catena di riserva:</Cell>
+	</Row>
 </Table>

@@ -2015,4 +2015,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>{0} recept létrehozva ide: {1} — exportáld a kiíráshoz</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Hiányzó lokalizáció pótlása tartalékláncból</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opcionális, alapból kikapcsolva. Egyesítés után a szállított nyelvből hiányzó kulcs az első olyan láncnyelvből másolódik, amelyikben megvan (a lánc angollal végződik); valódi fordítás sosem íródik felül, a pótolt kulcsok a tervben és a merge-provenance.txt-ben szerepelnek. Nem bizonyított, hogy a játék maga tartaléknyelvet használ hiányzó kulcsnál — a pótolt szöveg közönséges szövegként kerül be, nem fordításként.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Tartaléklánc:</Cell>
+	</Row>
 </Table>

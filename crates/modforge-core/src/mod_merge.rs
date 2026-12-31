@@ -315,6 +315,70 @@ pub enum LooseStrategy {
     SumBy,
 }
 
+/// Opt-in merge switches beyond the loose-file strategy.
+/// Default is exactly the historical merge: no
+/// localization fallback fill.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MergeOptions {
+    pub loose: LooseStrategy,
+    /// Localization fallback chain, in fill order, ending
+    /// in English (see [`parse_fallback_chain`]). Empty =
+    /// off (default): languages merge per-language only.
+    /// Non-empty: after the per-language merge, a key
+    /// missing in a shipped language is filled from the
+    /// first chain language that has it, and every filled
+    /// key is reported in the plan and provenance. A real
+    /// translation (even an empty string) is never
+    /// overwritten. Whether the game itself falls back
+    /// for a missing key is unproven, so this stays
+    /// opt-in and the filled text ships as ordinary text
+    /// in that language's pak.
+    pub loc_fallback: Vec<Language>,
+}
+
+impl MergeOptions {
+    #[must_use]
+    pub fn with_loose(loose: LooseStrategy) -> Self {
+        Self {
+            loose,
+            ..Self::default()
+        }
+    }
+}
+
+/// Parse a user-ordered fallback chain (`"es, fr, de"`,
+/// ISO codes or language names, comma/space separated).
+/// Duplicates drop, English is appended when missing so
+/// the chain always ends in English, and an unknown
+/// token is an error naming it — never a silently
+/// shortened chain. Empty text is English alone.
+pub fn parse_fallback_chain(text: &str) -> Result<Vec<Language>, String> {
+    let mut chain: Vec<Language> = Vec::new();
+    for token in text.split([',', ' ', '\t', ';']).filter(|t| !t.is_empty()) {
+        let lang = Language::from_any(token)
+            .ok_or_else(|| format!("unknown language '{token}' in fallback chain"))?;
+        if !chain.contains(&lang) {
+            chain.push(lang);
+        }
+    }
+    if !chain.contains(&Language::ENGLISH) {
+        chain.push(Language::ENGLISH);
+    }
+    Ok(chain)
+}
+
+/// Fallback-filled keys for one language: every key the
+/// merge added to `language` because it was missing
+/// there, with the chain language its text came from.
+/// The plan's report; provenance lists the same keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocFallbackFill {
+    pub language: Language,
+    /// (key, source language), key order as filled
+    /// (merged key order).
+    pub filled: Vec<(String, Language)>,
+}
+
 /// One file to write into the merged folder: loose at
 /// `dest`, or packed raw into the pak at `pack_into`
 /// (texture/icon entries — never decoded/re-encoded,
@@ -473,6 +537,11 @@ pub struct MergeStats {
     pub auto_merged_items: usize,
     /// same class+id under several paths (kept, or awaiting a pick)
     pub duplicate_ids: usize,
+    /// localization keys fallback-filled into a language
+    /// they were missing from (opt-in; 0 unless the
+    /// fallback chain was on). Filled keys also count in
+    /// `localization` — they ship as text.
+    pub loc_filled: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -494,6 +563,9 @@ pub struct ModMergePlan {
     /// each candidate with its per-part preview (see
     /// `bundle`).
     pub bundles: Vec<BundleOpportunity>,
+    /// Localization fallback fill report (empty unless
+    /// the opt-in chain was on and filled something).
+    pub loc_fallback: Vec<LocFallbackFill>,
     pub warnings: Vec<String>,
     pub stats: MergeStats,
 }
@@ -764,6 +836,9 @@ struct Run {
     bundles: Vec<BundleOpportunity>,
     /// bundle pick lines for the provenance file
     bundle_notes: Vec<String>,
+    /// fallback fill report + provenance lines (opt-in)
+    loc_fallback: Vec<LocFallbackFill>,
+    loc_fallback_notes: Vec<String>,
     /// progress/cancel sink for this run, if the caller
     /// wants either (the GUI worker does; tests/CLI don't)
     progress: Option<MergeProgressSink>,
@@ -1157,7 +1232,7 @@ fn run<S: std::hash::BuildHasher>(
     sources: &[MergeSource],
     game_dir: &str,
     choices: &HashMap<ConflictKey, Choice, S>,
-    loose: LooseStrategy,
+    options: &MergeOptions,
     base: Option<&ModData>,
     out: &mut ModData,
     progress: Option<&MergeProgressSink>,
@@ -1223,6 +1298,7 @@ fn run<S: std::hash::BuildHasher>(
     }
     if r.checkpoint(MergePhase::Localization, 0, 1) {
         merge_localization(&ctx, &mut r, out);
+        fill_loc_fallback(&options.loc_fallback, &mut r, out);
     }
     let mut copies: Vec<LooseCopy> = Vec::new();
     if r.checkpoint(MergePhase::Icons, 0, 1) {
@@ -1246,7 +1322,7 @@ fn run<S: std::hash::BuildHasher>(
         choices,
         &resolution.conditional,
         explicit,
-        loose,
+        options.loose,
         &out.id,
         &mut r,
     ));
@@ -1453,6 +1529,79 @@ fn merge_localization<S: std::hash::BuildHasher>(
                 .or_default()
                 .insert(key.1.clone(), v);
             r.stats.localization += 1;
+        }
+    }
+}
+
+/// Localization fallback fill (opt-in, chain non-empty):
+/// a key missing in a shipped language takes the first
+/// chain language's merged text. Sources are the merged
+/// pools as the per-language phase left them (a filled
+/// value never fills another language — the chain order
+/// is the user's, not a cascade), a present key is never
+/// overwritten (empty string is a real translation), and
+/// languages the merge does not ship are not invented:
+/// fill only completes languages already present. Every
+/// filled key is reported (plan + provenance), marked as
+/// filled, because whether the game falls back on its
+/// own is unproven and the shipped text must stay
+/// auditable as not-a-translation.
+fn fill_loc_fallback(chain: &[Language], r: &mut Run, out: &mut ModData) {
+    if chain.is_empty() || out.localizations.len() < 2 {
+        return;
+    }
+    // Key universe in merged order: languages in pool
+    // order, keys in each pool's order, first sight wins.
+    let mut keys: Vec<String> = Vec::new();
+    for entries in out.localizations.values() {
+        for key in entries.keys() {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+    }
+    // Snapshot of real merged text; fills read only this.
+    let snapshot = out.localizations.clone();
+    let languages: Vec<Language> = out.localizations.keys().copied().collect();
+    for language in languages {
+        let mut filled: Vec<(String, Language)> = Vec::new();
+        for key in &keys {
+            if snapshot
+                .get(&language)
+                .is_some_and(|entries| entries.contains_key(key))
+            {
+                continue;
+            }
+            let Some((from, text)) =
+                chain
+                    .iter()
+                    .filter(|from| **from != language)
+                    .find_map(|from| {
+                        snapshot
+                            .get(from)
+                            .and_then(|entries| entries.get(key))
+                            .map(|text| (*from, text.clone()))
+                    })
+            else {
+                continue;
+            };
+            out.localizations
+                .entry(language)
+                .or_default()
+                .insert(key.clone(), text);
+            filled.push((key.clone(), from));
+        }
+        if !filled.is_empty() {
+            r.stats.localization += filled.len();
+            r.stats.loc_filled += filled.len();
+            for (key, from) in &filled {
+                r.loc_fallback_notes.push(format!(
+                    "{}: {key} filled from {} (fallback, not a translation)",
+                    language.name(),
+                    from.name()
+                ));
+            }
+            r.loc_fallback.push(LocFallbackFill { language, filled });
         }
     }
 }
@@ -3808,8 +3957,9 @@ pub use folder_source::{
 pub use lua_path::LuaPathWarning;
 
 pub use pak_merge::{
-    build_pak_merge, build_pak_merge_with_progress, pak_merge_sources, pak_merge_summary,
-    pak_merge_worthwhile, plan_pak_merge, plan_pak_merge_with_progress, PakSourceKind,
+    build_pak_merge, build_pak_merge_with_options_progress, build_pak_merge_with_progress,
+    pak_merge_sources, pak_merge_summary, pak_merge_worthwhile, plan_pak_merge,
+    plan_pak_merge_with_options_progress, plan_pak_merge_with_progress, PakSourceKind,
     PakSourceSummary,
 };
 
@@ -3953,7 +4103,7 @@ fn provenance_section(out: &mut String, title: &str, lines: &[String]) {
 fn provenance<S: std::hash::BuildHasher>(
     mods: &[&ModData],
     meta: &MergeMeta,
-    loose: LooseStrategy,
+    options: &MergeOptions,
     choices: &HashMap<ConflictKey, Choice, S>,
     out: &ModData,
     r: &Run,
@@ -4063,8 +4213,23 @@ fn provenance<S: std::hash::BuildHasher>(
     let _ = writeln!(
         text,
         "Loose-file strategy: {} (per-file picks override; DDS textures are always picked manually).",
-        loose.name()
+        options.loose.name()
     );
+    if !options.loc_fallback.is_empty() {
+        let _ = writeln!(
+            text,
+            "Localization fallback fill: ON, chain {} ({} key(s) filled; filled text is \
+             copied from the chain language, not translated, and whether the game falls \
+             back on its own for a missing key is unproven).",
+            options
+                .loc_fallback
+                .iter()
+                .map(Language::name)
+                .collect::<Vec<_>>()
+                .join(" -> "),
+            r.stats.loc_filled
+        );
+    }
     let _ = writeln!(
         text,
         "Original mods were not modified. This file is ignored by the game."
@@ -4072,6 +4237,13 @@ fn provenance<S: std::hash::BuildHasher>(
 
     if !r.bundle_notes.is_empty() {
         provenance_section(&mut text, "Bundle picks", &r.bundle_notes);
+    }
+    if !options.loc_fallback.is_empty() {
+        provenance_section(
+            &mut text,
+            "Localization fallback-filled keys",
+            &r.loc_fallback_notes,
+        );
     }
     provenance_section(&mut text, "Conflicts resolved", &r.resolved);
     provenance_section(&mut text, "Duplicate ids", &r.duplicate_notes);
@@ -4359,11 +4531,22 @@ pub fn plan_with_progress(
     loose: LooseStrategy,
     progress: Option<&MergeProgressSink>,
 ) -> Result<ModMergePlan, MergeCancelled> {
+    plan_with_options_progress(mods, game_dir, &MergeOptions::with_loose(loose), progress)
+}
+
+/// [`plan_with_progress`] with the opt-in [`MergeOptions`]
+/// (localization fallback fill).
+pub fn plan_with_options_progress(
+    mods: &[&ModData],
+    game_dir: &str,
+    options: &MergeOptions,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
     let sources: Vec<MergeSource> = ensured_sources(mods, game_dir, progress)?
         .into_iter()
         .map(MergeSource::from_mod)
         .collect();
-    plan_sources_with_progress(&sources, game_dir, loose, None, progress)
+    plan_sources_with_options_progress(&sources, game_dir, options, None, progress)
 }
 
 /// Analyze merge sources (pak merge's entry point; mod
@@ -4389,6 +4572,23 @@ pub fn plan_sources_with_progress(
     base: Option<&ModData>,
     progress: Option<&MergeProgressSink>,
 ) -> Result<ModMergePlan, MergeCancelled> {
+    plan_sources_with_options_progress(
+        sources,
+        game_dir,
+        &MergeOptions::with_loose(loose),
+        base,
+        progress,
+    )
+}
+
+/// [`plan_sources_with_progress`] with [`MergeOptions`].
+pub fn plan_sources_with_options_progress(
+    sources: &[MergeSource],
+    game_dir: &str,
+    options: &MergeOptions,
+    base: Option<&ModData>,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
     let meta = MergeMeta {
         id: "merged".into(),
         name: "merged".into(),
@@ -4403,7 +4603,7 @@ pub fn plan_sources_with_progress(
         sources,
         game_dir,
         &HashMap::new(),
-        loose,
+        options,
         base,
         &mut out,
         progress,
@@ -4424,6 +4624,7 @@ pub fn plan_sources_with_progress(
         file_texts: r.file_texts,
         lua_path_warnings: r.lua_path_warnings,
         bundles: r.bundles,
+        loc_fallback: r.loc_fallback,
         warnings,
         stats: r.stats,
     })
@@ -4466,6 +4667,25 @@ pub fn build_with_progress<S: std::hash::BuildHasher>(
     meta: &MergeMeta,
     progress: Option<&MergeProgressSink>,
 ) -> Result<MergeOutput, MergeBuildError> {
+    build_with_options_progress(
+        mods,
+        game_dir,
+        choices,
+        &MergeOptions::with_loose(loose),
+        meta,
+        progress,
+    )
+}
+
+/// [`build_with_progress`] with [`MergeOptions`].
+pub fn build_with_options_progress<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    options: &MergeOptions,
+    meta: &MergeMeta,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".to_owned().into());
     }
@@ -4473,8 +4693,8 @@ pub fn build_with_progress<S: std::hash::BuildHasher>(
         .into_iter()
         .map(MergeSource::from_mod)
         .collect();
-    build_sources_with_progress(
-        &sources, game_dir, choices, loose, meta, None, None, progress,
+    build_sources_with_options_progress(
+        &sources, game_dir, choices, options, meta, None, None, progress,
     )
 }
 
@@ -4526,8 +4746,23 @@ pub fn plan_folder_mods_with_progress(
     loose: LooseStrategy,
     progress: Option<&MergeProgressSink>,
 ) -> Result<ModMergePlan, MergeCancelled> {
+    plan_folder_mods_with_options_progress(
+        mods,
+        game_dir,
+        &MergeOptions::with_loose(loose),
+        progress,
+    )
+}
+
+/// [`plan_folder_mods_with_progress`] with [`MergeOptions`].
+pub fn plan_folder_mods_with_options_progress(
+    mods: &[&ModData],
+    game_dir: &str,
+    options: &MergeOptions,
+    progress: Option<&MergeProgressSink>,
+) -> Result<ModMergePlan, MergeCancelled> {
     let sources = folder_sources(mods, game_dir, progress)?;
-    plan_sources_with_progress(&sources, game_dir, loose, None, progress)
+    plan_sources_with_options_progress(&sources, game_dir, options, None, progress)
 }
 
 /// Build a folder-source merge. Fails while any conflict
@@ -4559,6 +4794,25 @@ pub fn build_folder_mods_with_progress<S: std::hash::BuildHasher>(
     meta: &MergeMeta,
     progress: Option<&MergeProgressSink>,
 ) -> Result<MergeOutput, MergeBuildError> {
+    build_folder_mods_with_options_progress(
+        mods,
+        game_dir,
+        choices,
+        &MergeOptions::with_loose(loose),
+        meta,
+        progress,
+    )
+}
+
+/// [`build_folder_mods_with_progress`] with [`MergeOptions`].
+pub fn build_folder_mods_with_options_progress<S: std::hash::BuildHasher>(
+    mods: &[&ModData],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    options: &MergeOptions,
+    meta: &MergeMeta,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     if mods.len() < 2 {
         return Err("Select at least two mods to merge.".to_owned().into());
     }
@@ -4584,11 +4838,11 @@ pub fn build_folder_mods_with_progress<S: std::hash::BuildHasher>(
             "Sources are uninstalled mod folders from {name:?} (folder-source merge); nothing was installed into the game to merge them."
         )
     });
-    build_sources_with_progress(
+    build_sources_with_options_progress(
         &sources,
         game_dir,
         choices,
-        loose,
+        options,
         meta,
         None,
         note.as_deref(),
@@ -4634,6 +4888,33 @@ pub fn build_sources_with_progress<S: std::hash::BuildHasher>(
     base_note: Option<&str>,
     progress: Option<&MergeProgressSink>,
 ) -> Result<MergeOutput, MergeBuildError> {
+    build_sources_with_options_progress(
+        sources,
+        game_dir,
+        choices,
+        &MergeOptions::with_loose(loose),
+        meta,
+        base,
+        base_note,
+        progress,
+    )
+}
+
+/// [`build_sources_with_progress`] with [`MergeOptions`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one sink beside the existing build inputs"
+)]
+pub fn build_sources_with_options_progress<S: std::hash::BuildHasher>(
+    sources: &[MergeSource],
+    game_dir: &str,
+    choices: &HashMap<ConflictKey, Choice, S>,
+    options: &MergeOptions,
+    meta: &MergeMeta,
+    base: Option<&ModData>,
+    base_note: Option<&str>,
+    progress: Option<&MergeProgressSink>,
+) -> Result<MergeOutput, MergeBuildError> {
     if sources.is_empty() {
         return Err("Nothing to merge.".to_owned().into());
     }
@@ -4645,7 +4926,9 @@ pub fn build_sources_with_progress<S: std::hash::BuildHasher>(
             .clone_from(&base.supports_game_versions);
         out.modifies_level = base.modifies_level;
     }
-    let (mut r, mut copies) = run(sources, game_dir, choices, loose, base, &mut out, progress);
+    let (mut r, mut copies) = run(
+        sources, game_dir, choices, options, base, &mut out, progress,
+    );
     if r.cancelled {
         return Err(MergeBuildError::Cancelled);
     }
@@ -4709,7 +4992,7 @@ pub fn build_sources_with_progress<S: std::hash::BuildHasher>(
     if !checkpoint(progress, MergePhase::Provenance, 0, 1) {
         return Err(MergeBuildError::Cancelled);
     }
-    let provenance = provenance(&mods, meta, loose, choices, &out, &r, base_note);
+    let provenance = provenance(&mods, meta, options, choices, &out, &r, base_note);
     Ok(MergeOutput {
         data: out,
         copies,

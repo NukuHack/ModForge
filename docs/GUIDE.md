@@ -1254,7 +1254,22 @@ marked *separate* in the preview. Parts only in the winner are carried,
 parts only in a loser are listed and kept (never silently deleted), and
 referenced text/icons no source ships are noted as missing. Bundle
 picks, unchecked/separate parts and explicit overrides are recorded in
-`merge-provenance.txt`. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
+`merge-provenance.txt`. **Localization fallback fill** is opt-in and off by
+default (Settings default + merge-page toggle and chain field, seeded from
+Settings): after the per-language merge, a key missing in a shipped
+language is copied from the first language in your ordered fallback chain
+that has it — the chain is yours to order (default `es, fr, de, en`) and
+always ends in English, which is appended when missing; an unknown
+language in the chain refuses the merge by name. A real translation is
+never overwritten (an empty string counts as one), languages the merge
+does not ship are not invented, and a filled value never fills another
+language (sources are the merged pools, not a cascade). Filled keys are
+marked as filled — count badge and per-language list in the plan, every
+key with its source language in `merge-provenance.txt` — because the
+copied text is not a translation, and whether the game itself falls back
+to another language for a missing key is unproven; that is why this is
+off by default and the filled text simply ships as ordinary text in that
+language's pak. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
 startup). Patch `.tbl` shadows/binary patch tables rename onto the merged
 modid (`perk__big_perks.tbl` → `perk__all_perks.tbl`): identical shadows
 from several sources dedupe at the renamed destination, differing binary
