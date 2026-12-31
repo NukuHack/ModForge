@@ -17,8 +17,13 @@ pub(super) fn collect_scripts_payload(
     token: super::LoadToken<PageSource>,
     mod_id: &str,
     include_entities: bool,
+    held: Option<&modforge_core::held_kinds::HeldSnapshot>,
 ) -> ScriptsPayload {
     let scripts = modforge_core::lua::collect_scripts(folder);
+    let scripts = match held {
+        Some(snap) => modforge_core::held_kinds::merge_held_scripts(scripts, snap),
+        None => scripts,
+    };
     let entry_index = scripts.iter().position(|s| s.is_entry_point(mod_id));
     let known: std::collections::HashSet<String> =
         scripts.iter().map(|s| s.inner.to_lowercase()).collect();
@@ -31,7 +36,13 @@ pub(super) fn collect_scripts_payload(
         entry_index: if mod_id.is_empty() { None } else { entry_index },
         missing_refs,
         known_scripts: known,
-        entities: include_entities.then(|| modforge_core::entities::collect_entities(folder)),
+        entities: include_entities.then(|| {
+            let entities = modforge_core::entities::collect_entities(folder);
+            match held {
+                Some(snap) => modforge_core::held_kinds::merge_held_entities(entities, snap),
+                None => entities,
+            }
+        }),
     }
 }
 
@@ -1306,9 +1317,16 @@ impl App {
             .pointed
             .clone();
         let mod_id = self.scripts.mod_id.clone();
+        let held = self.held_snapshot(&source);
         let spawned =
             crate::jobs::spawn_gated!(self, self.scripts.load_gate, source, |token, tx| {
-                let payload = collect_scripts_payload(&folder, token, &mod_id, include_entities);
+                let payload = collect_scripts_payload(
+                    &folder,
+                    token,
+                    &mod_id,
+                    include_entities,
+                    held.as_ref(),
+                );
                 let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
             });
         if spawned {

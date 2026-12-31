@@ -674,6 +674,7 @@ mod smoke_tests {
                 inner: "Scripts/a.lua".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
             }],
             entry_index: None,
             missing_refs: Vec::new(),
@@ -977,6 +978,7 @@ mod smoke_tests {
             inner: "Scripts/a.lua".to_owned(),
             loose: Some(script),
             pak: None,
+            held: None,
         }];
         app.select_kind_entry(BrowserKind::Scripts, 0);
         app.scripts.text = "edited".to_owned();
@@ -1182,6 +1184,7 @@ mod smoke_tests {
                         inner: "Scripts/Mods/my_mod.lua".to_owned(),
                         loose: None,
                         pak: None,
+                        held: None,
                     }];
                     app.browser.kinds[BrowserKind::Scripts].list.selected_index = Some(0);
                     app.scripts.dirty = true;
@@ -1522,6 +1525,7 @@ mod smoke_tests {
                 source: "Animations.pak".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
                 size: 128,
                 db,
                 lossy: Vec::new(),
@@ -1537,6 +1541,7 @@ mod smoke_tests {
             loose: None,
             size: 2048,
             localization: true,
+            held: None,
         });
         app.select_kind_entry(BrowserKind::Audio, 0);
         app.audio.loaded_source = Some(PageSource::BaseGame);
@@ -1948,6 +1953,7 @@ mod smoke_tests {
             loose: None,
             size: 1,
             localization: false,
+            held: None,
         }
     }
 
@@ -2379,6 +2385,7 @@ mod smoke_tests {
                 source: "Materials.pak".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
                 size: 64,
                 file,
                 lossy: Vec::new(),

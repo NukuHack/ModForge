@@ -44,7 +44,10 @@ pub(super) trait EntryKind {
     fn badge(entry: &EntryState<Self::Doc>) -> Option<String>;
     /// Collect entries from a folder/pak/file (runs on the
     /// load job thread; search haystacks built there too).
-    fn collect(path: &std::path::Path) -> (Vec<EntryState<Self::Doc>>, usize);
+    fn collect(
+        path: &std::path::Path,
+        held: Option<&modforge_core::held_kinds::HeldSnapshot>,
+    ) -> (Vec<EntryState<Self::Doc>>, usize);
     fn loaded_msg(
         token: super::LoadToken<PageSource>,
         label: String,
@@ -101,13 +104,14 @@ pub(super) trait EntryKind {
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = app.browser.kinds[Self::KIND].list.pointed.clone();
+        let held = app.held_snapshot(&source);
         let discard_fingerprint = if app.discard_confirmed {
             Self::pane(app).dirty_fingerprint(Self::FINGERPRINT_PREFIX, &app.files)
         } else {
             None
         };
         crate::jobs::spawn_gated!(app, Self::pane_mut(app).load_gate, source, |token, tx| {
-            let (entries, skipped) = Self::collect(&path);
+            let (entries, skipped) = Self::collect(&path, held.as_ref());
             let _ = tx.send(Self::loaded_msg(
                 token,
                 label,

@@ -979,7 +979,7 @@ pub enum Modal {
     },
     LargeModLoad {
         body: String,
-        /// (mod id, pak bytes) confirmed by this popup.
+        /// (mod id, pak + loose bytes) confirmed by this popup.
         mods: Vec<(String, u64)>,
         action: LargeLoadAction,
     },
@@ -989,6 +989,7 @@ pub enum Modal {
 pub struct LargeModInfo {
     pub id: String,
     pub title: String,
+    /// Pak + loose bytes a full load would hold.
     pub pak_bytes: u64,
     pub largest_pak: Option<(String, u64)>,
 }

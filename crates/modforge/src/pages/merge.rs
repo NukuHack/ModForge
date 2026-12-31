@@ -1254,7 +1254,7 @@ impl App {
             return;
         };
         for m in &mut sel {
-            if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+            if self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes()) {
                 m.allow_large_load = true;
             }
         }

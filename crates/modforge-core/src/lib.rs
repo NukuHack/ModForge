@@ -31,6 +31,7 @@ pub mod eula;
 pub mod export_presets;
 pub mod framework_authoring;
 pub mod game_process;
+pub mod held_kinds;
 pub mod hotpak;
 pub mod mod_merge;
 pub mod model;
@@ -61,5 +62,7 @@ pub use modforge_parse::{
 
 pub use error::{Error, Result};
 pub use language::Language;
-pub use model::{Attribute, CarriedEntry, ItemEntry, ModData, ModItem, ModLoadLevel};
+pub use model::{
+    Attribute, CarriedEntry, HeldLooseFile, ItemEntry, ModData, ModItem, ModLoadLevel,
+};
 pub use services::Forge;

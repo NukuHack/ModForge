@@ -990,6 +990,11 @@ pub trait Collected {
     fn loose(&self) -> Option<&Path>;
     fn pak(&self) -> Option<&Path>;
     fn size(&self) -> u64;
+    /// Held bytes (folder gone after full load), when the
+    /// collector had a held source.
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        None
+    }
 
     /// `source:inner`, or just `inner` for loose files.
     fn location(&self) -> String {
@@ -1005,6 +1010,12 @@ pub trait Collected {
     /// clone/save-as of an unedited entry writes these
     /// verbatim instead of reserializing the model.
     fn read_raw(&self) -> Result<Vec<u8>> {
+        if let Some(held) = self.held()
+            && self.loose().is_none_or(|path| !path.is_file())
+            && self.pak().is_none_or(|path| !path.is_file())
+        {
+            return Ok(held.to_vec());
+        }
         read_collected_bytes(self.loose(), self.pak(), self.inner())?.ok_or_else(|| {
             Error::msg(format!(
                 "{} not readable (missing or over the size cap)",

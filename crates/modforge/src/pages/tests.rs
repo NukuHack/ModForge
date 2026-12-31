@@ -18,6 +18,7 @@ fn entry_save_failure_keeps_dirty_and_baseline() {
         source: String::new(),
         loose: Some(dir.join("blocker/x.mtl")),
         pak: None,
+        held: None,
         size: 0,
         file: modforge_core::material::MaterialFile::parse_str(
             "<Material Name=\"x\" Shader=\"Illum\"/>",

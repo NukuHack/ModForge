@@ -677,11 +677,25 @@ impl App {
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
+        let held = if game_root {
+            None
+        } else {
+            self.held_snapshot(&source)
+        };
         crate::jobs::spawn_gated!(self, self.audio.load_gate, source, |token, tx| {
-            let (entries, skipped) = if game_root {
+            let (entries, mut skipped) = if game_root {
                 collect_audio_game(&path)
             } else {
                 collect_audio(&path)
+            };
+            let entries = match &held {
+                Some(snap) => {
+                    if !path.exists() {
+                        skipped = 0;
+                    }
+                    modforge_core::held_kinds::merge_held_audio(entries, snap)
+                }
+                None => entries,
             };
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         });

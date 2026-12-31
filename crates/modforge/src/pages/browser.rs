@@ -928,7 +928,7 @@ impl App {
         let scripts_token = scripts_gate.as_ref().map(|(token, _)| token.clone());
         let game_gate = load_game.then(|| self.game_gate.begin(game_dir.clone()));
         let game_token = game_gate.as_ref().map(|(token, _)| token.clone());
-        let collect = super::KindCollect {
+        let mut collect = super::KindCollect {
             root,
             label,
             files: Some(files_token),
@@ -938,6 +938,7 @@ impl App {
             audio: Some(audio_token),
             audio_game_dir: matches!(source, super::PageSource::BaseGame)
                 .then(|| std::path::PathBuf::from(&game_dir)),
+            held: self.held_snapshot(&source),
             scripts: match (scripts_folder, scripts_token) {
                 (Some(folder), Some(token)) => Some((token, folder, mod_id.clone(), true)),
                 _ => None,
@@ -950,7 +951,7 @@ impl App {
             .filter(|m| m.is_metadata())
             .cloned();
         if let Some(m) = &mut mod_to_load
-            && self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes)
+            && self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes())
         {
             m.allow_large_load = true;
         }
@@ -961,6 +962,11 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             if let Some(m) = &mut mod_to_load {
                 m.ensure_content_loaded(icon_loading);
+                // Held bytes exist only after this load.
+                let snap = modforge_core::held_kinds::HeldSnapshot::of(m);
+                if !snap.is_empty() {
+                    collect.held = Some(snap);
+                }
                 let _ = tx.send(super::JobMsg::ModContentLoaded {
                     loaded: vec![m.clone()],
                     then: None,

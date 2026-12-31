@@ -43,6 +43,9 @@ pub struct CollectedAudio {
     /// starts with `Localization/` inside some other pak
     /// keeps `false` and reads back verbatim.
     pub localization: bool,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: read/play fallback, disk wins.
+    pub held: Option<std::sync::Arc<[u8]>>,
 }
 
 impl crate::pak::Collected for CollectedAudio {
@@ -60,6 +63,9 @@ impl crate::pak::Collected for CollectedAudio {
     }
     fn size(&self) -> u64 {
         self.size
+    }
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.held.clone()
     }
 }
 
@@ -331,6 +337,7 @@ pub fn collect_audio(root: &Path) -> (Vec<CollectedAudio>, usize) {
                 loose: Some(path.to_path_buf()),
                 size: meta.len(),
                 localization,
+                held: None,
             })
         },
         &|pak, out| collect_audio_from_pak(root, pak, out),
@@ -428,6 +435,7 @@ fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>
                 loose: None,
                 size,
                 localization,
+                held: None,
             });
         }
     }
@@ -438,6 +446,12 @@ fn collect_audio_from_pak(root: &Path, pak: &Path, out: &mut Vec<CollectedAudio>
 /// pak entry) for playing/cloning. Missing entries are an
 /// error, never a silent empty file.
 pub fn read_audio(file: &CollectedAudio) -> Result<Vec<u8>> {
+    if let Some(held) = &file.held
+        && file.loose.as_ref().is_none_or(|path| !path.is_file())
+        && file.pak.as_ref().is_none_or(|path| !path.is_file())
+    {
+        return Ok(held.to_vec());
+    }
     if file.loose.is_none() && file.pak.is_none() {
         return Err(Error::msg(format!("no source for {}", file.inner)));
     }

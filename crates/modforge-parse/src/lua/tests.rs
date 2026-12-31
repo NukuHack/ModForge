@@ -15,6 +15,7 @@ fn unedited_read_write_is_byte_exact() {
         inner: "Scripts/x.lua".into(),
         loose: Some(dir.join("x.lua")),
         pak: None,
+        held: None,
     };
     let text = script.read().unwrap();
     assert_eq!(text, original);
@@ -30,6 +31,7 @@ fn unedited_read_write_is_byte_exact() {
         inner: "Scripts/bad.lua".into(),
         loose: Some(dir.join("bad.lua")),
         pak: None,
+        held: None,
     };
     bad.read().unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
@@ -52,12 +54,14 @@ fn pak_script_read_is_strict_utf8() {
         inner: "Scripts/good.lua".into(),
         loose: None,
         pak: Some(pak.clone()),
+        held: None,
     };
     assert_eq!(good.read().unwrap(), "print('hi')\r\n");
     let bad = LuaScript {
         inner: "Scripts/bad.lua".into(),
         loose: None,
         pak: Some(pak),
+        held: None,
     };
     let err = bad.read().unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);

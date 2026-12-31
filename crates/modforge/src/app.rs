@@ -2329,14 +2329,14 @@ impl App {
             })
             .filter(|m| {
                 m.is_metadata()
-                    && m.pak_bytes > modforge_core::services::HUGE_MOD_BYTES
-                    && self.large_load_confirmed.get(&m.id) != Some(&m.pak_bytes)
+                    && m.load_bytes() > modforge_core::services::HUGE_MOD_BYTES
+                    && self.large_load_confirmed.get(&m.id) != Some(&m.load_bytes())
                     && !m.allow_large_load
             })
             .map(|m| LargeModInfo {
                 id: m.id.clone(),
                 title: m.title().to_owned(),
-                pak_bytes: m.pak_bytes,
+                pak_bytes: m.load_bytes(),
                 largest_pak: m.largest_pak.clone(),
             })
             .collect()
@@ -2373,7 +2373,7 @@ impl App {
             );
         }
         body.push_str(
-            "\nLoading a mod holds its pak content in RAM. Over 1.00 GiB needs your explicit go-ahead; cancelling leaves the mod unloaded (metadata only).",
+            "\nLoading a mod holds its pak and loose content in RAM. Over 1.00 GiB needs your explicit go-ahead; cancelling leaves the mod unloaded (metadata only).",
         );
         self.modal = Some(Modal::LargeModLoad {
             body,
@@ -2389,14 +2389,14 @@ impl App {
     /// Popup confirmed: remember per mod+size for the
     /// session, mark the mods allowed, run the action.
     pub fn confirm_large_load(&mut self, mods: &[(String, u64)], action: LargeLoadAction) {
-        for (id, pak_bytes) in mods {
-            self.large_load_confirmed.insert(id.clone(), *pak_bytes);
+        for (id, load_bytes) in mods {
+            self.large_load_confirmed.insert(id.clone(), *load_bytes);
         }
         if let Some(forge) = &mut self.forge {
             for m in &mut forge.mods {
                 if mods
                     .iter()
-                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.load_bytes())
                 {
                     m.allow_large_load = true;
                 }
@@ -2406,7 +2406,7 @@ impl App {
             for m in &mut scan.mods {
                 if mods
                     .iter()
-                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.load_bytes())
                 {
                     m.allow_large_load = true;
                 }
@@ -2453,7 +2453,7 @@ impl App {
         let Some(mut m) = self.forge.as_ref().and_then(|f| f.mods.get(index)).cloned() else {
             return ModLoadStart::Refused;
         };
-        if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+        if self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes()) {
             m.allow_large_load = true;
         }
         let icon_loading = self.icon_loading();
@@ -2503,7 +2503,7 @@ impl App {
             .as_mut()
             .and_then(|f| f.mods.get_mut(index))
             .is_some_and(|m| {
-                if confirmed == Some(m.pak_bytes) {
+                if confirmed == Some(m.load_bytes()) {
                     m.allow_large_load = true;
                 }
                 let before = m.load_warnings.len();

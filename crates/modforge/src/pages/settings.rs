@@ -871,6 +871,7 @@ impl App {
             adb: adb_token,
             audio: audio_token,
             audio_game_dir: Some(std::path::PathBuf::from(&game_dir)),
+            held: None,
             scripts: scripts_token.map(|token| {
                 (
                     token,

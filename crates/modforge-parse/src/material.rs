@@ -1383,6 +1383,9 @@ pub struct CollectedMaterial {
     pub pak: Option<std::path::PathBuf>,
     /// File size in bytes (entry size in a pak, file size loose).
     pub size: u64,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: raw-read fallback, disk wins.
+    pub held: Option<std::sync::Arc<[u8]>>,
     pub file: MaterialFile,
     /// What an edited save drops/moves vs the original bytes
     /// (comments, CRLF, …); empty when semantically exact.
@@ -1406,6 +1409,9 @@ impl crate::pak::Collected for CollectedMaterial {
     }
     fn size(&self) -> u64 {
         self.size
+    }
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.held.clone()
     }
 }
 
@@ -1433,6 +1439,7 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 loose: Some(path.to_path_buf()),
                 pak: None,
                 size: bytes.len() as u64,
+                held: None,
                 lossy: if file.preserves_trivia() {
                     Vec::new()
                 } else {
@@ -1458,6 +1465,7 @@ fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> 
             loose: None,
             pak: Some(pak.to_path_buf()),
             size: bytes.len() as u64,
+            held: None,
             lossy: if file.preserves_trivia() {
                 Vec::new()
             } else {

@@ -3101,6 +3101,207 @@ fn export_as_after_source_deleted_matches_pre_delete() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Loose-rich mod: every loose shape export handles
+/// (packable Data, generated collision, excluded binary,
+/// language-folder tables represented + not, Dialog
+/// voice, notes, root files, starting-items sidecar).
+fn loose_rich_mod(folder: &Path) {
+    rich_mod(folder);
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = folder.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    write("Data/Scripts/Mods/loose.lua", b"-- loose lua");
+    write("Data/Textures/loose.dds", b"DDS-loose");
+    write("Data/Textures/loose.dds.1", b"DDS-loose-part");
+    write(
+        "Data/Objects/loose.mtl",
+        b"<Material Name=\"loose\" Shader=\"Illum\"/>",
+    );
+    write("Data/Animations/loose.adb", b"<AnimDB/>");
+    write("Data/Sounds/loose.ogg", b"OggS-loose");
+    write("Data/Entities/Loose.ent", b"<Entity Name=\"Loose\"/>");
+    write(
+        "Data/Libs/Tables/perk__rich_mod.xml",
+        br#"<database><perks><perk perk_id="stale"/></perks></database>"#,
+    );
+    write("Data/Libs/Tables/binary__rich_mod.tbl", b"TBLBINARY");
+    write(
+        "Localization/English_xml/extra.xml",
+        b"<Table><Row><Cell>ui_extra</Cell><Cell>Extra</Cell><Cell>Extra</Cell></Row></Table>",
+    );
+    write(
+        "Localization/English_xml/represented.xml",
+        b"<Table><Row><Cell>ui_rich</Cell><Cell>Rich</Cell><Cell>Rich</Cell></Row></Table>",
+    );
+    write("Localization/English/Dialog/line.ogg", b"OggS-line");
+    write("Localization/notes.txt", b"translator notes");
+    write("README.txt", b"readme");
+    write("mod.xml", b"<mod/>");
+    write("modforge-starting-items.txt", b"apple\n");
+}
+
+fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = Vec::new();
+    crate::pak::collect_files(root, &mut files);
+    files.sort();
+    files
+        .iter()
+        .map(|file| {
+            (
+                file.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                std::fs::read(file).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn loose_hold_delete_export_as_byte_identical_and_kinds_list() {
+    let (dir, game) = game_fixture("loose-hold-delete");
+    let config = dir.join("config");
+    let folder = game.join("Mods/rich_mod");
+    loose_rich_mod(&folder);
+    let meta = load_mod_metadata(&folder);
+    assert!(meta.held_loose.is_empty(), "metadata holds no loose bytes");
+    assert!(meta.loose_bytes > 0 && meta.largest_loose.is_some());
+    let m = load_mod(&folder);
+    let held: Vec<&str> = m.held_loose.iter().map(|h| h.dest.as_str()).collect();
+    for want in [
+        "Data/Scripts/Mods/loose.lua",
+        "Data/Textures/loose.dds.1",
+        "Localization/English/Dialog/line.ogg",
+        "README.txt",
+    ] {
+        assert!(held.contains(&want), "missing held {want}: {held:?}");
+    }
+    assert!(
+        !held
+            .iter()
+            .any(|d| crate::util::ends_with_ignore_case(d, ".pak") || *d == "mod.manifest"),
+        "paks/manifest are not held loose: {held:?}"
+    );
+
+    let before_dest = dir.join("before/rich_mod");
+    export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &before_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    let before = tree_snapshot(&before_dest);
+    assert!(
+        before.contains_key("Data/data.pak"),
+        "{:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(before.contains_key("README.txt"));
+
+    // Delete the folder: export-as from held bytes must
+    // reproduce the pre-delete destination byte for byte
+    // (pak files included — write_pak sorts entries).
+    std::fs::remove_dir_all(&folder).unwrap();
+    let after_dest = dir.join("after/rich_mod");
+    let outcome = export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &after_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("loose files held")),
+        "{:?}",
+        outcome.warnings
+    );
+    let after = tree_snapshot(&after_dest);
+    let only_after: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    let only_before: Vec<_> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    let differing: Vec<_> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        only_after.is_empty() && only_before.is_empty() && differing.is_empty(),
+        "only_after={only_after:?} only_before={only_before:?} differing={differing:?}"
+    );
+
+    // Browser kinds list from held bytes with disk gone.
+    let snap = crate::held_kinds::HeldSnapshot::of(&m);
+    let (files, skipped) = crate::files::collect_file_index(&folder);
+    assert_eq!(skipped, 1, "disk collector sees the missing folder");
+    let files = crate::held_kinds::merge_held_files(files, &snap);
+    let inners: Vec<&str> = files.iter().map(|f| f.inner.as_str()).collect();
+    for want in [
+        "Scripts/Mods/loose.lua",
+        "Textures/loose.dds",
+        "Localization/English/Dialog/line.ogg",
+        "README.txt",
+    ] {
+        assert!(inners.contains(&want), "files missing {want}: {inners:?}");
+    }
+    let loose_dds = files
+        .iter()
+        .find(|f| f.inner == "Textures/loose.dds")
+        .unwrap();
+    assert_eq!(crate::files::read_indexed(loose_dds).unwrap(), b"DDS-loose");
+    let (materials, _) = crate::held_kinds::merge_held_materials(Vec::new(), &snap);
+    assert!(
+        materials.iter().any(|e| e.inner == "Objects/loose.mtl"),
+        "{:?}",
+        materials.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    let (adbs, _) = crate::held_kinds::merge_held_adbs(Vec::new(), &snap);
+    assert!(
+        adbs.iter().any(|e| e.inner == "Animations/loose.adb"),
+        "{:?}",
+        adbs.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    let audio = crate::held_kinds::merge_held_audio(Vec::new(), &snap);
+    assert!(
+        audio
+            .iter()
+            .any(|e| e.inner == "Localization/English/Dialog/line.ogg"),
+        "{:?}",
+        audio.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    assert!(audio.iter().any(|e| e.inner == "Data/Sounds/loose.ogg"));
+    let scripts = crate::held_kinds::merge_held_scripts(Vec::new(), &snap);
+    let loose_lua = scripts
+        .iter()
+        .find(|s| s.inner == "Scripts/Mods/loose.lua")
+        .expect("held loose script lists");
+    assert_eq!(loose_lua.read().unwrap(), "-- loose lua");
+    let entities = crate::held_kinds::merge_held_entities(Vec::new(), &snap);
+    assert!(entities.iter().any(|e| e.name == "Loose"), "{entities:?}");
+
+    // Disk present again: held rows never duplicate disk.
+    loose_rich_mod(&folder);
+    let (files, _) = crate::files::collect_file_index(&folder);
+    let merged = crate::held_kinds::merge_held_files(files.clone(), &snap);
+    let extras: Vec<_> = merged[files.len()..]
+        .iter()
+        .map(|f| (f.inner.clone(), f.source.clone()))
+        .collect();
+    assert_eq!(
+        merged.len(),
+        files.len(),
+        "disk wins, no held duplicates: {extras:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn ensure_metadata_with_deleted_folder_warns_and_export_refuses() {
     let (dir, game) = game_fixture("carried-ensure-deleted");
@@ -3158,6 +3359,17 @@ fn size_guards_thresholds_and_checked_load() {
     assert_eq!(err.pak_bytes, HUGE_MOD_BYTES + 1);
     assert!(m.is_metadata() && m.carried.is_empty());
     assert!(err.to_string().contains("rich_mod.pak"), "{err}");
+    // Loose bytes count toward the same guard.
+    let mut loose_huge = load_mod_metadata(&folder);
+    loose_huge.pak_bytes = 0;
+    loose_huge.loose_bytes = HUGE_MOD_BYTES + 1;
+    loose_huge.largest_loose = Some(("Data/big.bin".into(), HUGE_MOD_BYTES + 1));
+    let err = loose_huge
+        .ensure_content_loaded_checked(IconLoading::All)
+        .unwrap_err();
+    assert_eq!(err.load_bytes(), HUGE_MOD_BYTES + 1);
+    assert!(err.to_string().contains("Data/big.bin"), "{err}");
+    assert!(large_loose_warning(&loose_huge.largest_loose).is_some());
     // Confirmed: loads.
     m.allow_large_load = true;
     m.ensure_content_loaded_checked(IconLoading::All).unwrap();

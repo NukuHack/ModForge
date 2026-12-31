@@ -471,6 +471,9 @@ enum FileSrcKind {
     /// In-memory carried entry: bytes plus the origin
     /// description for provenance (`Data/Tables.pak:inner`).
     Memory(std::sync::Arc<[u8]>, String),
+    /// In-memory held loose file (disk gone): merges with
+    /// loose semantics, not pak-entry represented checks.
+    MemoryLoose(std::sync::Arc<[u8]>, String),
 }
 
 impl FileSrc {
@@ -483,7 +486,7 @@ impl FileSrc {
         match &self.kind {
             FileSrcKind::Loose(p) => std::fs::read(p).ok(),
             FileSrcKind::Pak(p, inner) => crate::pak::read_entry(p, inner).ok().flatten(),
-            FileSrcKind::Memory(data, _) => Some(data.to_vec()),
+            FileSrcKind::Memory(data, _) | FileSrcKind::MemoryLoose(data, _) => Some(data.to_vec()),
         }
     }
     /// Streamed content hash (never holds a large file in
@@ -504,14 +507,16 @@ impl FileSrc {
             // Same FNV-1a the streamed hashes compute, so a
             // memory candidate groups identical with its
             // disk twin in another mod.
-            FileSrcKind::Memory(data, _) => Some(crate::util::fnv1a(data)),
+            FileSrcKind::Memory(data, _) | FileSrcKind::MemoryLoose(data, _) => {
+                Some(crate::util::fnv1a(data))
+            }
         }
     }
     fn to_copy(&self, dest: PathBuf) -> LooseCopy {
         match &self.kind {
             FileSrcKind::Loose(p) => LooseCopy::copy(p.clone(), dest),
             FileSrcKind::Pak(p, inner) => LooseCopy::pak(p.clone(), inner.clone(), dest),
-            FileSrcKind::Memory(data, _) => LooseCopy {
+            FileSrcKind::Memory(data, _) | FileSrcKind::MemoryLoose(data, _) => LooseCopy {
                 dest,
                 kind: LooseCopyKind::Memory(data.clone()),
                 pack_into: None,
@@ -2489,15 +2494,42 @@ fn collect_loose_candidates(
                 }
             }
         }
-        // In-memory carried entries fill dests disk no
-        // longer has (folder deleted after a full load,
-        // unreadable pak): disk stays authoritative per
-        // dest, so a present file/entry never duplicates.
-        let disk_dests: HashSet<String> = candidates
+        // In-memory held loose files fill dests disk no
+        // longer has, before carried pak entries: loose
+        // wins over pak at one dest, disk wins over both.
+        let mut disk_dests: HashSet<String> = candidates
             .iter()
             .filter(|(index, ..)| *index == mi)
             .map(|(_, top, rel, ..)| format!("{top}/{rel}").to_lowercase())
             .collect();
+        for held in &source.data.held_loose {
+            let top = held.top();
+            let rel = if top.is_empty() {
+                held.dest.clone()
+            } else {
+                held.inner().to_owned()
+            };
+            // Merge bookkeeping root files never merge as
+            // loose candidates (disk walk excludes them).
+            if top.is_empty() && rel.eq_ignore_ascii_case("merge-provenance.txt") {
+                continue;
+            }
+            if !disk_dests.insert(format!("{top}/{rel}").to_lowercase()) {
+                continue;
+            }
+            candidates.push((
+                mi,
+                top.to_owned(),
+                rel,
+                FileSrcKind::MemoryLoose(held.data.clone(), format!("loose {}", held.dest)),
+                held.data.len() as u64,
+            ));
+        }
+        // In-memory carried entries fill dests disk (and
+        // held loose) no longer has (folder deleted after
+        // a full load, unreadable pak): disk stays
+        // authoritative per dest, so a present file/entry
+        // never duplicates.
         for entry in &source.data.carried {
             let top = entry.top();
             let rel = if top.is_empty() {
@@ -2932,7 +2964,7 @@ fn source_desc(mods: &[&ModData], game_dir: &str, src: &FileSrc) -> String {
             rel(p),
             src.size
         ),
-        FileSrcKind::Memory(_, origin) => format!(
+        FileSrcKind::Memory(_, origin) | FileSrcKind::MemoryLoose(_, origin) => format!(
             "{}: in-memory {origin} ({} bytes)",
             mod_ref(mods, src.mod_index),
             src.size

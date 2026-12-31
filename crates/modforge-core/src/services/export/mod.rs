@@ -4,7 +4,7 @@ use crate::language::Language;
 use crate::localization::{
     has_duplicate_keys, merge_table_entries, parse_table, render_table_trivia, write_table,
 };
-use crate::model::{CarriedEntry, ModData};
+use crate::model::{CarriedEntry, HeldLooseFile, ModData};
 use crate::mods::{
     bump_version, export_backup, pak_fingerprint, starting_inventory_read,
     starting_inventory_write_table,
@@ -768,11 +768,11 @@ fn check_export_collisions(
         if let LooseData::Pack { files, .. } = &sources.loose {
             for loose_file in files {
                 let rel = loose_file.rel();
-                if loose_data_included(&loose_file.root, &rel) {
+                if loose_file.included(&rel) {
                     loose.push((
                         renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems),
                         "loose Data file".to_owned(),
-                        hash_file(&loose_file.file)?,
+                        loose_file.fingerprint()?,
                     ));
                 }
             }
@@ -823,6 +823,13 @@ fn check_export_collisions(
     // with different content errors.
     for voice in &sources.voiceovers {
         let mut claims = Vec::new();
+        for (inner, bytes) in &voice.held {
+            claims.push((
+                canonical_inner_path(&format!("Dialog/{inner}")),
+                "voiceover folder".to_owned(),
+                Fingerprint::of_bytes(bytes),
+            ));
+        }
         for dialog in &voice.dialogs {
             claims.extend(folder_claims(
                 dialog,
@@ -1097,6 +1104,10 @@ pub(super) struct LocSource {
     /// Existing pak whose content already matches the model:
     /// preserved byte-for-byte, not regenerated.
     pub preserved: Option<PathBuf>,
+    /// Held loose `<Language>_xml/` entries (inner, bytes)
+    /// whose disk file is gone: pack like the loose folder
+    /// would have, destination staging still wins.
+    pub held: Vec<(String, std::sync::Arc<[u8]>)>,
 }
 
 /// Voiceover folders for one language, packed together into
@@ -1106,6 +1117,9 @@ pub(super) struct VoiceSource {
     pub lang: Language,
     pub dest: PathBuf,
     pub dialogs: Vec<PathBuf>,
+    /// Held loose Dialog `.ogg` entries (inner below
+    /// `Dialog/`, bytes) whose disk file is gone.
+    pub held: Vec<(String, std::sync::Arc<[u8]>)>,
 }
 
 /// One loose `Data/` file taking part in the pack, with
@@ -1117,16 +1131,49 @@ pub(super) struct LooseFile {
     pub file: PathBuf,
     pub root: PathBuf,
     pub remove_after: bool,
+    /// Held bytes when the disk file is gone (full-load
+    /// loose hold): packs exactly like the disk file,
+    /// never removed after (there is no file), and the
+    /// claim hash is the held bytes' fingerprint — the
+    /// same hash the disk file would have claimed.
+    pub held: Option<std::sync::Arc<[u8]>>,
+    /// Inner path for a held file (`file`/`root` are then
+    /// only nominal).
+    pub held_rel: Option<String>,
 }
 
 impl LooseFile {
     fn rel(&self) -> String {
+        if let Some(rel) = &self.held_rel {
+            return rel.clone();
+        }
         self.file
             .strip_prefix(&self.root)
             .unwrap_or(&self.file)
             .to_string_lossy()
             .replace('\\', "/")
     }
+    fn fingerprint(&self) -> Result<Fingerprint> {
+        match &self.held {
+            Some(bytes) => Ok(Fingerprint::of_bytes(bytes)),
+            None => hash_file(&self.file),
+        }
+    }
+    fn included(&self, rel: &str) -> bool {
+        match &self.held {
+            Some(bytes) => loose_data_included_size(rel, Some(bytes.len() as u64)),
+            None => loose_data_included(&self.root, rel),
+        }
+    }
+}
+
+/// One loose file parsed content overrides, preserved in
+/// `modforge-loose-backups/`: a disk file to copy, or held
+/// bytes whose disk file is gone.
+pub(super) struct LooseConflict {
+    pub file: Option<PathBuf>,
+    pub held: Option<std::sync::Arc<[u8]>>,
+    pub rel: PathBuf,
 }
 
 /// Loose `Data/` outcome: pack the listed files into
@@ -1189,7 +1236,7 @@ pub(super) struct ExportSources {
     /// loose patch beside the parsed rows): excluded from
     /// packing, preserved in `modforge-loose-backups/` in
     /// the destination with a warning. `(file, dest rel)`.
-    pub loose_conflicts: Vec<(PathBuf, PathBuf)>,
+    pub loose_conflicts: Vec<LooseConflict>,
     /// Discovery warnings (unreadable in-place pak left
     /// untouched), surfaced in plan and outcome.
     pub warnings: Vec<String>,
@@ -1430,13 +1477,30 @@ pub(super) fn export_sources(
         }
         staged_stems = remapped;
     }
-    let starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
+    let mut starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
+    if starting_inventory.is_empty() {
+        // Held sidecar fallback: the loose root file is
+        // gone with the source folder, its bytes are not.
+        if let Some(held) = mod_data.held_loose.iter().find(|held| {
+            held.dest
+                .eq_ignore_ascii_case("modforge-starting-items.txt")
+        }) && let Ok(text) = std::str::from_utf8(&held.data)
+        {
+            starting_inventory = crate::util::sorted_unique(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+    }
     if !starting_inventory.is_empty() {
         add_stem(mod_data.id.clone(), &mut staged_stems);
     }
     let local = mod_data.local_dir_in(game_dir);
     let preserved = preserved_localization(mod_data, game_dir);
-    let localization: Vec<LocSource> = mod_data
+    let mut localization: Vec<LocSource> = mod_data
         .localizations
         .iter()
         .filter(|(_, e)| !e.is_empty())
@@ -1452,11 +1516,20 @@ pub(super) fn export_sources(
                 lang: *lang,
                 dest,
                 preserved: kept,
+                held: Vec::new(),
             }
         })
         .collect();
     let source = source_folder(mod_data, game_dir);
-    let dest_is_source = same_path(&source, &folder);
+    // Identity, not existence: after the source folder is
+    // deleted (full-load hold), source_folder() falls back
+    // to the destination and would flip export-as loose
+    // handling (backups) into in-place handling (pack/
+    // restore). The recorded source path decides.
+    let dest_is_source = match &mod_data.source_folder {
+        Some(recorded) => recorded == &folder || same_path(recorded, &folder),
+        None => same_path(&source, &folder),
+    };
     // Voiceovers from destination and source folders alike
     // (Export-as/import: the loose Dialog/ tree lives in
     // the source, the pak is generated in the destination).
@@ -1484,6 +1557,7 @@ pub(super) fn export_sources(
                     lang,
                     dest: local.join(format!("{}.pak", lang.pak_stem())),
                     dialogs: vec![dialog],
+                    held: Vec::new(),
                 }),
             }
         }
@@ -1493,7 +1567,7 @@ pub(super) fn export_sources(
     let data = mod_data.data_dir_in(game_dir);
     let generated = generated_inners(mod_data, game_dir);
     let mut loose_files: Vec<LooseFile> = Vec::new();
-    let mut loose_conflicts: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut loose_conflicts: Vec<LooseConflict> = Vec::new();
     let mut data_roots: Vec<(PathBuf, bool)> = child_dirs_ci(&folder, "Data")
         .into_iter()
         .map(|d| (d, true))
@@ -1526,6 +1600,8 @@ pub(super) fn export_sources(
                 file,
                 root: root.clone(),
                 remove_after: *is_dest,
+                held: None,
+                held_rel: None,
             };
             let rel = loose.rel();
             if !loose_data_included(root, &rel) {
@@ -1536,7 +1612,11 @@ pub(super) fn export_sources(
             // beside the parsed version: parsed wins, the
             // loose copy is preserved as a backup + warning.
             if !is_dest && generated.contains(&canonical_inner_path(&rel).to_lowercase()) {
-                loose_conflicts.push((loose.file, PathBuf::from("Data").join(&rel)));
+                loose_conflicts.push(LooseConflict {
+                    file: Some(loose.file),
+                    held: None,
+                    rel: PathBuf::from("Data").join(&rel),
+                });
                 continue;
             }
             loose_seen.insert(loose.file.clone());
@@ -1570,8 +1650,165 @@ pub(super) fn export_sources(
                         .is_ok_and(|bytes| represented_loc_entry(mod_data, None, &rel_str, &bytes))
                 {
                     let dest_rel = PathBuf::from("Localization").join(rel);
-                    loose_conflicts.push((file, dest_rel));
+                    loose_conflicts.push(LooseConflict {
+                        file: Some(file),
+                        held: None,
+                        rel: dest_rel,
+                    });
                 }
+            }
+        }
+    }
+
+    // Held loose fallback (full-load loose hold): a held
+    // file takes part only when its disk file is gone —
+    // from the source folder, and for packing phases from
+    // the destination too (a destination loose file
+    // already packs; adding the held copy would double-
+    // pack or collide). Disk present = precedence exactly
+    // as before the hold existed. Classification mirrors
+    // the disk paths above: Data packable packs, generated
+    // collisions back up (export-as) or pack (in place),
+    // language-folder tables pack into the loc pak,
+    // Dialog oggs into the voice pak, everything else
+    // restores/carries as a loose file.
+    let mut held_memory_loose: Vec<CarriedEntry> = Vec::new();
+    if !mod_data.held_loose.is_empty() {
+        let disk_dests = |root: &Path| -> HashSet<String> {
+            let mut files = Vec::new();
+            crate::pak::collect_files(root, &mut files);
+            files
+                .iter()
+                .filter_map(|file| file.strip_prefix(root).ok())
+                .map(|rel| crate::util::slash_path(rel).to_lowercase())
+                .collect()
+        };
+        let source_dests = disk_dests(&source);
+        let dest_dests = if dest_is_source {
+            HashSet::new()
+        } else {
+            disk_dests(&folder)
+        };
+        for held in &mod_data.held_loose {
+            let key = held.dest.to_lowercase();
+            if source_dests.contains(&key) {
+                continue;
+            }
+            let on_dest = dest_dests.contains(&key);
+            let restore_loose = |held: &HeldLooseFile| CarriedEntry {
+                dest: held.dest.clone(),
+                origin: None,
+                data: std::sync::Arc::clone(&held.data),
+            };
+            match held.top() {
+                "Data" => {
+                    let rel = held.inner().to_owned();
+                    if loose_data_included_size(&rel, Some(held.data.len() as u64)) {
+                        if on_dest {
+                            continue;
+                        }
+                        if !dest_is_source
+                            && generated.contains(&canonical_inner_path(&rel).to_lowercase())
+                        {
+                            loose_conflicts.push(LooseConflict {
+                                file: None,
+                                held: Some(std::sync::Arc::clone(&held.data)),
+                                rel: PathBuf::from("Data").join(&rel),
+                            });
+                        } else {
+                            loose_files.push(LooseFile {
+                                file: source.join(&held.dest),
+                                root: source.join("Data"),
+                                remove_after: false,
+                                held: Some(std::sync::Arc::clone(&held.data)),
+                                held_rel: Some(rel),
+                            });
+                        }
+                    } else if rel.contains('/') {
+                        // Excluded binary (non-empty .tbl,
+                        // nested shape): carries/restores
+                        // loose, like carry_nonloadable_loose.
+                        held_memory_loose.push(restore_loose(held));
+                    }
+                    // Top-level excluded Data files are
+                    // dropped by export-as and left in
+                    // place on disk; held mirrors that.
+                }
+                "Localization" => {
+                    let inner = held.inner().to_owned();
+                    let first = inner.split('/').next().unwrap_or_default().to_owned();
+                    let lang_folder = first
+                        .to_lowercase()
+                        .strip_suffix("_xml")
+                        .and_then(Language::from_any);
+                    let dialog_lang = if first.eq_ignore_ascii_case("Dialog") {
+                        Some(Language::ENGLISH)
+                    } else {
+                        Language::from_any(&first).filter(|_| {
+                            inner
+                                .split('/')
+                                .nth(1)
+                                .is_some_and(|seg| seg.eq_ignore_ascii_case("Dialog"))
+                        })
+                    };
+                    if let Some(lang) = lang_folder {
+                        let rel = inner[first.len() + 1..].to_owned();
+                        let represented = crate::util::ends_with_ignore_case(&rel, ".xml")
+                            && represented_loc_entry(mod_data, None, &inner, &held.data);
+                        if represented {
+                            if on_dest {
+                                continue;
+                            }
+                            if dest_is_source {
+                                held_memory_loose.push(restore_loose(held));
+                            } else {
+                                loose_conflicts.push(LooseConflict {
+                                    file: None,
+                                    held: Some(std::sync::Arc::clone(&held.data)),
+                                    rel: PathBuf::from(&held.dest),
+                                });
+                            }
+                        } else if !on_dest
+                            && let Some(loc) = localization.iter_mut().find(|loc| loc.lang == lang)
+                        {
+                            loc.held.push((rel, std::sync::Arc::clone(&held.data)));
+                        } else if dest_is_source {
+                            held_memory_loose.push(restore_loose(held));
+                        }
+                        // No pool language: export-as drops
+                        // the folder on disk too; mirror it.
+                    } else if let Some(lang) = dialog_lang
+                        && crate::util::ends_with_ignore_case(&inner, ".ogg")
+                    {
+                        if on_dest {
+                            continue;
+                        }
+                        let lower = inner.to_lowercase();
+                        let rel = lower
+                            .find("/dialog/")
+                            .map(|at| inner[at + "/dialog/".len()..].to_owned())
+                            .or_else(|| {
+                                lower
+                                    .starts_with("dialog/")
+                                    .then(|| inner["dialog/".len()..].to_owned())
+                            })
+                            .unwrap_or_else(|| inner.clone());
+                        match voiceovers.iter_mut().find(|v| v.lang == lang) {
+                            Some(voice) => {
+                                voice.held.push((rel, std::sync::Arc::clone(&held.data)));
+                            }
+                            None => voiceovers.push(VoiceSource {
+                                lang,
+                                dest: local.join(format!("{}.pak", lang.pak_stem())),
+                                dialogs: Vec::new(),
+                                held: vec![(rel, std::sync::Arc::clone(&held.data))],
+                            }),
+                        }
+                    } else {
+                        held_memory_loose.push(restore_loose(held));
+                    }
+                }
+                _ => held_memory_loose.push(restore_loose(held)),
             }
         }
     }
@@ -1777,7 +2014,7 @@ pub(super) fn export_sources(
     // origin-less Localization entries land as loose
     // files. Represented-only groups create nothing:
     // their content regenerates from the pools.
-    let mut memory_loose: Vec<CarriedEntry> = Vec::new();
+    let mut memory_loose: Vec<CarriedEntry> = held_memory_loose;
     for entry in &mod_data.carried {
         let (kind, rel_dir, dest_stem) = match entry.top() {
             "Data" => {
@@ -1884,6 +2121,11 @@ pub(super) fn export_sources(
         for entry in &mod_data.carried {
             if entry.top() == "Data" {
                 note(entry.inner());
+            }
+        }
+        for held in &mod_data.held_loose {
+            if held.top() == "Data" {
+                note(held.inner());
             }
         }
         if !renames.is_empty() {
@@ -2240,17 +2482,34 @@ pub fn export_mod_with_options_progress(
         }
         // Loose files parsed content overrode: preserved in
         // the destination backups folder, named in warnings.
-        for (file, rel) in &sources.loose_conflicts {
+        for conflict in &sources.loose_conflicts {
+            let rel = &conflict.rel;
             let target = folder.join("modforge-loose-backups").join(rel);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let target = if target.exists() && hash_file(&target).ok() != hash_file(file).ok() {
+            let held_fingerprint = conflict
+                .held
+                .as_ref()
+                .map(|bytes| Fingerprint::of_bytes(bytes));
+            let differs = target.exists()
+                && match (&conflict.file, &held_fingerprint) {
+                    (Some(file), _) => hash_file(&target).ok() != hash_file(file).ok(),
+                    (None, Some(fingerprint)) => hash_file(&target).ok() != Some(*fingerprint),
+                    (None, None) => false,
+                };
+            let target = if differs {
                 unique_sibling(&target)
             } else {
                 target
             };
-            std::fs::copy(file, &target)?;
+            match (&conflict.file, &conflict.held) {
+                (Some(file), _) => {
+                    std::fs::copy(file, &target)?;
+                }
+                (None, Some(bytes)) => std::fs::write(&target, bytes)?,
+                (None, None) => {}
+            }
             warnings.push(format!(
                 "loose file {} collides with parsed content; parsed version wins, loose copy preserved in {}",
                 rel.display(),
@@ -3248,13 +3507,32 @@ fn pack_localization(
             }
         }
         folders.extend(dest_folders.iter().cloned());
-        if !folders.is_empty() {
+        if !folders.is_empty() || !loc.held.is_empty() {
             // Loose duplicates of the model (hand-named table
             // beside the generated one) stay loose, not packed
             // as a second copy of every key. Destination
             // staging folder last: the generated table wins.
             let generated = format!("text__{}.xml", mod_data.id);
             let mut lists = Vec::new();
+            if !loc.held.is_empty() {
+                // Held loose tables first: destination
+                // staging (generated) still wins, exactly
+                // like a source loose folder.
+                let generated = format!("text__{}.xml", mod_data.id);
+                lists.push(
+                    loc.held
+                        .iter()
+                        .filter(|(name, data)| {
+                            name.rsplit('/')
+                                .next()
+                                .unwrap_or(name)
+                                .eq_ignore_ascii_case(&generated)
+                                || !represented_loc_entry(mod_data, Some(lang), name, data)
+                        })
+                        .map(|(name, data)| (canonical_inner_path(name), data.to_vec()))
+                        .collect::<PakEntries>(),
+                );
+            }
             for folder in &folders {
                 lists.push(
                     folder_entries(folder, |_| true)?
@@ -3383,7 +3661,16 @@ fn pack_voiceovers(
         // Dialog/ + <Language>/Dialog/): identical duplicates
         // dedupe, differing ones already failed the collision
         // check before any pak was written.
-        let mut entries = Vec::new();
+        let mut entries: PakEntries = voice
+            .held
+            .iter()
+            .map(|(inner, bytes)| {
+                (
+                    canonical_inner_path(&format!("Dialog/{inner}")),
+                    bytes.to_vec(),
+                )
+            })
+            .collect();
         for dialog in &voice.dialogs {
             entries.extend(folder_entries(dialog, |rel| {
                 crate::util::ends_with_ignore_case(rel, ".ogg")
@@ -3392,7 +3679,9 @@ fn pack_voiceovers(
         if entries.is_empty() {
             continue;
         }
-        for (name, _) in &mut entries {
+        // Held entries already carry the Dialog/ prefix;
+        // disk folder entries get it here.
+        for (name, _) in entries.iter_mut().skip(voice.held.len()) {
             *name = canonical_inner_path(&format!("Dialog/{name}"));
         }
         let source_paks =
@@ -3422,6 +3711,12 @@ fn pack_voiceovers(
 /// Non-empty loose `.tbl` stays excluded so real binary tables
 /// never pack by accident.
 fn loose_data_included(data: &Path, rel: &str) -> bool {
+    loose_data_included_size(rel, std::fs::metadata(data.join(rel)).ok().map(|m| m.len()))
+}
+
+/// [`loose_data_included`] with the file size known (held
+/// bytes): the 0-byte patch-`.tbl` rule needs it.
+fn loose_data_included_size(rel: &str, size: Option<u64>) -> bool {
     let starts_ci = |prefix: &str| {
         rel.get(..prefix.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
@@ -3433,7 +3728,7 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
         return crate::util::ends_with_ignore_case(rel, ".xml")
             || (crate::util::ends_with_ignore_case(rel, ".tbl")
                 && is_patch_table_name(rel)
-                && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0));
+                && size == Some(0));
     }
     true
 }
@@ -3462,7 +3757,8 @@ fn pack_loose_data(
         .iter()
         .filter_map(|loose_file| {
             let rel = loose_file.rel();
-            loose_data_included(&loose_file.root, &rel)
+            loose_file
+                .included(&rel)
                 .then(|| renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems))
         })
         .collect();
@@ -3526,10 +3822,13 @@ fn pack_loose_data(
     let mut entries = merge_entries_later_wins(vec![held, disk]);
     for loose_file in files {
         let rel = loose_file.rel();
-        if loose_data_included(&loose_file.root, &rel) {
+        if loose_file.included(&rel) {
             entries.push((
                 renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems),
-                std::fs::read(&loose_file.file)?,
+                match &loose_file.held {
+                    Some(bytes) => bytes.to_vec(),
+                    None => std::fs::read(&loose_file.file)?,
+                },
             ));
         }
     }
@@ -3569,7 +3868,7 @@ fn pack_loose_data(
             continue;
         }
         let rel = loose_file.rel();
-        if loose_data_included(&loose_file.root, &rel) {
+        if loose_file.held.is_none() && loose_file.included(&rel) {
             let _ = std::fs::remove_file(&loose_file.file);
         }
     }

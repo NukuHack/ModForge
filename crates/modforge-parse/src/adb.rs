@@ -2110,6 +2110,9 @@ pub struct CollectedAdb {
     pub pak: Option<std::path::PathBuf>,
     /// File size in bytes (entry size in a pak, file size loose).
     pub size: u64,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: raw-read fallback, disk wins.
+    pub held: Option<std::sync::Arc<[u8]>>,
     pub db: AnimDb,
     /// What an edited save drops/moves vs the original bytes
     /// (comments, CRLF, …); see `CollectedMaterial::lossy`.
@@ -2131,6 +2134,9 @@ impl crate::pak::Collected for CollectedAdb {
     }
     fn size(&self) -> u64 {
         self.size
+    }
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.held.clone()
     }
 }
 
@@ -2161,6 +2167,7 @@ pub fn collect_adbs(root: &std::path::Path) -> (Vec<CollectedAdb>, usize) {
                 loose: Some(path.to_path_buf()),
                 pak: None,
                 size: bytes.len() as u64,
+                held: None,
                 lossy: if db.preserves_trivia() {
                     Vec::new()
                 } else {
@@ -2182,6 +2189,7 @@ fn collect_adb_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedAdb>) -> u
             loose: None,
             pak: Some(pak.to_path_buf()),
             size: bytes.len() as u64,
+            held: None,
             lossy: if db.preserves_trivia() {
                 Vec::new()
             } else {

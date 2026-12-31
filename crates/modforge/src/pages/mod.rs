@@ -329,6 +329,9 @@ pub struct KindCollect {
     /// lives outside Data. `None` = collect `root` as-is
     /// (mod folder / custom path).
     pub audio_game_dir: Option<PathBuf>,
+    /// Held bytes when the source is a full-loaded mod:
+    /// kinds list from memory whatever disk no longer has.
+    pub held: Option<modforge_core::held_kinds::HeldSnapshot>,
     /// (token, folder, mod id, include entities)
     pub scripts: Option<(LoadToken<PageSource>, PathBuf, String, bool)>,
 }
@@ -344,10 +347,20 @@ impl KindCollect {
             adb,
             audio,
             audio_game_dir,
+            held,
             scripts,
         } = self;
         if files.is_some() || textures.is_some() {
-            let (entries, skipped) = modforge_core::files::collect_file_index(&root);
+            let (entries, mut skipped) = modforge_core::files::collect_file_index(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    modforge_core::held_kinds::merge_held_files(entries, snap)
+                }
+                None => entries,
+            };
             if let Some(token) = files {
                 let _ = tx.send(JobMsg::FilesLoaded(
                     FilesTarget::Shared,
@@ -370,7 +383,19 @@ impl KindCollect {
             }
         }
         if let Some(token) = materials {
-            let (entries, skipped) = modforge_core::material::collect_materials(&root);
+            let (entries, mut skipped) = modforge_core::material::collect_materials(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    let (entries, held_skipped) =
+                        modforge_core::held_kinds::merge_held_materials(entries, snap);
+                    skipped += held_skipped;
+                    entries
+                }
+                None => entries,
+            };
             let _ = tx.send(JobMsg::MaterialsLoaded(
                 token,
                 label.clone(),
@@ -380,7 +405,19 @@ impl KindCollect {
             ));
         }
         if let Some(token) = adb {
-            let (entries, skipped) = modforge_core::adb::collect_adbs(&root);
+            let (entries, mut skipped) = modforge_core::adb::collect_adbs(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    let (entries, held_skipped) =
+                        modforge_core::held_kinds::merge_held_adbs(entries, snap);
+                    skipped += held_skipped;
+                    entries
+                }
+                None => entries,
+            };
             let _ = tx.send(JobMsg::AdbLoaded(
                 token,
                 label.clone(),
@@ -390,15 +427,29 @@ impl KindCollect {
             ));
         }
         if let Some(token) = audio {
-            let (entries, skipped) = match &audio_game_dir {
+            let (entries, mut skipped) = match &audio_game_dir {
                 Some(game_dir) => modforge_core::audio::collect_audio_game(game_dir),
                 None => modforge_core::audio::collect_audio(&root),
+            };
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    modforge_core::held_kinds::merge_held_audio(entries, snap)
+                }
+                None => entries,
             };
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         }
         if let Some((token, folder, mod_id, include_entities)) = scripts {
-            let payload =
-                scripts::collect_scripts_payload(&folder, token, &mod_id, include_entities);
+            let payload = scripts::collect_scripts_payload(
+                &folder,
+                token,
+                &mod_id,
+                include_entities,
+                held.as_ref(),
+            );
             let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
         }
     }
@@ -506,13 +557,15 @@ pub trait EntryDoc: modforge_core::pak::Collected {
     /// This entry as the Files index row the raw section
     /// renders (same file its list selected).
     fn indexed_file(&self) -> modforge_core::files::IndexedFile {
-        modforge_core::files::IndexedFile::from_parts(
+        let mut file = modforge_core::files::IndexedFile::from_parts(
             modforge_core::pak::Collected::pak(self).map(std::path::Path::to_path_buf),
             modforge_core::pak::Collected::source(self).to_owned(),
             modforge_core::pak::Collected::inner(self).to_owned(),
             modforge_core::pak::Collected::size(self),
             modforge_core::pak::Collected::loose(self).map(std::path::Path::to_path_buf),
-        )
+        );
+        file.held = modforge_core::pak::Collected::held(self);
+        file
     }
     /// What a reserializing save drops/moves vs the original
     /// bytes; cleared once such a save lands (the new file
@@ -1185,6 +1238,19 @@ fn kind_toolbar(
 }
 
 impl App {
+    /// Held bytes for a mod source (full-loaded mods only:
+    /// a metadata mod holds nothing, and Browser kind
+    /// loads do not full-load it — Load all kinds does).
+    pub fn held_snapshot(
+        &self,
+        source: &PageSource,
+    ) -> Option<modforge_core::held_kinds::HeldSnapshot> {
+        let index = source.mod_index()?;
+        let m = self.forge.as_ref()?.mods.get(index)?;
+        let snap = modforge_core::held_kinds::HeldSnapshot::of(m);
+        (!snap.is_empty()).then_some(snap)
+    }
+
     /// Resolve a kind selector source to its collect root,
     /// warning once when no game directory is configured (the
     /// four kinds' `load_*_source` each copied this match).

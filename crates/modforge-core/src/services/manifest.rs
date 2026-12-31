@@ -1,7 +1,7 @@
 use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
 use crate::localization::load_localizations_with_trivia;
-use crate::model::{CarriedEntry, Icon, ModData, ModLoadLevel};
+use crate::model::{CarriedEntry, HeldLooseFile, Icon, ModData, ModLoadLevel};
 use crate::paths::{canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner};
 use crate::util::random_string;
 use crate::xml::trivia::TypedTrivia;
@@ -792,6 +792,8 @@ fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
     mod_data.content = inventory.counts;
     mod_data.pak_bytes = inventory.pak_bytes;
     mod_data.largest_pak = inventory.largest_pak;
+    mod_data.loose_bytes = inventory.loose_bytes;
+    mod_data.largest_loose = inventory.largest_loose;
     mod_data.skipped_pak_entries = mod_data.skipped_pak_entries.max(inventory.unreadable_paks);
     for warning in inventory.warnings {
         if !mod_data.load_warnings.contains(&warning) {
@@ -924,6 +926,154 @@ pub fn collect_carried_from_paks(
     (carried, skipped, warnings)
 }
 
+/// Hold every loose file of a mod folder in memory:
+/// non-pak files under `Data/`/`Localization/` (case
+/// variants merged, `Data/_stage` excluded) plus root
+/// files except the model-generated manifest/config.
+/// Paks are not held as files — their unrepresented
+/// entries are [`CarriedEntry`]s. Symlinks are not
+/// followed (target could live outside the mod) and
+/// unreadable files warn by name: a held set that quietly
+/// missed a file would lose it on delete-then-export.
+/// Case-variant duplicates of one destination keep the
+/// canonical-spelling copy and warn.
+#[must_use]
+pub fn collect_held_loose(mod_path: &Path) -> (Vec<HeldLooseFile>, Vec<String>) {
+    let mut warnings = Vec::new();
+    // (dest, path, canonical-spelling rank)
+    let mut found: Vec<(String, PathBuf, usize)> = Vec::new();
+    fn walk(
+        dir: &Path,
+        top: &str,
+        rank: usize,
+        found: &mut Vec<(String, PathBuf, usize)>,
+        warnings: &mut Vec<String>,
+    ) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        entries.sort();
+        for path in entries {
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if meta.file_type().is_symlink() {
+                warnings.push(format!(
+                    "symlink {} is not held in memory (target could live outside the mod)",
+                    path.display()
+                ));
+                continue;
+            }
+            if meta.is_dir() {
+                if top == "Data" && name.eq_ignore_ascii_case("_stage") {
+                    continue;
+                }
+                walk(&path, &format!("{top}/{name}"), rank, found, warnings);
+            } else if meta.is_file() {
+                if crate::util::ends_with_ignore_case(&name, ".pak") {
+                    continue;
+                }
+                let dest = format!("{top}/{name}");
+                let inner = dest.split_once('/').map_or(dest.as_str(), |(_, i)| i);
+                if top.starts_with("Data") && is_stage_inner(inner) {
+                    continue;
+                }
+                found.push((dest, path, rank));
+            }
+        }
+    }
+    for (top, dirs) in [
+        ("Data", child_dirs_ci(mod_path, "Data")),
+        ("Localization", child_dirs_ci(mod_path, "Localization")),
+    ] {
+        for dir in dirs {
+            let canonical = dir.file_name().is_some_and(|n| n.to_string_lossy() == top);
+            walk(
+                &dir,
+                top,
+                usize::from(!canonical),
+                &mut found,
+                &mut warnings,
+            );
+        }
+    }
+    // Root files (top level only, like the inventory).
+    let mut root: Vec<PathBuf> = std::fs::read_dir(mod_path)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    root.sort();
+    for path in root {
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if meta.file_type().is_symlink() {
+            if !name.eq_ignore_ascii_case("Data") && !name.eq_ignore_ascii_case("Localization") {
+                warnings.push(format!(
+                    "symlink {} is not held in memory (target could live outside the mod)",
+                    path.display()
+                ));
+            }
+            continue;
+        }
+        if !meta.is_file()
+            || crate::util::ends_with_ignore_case(&name, ".pak")
+            || name.eq_ignore_ascii_case("mod.manifest")
+            || name.eq_ignore_ascii_case("mod.cfg")
+        {
+            continue;
+        }
+        found.push((name, path, 0));
+    }
+    // Canonicalize the top + known inner folders; dedupe
+    // case-insensitively, canonical spelling first.
+    let mut mapped: Vec<(String, PathBuf, usize)> = found
+        .into_iter()
+        .map(|(dest, path, rank)| {
+            let dest = match dest.split_once('/') {
+                Some((top, inner)) => {
+                    let top = if top.eq_ignore_ascii_case("Data") {
+                        "Data"
+                    } else {
+                        "Localization"
+                    };
+                    format!("{top}/{}", canonical_inner_path(inner))
+                }
+                None => dest,
+            };
+            (dest, path, rank)
+        })
+        .collect();
+    mapped.sort_by_key(|entry| (entry.2, entry.0.to_lowercase()));
+    let mut held: Vec<HeldLooseFile> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (dest, path, _) in mapped {
+        if !seen.insert(dest.to_lowercase()) {
+            warnings.push(format!(
+                "loose file {} duplicates {dest} under another casing; only one copy is held in memory",
+                path.display()
+            ));
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => held.push(HeldLooseFile::new(dest, bytes)),
+            Err(e) => warnings.push(format!(
+                "loose file {} could not be read ({e}); it is not held in memory",
+                path.display()
+            )),
+        }
+    }
+    held.sort_by_key(|entry| entry.dest.to_lowercase());
+    (held, warnings)
+}
+
 /// Every pak of a mod folder as `(path, top, origin)`:
 /// Data/Localization trees (nested paks included, as
 /// merge discovery expands them) plus root paks as Data.
@@ -981,10 +1131,10 @@ fn mod_paks(mod_path: &Path) -> Vec<(PathBuf, String, String)> {
 /// load, naming the pak: loading proceeds, but the user
 /// hears about the RAM before it is spent.
 pub const LARGE_PAK_BYTES: u64 = 100 * 1024 * 1024;
-/// A mod whose paks total over this size (1 GiB) refuses
+/// A mod whose paks + loose files total over this size (1 GiB) refuses
 /// full load without an explicit user confirmation
 /// (GUI popup / `--allow-large-mod`): a full load holds
-/// the mod's pak content in RAM.
+/// the mod's pak and loose content in RAM.
 pub const HUGE_MOD_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Whether a full load may proceed for an over-limit mod.
@@ -1003,21 +1153,36 @@ pub enum LargeModLoad {
 pub struct TooLargeMod {
     pub id: String,
     pub pak_bytes: u64,
+    pub loose_bytes: u64,
     pub largest_pak: Option<(String, u64)>,
+    pub largest_loose: Option<(String, u64)>,
+}
+
+impl TooLargeMod {
+    /// Pak + loose bytes a full load would hold.
+    #[must_use]
+    pub const fn load_bytes(&self) -> u64 {
+        self.pak_bytes + self.loose_bytes
+    }
 }
 
 impl std::fmt::Display for TooLargeMod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "mod '{}' has {} of pak files (over the {} in-memory load limit); \
+            "mod '{}' has {} of pak + loose files (over the {} in-memory load limit); \
              a full load holds its content in RAM — confirm to load it anyway",
             self.id,
-            format_bytes(self.pak_bytes),
+            format_bytes(self.load_bytes()),
             format_bytes(HUGE_MOD_BYTES),
         )?;
         if let Some((name, size)) = &self.largest_pak {
             write!(f, "; largest pak {name} is {}", format_bytes(*size))?;
+        }
+        if let Some((name, size)) = &self.largest_loose
+            && *size > LARGE_PAK_BYTES
+        {
+            write!(f, "; largest loose file {name} is {}", format_bytes(*size))?;
         }
         Ok(())
     }
@@ -1041,24 +1206,19 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Pak byte totals of a mod folder from file sizes only
-/// (the metadata scan's inventory numbers, recomputed
-/// cheaply for a checked load).
-fn pak_size_totals(mod_path: &Path) -> (u64, Option<(String, u64)>) {
-    let mut total = 0u64;
-    let mut largest: Option<(String, u64)> = None;
-    for (pak, _, _) in mod_paks(mod_path) {
-        let size = std::fs::metadata(&pak).map_or(0, |m| m.len());
-        total += size;
-        let name = pak
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if largest.as_ref().is_none_or(|(_, s)| size > *s) {
-            largest = Some((name, size));
-        }
-    }
-    (total, largest)
+/// Pak + loose byte totals of a mod folder from file
+/// sizes only (the metadata scan's inventory numbers,
+/// recomputed for a checked load).
+type LoadSizeTotals = (u64, u64, Option<(String, u64)>, Option<(String, u64)>);
+
+fn load_size_totals(mod_path: &Path) -> LoadSizeTotals {
+    let inventory = crate::inventory::collect_mod_inventory(mod_path);
+    (
+        inventory.pak_bytes,
+        inventory.loose_bytes,
+        inventory.largest_pak,
+        inventory.largest_loose,
+    )
 }
 
 /// The >100 MiB single-pak warning, when the largest pak
@@ -1076,6 +1236,20 @@ pub fn large_pak_warning(largest_pak: &Option<(String, u64)>) -> Option<String> 
     })
 }
 
+/// The >100 MiB single-loose-file warning, same policy
+/// as [`large_pak_warning`]: a full load holds the file.
+#[must_use]
+pub fn large_loose_warning(largest_loose: &Option<(String, u64)>) -> Option<String> {
+    let (name, size) = largest_loose.as_ref()?;
+    (*size > LARGE_PAK_BYTES).then(|| {
+        format!(
+            "loose file {name} is {} (over {}); loading it into memory",
+            format_bytes(*size),
+            format_bytes(LARGE_PAK_BYTES)
+        )
+    })
+}
+
 /// Full load with the size guard: an over-1 GiB mod
 /// returns [`TooLargeMod`] unless `large` is
 /// [`LargeModLoad::Allow`] (the user's confirmation).
@@ -1084,12 +1258,14 @@ pub fn load_mod_checked(
     loading: IconLoading,
     large: LargeModLoad,
 ) -> std::result::Result<ModData, TooLargeMod> {
-    let (pak_bytes, largest_pak) = pak_size_totals(mod_path);
-    if pak_bytes > HUGE_MOD_BYTES && large == LargeModLoad::Refuse {
+    let (pak_bytes, loose_bytes, largest_pak, largest_loose) = load_size_totals(mod_path);
+    if pak_bytes + loose_bytes > HUGE_MOD_BYTES && large == LargeModLoad::Refuse {
         return Err(TooLargeMod {
             id: load_mod_manifest(mod_path).id,
             pak_bytes,
+            loose_bytes,
             largest_pak,
+            largest_loose,
         });
     }
     let mut mod_data = load_mod_with_icon_loading(mod_path, loading);
@@ -1153,6 +1329,16 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
     let (carried, carried_skipped, carried_warnings) =
         collect_carried_from_paks(&mod_paks(mod_path), mod_data.icons());
     mod_data.carried = carried;
+    // Hold loose files too, in their own field: deleting
+    // the folder after a full load loses neither pak
+    // entries nor loose Data/Localization/root files.
+    let (held_loose, held_warnings) = collect_held_loose(mod_path);
+    mod_data.held_loose = held_loose;
+    for warning in held_warnings {
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
+    }
     // One incomplete-load count: the same unreadable pak
     // is seen by both the item load and the carried load,
     // so take the larger, never the sum.
@@ -1171,10 +1357,16 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
         }
     }
     fill_inventory(&mut mod_data, mod_path);
-    if let Some(warning) = large_pak_warning(&mod_data.largest_pak)
-        && !mod_data.load_warnings.contains(&warning)
+    for warning in [
+        large_pak_warning(&mod_data.largest_pak),
+        large_loose_warning(&mod_data.largest_loose),
+    ]
+    .into_iter()
+    .flatten()
     {
-        mod_data.load_warnings.push(warning);
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
     }
     mod_data.load_level = ModLoadLevel::Full;
     mod_data
@@ -1227,16 +1419,20 @@ impl ModData {
         }
         // Size guard from recorded totals; a manifest-only
         // mod has none yet, so measure before deciding.
-        if self.pak_bytes == 0 {
-            let (pak_bytes, largest_pak) = pak_size_totals(&source);
+        if self.load_bytes() == 0 {
+            let (pak_bytes, loose_bytes, largest_pak, largest_loose) = load_size_totals(&source);
             self.pak_bytes = pak_bytes;
+            self.loose_bytes = loose_bytes;
             self.largest_pak = largest_pak;
+            self.largest_loose = largest_loose;
         }
-        if self.pak_bytes > HUGE_MOD_BYTES && !self.allow_large_load {
+        if self.load_bytes() > HUGE_MOD_BYTES && !self.allow_large_load {
             let error = TooLargeMod {
                 id: self.id.clone(),
                 pak_bytes: self.pak_bytes,
+                loose_bytes: self.loose_bytes,
                 largest_pak: self.largest_pak.clone(),
+                largest_loose: self.largest_loose.clone(),
             };
             let warning = error.to_string();
             if !self.load_warnings.contains(&warning) {

@@ -185,6 +185,7 @@ fn row(inner: &str, source: &str, localization: bool) -> CollectedAudio {
         loose: None,
         size: 1,
         localization,
+        held: None,
     }
 }
 

@@ -1567,6 +1567,7 @@ impl App {
                     loose: entry.loose.clone(),
                     size: entry.size,
                     localization: false,
+                    held: entry.held.clone(),
                 };
                 self.audio_player_bar(ui, &audio);
             }
@@ -3946,10 +3947,20 @@ impl App {
         } else {
             None
         };
+        let held = self.held_snapshot(&source);
         match target {
             FilesTarget::Shared => {
                 crate::jobs::spawn_gated!(self, self.files.load_gate, source, |token, tx| {
-                    let (entries, skipped) = collect_file_index(&path);
+                    let (entries, mut skipped) = collect_file_index(&path);
+                    let entries = match &held {
+                        Some(snap) => {
+                            if !path.exists() {
+                                skipped = 0;
+                            }
+                            modforge_core::held_kinds::merge_held_files(entries, snap)
+                        }
+                        None => entries,
+                    };
                     let _ = tx.send(JobMsg::FilesLoaded(
                         target,
                         token,
@@ -3962,7 +3973,16 @@ impl App {
             }
             FilesTarget::Textures => {
                 crate::jobs::spawn_gated!(self, self.textures.load_gate, source, |token, tx| {
-                    let (entries, skipped) = collect_file_index(&path);
+                    let (entries, mut skipped) = collect_file_index(&path);
+                    let entries = match &held {
+                        Some(snap) => {
+                            if !path.exists() {
+                                skipped = 0;
+                            }
+                            modforge_core::held_kinds::merge_held_files(entries, snap)
+                        }
+                        None => entries,
+                    };
                     let _ = tx.send(JobMsg::FilesLoaded(
                         target,
                         token,

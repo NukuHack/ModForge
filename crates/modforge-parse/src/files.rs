@@ -112,6 +112,10 @@ pub struct IndexedFile {
     pub size: u64,
     /// Loose path on disk; `None` for pak entries.
     pub loose: Option<PathBuf>,
+    /// Held bytes when the source is a full-loaded mod
+    /// whose folder is gone (loose hold / carried pak
+    /// entry): read fallback only, disk wins when present.
+    pub held: Option<Arc<[u8]>>,
     kind: FileKind,
     /// Byte offset of the extension inside `inner`
     /// (`inner.len()` when none), computed once at index
@@ -137,6 +141,15 @@ impl IndexedFile {
         Self::new(pak.map(Arc::new), Arc::from(source), inner, size, loose)
     }
 
+    /// Build a held row (folder deleted after full load).
+    #[must_use]
+    pub fn from_held(source: String, inner: String, held: Arc<[u8]>) -> Self {
+        let size = held.len() as u64;
+        let mut file = Self::new(None, Arc::from(source), inner, size, None);
+        file.held = Some(held);
+        file
+    }
+
     fn new(
         pak: Option<Arc<PathBuf>>,
         source: Arc<str>,
@@ -152,6 +165,7 @@ impl IndexedFile {
             inner,
             size,
             loose,
+            held: None,
             kind,
             ext_start,
             dds_part,
@@ -467,6 +481,12 @@ fn index_pak(pak: &Path, source: &str) -> (Vec<IndexedFile>, usize) {
 /// pak entry). Oversized/missing entries are an error, never
 /// a silent empty file.
 pub fn read_indexed(file: &IndexedFile) -> Result<Vec<u8>> {
+    if let Some(held) = &file.held
+        && file.loose.as_ref().is_none_or(|path| !path.is_file())
+        && file.pak.as_ref().is_none_or(|path| !path.is_file())
+    {
+        return Ok(held.to_vec());
+    }
     if file.loose.is_none() && file.pak.is_none() {
         return Err(Error::msg(format!("no source for {}", file.inner)));
     }
@@ -487,6 +507,13 @@ pub fn read_indexed(file: &IndexedFile) -> Result<Vec<u8>> {
 /// paging without reading the whole file).
 pub fn read_indexed_prefix(file: &IndexedFile, limit: u64) -> Result<Vec<u8>> {
     use std::io::Read as _;
+    if let Some(held) = &file.held
+        && file.loose.as_ref().is_none_or(|path| !path.is_file())
+        && file.pak.as_ref().is_none_or(|path| !path.is_file())
+    {
+        let take = usize::try_from(limit).unwrap_or(usize::MAX).min(held.len());
+        return Ok(held[..take].to_vec());
+    }
     if let Some(path) = &file.loose {
         let mut data = Vec::new();
         std::fs::File::open(path)?

@@ -926,7 +926,9 @@ pub struct Icon {
 /// the mod folder after loading cannot lose content:
 /// export and merge fill from memory whatever disk no
 /// longer has (disk stays authoritative when present).
-/// Loose files are deliberately not held (see GUIDE).
+/// Loose files are held separately ([`HeldLooseFile`]):
+/// mixing them in here would silently change loose-vs-pak
+/// precedence on export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarriedEntry {
     /// Mod-relative destination, slash form, canonical
@@ -996,6 +998,53 @@ impl CarriedEntry {
     }
 }
 
+/// One loose file held in memory by a full load: every
+/// non-pak file under `Data/`/`Localization/` plus root
+/// files (manifest/config excluded — the model generates
+/// those). Distinct from [`CarriedEntry`] on purpose:
+/// export/Browser fall back to these bytes only when the
+/// disk file is gone, so loose-vs-pak precedence and
+/// packing semantics are exactly the disk ones whenever
+/// the folder still exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLooseFile {
+    /// Mod-relative destination, slash form, canonical
+    /// top casing: `Data/...`, `Localization/...`, or a
+    /// root filename.
+    pub dest: String,
+    /// File bytes, shared on clone.
+    pub data: std::sync::Arc<[u8]>,
+}
+
+impl HeldLooseFile {
+    #[must_use]
+    pub fn new(dest: String, data: Vec<u8>) -> Self {
+        Self {
+            dest,
+            data: data.into(),
+        }
+    }
+    /// Destination top folder (`Data`/`Localization`), or
+    /// `""` for a root file.
+    #[must_use]
+    pub fn top(&self) -> &str {
+        match self.dest.split_once('/') {
+            Some((top, _)) if top.eq_ignore_ascii_case("Data") => "Data",
+            Some((top, _)) if top.eq_ignore_ascii_case("Localization") => "Localization",
+            _ => "",
+        }
+    }
+    /// Inner path below the top folder (the whole dest
+    /// for a root file).
+    #[must_use]
+    pub fn inner(&self) -> &str {
+        match self.top() {
+            "" => &self.dest,
+            top => &self.dest[top.len() + 1..],
+        }
+    }
+}
+
 /// Trivia backing for one source table file (round-trip
 /// stage 4): the exact-projection document the rows at
 /// `source` were loaded from. Export patches edited rows
@@ -1016,7 +1065,8 @@ pub struct TableTrivia {
 /// `Metadata` only (manifest + config + content
 /// inventory); a `Full` load additionally holds the
 /// parsed item/localization/icon pools AND every pak
-/// entry no pool represents ([`CarriedEntry`]), so the
+/// entry no pool represents ([`CarriedEntry`]) and every
+/// loose file ([`HeldLooseFile`]), so the
 /// mod can be exported or merged after its folder is
 /// deleted. Full loads happen on demand
 /// (`ensure_content_loaded`) when a page or operation
@@ -1118,10 +1168,21 @@ pub struct ModData {
     /// full load (see [`CarriedEntry`]). Empty on a
     /// metadata load: the scan counts, it does not hold.
     pub carried: Vec<CarriedEntry>,
+    /// Loose files held as bytes by a full load (see
+    /// [`HeldLooseFile`]). Empty on a metadata load.
+    pub held_loose: Vec<HeldLooseFile>,
     /// Total pak file bytes in the mod folder, recorded
     /// by the inventory at both load levels (file sizes,
     /// no decompression): the >1 GiB full-load guard input.
     pub pak_bytes: u64,
+    /// Total loose (non-pak) file bytes under
+    /// `Data/`/`Localization/` + root, recorded by the
+    /// inventory: with `pak_bytes`, the >1 GiB full-load
+    /// guard input now that loose files are held too.
+    pub loose_bytes: u64,
+    /// Largest single loose file `(dest, bytes)`: the
+    /// >100 MiB load warning names it, like a pak.
+    pub largest_loose: Option<(String, u64)>,
     /// Largest single pak `(filename, bytes)`: the
     /// >100 MiB load warning names it.
     pub largest_pak: Option<(String, u64)>,
@@ -1165,7 +1226,10 @@ impl Clone for ModData {
             load_level: self.load_level,
             content: self.content,
             carried: self.carried.clone(),
+            held_loose: self.held_loose.clone(),
             pak_bytes: self.pak_bytes,
+            loose_bytes: self.loose_bytes,
+            largest_loose: self.largest_loose.clone(),
             largest_pak: self.largest_pak.clone(),
             allow_large_load: self.allow_large_load,
         }
@@ -1270,12 +1334,25 @@ impl ModData {
             || self.localizations.values().any(|m| !m.is_empty())
             || !self.icons.is_empty()
             || !self.carried.is_empty()
+            || !self.held_loose.is_empty()
     }
     /// Bytes held in carried pak entries (the RAM cost of
     /// a full load beyond the pools).
     #[must_use]
     pub fn carried_bytes(&self) -> usize {
         self.carried.iter().map(|e| e.data.len()).sum()
+    }
+    /// Bytes held in loose files (the other RAM cost of a
+    /// full load beyond the pools).
+    #[must_use]
+    pub fn held_loose_bytes(&self) -> usize {
+        self.held_loose.iter().map(|e| e.data.len()).sum()
+    }
+    /// On-disk bytes a full load would hold (paks + loose
+    /// files): the >1 GiB guard input.
+    #[must_use]
+    pub const fn load_bytes(&self) -> u64 {
+        self.pak_bytes + self.loose_bytes
     }
     /// Any content at all: parsed pools or inventoried
     /// files. A script/adb-only mod is content even with

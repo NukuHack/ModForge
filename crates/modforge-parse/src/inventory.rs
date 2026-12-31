@@ -192,6 +192,13 @@ pub struct ModInventory {
     pub pak_bytes: u64,
     /// Largest single pak `(filename, bytes)`, when any.
     pub largest_pak: Option<(String, u64)>,
+    /// Sum of loose (non-pak) file sizes a full load holds
+    /// (`Data/`/`Localization/` trees + root files,
+    /// manifest/config excluded): with `pak_bytes`, the
+    /// size-guard input.
+    pub loose_bytes: u64,
+    /// Largest single loose file `(dest, bytes)`, when any.
+    pub largest_loose: Option<(String, u64)>,
 }
 
 /// Strip a leading `Data/` (any casing/separator) so inner
@@ -406,6 +413,8 @@ struct Collector {
     warnings: Vec<String>,
     pak_bytes: u64,
     largest_pak: Option<(String, u64)>,
+    loose_bytes: u64,
+    largest_loose: Option<(String, u64)>,
 }
 
 impl Collector {
@@ -438,6 +447,17 @@ impl Collector {
     /// bookkeeping skipped; paks count as Data when
     /// `paks_as_data`, else skipped (loose source: paks are
     /// their own merge sources).
+    fn note_loose(&mut self, dest: String, size: u64) {
+        self.loose_bytes += size;
+        if self
+            .largest_loose
+            .as_ref()
+            .is_none_or(|(_, largest)| size > *largest)
+        {
+            self.largest_loose = Some((dest, size));
+        }
+    }
+
     fn add_root(&mut self, dir: &Path, paks_as_data: bool) {
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|rd| {
@@ -452,7 +472,7 @@ impl Collector {
                 continue;
             }
             let name = crate::util::os_string(file.file_name());
-            if is_bookkeeping_root(&name) {
+            if name.eq_ignore_ascii_case("mod.manifest") || name.eq_ignore_ascii_case("mod.cfg") {
                 continue;
             }
             if ends_with_ignore_case(&name, ".pak") {
@@ -460,7 +480,11 @@ impl Collector {
                     self.add_pak(&file, "Data");
                 }
             } else {
-                self.add(&name, true);
+                let size = std::fs::metadata(&file).map_or(0, |m| m.len());
+                self.note_loose(name.clone(), size);
+                if !is_bookkeeping_root(&name) {
+                    self.add(&name, true);
+                }
             }
         }
     }
@@ -532,6 +556,8 @@ impl Collector {
                     self.add_pak(&file, top);
                 }
             } else {
+                let size = std::fs::metadata(&file).map_or(0, |m| m.len());
+                self.note_loose(format!("{top}/{rel}"), size);
                 self.add_parts(top, &rel, true);
             }
         }
@@ -547,6 +573,8 @@ impl Collector {
             warnings: Vec::new(),
             pak_bytes: 0,
             largest_pak: None,
+            loose_bytes: 0,
+            largest_loose: None,
         }
     }
 
@@ -567,6 +595,8 @@ impl Collector {
             warnings: self.warnings,
             pak_bytes: self.pak_bytes,
             largest_pak: self.largest_pak,
+            loose_bytes: self.loose_bytes,
+            largest_loose: self.largest_loose,
         }
     }
 }

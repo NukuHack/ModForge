@@ -437,7 +437,7 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
     // Paks disk no longer has but memory does: rebuild
     // each source from its carried entries + the pool
     // rows whose origin pak it is. Exact split, no loss;
-    // loose files were never held and are the only gap.
+    // loose files ride the loose source's held bytes.
     let disk_labels: Vec<String> = discovery
         .paks
         .iter()
@@ -490,7 +490,7 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
             data,
             roots: Vec::new(),
             warnings: vec![format!(
-                "'{name}' was reconstructed from in-memory content (its folder is gone); loose files were not held."
+                "'{name}' was reconstructed from in-memory content (its folder is gone)."
             )],
         });
     }
@@ -500,14 +500,23 @@ fn sources_from(base: &ModData, game_dir: &str) -> Vec<MergeSource> {
         .filter(|entry| entry.top() != "Data")
         .cloned()
         .collect();
-    if discovery.has_loose || !memory_loose.is_empty() {
+    if discovery.has_loose || !memory_loose.is_empty() || !base.held_loose.is_empty() {
         let mut data = new_source_data(base, "loose_files", "Loose files");
         data.content =
             crate::inventory::collect_loose_inventory(&discovery.loose_inventory_roots).counts;
+        if data.content.is_empty() && !base.held_loose.is_empty() {
+            // Folder gone: inventory from held dests.
+            for held in &base.held_loose {
+                data.content
+                    .add(crate::inventory::classify_content(&held.dest));
+            }
+        }
         // Localization/root carried entries ride the loose
         // source: disk candidates win per dest, memory
-        // fills a deleted Localization pak.
+        // fills a deleted Localization pak. Held loose
+        // files ride it too, filling deleted loose files.
         data.carried = memory_loose;
+        data.held_loose.clone_from(&base.held_loose);
         sources.push(MergeSource {
             data,
             roots: discovery.loose_roots,
@@ -523,13 +532,13 @@ fn base_note(base: &ModData) -> String {
         .source_folder
         .as_ref()
         .is_some_and(|folder| !folder.is_dir())
-        && !base.carried.is_empty();
+        && (!base.carried.is_empty() || !base.held_loose.is_empty());
     format!(
         "Pak merge of '{}' ({}): config, localization and manifest carried from the original mod unchanged; the original folder was not modified.{}",
         base.title(),
         base.id,
         if reconstructed {
-            " Pak sources were reconstructed from in-memory content (the folder is gone); loose files were not held."
+            " Pak sources were reconstructed from in-memory content (the folder is gone)."
         } else {
             ""
         }

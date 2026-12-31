@@ -433,8 +433,23 @@ impl super::entry_page::EntryKind for AdbKind {
     fn badge(entry: &super::EntryState<Self::Doc>) -> Option<String> {
         Some(format!("{} frag", entry.collected.db.fragment_count()))
     }
-    fn collect(path: &std::path::Path) -> (Vec<super::EntryState<Self::Doc>>, usize) {
-        let (entries, skipped) = modforge_core::adb::collect_adbs(path);
+    fn collect(
+        path: &std::path::Path,
+        held: Option<&modforge_core::held_kinds::HeldSnapshot>,
+    ) -> (Vec<super::EntryState<Self::Doc>>, usize) {
+        let (entries, mut skipped) = modforge_core::adb::collect_adbs(path);
+        let entries = match held {
+            Some(snap) => {
+                if !path.exists() {
+                    skipped = 0;
+                }
+                let (entries, held_skipped) =
+                    modforge_core::held_kinds::merge_held_adbs(entries, snap);
+                skipped += held_skipped;
+                entries
+            }
+            None => entries,
+        };
         (
             entries.into_iter().map(super::AdbEntryState::new).collect(),
             skipped,

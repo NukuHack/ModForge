@@ -12,6 +12,9 @@ pub struct LuaScript {
     pub loose: Option<PathBuf>,
     /// Pak it was found in, when not loose.
     pub pak: Option<PathBuf>,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: read fallback, disk wins.
+    pub held: Option<std::sync::Arc<[u8]>>,
 }
 
 impl LuaScript {
@@ -28,6 +31,19 @@ impl LuaScript {
                 .eq_ignore_ascii_case(mod_id.as_bytes())
     }
     pub fn read(&self) -> std::io::Result<String> {
+        if let Some(path) = &self.loose
+            && path.is_file()
+        {
+            return std::fs::read_to_string(path);
+        }
+        if let Some(held) = &self.held {
+            return String::from_utf8(held.to_vec()).map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("script {} is not valid UTF-8: {e}", self.inner),
+                )
+            });
+        }
         if let Some(path) = &self.loose {
             return std::fs::read_to_string(path);
         }
@@ -63,6 +79,7 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
                 inner,
                 loose: Some(file.to_path_buf()),
                 pak: None,
+                held: None,
             })
         },
         |pak, names| {
@@ -72,6 +89,7 @@ pub fn collect_scripts(mod_folder: &Path) -> Vec<LuaScript> {
                     inner,
                     loose: None,
                     pak: Some(pak.to_path_buf()),
+                    held: None,
                 })
                 .collect()
         },
@@ -187,10 +205,14 @@ pub fn missing_load_script_refs<S: std::hash::BuildHasher>(
     let mut pak_wanted: Vec<(PathBuf, crate::util::FastMap<String, usize>)> = Vec::new();
     for script in scripts {
         let slot = slot_of[crate::util::lowercase_cow(&script.inner).as_ref()];
-        if let Some(path) = &script.loose {
+        if let Some(path) = &script.loose
+            && path.is_file()
+        {
             if let Ok(text) = std::fs::read_to_string(path) {
                 store(slot, load_script_refs(&text));
             }
+        } else if let Some(held) = &script.held {
+            store(slot, load_script_refs(&String::from_utf8_lossy(held)));
         } else if let Some(pak) = &script.pak {
             let key = crate::util::lowercase_cow(&script.inner).into_owned();
             match pak_wanted.iter_mut().find(|(p, _)| p == pak) {
