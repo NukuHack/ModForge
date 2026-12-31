@@ -586,7 +586,7 @@ What's actually missing:
 
 | Item | Effort | Gate / done means |
 |---|---|---|
-| Screenshots/GIF in README | S | 🖥️ Needs a real desktop session |
+| Screenshots/GIF in README | S | 🖥️ Needs a real desktop session. Headless tried 2026-12-31, not feasible in sandbox: Xvfb lacks libxkbcommon-x11 (GUI panics at startup), no Wayland compositor installed, egui_kittest snapshot needs wgpu deps not in tree. `scripts/capture-screenshots.py` instead: synthetic game/config in temp (no real data), launches the real binary, walks pages, captures via ffmpeg/grim/screencapture to `docs/screenshots/` |
 | Code signing / notarisation (SignPath.io free-for-OSS Windows, Apple Developer ID macOS; first-start instructions stay on release page until then) | M | External accounts/approval; CI wiring after |
 | Accessibility pass: landed 2026-12-30 (GUIDE) — F1 shortcuts list, focus ring (active fill + 2px accent stroke; TEXT-on-accent 1.5:1 fixed), muted text brightened 3.3→7.4:1 with every text/fill pair pinned ≥4.5:1 by test (one dark theme only, no light theme to measure), icon-only buttons named via hover+accesskit, embedded symbol/CJK subsets + system CJK fallback pinned by test. Remaining: 🖥️ visual check + screen-reader pass on a real desktop; a light theme would need its own measured pairs | M | 🖥️ Visual check |
 
