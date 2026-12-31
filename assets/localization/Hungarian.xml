@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>Opcionális, alapból kikapcsolva. A laza Data fájlok data.pak helyett Data/zzz_&lt;modid&gt;_loose.pak fájlba csomagolódnak, így lexikografikus pak-sorrendben e mod többi Data pakja után érvényesülnek. Hogy egy zzz_ pak nyer, az a fájlnévsorrendből levont következtetés, játékban nem bizonyított (modon belül, más modokkal/mod_order.txt-vel szemben és patch tábláknál sem). Az egyetlen Data pak (pak-egyesítés / Workshop) elutasítja a kombinációt; a pak-darabolás minden részen megtartja a zzz_ előtagot. E nélkül a meglévő elnevezés változatlan.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Viselkedésfa-szerkesztő</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Pályaobjektum-szerkesztő</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Adatbázistábla-szerkesztő</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin kísérőfájl-szerkesztő</Cell>
+	</Row>
 </Table>

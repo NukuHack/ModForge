@@ -138,7 +138,7 @@ pub fn valid_transform(value: &str) -> bool {
     count > 0
 }
 
-fn fields_of(node: &XmlNode, whitelist: &[&str]) -> Vec<SceneField> {
+pub(super) fn fields_of(node: &XmlNode, whitelist: &[&str]) -> Vec<SceneField> {
     whitelist
         .iter()
         .filter_map(|attr| {
@@ -197,7 +197,7 @@ fn classify_ref(attr: &str, value: &str) -> Option<SceneRefKind> {
     }
 }
 
-fn collect_refs(node: &XmlNode, out: &mut Vec<SceneRef>) {
+pub(super) fn collect_refs(node: &XmlNode, out: &mut Vec<SceneRef>) {
     if out.len() >= MAX_REFS_PER_ROW {
         return;
     }
@@ -225,14 +225,14 @@ fn collect_refs(node: &XmlNode, out: &mut Vec<SceneRef>) {
     }
 }
 
-fn child_sections(node: &XmlNode) -> Vec<(String, usize)> {
+pub(super) fn child_sections(node: &XmlNode) -> Vec<(String, usize)> {
     node.children
         .iter()
         .map(|child| (child.tag.clone(), child.children.len()))
         .collect()
 }
 
-fn push_warning(warnings: &mut Vec<String>, warning: String) {
+pub(super) fn push_warning(warnings: &mut Vec<String>, warning: String) {
     if warnings.len() < MAX_WARNINGS && !warnings.contains(&warning) {
         warnings.push(warning);
     }

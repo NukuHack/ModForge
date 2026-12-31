@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>Opcional, desactivado por defecto. Los archivos Data sueltos se empaquetan en Data/zzz_&lt;modid&gt;_loose.pak en lugar de data.pak, para aplicarse después de los demás paks Data de este mod en orden lexicográfico. Que un pak zzz_ gane es una inferencia del orden de nombres, no probada en el juego (dentro de un mod, frente a otros mods/mod_order.txt y para tablas parche). El pak Data único (fusión de paks / Workshop) rechaza la combinación; la división de paks mantiene el prefijo zzz_ en cada parte. Sin esta opción, los nombres existentes no cambian.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Editor de árboles de comportamiento</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Editor de objetos del nivel</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Editor de tablas de base de datos</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Editor de archivos complementarios Mannequin</Cell>
+	</Row>
 </Table>

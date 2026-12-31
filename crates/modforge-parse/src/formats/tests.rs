@@ -457,3 +457,116 @@ fn anim_json_trivia_patches_original() {
     assert!(AnimJson::parse(b"{\"nope\": 1}").is_none());
     assert!(AnimJson::parse(b"not json").is_none());
 }
+
+#[test]
+fn typed_summary_behavior_trees_rows_and_warnings() {
+    let root = crate::xml::parse_str(
+        r#"<BehaviorTrees Future="kept">
+          <BehaviorTree name="guard" Custom="x"><Root><Node/></Root><Variables><Var name="a"/></Variables></BehaviorTree>
+          <BehaviorTree name="guard"><Parameters><Param/></Parameters></BehaviorTree>
+          <BehaviorTree><Root/></BehaviorTree>
+          <Mystery/>
+        </BehaviorTrees>"#,
+    )
+    .unwrap();
+    let summary = typed_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, TypedKind::BehaviorTrees);
+    assert_eq!(summary.total_rows, 3);
+    assert_eq!(summary.counts[0], ("trees".to_owned(), 3));
+    assert_eq!(summary.rows[0].label, "guard");
+    assert_eq!(summary.rows[0].path, [0]);
+    assert!(summary.rows[0].fields.iter().any(|f| f.attr == "name"));
+    assert!(!summary.rows[0].fields.iter().any(|f| f.attr == "Custom"));
+    assert!(summary.warnings.iter().any(|w| w.contains("duplicate")));
+    assert!(summary.warnings.iter().any(|w| w.contains("no <Root>")));
+    assert!(summary.warnings.iter().any(|w| w.contains("no name/id")));
+    let limited = typed_summary(&root, 1).unwrap();
+    assert_eq!(limited.rows.len(), 1);
+    assert_eq!(limited.total_rows, 3);
+}
+
+#[test]
+fn typed_summary_level_objects_transforms_refs_and_ids() {
+    let root = crate::xml::parse_str(
+        r#"<Objects>
+          <Entity Name="spawner" Id="e1" EntityClass="AnimalSpawner" Pos="1,2,3"/>
+          <Entity Name="broken" Id="e1" Pos="here"/>
+          <Object Name="rock" Type="Brush" Pos="0,0,0"><Brush File="Objects/rock.cgf" Material="Objects/rock.mtl"/></Object>
+        </Objects>"#,
+    )
+    .unwrap();
+    let summary = typed_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, TypedKind::LevelObjects);
+    assert_eq!(summary.total_rows, 3);
+    assert_eq!(
+        summary.counts,
+        [("entities".to_owned(), 2), ("objects".to_owned(), 1)]
+    );
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|w| w.contains("duplicate object Id")));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|w| w.contains("not a numeric vector")));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|w| w.contains("no EntityClass")));
+    let rock = &summary.rows[2];
+    assert!(rock.refs.iter().any(|r| r.kind == SceneRefKind::Model));
+    assert!(rock.fields.iter().any(|f| f.attr == "Pos" && f.numeric));
+    // Edit through the row path; unknowns untouched.
+    let mut edited = root;
+    scene_row_mut(&mut edited, &rock.path)
+        .unwrap()
+        .set_attr("Pos", "4,5,6");
+    assert_eq!(edited.children[2].attr("Pos"), Some("4,5,6"));
+}
+
+#[test]
+fn typed_summary_database_sections_and_companions() {
+    let root = crate::xml::parse_str(
+        r#"<database name="items"><InventoryPresets version="1"><Preset id="a"/><Preset id="b"/></InventoryPresets><ItemClasses/><InventoryPresets/></database>"#,
+    )
+    .unwrap();
+    let summary = typed_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, TypedKind::DatabaseTable);
+    assert_eq!(summary.title, "database items");
+    assert_eq!(
+        summary.counts,
+        [("sections".to_owned(), 3), ("rows".to_owned(), 2)]
+    );
+    assert_eq!(summary.rows[0].detail, "2 row(s)");
+    assert!(summary.rows[0].fields.iter().any(|f| f.attr == "version"));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|w| w.contains("duplicate database section")));
+    assert!(summary.warnings.iter().any(|w| w.contains("is empty")));
+
+    let root = crate::xml::parse_str(
+        r#"<ControllerDef><FragmentDefs><Idle/><Idle/><Walk/></FragmentDefs><Tags><Tag name="t1" file="Animations/t.xml"/></Tags></ControllerDef>"#,
+    )
+    .unwrap();
+    let summary = typed_summary(&root, 10).unwrap();
+    assert_eq!(summary.kind, TypedKind::MannequinCompanion);
+    assert_eq!(summary.total_rows, 4);
+    assert_eq!(summary.rows[0].label, "Idle");
+    assert_eq!(summary.rows[0].detail, "FragmentDefs");
+    assert_eq!(summary.rows[3].path, [1, 0]);
+    assert!(summary.warnings.iter().any(|w| w.contains("duplicate")));
+    assert!(summary.rows[3]
+        .refs
+        .iter()
+        .any(|r| r.value == "Animations/t.xml"));
+
+    // Leaf-children root rows directly; unknown roots stay generic.
+    let root = crate::xml::parse_str("<FragmentDefs><Idle/><Walk/></FragmentDefs>").unwrap();
+    let summary = typed_summary(&root, 10).unwrap();
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(summary.rows[1].label, "Walk");
+    assert!(typed_summary(&crate::xml::parse_str("<Database/>").unwrap(), 10).is_none());
+    assert!(typed_summary(&crate::xml::parse_str("<Prefab/>").unwrap(), 10).is_none());
+}

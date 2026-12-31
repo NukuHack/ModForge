@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell/>
 		<Cell>Необязательно, по умолчанию выключено. Свободные файлы Data упаковываются в Data/zzz_&lt;modid&gt;_loose.pak вместо data.pak, чтобы в лексикографическом порядке применяться после остальных Data-pak этого мода. То, что pak zzz_ побеждает, — вывод из порядка имён файлов, не доказанный в игре (внутри мода, против других модов/mod_order.txt и для патч-таблиц). Один Data-pak (объединение pak / Workshop) отклоняет комбинацию; разделение pak сохраняет префикс zzz_ у каждой части. Без этой опции существующие имена не меняются.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Редактор деревьев поведения</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Редактор объектов уровня</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Редактор таблиц базы данных</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Редактор сопутствующих файлов Mannequin</Cell>
+	</Row>
 </Table>

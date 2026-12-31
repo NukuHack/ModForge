@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell/>
 		<Cell>선택 사항이며 기본값은 꺼짐입니다. 느슨한 Data 파일은 data.pak 대신 Data/zzz_&lt;modid&gt;_loose.pak으로 패키징되어 사전식 pak 순서에서 이 모드의 다른 Data pak 뒤에 적용됩니다. zzz_ pak이 이긴다는 것은 파일 이름 순서에서 추론한 것으로 게임에서 입증되지 않았습니다(모드 내부, 다른 모드/mod_order.txt에 대해, 패치 테이블에 대해). 단일 Data pak(pak 병합 / Workshop)은 이 조합을 거부합니다. pak 분할은 모든 파트에 zzz_ 접두사를 유지합니다. 꺼져 있는 동안 기존 이름은 변하지 않습니다.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>행동 트리 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>레벨 오브젝트 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>데이터베이스 테이블 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin 동반 파일 편집기</Cell>
+	</Row>
 </Table>

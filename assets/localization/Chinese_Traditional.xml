@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>可選功能，預設關閉。鬆散的 Data 檔案會打包到 Data/zzz_&lt;modid&gt;_loose.pak 而不是 data.pak，從而按字典 pak 順序在本 mod 的其他 Data pak 之後生效。zzz_ pak 獲勝是從檔名順序推斷的，尚未在遊戲中證實（mod 內部、相對於其他 mod/mod_order.txt 以及補丁表）。單個 Data pak（pak 合併 / Workshop）會拒絕此組合；pak 拆分會在每個部分保留 zzz_ 前綴。關閉時現有命名不變。</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>行為樹編輯器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>關卡物件編輯器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>資料庫表編輯器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin 伴隨檔案編輯器</Cell>
+	</Row>
 </Table>

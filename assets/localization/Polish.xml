@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Opcjonalne, domyślnie wyłączone. Luźne pliki Data pakowane są do Data/zzz_&lt;modid&gt;_loose.pak zamiast data.pak, aby w kolejności leksykograficznej stosowały się po pozostałych pakach Data tego moda. To, że pak zzz_ wygrywa, jest wnioskiem z kolejności nazw plików, nieudowodnionym w grze (w obrębie moda, wobec innych modów/mod_order.txt i dla tabel łatek). Pojedynczy pak Data (łączenie paków / Workshop) odrzuca tę kombinację; dzielenie paków zachowuje prefiks zzz_ w każdej części. Bez tej opcji istniejące nazwy się nie zmieniają.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Edytor drzew zachowań</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Edytor obiektów poziomu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Edytor tabel bazy danych</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Edytor plików towarzyszących Mannequin</Cell>
+	</Row>
 </Table>

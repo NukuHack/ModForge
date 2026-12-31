@@ -962,7 +962,21 @@ Text below, and while Text mode is open the typed fields pause so the two
 never race. Save/Save as/Clone below carry typed edits like raw ones,
 patching only the edited field into the original bytes (comments,
 layout and encoding preserved; the typed Prefab/`.cdf` models carry
-the same trivia backing for programmatic edits).
+the same trivia backing for programmatic edits). The same typed delta
+covers the generic-registry families where the raw tree is painful:
+`<BehaviorTrees>` (one row per tree, duplicate-name / missing-`<Root>`
+warnings), level `<Objects>` (entity/object rows, transform fields
+warned when non-numeric, duplicate `Id` and missing `EntityClass`
+named, model/material refs clickable), unregistered `<database>`
+tables (one row per section with its row count; duplicate/empty
+sections named — registered tables keep their item editor), and
+Mannequin companion XML (`<ControllerDef>`, `<TagDefinition>`,
+`<FragmentDefs>`, `<mannequinConfig>`, `<MannequinPreview>`: section
+entries as rows, fragment/tag identity from the tag itself where that
+is how the file spells it, duplicates within a section named). Same
+rules as Prefab/`.cdf`: whitelisted attributes the file already
+carries only, 100 rows shown with counts/warnings over the whole
+file, Text mode pauses typed fields, unknowns stay in Raw.
 Scaleform `.gfx` UI movies and Bink 2 `.bk2` video show read-only header
 metadata in the detail — format/version (GFX/CFX, KB2 revision), stage
 size or dimensions, frame rate, frame count and duration, Bink audio
@@ -2114,6 +2128,7 @@ tried by hand; the logic underneath is tested.
 | Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed; `.mtl`/`.adb`/Prefab/`.cdf`/blend/command/Skald/GameXml/table/STORM/localization/manifest typed models carry trivia (edited save patches original bytes, rootless fragments keep fragment form); animation JSON carries a raw-token backing (ordered keys, trailing commas, number formatting, unknown keys preserved; duplicate keys canonical) | Tested |
 | `.gfx` / `.bk2` header metadata in Browser Files + `--validate` header check (signature/length/dimensions/rate/audio descriptors, 4 KiB prefix, no decoding; truncation/flip sweeps never panic) | Tested (known-answer + corrupt fixtures); GUI not screenshot-verified |
 | Prefab / `.cdf` typed detail in Browser Files: object/attachment rows, safe in-place field edits (transform shape warned), clickable model/material/texture refs, scene warnings; generic Raw Form tree \| Text remains the whole-file editor | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
+| BehaviorTree / level-Objects / database-table / Mannequin-companion typed detail in Browser Files: named rows, safe in-place field edits, clickable refs, duplicate/shape warnings; generic Raw Form tree \| Text remains | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
 
 ### Load order and conflicts
 

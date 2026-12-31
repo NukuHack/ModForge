@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 		<Cell/>
 		<Cell>Voliteľné, predvolene vypnuté. Voľné súbory Data sa balia do Data/zzz_&lt;modid&gt;_loose.pak namiesto data.pak, takže sa v lexikografickom poradí uplatnia po ostatných pakoch Data tohto modu. Že pak zzz_ vyhráva, je záver z poradia názvov súborov, v hre nedokázaný (vnútri modu, proti iným modom/mod_order.txt aj pre patch tabuľky). Jeden pak Data (zlúčenie pakov / Workshop) kombináciu odmieta; delenie pakov zachováva predponu zzz_ pri každej časti. Bez tejto voľby sa existujúce názvy nemenia.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Editor stromov správania</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Editor objektov úrovne</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Editor databázových tabuliek</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Editor sprievodných súborov Mannequin</Cell>
+	</Row>
 </Table>

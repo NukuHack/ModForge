@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>İsteğe bağlı, varsayılan olarak kapalı. Serbest Data dosyaları data.pak yerine Data/zzz_&lt;modid&gt;_loose.pak içine paketlenir; böylece sözlüksel pak sırasına göre bu modun diğer Data paklarından sonra uygulanır. Bir zzz_ pakının kazandığı, dosya adı sırasından çıkarılan bir sonuçtur ve oyunda kanıtlanmamıştır (mod içinde, diğer modlara/mod_order.txt'ye karşı ve yama tabloları için). Tek Data pakı (pak birleştirme / Workshop) bu birleşimi reddeder; pak bölme her parçada zzz_ önekini korur. Bu seçenek kapalıyken mevcut adlandırma değişmez.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Davranış ağacı düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Seviye nesnesi düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Veritabanı tablosu düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin eşlik dosyası düzenleyicisi</Cell>
+	</Row>
 </Table>

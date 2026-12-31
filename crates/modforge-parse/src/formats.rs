@@ -889,6 +889,9 @@ pub use scene::{
     SceneRow, SceneSummary,
 };
 
+mod typed;
+pub use typed::{typed_summary, TypedKind, TypedSummary};
+
 #[cfg(test)]
 mod tests;
 

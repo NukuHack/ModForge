@@ -2040,4 +2040,24 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Opcional, desativado por predefinição. Os ficheiros Data soltos são empacotados em Data/zzz_&lt;modid&gt;_loose.pak em vez de data.pak, para se aplicarem depois dos outros paks Data deste mod em ordem lexicográfica. Que um pak zzz_ vença é uma inferência da ordem dos nomes, não provada no jogo (dentro de um mod, contra outros mods/mod_order.txt e para tabelas patch). O pak Data único (fusão de paks / Workshop) recusa a combinação; a divisão de paks mantém o prefixo zzz_ em cada parte. Sem esta opção, os nomes existentes não mudam.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Editor de árvores de comportamento</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Editor de objetos do nível</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Editor de tabelas de banco de dados</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Editor de arquivos complementares Mannequin</Cell>
+	</Row>
 </Table>

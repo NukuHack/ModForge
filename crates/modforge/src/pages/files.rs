@@ -1241,7 +1241,7 @@ impl App {
         if textures && modforge_core::files::is_texture_file(&entry.inner) {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files
-            && !self.scene_detail_ui(ui, target, entry)
+            && !self.delta_detail_ui(ui, target, entry)
             && !self.movie_detail_ui(ui, target, entry)
         {
             self.typed_preview_ui(ui, target, entry);
@@ -1365,13 +1365,21 @@ impl App {
     /// the loaded detail is not a scene document (or has
     /// not landed yet and the name does not claim to be
     /// one), so the caller falls back to the typed preview.
-    fn scene_detail_ui(
+    /// Typed summary delta in Files detail: Prefab/`.cdf`
+    /// scenes plus the generic-registry families where the
+    /// raw tree is painful (BehaviorTrees, level Objects,
+    /// unregistered database tables, Mannequin companions).
+    /// Rows edit whitelisted present attributes in place in
+    /// the same DOM the Raw section serializes.
+    fn delta_detail_ui(
         &mut self,
         ui: &mut egui::Ui,
         target: FilesTarget,
         entry: &IndexedFile,
     ) -> bool {
-        use modforge_core::formats::{scene_row_mut, scene_summary, SceneKind};
+        use modforge_core::formats::{
+            scene_row_mut, scene_summary, typed_summary, SceneKind, TypedKind,
+        };
         // A .cdf is a scene by extension even before the
         // detail lands; a prefab is one only by root tag
         // (its .xml name says nothing), so it waits for the
@@ -1382,7 +1390,9 @@ impl App {
             .detail
             .as_ref()
             .and_then(|d| d.xml.as_ref())
-            .is_some_and(|xml| SceneKind::of_root(&xml.root).is_some());
+            .is_some_and(|xml| {
+                SceneKind::of_root(&xml.root).is_some() || TypedKind::of_root(&xml.root).is_some()
+            });
         if !is_scene {
             if cdf_by_name && self.files_state(target).detail.is_none() {
                 muted_small(ui, "Loading preview…");
@@ -1390,12 +1400,15 @@ impl App {
             }
             return false;
         }
-        let (prefab_title, cdf_title, hint, text_mode_note) = (
+        let titles = (
             self.t("ui_scene_prefab"),
             self.t("ui_scene_cdf"),
-            self.t("ui_scene_hint"),
-            self.t("ui_scene_text_mode"),
+            self.t("ui_typed_behaviortrees"),
+            self.t("ui_typed_objects"),
+            self.t("ui_typed_database"),
+            self.t("ui_typed_mannequin"),
         );
+        let (hint, text_mode_note) = (self.t("ui_scene_hint"), self.t("ui_scene_text_mode"));
         // Take the detail out so field edits can borrow the
         // DOM mutably while rows render; it goes back
         // before any self call (goto) runs.
@@ -1404,17 +1417,53 @@ impl App {
         };
         let mut clicked_ref: Option<modforge_core::formats::SceneRef> = None;
         let mut changed = false;
-        if let Some(xml) = &mut detail.xml
-            && let Some(summary) = scene_summary(&xml.root, 100)
-        {
-            ui.label(
-                egui::RichText::new(match summary.kind {
-                    SceneKind::Prefab => &prefab_title,
-                    SceneKind::CharacterDefinition => &cdf_title,
+        // Normalize scene/typed summaries to one shape so
+        // row rendering, field edits and ref clicks are a
+        // single code path.
+        struct Delta {
+            heading: String,
+            title: String,
+            root_fields: Vec<modforge_core::formats::SceneField>,
+            counts: Vec<(String, usize)>,
+            rows: Vec<modforge_core::formats::SceneRow>,
+            total_rows: usize,
+            warnings: Vec<String>,
+        }
+        let delta = detail.xml.as_ref().and_then(|xml| {
+            if let Some(summary) = scene_summary(&xml.root, 100) {
+                Some(Delta {
+                    heading: match summary.kind {
+                        SceneKind::Prefab => titles.0.clone(),
+                        SceneKind::CharacterDefinition => titles.1.clone(),
+                    },
+                    title: summary.title,
+                    root_fields: summary.root_fields,
+                    counts: summary.counts,
+                    rows: summary.rows,
+                    total_rows: summary.total_rows,
+                    warnings: summary.warnings,
                 })
-                .strong()
-                .color(ACCENT),
-            );
+            } else {
+                typed_summary(&xml.root, 100).map(|summary| Delta {
+                    heading: match summary.kind {
+                        TypedKind::BehaviorTrees => titles.2.clone(),
+                        TypedKind::LevelObjects => titles.3.clone(),
+                        TypedKind::DatabaseTable => titles.4.clone(),
+                        TypedKind::MannequinCompanion => titles.5.clone(),
+                    },
+                    title: summary.title,
+                    root_fields: summary.root_fields,
+                    counts: summary.counts,
+                    rows: summary.rows,
+                    total_rows: summary.total_rows,
+                    warnings: summary.warnings,
+                })
+            }
+        });
+        if let Some(xml) = &mut detail.xml
+            && let Some(summary) = delta
+        {
+            ui.label(egui::RichText::new(&summary.heading).strong().color(ACCENT));
             muted_small(
                 ui,
                 format!(
@@ -1428,7 +1477,7 @@ impl App {
                         .join(" · ")
                 ),
             );
-            warning_line(ui, "Scene", &summary.warnings);
+            warning_line(ui, &summary.title, &summary.warnings);
             muted_small(ui, hint);
             // Text mode below owns the document while its
             // buffer exists (xml holds the last valid
@@ -1454,7 +1503,7 @@ impl App {
                     format!("{} — {}", row.label, row.detail)
                 };
                 egui::CollapsingHeader::new(header)
-                    .id_salt(("scene_row", &entry.inner, &row.path))
+                    .id_salt(("delta_row", &entry.inner, &row.path))
                     .default_open(row.label == "Model")
                     .show(ui, |ui| {
                         if !text_mode && let Some(node) = scene_row_mut(&mut xml.root, &row.path) {
