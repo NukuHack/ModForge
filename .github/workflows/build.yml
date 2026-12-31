@@ -28,24 +28,51 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # One home for the plain-vs-packaging decision every job
+  # used to repeat: packaging = workflow_dispatch or a
+  # commit message STARTING with [Testing]/[Release]
+  # (mid-message mentions stay plain). The release job
+  # deliberately does not consume this — its condition
+  # stays verbatim below so publishing can never widen.
+  mode:
+    runs-on: ubuntu-latest
+    outputs:
+      plain: ${{ steps.mode.outputs.plain }}
+      packaging: ${{ steps.mode.outputs.packaging }}
+    steps:
+      - id: mode
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            packaging=true
+          else
+            case "$HEAD_MESSAGE" in
+              '[Testing]'*|'[Release]'*) packaging=true ;;
+              *) packaging=false ;;
+            esac
+          fi
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
+          if [ "$packaging" = "true" ]; then
+            echo "plain=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "plain=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "mode: packaging=$packaging"
+
   lint:
+    needs: [mode]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: stable, components: "rustfmt, clippy" }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-lint-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-lint-
-      - name: linux gui build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+          components: "rustfmt, clippy"
+          cache-key: cargo-lint-${{ hashFiles('Cargo.lock') }}
+          cache-restore-keys: cargo-lint-
+          apt-deps: "true"
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: clippy
@@ -55,19 +82,20 @@ jobs:
       # Plain commits: lint + tests. Packaging runs skip this — the
       # package jobs run `cargo test --locked --workspace --release` per platform.
       - name: tests
-        if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+        if: needs.mode.outputs.plain == 'true'
         run: cargo test --locked --workspace
       # The update-check feature stubs must keep compiling:
       # --no-default-features drops the TLS stack entirely.
       - name: no-default-features check
-        if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+        if: needs.mode.outputs.plain == 'true'
         run: cargo check --locked --workspace --all-targets --no-default-features
 
   # Dependency advisories, plain pushes only and non-blocking: an
   # unrelated upstream advisory must not fail a release, but it should
   # be visible in CI instead of only in Dependabot alerts.
   audit:
-    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    needs: [mode]
+    if: needs.mode.outputs.plain == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -81,7 +109,8 @@ jobs:
   # licence/source regression should fail the push that caused
   # it. Advisories stay non-blocking (audit job above + weekly).
   deny:
-    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    needs: [mode]
+    if: needs.mode.outputs.plain == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -104,24 +133,17 @@ jobs:
   # (It silently stopped being true once: deps moved past 1.85 while the
   # declaration stayed.) Plain pushes/PRs only; packaging runs use stable.
   msrv:
-    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    needs: [mode]
+    if: needs.mode.outputs.plain == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: "1.95" }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-msrv-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-msrv-
-      - name: linux gui build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+          toolchain: "1.95"
+          cache-key: cargo-msrv-${{ hashFiles('Cargo.lock') }}
+          cache-restore-keys: cargo-msrv-
+          apt-deps: "true"
       - run: cargo check --locked --workspace --all-targets
 
   # Plain pushes/PRs: core tests on Windows and macOS too, not just
@@ -130,7 +152,8 @@ jobs:
   # bite); the GUI crate build is already covered on all 6 platforms by
   # packaging runs, and building egui here would triple plain-push cost.
   test-plain:
-    if: github.event_name != 'workflow_dispatch' && !startsWith(github.event.head_commit.message, '[Testing]') && !startsWith(github.event.head_commit.message, '[Release]')
+    needs: [mode]
+    if: needs.mode.outputs.plain == 'true'
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -139,16 +162,10 @@ jobs:
         os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: stable }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-test-${{ matrix.os }}-
+          cache-key: cargo-test-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          cache-restore-keys: cargo-test-${{ matrix.os }}-
       - name: core tests
         shell: bash
         run: |
@@ -164,7 +181,8 @@ jobs:
       - run: cargo check --locked -p modforge --all-targets
 
   version:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[Testing]') || startsWith(github.event.head_commit.message, '[Release]')
+    needs: [mode]
+    if: needs.mode.outputs.packaging == 'true'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -186,8 +204,8 @@ jobs:
   # Pure Rust: the same workspace builds natively on all six runners
   # (Linux/Windows/macOS x x64/ARM64). No Java, no webview.
   package:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[Testing]') || startsWith(github.event.head_commit.message, '[Release]')
-    needs: [lint, version]
+    if: needs.mode.outputs.packaging == 'true'
+    needs: [mode, lint, version]
     name: package (${{ matrix.plat }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -205,21 +223,11 @@ jobs:
       MODFORGE_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: stable }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-${{ matrix.os }}-${{ matrix.plat }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ matrix.os }}-${{ matrix.plat }}-
-      - name: linux gui build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+          cache-key: cargo-${{ matrix.os }}-${{ matrix.plat }}-${{ hashFiles('Cargo.lock') }}
+          cache-restore-keys: cargo-${{ matrix.os }}-${{ matrix.plat }}-
+          apt-deps: "true"
       - name: tests
         run: cargo test --locked --workspace --release
       - name: build
@@ -296,8 +304,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: stable }
+      - uses: ./.github/actions/setup-rust
       - name: generate SBOM
         run: python3 scripts/gen-sbom.py modforge-sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
