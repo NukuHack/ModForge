@@ -458,3 +458,17 @@ fn blacksmith_recipe_shapes() {
     ]))
     .unwrap_err();
 }
+
+#[test]
+fn tbl_info_args() {
+    assert!(matches!(
+        parse_args(&argv(&["--tbl-info", "perk.tbl", "--json"])),
+        Ok(Command::TblInfo { json: true, .. })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--tbl-info", "perk.tbl"])),
+        Ok(Command::TblInfo { json: false, .. })
+    ));
+    parse_args(&argv(&["--tbl-info"])).unwrap_err();
+    parse_args(&argv(&["--tbl-info", "a.tbl", "b.tbl"])).unwrap_err();
+}

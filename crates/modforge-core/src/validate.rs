@@ -259,6 +259,12 @@ pub enum FindingKind {
     EmptyPatchTbl,
     /// Non-empty `.tbl`: export does not pack it loose.
     BinaryTbl,
+    /// Non-empty `.tbl` whose version-3 structure is
+    /// inconsistent (header/row/string-blob sizes do not
+    /// add up): the game database loader would reject it.
+    /// An unknown format version is not this — unknown is
+    /// not proven broken.
+    InvalidBinaryTbl,
     /// Vanilla-named table XML: whole-table override.
     VanillaTableOverride,
     /// Table XML row(s) with an empty identity id
@@ -399,6 +405,7 @@ impl FindingKind {
     pub const fn severity(self) -> Severity {
         match self {
             Self::EmptyVanillaTbl
+            | Self::InvalidBinaryTbl
             | Self::MalformedTableXml
             | Self::ForeignTableRow
             | Self::MissingManifest
@@ -441,6 +448,9 @@ impl FindingKind {
             Self::EmptyPatchTbl => "0-byte patch-table .tbl shadow (harmless; export generates it)",
             Self::BinaryTbl => {
                 "non-empty .tbl: export does not pack loose binary tables, so it may never reach the game"
+            }
+            Self::InvalidBinaryTbl => {
+                "binary .tbl is structurally broken (detail names the inconsistency); the game database loader would reject this table — regenerate it or drop it in favour of the XML"
             }
             Self::VanillaTableOverride => {
                 "vanilla-named table XML overrides the whole vanilla table (not a __<mod> patch)"
@@ -1489,6 +1499,13 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }) {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
+        if in_tables(inner)
+            && ends_with_ignore_case(inner, ".tbl")
+            && size.is_some_and(|size| size > 0 && size <= MAX_TBL_CHECK_BYTES)
+            && let Ok(bytes) = std::fs::read(file)
+        {
+            check_tbl_bytes(&mut collector, &bytes, rel.clone(), Origin::Loose);
+        }
         check_patch_table_suffix(
             &mut collector,
             inner,
@@ -1681,6 +1698,23 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
 /// whole movie. An unreadable header is the same warning
 /// class (the movie cannot be vetted), with the read
 /// error as detail.
+/// Largest `.tbl` validation decompresses/reads whole
+/// for the structural check (vanilla tables top out near
+/// 3 MiB; past this the name+size `BinaryTbl` warning
+/// stands alone rather than slurping a stray huge file).
+const MAX_TBL_CHECK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Structural check of one non-empty `.tbl`'s bytes.
+/// Sound tables and unknown format versions add nothing
+/// (the `BinaryTbl` warning already fired from name+size;
+/// unknown is not proven broken).
+fn check_tbl_bytes(collector: &mut Collector, bytes: &[u8], path: String, origin: Origin) {
+    match crate::tbl::inspect_tbl(bytes) {
+        Ok(_) | Err(crate::tbl::TblError::UnsupportedVersion(_)) => {}
+        Err(e) => collector.push(FindingKind::InvalidBinaryTbl, path, origin, e.to_string()),
+    }
+}
+
 fn check_movie_header(
     collector: &mut Collector,
     file: &Path,
@@ -2020,7 +2054,8 @@ fn check_pak(
             .insert(pak_rel.to_owned());
         dds.observe(inner, *size, &Origin::Pak(pak_rel.to_owned()), inner);
     }
-    // Decompress table XML whole, main-.dds headers as a
+    // Decompress table XML and non-empty .tbl whole
+    // (capped), main-.dds headers as a
     // 148-byte prefix and movie headers as a 4 KiB prefix,
     // in one pak pass; everything else stayed
     // central-directory data. A truncated .dds (<128 B) was
@@ -2033,9 +2068,20 @@ fn check_pak(
         .filter(|(inner, _)| crate::movie::is_movie_file(inner))
         .map(|(inner, size)| (inner.as_str(), *size))
         .collect();
+    let tbl_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, size)| {
+            in_tables(inner)
+                && ends_with_ignore_case(inner, ".tbl")
+                && *size > 0
+                && *size <= MAX_TBL_CHECK_BYTES
+        })
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
     let keep = |name: &str| {
         !is_stage_inner(name)
-            && (is_table_xml(name)
+            && (tbl_sizes.contains_key(name)
+                || is_table_xml(name)
                 || ends_with_ignore_case(name, ".xsd")
                 || is_main_dds(name)
                 || dds_sets::is_alpha_dds(name)
@@ -2126,6 +2172,13 @@ fn check_pak(
                         entry.data.len() as u64,
                         &Origin::Pak(pak_rel.to_owned()),
                         &entry.name.clone(),
+                    );
+                } else if in_tables(&entry.name) && ends_with_ignore_case(&entry.name, ".tbl") {
+                    check_tbl_bytes(
+                        collector,
+                        &entry.data,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
                     );
                 } else if ends_with_ignore_case(&entry.name, ".xsd") {
                     // Collected above for the schema pass.

@@ -17,7 +17,7 @@ TODOs — don't start them without the gate.
 | Item | Effort | Gate / done means |
 |---|---|---|
 | 🎮 Validate the shipped PTF converter in game (below) | S | Converted mod loads *and applies*; delete-all-rows question answered |
-| Real binary `.tbl` writer: reverse format from vanilla `.tbl`/XML pairs, round-trip, generate valid (incl. empty) tables | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
+| Real binary `.tbl` writer: format largely reversed 2026-12-31 (below), inspector + `--tbl-info` + validate structural check landed; writer still blocked on column order/hash evidence | L | 🎮 Only route making a vanilla-named override certainly apply; also load-time optimisation |
 
 Order matters: checker → converter → binary writer. Each step is
 useful alone; the writer makes the converter's hardest cases moot.
@@ -54,6 +54,43 @@ From the 2026-12-17 anyperk crash (game 1.5.6):
   patch ignored? Until answered in game, delete-all tables keep
   their full override with a named warning under every policy
   except `refuse`.
+- Binary format research (2026-12-31, all 390 `.tbl`/XML
+  pairs in a real `Tables.pak`; no public format document
+  found — web `.tbl` sources describe unrelated formats):
+  28-byte header = u32 version (3 everywhere), u64 schema
+  hash (196 distinct; equal schema ⇒ equal hash), u32
+  table version (= XML group `version`, 390/390), u32 row
+  count, u32 string-blob bytes, u32 string count; then
+  fixed-size rows; then a deduplicated NUL-terminated
+  UTF-8 string blob (no empty string; blob strings ⊆ XML
+  attribute values bar one encoding variant). Rows are
+  C-struct fields in game-code order: `i32`/`f32`/
+  bool-as-`i32`, `u64` string-blob offset, 16-byte
+  Windows-layout GUID, alignment padding. A naive
+  schema-driven encoder (XSD column order/types from the
+  shipped `schema0.xsd`, hash copied from the vanilla
+  header) reproduced **83/390 byte-identically**; the rest
+  fail for named reasons, which are exactly the writer's
+  missing evidence: (1) binary column order ≠ XSD
+  attribute order for some tables (e.g.
+  `actor_action_fragment_id_mapping`: binary
+  id,type,fragment,bool vs XSD id,fragment,type,bool) —
+  the true order lives in game code, not shipped data;
+  (2) 182/390 tables (animation/combat/…) have no schema
+  in the shipped XSDs at all; (3) schema-hash derivation
+  unknown (not FNV-1/1a-64 of table/group name or column
+  list; copying needs a vanilla header per table);
+  (4) absent-attribute defaults are not always zero/empty
+  (some tables carry GUIDs the XML omits — XML and `.tbl`
+  are not always the same generation); (5) empty/absent
+  string offset convention unproven (blob holds no empty
+  string to point at). Until (1)–(3) have evidence, no
+  writer: a guessed table that loads wrong is worse than
+  XML-only. Landed instead: `modforge-parse::tbl`
+  inspector, `--tbl-info [--json]`, and `--validate`
+  `invalid-binary-tbl` errors for structurally
+  inconsistent non-empty tables (unknown version not
+  flagged).
 - Mitigation already shipped: export generates no 0-byte `.tbl`
   shadow for vanilla-named tables and a loose one no longer packs
   (patch tables keep the shadow pending validation 2).

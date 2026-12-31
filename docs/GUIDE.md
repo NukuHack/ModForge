@@ -634,7 +634,14 @@ the mod itself ships, matching documents by their declared
 `item__<mod>.xml`); headless `--xsd-list` discovers schemas in the
 game folder (loose `Data/` and `Data/*.pak` entries) and
 `--xsd-check <schema> <file.xml>` validates one document against one
-schema (exit 1 on violations). `xs:pattern` facets are named as
+schema (exit 1 on violations). `--tbl-info <file.tbl> [--json]`
+inspects one binary table structurally — format/table version,
+schema hash, row count × row size, and the deduplicated string
+table (exit 1 when structurally broken). Row columns are
+schema-defined and not decoded: the layout is not in the file and
+the shipped XSD attribute order does not always match the binary
+order, so ModForge does not guess at rows or write `.tbl` files
+(ROADMAP Tier 1 has the evidence). `xs:pattern` facets are named as
 unverifiable rather than guessed (no regex engine in the tree, and
 XSD patterns are implicitly anchored). The Files detail also has a
 schema-derived editor form (2026-12-31): **Load schema form…**
@@ -1907,7 +1914,10 @@ table XML (`<perk>` rows inside `<buffs>` in `buff__<mod>.xml` — the
 game database loader rejects the table; legitimately mixed tables like
 `item` pass) and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
-tables), a vanilla-named table XML that overrides the whole vanilla
+tables) — and as an error a non-empty `.tbl` whose binary structure
+is inconsistent (header/row/string-blob sizes that do not add up;
+loose and packed, read whole up to 64 MiB; an unknown format version
+is not flagged, unknown is not proven broken), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), empty-id
 template rows (registered identity empty, composite part
 included — ModForge ignores them on load/merge/export),

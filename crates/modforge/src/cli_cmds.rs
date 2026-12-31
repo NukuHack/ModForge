@@ -1811,3 +1811,83 @@ pub fn install_blender_addon_cli(
         Err(e) => runtime_error(&e.to_string()),
     }
 }
+
+/// `--tbl-info <file.tbl> [--json]`: structural inspection
+/// of one binary table. Exit 1 when broken; an unknown
+/// format version is reported, not guessed at.
+pub fn tbl_info_cli(file: &std::path::Path, json: bool) -> std::process::ExitCode {
+    // Vanilla tables top out near 3 MiB; the cap only
+    // stops a stray huge file being slurped whole.
+    const MAX_TBL_BYTES: u64 = 512 * 1024 * 1024;
+    match std::fs::metadata(file) {
+        Ok(meta) if meta.len() > MAX_TBL_BYTES => {
+            return runtime_error(&format!(
+                "{}: {} byte(s) is implausibly large for a .tbl (cap {MAX_TBL_BYTES})",
+                file.display(),
+                meta.len()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => return runtime_error(&format!("{}: {e}", file.display())),
+    }
+    let data = match std::fs::read(file) {
+        Ok(data) => data,
+        Err(e) => return runtime_error(&format!("{}: {e}", file.display())),
+    };
+    match modforge_core::tbl::inspect_tbl(&data) {
+        Ok(info) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "file": file.display().to_string(),
+                        "bytes": data.len(),
+                        "version": info.version,
+                        "schemaHash": format!("{:#018x}", info.schema_hash),
+                        "tableVersion": info.table_version,
+                        "rowCount": info.row_count,
+                        "rowSize": info.row_size,
+                        "stringCount": info.strings.len(),
+                        "duplicateStrings": info.duplicate_strings,
+                        "strings": info.strings,
+                    })
+                );
+            } else {
+                println!("{} ({} bytes)", file.display(), data.len());
+                println!("  format version: {}", info.version);
+                println!("  schema hash:    {:#018x}", info.schema_hash);
+                println!("  table version:  {}", info.table_version);
+                if let Some(size) = info.row_size {
+                    println!("  rows:           {} x {size} bytes", info.row_count);
+                } else {
+                    println!("  rows:           0");
+                }
+                println!(
+                    "  strings:        {} ({} duplicate(s))",
+                    info.strings.len(),
+                    info.duplicate_strings
+                );
+                for (i, s) in info.strings.iter().enumerate() {
+                    println!("    [{i}] {s}");
+                }
+                println!("  note: row columns are schema-defined and not decoded");
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "file": file.display().to_string(),
+                        "bytes": data.len(),
+                        "error": e.to_string(),
+                    })
+                );
+                std::process::ExitCode::FAILURE
+            } else {
+                runtime_error(&format!("{}: {e}", file.display()))
+            }
+        }
+    }
+}

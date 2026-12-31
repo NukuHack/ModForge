@@ -872,6 +872,7 @@ fn const_enum_names_are_byte_identical() {
             "empty-vanilla-tbl",
             "empty-patch-tbl",
             "binary-tbl",
+            "invalid-binary-tbl",
             "vanilla-table-override",
             "dummy-empty-id-row",
             "missing-lua-entry-point",
@@ -1687,4 +1688,49 @@ fn loose_overrides_pak_warns_with_interactions() {
         .find(|f| f.path.contains("-part0"))
         .expect("split part finding");
     assert!(part.detail.contains("split part"), "{}", part.detail);
+}
+
+#[test]
+fn validate_binary_tbl_structure() {
+    // Sound version-3 table: BinaryTbl warning only.
+    // Broken structure: InvalidBinaryTbl error on top,
+    // loose and in-pak. Unknown version: warning only
+    // (unknown is not proven broken).
+    fn tbl(version: u32, rows: u32, row_bytes: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&version.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&rows.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&vec![0u8; row_bytes]);
+        data
+    }
+    let dir = temp("validate-tbl").join("tblmod");
+    manifest(&dir, "tblmod");
+    let tables = dir.join("Data/Libs/Tables/rpg");
+    write(&tables.join("sound.tbl"), &tbl(3, 2, 16));
+    write(&tables.join("broken.tbl"), &tbl(3, 3, 16)); // 16 % 3 != 0
+    write(&tables.join("future.tbl"), &tbl(9, 2, 16));
+    write_pak(
+        &dir.join("Data/tblmod.pak"),
+        &[("Libs/Tables/rpg/packed_broken.tbl".to_owned(), tbl(3, 0, 8))],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let invalid: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidBinaryTbl)
+        .map(Finding::location)
+        .collect();
+    assert_eq!(invalid.len(), 2, "{invalid:?}");
+    assert!(invalid.iter().any(|l| l.ends_with("broken.tbl")));
+    assert!(invalid.iter().any(|l| l.contains("packed_broken.tbl")));
+    assert!(report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidBinaryTbl)
+        .all(|f| f.severity() == Severity::Error));
 }

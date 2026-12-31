@@ -80,6 +80,13 @@ pub enum Command {
         folder: PathBuf,
         json: bool,
     },
+    /// Inspect one binary `.tbl` table structurally
+    /// (header, row size, string table; rows are not
+    /// decoded — their layout is schema-defined).
+    TblInfo {
+        file: PathBuf,
+        json: bool,
+    },
     /// List native (ASI/DLL) mods in the configured game
     /// folder. Recognition only.
     NativeMods {
@@ -392,6 +399,17 @@ pub fn parse_args(argv: &[String]) -> Result<Command, String> {
         Some("--validate") => crate::validate::parse_validate_args(&args[1..])
             .map(|(folder, json)| Command::Validate { folder, json })
             .ok_or_else(|| "usage: ModForge --validate <mod-folder> [--json]".to_owned()),
+        Some("--tbl-info") => {
+            let usage = "usage: ModForge --tbl-info <file.tbl> [--json]";
+            let (positional, flags) = parse_flags(&args[1..], "--tbl-info", usage, &["--json"])?;
+            match positional.as_slice() {
+                [file] => Ok(Command::TblInfo {
+                    file: PathBuf::from(file),
+                    json: flags[0],
+                }),
+                _ => Err(usage.into()),
+            }
+        }
         Some("--native-mods") => {
             json_flag(&args[1..], "--native-mods").map(|json| Command::NativeMods { json })
         }

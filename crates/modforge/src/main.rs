@@ -48,8 +48,8 @@ use cli_cmds::{
     fix_ptf_cli, hotpak_cli, hotpak_point_cli, install_blender_addon_cli, list_export_presets_cli,
     list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
     native_mods_cli, native_toggle_cli, print_scan_help, repack_cli, save_export_preset_cli,
-    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, validate_cli, xsd_check_cli,
-    xsd_list_cli,
+    scaffold_sound_pack_cli, scan_paks, set_setting, show_settings, tbl_info_cli, validate_cli,
+    xsd_check_cli, xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -266,6 +266,7 @@ fn main() -> std::process::ExitCode {
         Ok(Command::InstallBlenderAddon { dir, overwrite }) => {
             return install_blender_addon_cli(dir.as_deref(), overwrite);
         }
+        Ok(Command::TblInfo { file, json }) => return tbl_info_cli(&file, json),
         Ok(Command::NativeMods { json }) => return native_mods_cli(json),
         Ok(Command::HotPak { json }) => return hotpak_cli(json),
         Ok(Command::HotPakPoint { pak, apply }) => return hotpak_point_cli(&pak, apply),

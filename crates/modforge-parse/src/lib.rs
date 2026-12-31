@@ -51,6 +51,7 @@ pub mod paths;
 pub mod props;
 pub mod skin;
 pub mod storm;
+pub mod tbl;
 pub mod tex;
 pub mod util;
 pub mod xml;
