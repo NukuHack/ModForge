@@ -628,3 +628,77 @@ fn skald_graph_nodes_edges_and_no_fabrication() {
     assert!(skald_graph(&crate::xml::parse_str("<database/>").unwrap(), 10).is_none());
     assert!(skald_graph(&crate::xml::parse_str("<Database/>").unwrap(), 10).is_none());
 }
+
+/// The round-trip contract every `serialize()` in this
+/// module is kept for, in one place: parse → serialize →
+/// parse is the identity model, unedited trivia-backed
+/// saves are byte-identical, and forgiving-loader-only
+/// shapes (no trivia backing) still round-trip through
+/// the canonical serializer. Deleting the per-format
+/// serializers for a generic XML writer would break the
+/// fallback and rootless-fragment arms of this test.
+#[test]
+fn every_format_parse_serialize_parse_identity() {
+    macro_rules! identity {
+        ($ty:ty, $source:expr) => {{
+            let doc = <$ty>::parse($source.as_bytes()).unwrap();
+            assert_eq!(doc.serialize_bytes(), $source.as_bytes(), "byte identity");
+            assert_eq!(<$ty>::parse(doc.serialize().as_bytes()), Some(doc));
+        }};
+        (fallback $ty:ty, $source:expr) => {{
+            let doc = <$ty>::parse($source.as_bytes()).unwrap();
+            assert!(!doc.preserves_trivia());
+            assert_eq!(<$ty>::parse(doc.serialize().as_bytes()), Some(doc));
+        }};
+    }
+    identity!(
+        BlendSpace,
+        "<ParaGroup><!-- d --><Dimensions><Param Name=\"s\" Max=\"1\"/></Dimensions></ParaGroup>\n"
+    );
+    identity!(
+        BlendSpace,
+        "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"x\"/></BlendSpaces></CombinedBlendSpace>"
+    );
+    identity!(
+        Prefab,
+        "<Prefab Id=\"p\"><!-- o --><Objects><Object Name=\"a\"/></Objects></Prefab>\n"
+    );
+    identity!(
+        CharacterDefinition,
+        "<CharacterDefinition><Model File=\"h.chr\"/></CharacterDefinition>\n"
+    );
+    identity!(
+        CommandList,
+        "<Commands><!-- c --><Wait seconds=\"1\"/></Commands>\n"
+    );
+    identity!(
+        CommandList,
+        "<Wait seconds=\"1\"/>\n<!-- p -->\n<Console command=\"x\"/>\n"
+    );
+    identity!(
+        GameXml,
+        "<BehaviorTrees><!-- t --><BehaviorTree name=\"a\"><Root id=\"1\"/></BehaviorTree></BehaviorTrees>\n"
+    );
+    identity!(
+        SkaldDatabase,
+        "<Database Name=\"q\"><!-- g --><Skald><Quest name=\"q1\"/></Skald></Database>\n"
+    );
+    identity!(
+        AnimJson,
+        "{\n  \"entries\": [{\"path\": \"a.dba\", \"weight\": 1e2,},],\n}\n"
+    );
+    // Forgiving-loader-only shapes: canonical fallback.
+    identity!(fallback Prefab, "<!-- a -- b --><Prefab Id=\"x\"/>");
+    identity!(fallback BlendSpace, "<!-- a -- b --><ParaGroup/>");
+    identity!(fallback CharacterDefinition, "<!-- a -- b --><CharacterDefinition/>");
+    identity!(fallback CommandList, "<Commands><!-- a -- b --><Wait/></Commands>");
+    identity!(
+        fallback GameXml,
+        "<BehaviorTrees><!-- a -- b --><BehaviorTree name=\"a\"/></BehaviorTrees>"
+    );
+    identity!(
+        fallback SkaldDatabase,
+        "<!-- a -- b --><Database><Skald><Quest name=\"q\"/></Skald></Database>"
+    );
+    identity!(fallback AnimJson, "{\"entries\": [], \"entries\": [{\"name\": \"x\"}]}");
+}

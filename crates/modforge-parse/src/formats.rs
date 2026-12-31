@@ -146,6 +146,60 @@ fn trivia_serialize(
     trivia.render_lazy(eq, build, verify)
 }
 
+/// `serialize()` for every trivia-backed format here:
+/// the trivia render when the backing verifies, else the
+/// format's canonical serializer. The per-format methods
+/// stay (they are the parse→serialize→parse contract the
+/// tests and callers name); only the shared dispatch and
+/// the sectioned trivia render are factored out — deleting
+/// the methods for a generic XML serializer would lose
+/// the typed canonical fallback forgiving-loader shapes
+/// and rootless fragments still need.
+fn serialize_with(render: Option<(String, Vec<u8>)>, canonical: impl FnOnce() -> String) -> String {
+    match render {
+        Some((text, _)) => text,
+        None => canonical(),
+    }
+}
+
+/// `serialize_bytes()` twin: trivia bytes (original
+/// encoding/BOM) or the canonical text as UTF-8.
+fn serialize_bytes_with(
+    render: Option<(String, Vec<u8>)>,
+    canonical: impl FnOnce() -> String,
+) -> Vec<u8> {
+    match render {
+        Some((_, bytes)) => bytes,
+        None => canonical().into_bytes(),
+    }
+}
+
+/// Trivia render for the sectioned formats (blend space,
+/// Prefab, `.cdf`): root tag + verbatim attrs + cleaned
+/// section children, verified by re-parsing through the
+/// format's own `from_root` and comparing models.
+fn sectioned_trivia_render<T: PartialEq>(
+    trivia: Option<&TypedTrivia>,
+    declaration: bool,
+    tag: &str,
+    attrs: &[(String, String)],
+    sections: &[Element],
+    this: &T,
+    from_root: fn(&XmlNode, bool) -> Option<T>,
+) -> Option<(String, Vec<u8>)> {
+    trivia_serialize(
+        trivia,
+        declaration,
+        |node| sections_eq_node(tag, attrs, sections, node),
+        || sections_to_node(tag, attrs, sections),
+        |text| {
+            crate::xml::parse_str(text)
+                .and_then(|root| from_root(&root, has_declaration(text)))
+                .is_some_and(|again| again == *this)
+        },
+    )
+}
+
 // ── Blend spaces ──────────────────────────────────────────────────────────
 
 /// `.bspace` (`<ParaGroup>`) or `.comb` (`<CombinedBlendSpace>`).
@@ -250,35 +304,29 @@ impl BlendSpace {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
-        serialize_parts(
-            self.root_tag(),
-            &self.extra_attrs,
-            "",
-            &self.sections,
-            self.has_declaration,
-        )
+        serialize_with(self.trivia_render(), || {
+            serialize_parts(
+                self.root_tag(),
+                &self.extra_attrs,
+                "",
+                &self.sections,
+                self.has_declaration,
+            )
+        })
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
-        trivia_serialize(
+        sectioned_trivia_render(
             self.trivia.as_ref(),
             self.has_declaration,
-            |node| sections_eq_node(self.root_tag(), &self.extra_attrs, &self.sections, node),
-            || self.to_node(),
-            |text| {
-                crate::xml::parse_str(text)
-                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
-                    .is_some_and(|again| again == *self)
-            },
+            self.root_tag(),
+            &self.extra_attrs,
+            &self.sections,
+            self,
+            Self::from_root,
         )
     }
     #[must_use]
@@ -430,35 +478,29 @@ impl Prefab {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
-        serialize_parts(
-            "Prefab",
-            &self.attrs,
-            "",
-            &self.sections,
-            self.has_declaration,
-        )
+        serialize_with(self.trivia_render(), || {
+            serialize_parts(
+                "Prefab",
+                &self.attrs,
+                "",
+                &self.sections,
+                self.has_declaration,
+            )
+        })
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
-        trivia_serialize(
+        sectioned_trivia_render(
             self.trivia.as_ref(),
             self.has_declaration,
-            |node| sections_eq_node("Prefab", &self.attrs, &self.sections, node),
-            || self.to_node(),
-            |text| {
-                crate::xml::parse_str(text)
-                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
-                    .is_some_and(|again| again == *self)
-            },
+            "Prefab",
+            &self.attrs,
+            &self.sections,
+            self,
+            Self::from_root,
         )
     }
     #[must_use]
@@ -631,10 +673,7 @@ impl CommandList {
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
         trivia_serialize(
@@ -671,9 +710,9 @@ impl CommandList {
 
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
+        serialize_with(self.trivia_render(), || self.serialize_canonical())
+    }
+    fn serialize_canonical(&self) -> String {
         if self.rootless {
             let mut out = String::new();
             for command in &self.commands {
@@ -806,9 +845,9 @@ impl AnimJson {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
+        serialize_with(self.trivia_render(), || self.serialize_canonical())
+    }
+    fn serialize_canonical(&self) -> String {
         let mut out =
             serde_json::to_string_pretty(&self.to_value()).unwrap_or_else(|_| "{}".to_owned());
         out.push('\n');
@@ -816,10 +855,7 @@ impl AnimJson {
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
         let trivia = self.trivia.as_ref()?;
@@ -978,42 +1014,29 @@ impl CharacterDefinition {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
-        serialize_parts(
-            "CharacterDefinition",
-            &self.extra_attrs,
-            "",
-            &self.sections,
-            self.has_declaration,
-        )
+        serialize_with(self.trivia_render(), || {
+            serialize_parts(
+                "CharacterDefinition",
+                &self.extra_attrs,
+                "",
+                &self.sections,
+                self.has_declaration,
+            )
+        })
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
-        trivia_serialize(
+        sectioned_trivia_render(
             self.trivia.as_ref(),
             self.has_declaration,
-            |node| {
-                sections_eq_node(
-                    "CharacterDefinition",
-                    &self.extra_attrs,
-                    &self.sections,
-                    node,
-                )
-            },
-            || self.to_node(),
-            |text| {
-                crate::xml::parse_str(text)
-                    .and_then(|root| Self::from_root(&root, has_declaration(text)))
-                    .is_some_and(|again| again == *self)
-            },
+            "CharacterDefinition",
+            &self.extra_attrs,
+            &self.sections,
+            self,
+            Self::from_root,
         )
     }
     #[must_use]
@@ -1123,17 +1146,13 @@ impl GameXml {
     }
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
-        serialize_root(&self.root, self.has_declaration)
+        serialize_with(self.trivia_render(), || {
+            serialize_root(&self.root, self.has_declaration)
+        })
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
         let trivia = self.trivia.as_ref()?;
@@ -1375,17 +1394,11 @@ impl SkaldDatabase {
 
     #[must_use]
     pub fn serialize(&self) -> String {
-        if let Some((text, _)) = self.trivia_render() {
-            return text;
-        }
-        self.serialize_canonical()
+        serialize_with(self.trivia_render(), || self.serialize_canonical())
     }
     #[must_use]
     pub fn serialize_bytes(&self) -> Vec<u8> {
-        if let Some((_, bytes)) = self.trivia_render() {
-            return bytes;
-        }
-        self.serialize_canonical().into_bytes()
+        serialize_bytes_with(self.trivia_render(), || self.serialize_canonical())
     }
     fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
         let trivia = self.trivia.as_ref()?;
