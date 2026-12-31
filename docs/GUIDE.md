@@ -1129,8 +1129,13 @@ or connect an existing script with the optional file picker. A missing script
 is a warning with a *Create script* button (entity-class template, opened in
 the editor immediately), never a rejection; when the script exists, *Open
 script* jumps straight to editing it. No script at all is valid too, like
-vanilla's area/volume classes. Loose `.ent` files pack into `data.pak` on
-export like other loose Data files.
+vanilla's area/volume classes. Edited `.ent` saves patch only the
+changed attributes into the original document — comments, child
+elements, CRLF and layout survive; only a shape the trivia tree
+refuses (invalid `--` inside a comment, …) re-renders canonically
+with the **Edited save will drop/move** warning naming the drops.
+Loose `.ent` files pack into `data.pak` on export like other loose
+Data files.
 
 *Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
 the entry-point convention and load order are invisible until something breaks.

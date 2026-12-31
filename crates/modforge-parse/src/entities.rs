@@ -34,8 +34,11 @@ pub struct EntityDef {
     /// Original text + parsed-field snapshot, when parsed
     /// from a file: an unedited [`Self::render`] returns the
     /// original byte-for-byte (CRLF, comments, children and
-    /// all); an edited render is canonical and `lossy`
-    /// names what it drops. `None` for a newly created ent.
+    /// all); an edited render patches only the changed
+    /// attributes into the original document (trivia tree),
+    /// falling back to canonical — with `lossy` naming what
+    /// it drops — only for shapes the trivia tree refuses.
+    /// `None` for a newly created ent.
     pub original: Option<Box<OriginalEnt>>,
 }
 
@@ -48,8 +51,13 @@ pub struct OriginalEnt {
     pub invisible: bool,
     pub extra_attrs: Vec<(String, String)>,
     /// What an edited save drops/moves (comments, child
-    /// elements, CRLF, …), as warning strings.
+    /// elements, CRLF, …), as warning strings. Empty when
+    /// the trivia backing patches edits in place.
     pub lossy: Vec<String>,
+    /// Trivia backing for in-place edited renders; `None`
+    /// for forgiving-loader-only shapes (canonical edited
+    /// render + `lossy` warnings).
+    pub trivia: Option<Box<crate::xml::trivia::TriviaDoc>>,
 }
 
 impl PartialEq for EntityDef {
@@ -92,8 +100,24 @@ impl EntityDef {
             }
         }
         let name = name?;
-        let mut lossy = crate::xml::lossy_warnings(text.as_bytes());
-        if !node.children.is_empty() || !node.text.trim().is_empty() {
+        // Trivia backing: edited renders patch changed
+        // attributes into the original document, so
+        // comments/children/CRLF/layout survive. Only a
+        // shape the strict tree refuses (invalid `--` in a
+        // comment, …) falls back to canonical + warnings.
+        let trivia = crate::xml::trivia::TriviaDoc::parse_str(text)
+            .ok()
+            .filter(|doc| {
+                doc.root()
+                    .is_some_and(|root| root.tag().eq_ignore_ascii_case("Entity"))
+            })
+            .map(Box::new);
+        let mut lossy = if trivia.is_some() {
+            Vec::new()
+        } else {
+            crate::xml::lossy_warnings(text.as_bytes())
+        };
+        if trivia.is_none() && (!node.children.is_empty() || !node.text.trim().is_empty()) {
             lossy.push("child elements/text inside <Entity> dropped".to_owned());
         }
         Some(EntityDef {
@@ -107,6 +131,7 @@ impl EntityDef {
                 invisible,
                 extra_attrs: extra_attrs.clone(),
                 lossy,
+                trivia,
             })),
             name,
             script,
@@ -134,14 +159,32 @@ impl EntityDef {
         self.original.as_ref().map_or(&[], |o| o.lossy.as_slice())
     }
 
-    /// Render: the original byte-for-byte when unedited,
-    /// else the vanilla layout (one attribute per line).
+    /// Whether an edited render patches the original
+    /// document in place (comments/children/CRLF survive)
+    /// rather than re-rendering canonically.
+    #[must_use]
+    pub fn preserves_trivia(&self) -> bool {
+        self.original.as_ref().is_some_and(|o| o.trivia.is_some())
+    }
+
+    /// Render: the original byte-for-byte when unedited;
+    /// edited, only the changed attributes are patched
+    /// into the original document (comments, children,
+    /// CRLF and layout elsewhere survive); canonical
+    /// vanilla layout for a new ent or a shape the trivia
+    /// tree refuses (`lossy_warnings` names the drops).
     #[must_use]
     pub fn render(&self) -> String {
         if self.is_unedited()
             && let Some(original) = &self.original
         {
             return original.text.clone();
+        }
+        if let Some(original) = &self.original
+            && let Some(trivia) = &original.trivia
+            && let Some(rendered) = self.render_patched(original, trivia)
+        {
+            return rendered;
         }
         use std::fmt::Write as _;
         let mut out = String::from("<Entity\n");
@@ -161,6 +204,78 @@ impl EntityDef {
         }
         out.push_str("/>\n");
         out
+    }
+
+    /// Patch changed fields into a clone of the original
+    /// trivia document. Only attributes whose semantic
+    /// value changed are rewritten (an untouched
+    /// `Invisible="true"` or backslash `Script` spelling
+    /// survives an edit elsewhere); removed fields lose
+    /// their attribute, new ones append. `None` when the
+    /// patched text does not reparse to exactly these
+    /// fields — the caller then renders canonically with
+    /// the lossy warnings, never a silently wrong file.
+    fn render_patched(
+        &self,
+        original: &OriginalEnt,
+        trivia: &crate::xml::trivia::TriviaDoc,
+    ) -> Option<String> {
+        let mut doc = trivia.clone();
+        let root = doc.root_mut()?;
+        let set = |root: &mut crate::xml::trivia::TriviaElement,
+                   name: &str,
+                   value: Option<&str>|
+         -> Option<()> {
+            if let Some(value) = value {
+                root.set_attr(name, value).ok()
+            } else {
+                root.remove_attr(name);
+                Some(())
+            }
+        };
+        if self.name != original.name {
+            set(root, "Name", Some(&self.name))?;
+        }
+        if self.script != original.script {
+            set(root, "Script", self.script.as_deref())?;
+        }
+        if self.invisible != original.invisible {
+            set(root, "Invisible", self.invisible.then_some("1"))?;
+        }
+        // Extra attributes by name: changed/new set in
+        // place (original position kept), removed dropped.
+        for (name, value) in &self.extra_attrs {
+            let before = original
+                .extra_attrs
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v);
+            if before != Some(value) {
+                set(root, name, Some(value))?;
+            }
+        }
+        for (name, _) in &original.extra_attrs {
+            if !self.extra_attrs.iter().any(|(n, _)| n == name) {
+                root.remove_attr(name);
+            }
+        }
+        let rendered = doc.render();
+        // Verify: reparse must yield exactly these fields
+        // (extra-attr order may differ where a new attr
+        // appended; compare as a set by name).
+        let again = EntityDef::parse(&rendered, self.inner.clone(), None, None)?;
+        let extras_match = again.extra_attrs.len() == self.extra_attrs.len()
+            && self.extra_attrs.iter().all(|(name, value)| {
+                again
+                    .extra_attrs
+                    .iter()
+                    .any(|(n, v)| n == name && v == value)
+            });
+        (again.name == self.name
+            && again.script == self.script
+            && again.invisible == self.invisible
+            && extras_match)
+            .then_some(rendered)
     }
 }
 
