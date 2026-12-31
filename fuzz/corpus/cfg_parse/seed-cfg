@@ -1,0 +1,5 @@
+; seed config
+sys_pakPriority = 1
+bind "f5" "seed_action" -- comment
+r_width=1920
+r_height = 1080 ; note

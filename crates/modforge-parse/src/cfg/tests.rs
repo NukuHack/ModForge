@@ -83,6 +83,24 @@ fn value_starting_with_dashes_survives_rerender() {
     let rendered = CfgDocument::parse("a=;--note\n").to_string();
     assert_eq!(CfgDocument::parse(&rendered).to_string(), rendered);
     assert!(rendered.contains("-- note"), "{rendered}");
+    // cargo-fuzz 2026-12-31: `--note` behind `#`/`//` (not
+    // just `;`) rendered behind `;` verbatim, then
+    // re-parsed as a dashes comment. Same normalization
+    // for every non-dashes marker, bare `--` included.
+    for text in [
+        "x=a #--note\n",
+        "x=a //--note\n",
+        "x=a #--\n",
+        "x=a //--\n",
+        "x=a #--#3#c\n",
+    ] {
+        let rendered = CfgDocument::parse(text).to_string();
+        assert_eq!(
+            CfgDocument::parse(&rendered).to_string(),
+            rendered,
+            "fixpoint {text:?}"
+        );
+    }
 }
 
 #[test]

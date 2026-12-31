@@ -21,6 +21,29 @@ fn rar_subprocess_failure_is_clean_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn archive_rar_seed_installs() {
+    // The committed fuzz corpus RAR seed (hand-built stored
+    // RAR4, scripts/make-fuzz-seeds.py) must be a valid RAR
+    // our own extractor installs — otherwise the fuzz target
+    // never reaches the unrar paths. First seed byte is the
+    // fuzz target's format selector.
+    let seed =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/archive_install/seed-rar");
+    let bytes = std::fs::read(&seed).expect("committed RAR seed");
+    assert_eq!(bytes.first(), Some(&4), "rar selector byte");
+    let dir = temp("archive-rar-seed");
+    let mods = dir.join("Mods");
+    let rar = dir.join("seed.rar");
+    std::fs::write(&rar, &bytes[1..]).unwrap();
+    let outcome = install_archive(&rar, &mods).expect("seed RAR installs");
+    assert_eq!(outcome.placed, ["seed_mod"]);
+    assert!(mods
+        .join("seed_mod/Data/Scripts/Mods/seed_mod.lua")
+        .is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn make_zip(path: &Path, entries: &[(&str, &str)]) {
     let file = std::fs::File::create(path).unwrap();
     let mut zip = zip::ZipWriter::new(file);

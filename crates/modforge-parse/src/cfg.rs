@@ -204,18 +204,18 @@ fn comment_text(line: &str) -> Option<String> {
             match (c.is_empty(), marker) {
                 (true, _) => None,
                 (_, CommentMarker::Dashes) => Some(format!("-- {c}")),
-                // `;--` alone is an empty comment: normalizing it
-                // to `-- ` would re-parse as an empty dashes
-                // comment and vanish on the next render.
-                (_, CommentMarker::Semicolon) if c == "--" => None,
-                // `;--note` would render as `--note`, which
-                // re-parses as a dashes comment (`-- note`);
-                // normalize now so rendering is a fixpoint.
-                // (`;//note` / `;#note` render back behind the
-                // `;`, so their text survives verbatim.)
-                (_, CommentMarker::Semicolon) if c.starts_with("--") => {
-                    Some(format!("-- {}", c[2..].trim()))
-                }
+                // `--` alone behind another marker is an empty
+                // comment: normalizing it to `-- ` would
+                // re-parse as an empty dashes comment and
+                // vanish on the next render.
+                (_, _) if c == "--" => None,
+                // `--note` behind `;`/`#`/`//` would render
+                // behind `;` as `--note`, which re-parses as
+                // a dashes comment (`-- note`); normalize now
+                // so rendering is a fixpoint. (cargo-fuzz
+                // 2026-12-31: `x=a #--#3#c` broke it; the
+                // `;` spelling was already handled.)
+                (_, _) if c.starts_with("--") => Some(format!("-- {}", c[2..].trim())),
                 // `;` text verbatim; `//`/`#` lose their
                 // invalid marker and render behind `;`.
                 (_, _) => Some(c.to_owned()),
