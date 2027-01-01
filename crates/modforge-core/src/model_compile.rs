@@ -884,11 +884,14 @@ pub fn compile_model(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "model".into());
-    let inner = safe_inner(
-        manifest
-            .and_then(|m| m.inner_path.as_deref())
-            .unwrap_or(&format!("Objects/{stem}.{}", kind.output_ext())),
-    )?;
+    let default_inner;
+    let inner_path = if let Some(path) = manifest.and_then(|m| m.inner_path.as_deref()) {
+        path
+    } else {
+        default_inner = format!("Objects/{stem}.{}", kind.output_ext());
+        &default_inner
+    };
+    let inner = safe_inner(inner_path)?;
     let inner_dir = inner
         .rsplit_once('/')
         .map_or(String::new(), |(dir, _)| dir.to_owned());
