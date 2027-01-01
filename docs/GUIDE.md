@@ -942,7 +942,20 @@ Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
 filters by path, the type field by extension or kind label (`xml`, `dds`, `Lua`, `Binary table`, `Texture/Image` — the exact kind spellings the detail pane shows, case-insensitive;
-comma-separated alternatives like `lua,ent` match any). The detail
+comma-separated alternatives like `lua,ent` match any). **File types**
+(Files kind, once a source is loaded) opens a census popup: every
+extension in the loaded index with its count, grouped by how ModForge
+itself handles the format — **Parsed + specially handled** (a dedicated
+editor/preview/player/page: DDS, playable audio, `.adb`, table/STORM/
+localization XML, `CrCh` chunk table, movie headers, archives…),
+**Parsed** (format read without a dedicated editor: generic XML, text/
+JSON, raster images, `.tbl` structure), **Not parsed** (listed and
+clone/extract only, hex preview; `.bank`/`.fsb` containers are
+recognized, not decoded). The popup states its scope: the whole
+loaded index, search/type filters ignored, counts per file — so `xml`
+appears in two groups when table/localization XML and generic XML are
+both present. Grouping derives from the same classification the
+editor jump uses, not a hand-kept list. The detail
 heading path and the metadata line under it are selectable text
 (drag to select, Ctrl+C copies the whole path — long paths wrap in
 the detail column), same as the other kinds' detail headings, on

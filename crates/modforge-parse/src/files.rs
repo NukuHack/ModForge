@@ -349,6 +349,180 @@ fn kind_of(inner: &str) -> FileKind {
     }
 }
 
+/// How ModForge itself handles one indexed file, for the
+/// Files file-type census. Derived from the same
+/// classifications the editors/previews dispatch on
+/// (`inventory::classify_content_source`, `is_texture_file`,
+/// `crch::is_crch_file`, `movie::is_movie_file`, and the
+/// `FileKind` extension table above), so a new format
+/// lands in a group by its kind instead of drifting in a
+/// hand-kept list. The GUI test pins that every file with
+/// a typed Browser editor is `Special`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileHandling {
+    /// Parsed and specially handled: a dedicated Browser
+    /// editor/preview/player or page owns it (DDS/TIF
+    /// textures, playable audio, `.adb`/`.mtl`/`.ent`/Lua,
+    /// table/STORM/localization XML, `.cdf` scenes, the
+    /// `CrCh` chunk table, movie headers, `.cfg`, archives).
+    Special,
+    /// Parsed/read as a format, without a dedicated
+    /// editor: generic XML tree, text/JSON, raster images
+    /// the texture tools decode, binary `.tbl` structure.
+    Parsed,
+    /// Not parsed: listed, cloned/extracted and shown as
+    /// hex only (unknown binary, `.bank`/`.fsb` containers
+    /// whose events are not decoded, non-CrCh mesh/
+    /// animation, video containers other than `.bk2`).
+    NotParsed,
+}
+
+impl FileHandling {
+    pub const ALL: [FileHandling; 3] = [
+        FileHandling::Special,
+        FileHandling::Parsed,
+        FileHandling::NotParsed,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            FileHandling::Special => "Parsed + specially handled",
+            FileHandling::Parsed => "Parsed",
+            FileHandling::NotParsed => "Not parsed",
+        }
+    }
+
+    /// One-line definition shown in the census popup, so
+    /// the grouping never has to be guessed at.
+    #[must_use]
+    pub const fn definition(self) -> &'static str {
+        match self {
+            FileHandling::Special => {
+                "a dedicated editor, preview, player or page owns the format"
+            }
+            FileHandling::Parsed => {
+                "the format is read (XML tree, text, image decode, table structure) without a dedicated editor"
+            }
+            FileHandling::NotParsed => {
+                "listed and clone/extract only; content shown as hex (containers like .bank are recognized, not decoded)"
+            }
+        }
+    }
+}
+
+/// Handling of one index row, by inner path + source
+/// (source decides localization-pak XML, as everywhere).
+#[must_use]
+pub fn handling_of(inner: &str, source: &str) -> FileHandling {
+    use crate::inventory::ContentKind as Kind;
+    let ext = extension_of(inner);
+    let ext_is = |want: &str| ext.eq_ignore_ascii_case(want);
+    // Chunk-table / movie-header previews own these names
+    // whatever the coarse kind says (Mesh/Animation/Video).
+    if crate::crch::is_crch_file(inner) || crate::movie::is_movie_file(inner) {
+        return FileHandling::Special;
+    }
+    // Binary table structure is inspected (CLI/validate),
+    // rows are not decoded: parsed, even under Libs/Tables
+    // where inventory calls the shape TableXml.
+    if ext_is("tbl") {
+        return FileHandling::Parsed;
+    }
+    // Typed scene delta / mod editor / Config page /
+    // Archive page own these names; inventory has no
+    // content kind for them.
+    if ext_is("cdf") || ext_is("manifest") || ext_is("cfg") || kind_of(inner) == FileKind::Archive {
+        return FileHandling::Special;
+    }
+    match crate::inventory::classify_content_source(inner, source) {
+        Kind::TableXml
+        | Kind::Storm
+        | Kind::Localization
+        | Kind::Script
+        | Kind::Entity
+        | Kind::Adb
+        | Kind::Material => FileHandling::Special,
+        Kind::Texture | Kind::Icon => {
+            if is_texture_file(inner) {
+                FileHandling::Special
+            } else {
+                // Raster image: decoded by the texture
+                // tools, no Files preview of its own.
+                FileHandling::Parsed
+            }
+        }
+        Kind::Audio => {
+            if ext_is("ogg") || ext_is("wav") {
+                FileHandling::Special
+            } else {
+                FileHandling::NotParsed
+            }
+        }
+        Kind::Xml => FileHandling::Parsed,
+        Kind::Other => match kind_of(inner) {
+            // XML-like names inventory has no kind for
+            // (.ui/.bspace/.xsd/…) still get the XML tree.
+            FileKind::Xml | FileKind::Json | FileKind::Text => FileHandling::Parsed,
+            _ => FileHandling::NotParsed,
+        },
+    }
+}
+
+/// Extension census of an indexed set, grouped by
+/// handling: per group `(extension, count)` sorted by
+/// count descending, then extension ascending (stable,
+/// deterministic popup order). Extensions are lowercased;
+/// split-DDS parts report `dds.*`; extensionless files
+/// report `(no extension)`. The same extension can appear
+/// in two groups when handling depends on location
+/// (`xml` in a table folder vs generic XML) — counts are
+/// per file, so the groups always sum to `total`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTypeCensus {
+    pub total: usize,
+    pub groups: [(FileHandling, Vec<(String, usize)>); 3],
+}
+
+impl FileTypeCensus {
+    #[must_use]
+    pub fn group_total(&self, handling: FileHandling) -> usize {
+        self.groups
+            .iter()
+            .find(|(group, _)| *group == handling)
+            .map_or(0, |(_, rows)| rows.iter().map(|(_, count)| count).sum())
+    }
+}
+
+#[must_use]
+pub fn file_type_census(entries: &[IndexedFile]) -> FileTypeCensus {
+    let mut counts: [crate::util::FastMap<String, usize>; 3] = Default::default();
+    for entry in entries {
+        let group = match handling_of(&entry.inner, &entry.source) {
+            FileHandling::Special => 0,
+            FileHandling::Parsed => 1,
+            FileHandling::NotParsed => 2,
+        };
+        let ext = entry.extension();
+        let key = if ext.is_empty() {
+            "(no extension)".to_owned()
+        } else {
+            ext.to_ascii_lowercase()
+        };
+        *counts[group].entry(key).or_insert(0) += 1;
+    }
+    let mut groups = FileHandling::ALL.map(|handling| (handling, Vec::new()));
+    for (slot, map) in groups.iter_mut().zip(counts) {
+        let mut rows: Vec<(String, usize)> = map.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        slot.1 = rows;
+    }
+    FileTypeCensus {
+        total: entries.len(),
+        groups,
+    }
+}
+
 /// Index `root`: a single pak/file, or a directory tree (game
 /// `Data/`, a mod folder, any folder). Pak entries are indexed
 /// from the central directory only — nothing is decompressed.

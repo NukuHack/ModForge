@@ -12,8 +12,9 @@ use super::{
     list_column_ui, list_selectable, list_width, loading_placeholder, mod_folder, muted_label,
     muted_small, pick_folder, related_row, search_field, selectable_text_label, text_buffer_ui,
     truncated_label, vscroll_rows, warning_line, App, BrowserKind, FileDetail, FilePreview,
-    FilesTarget, ItemTextureRef, JobMsg, MaterialTextureRef, PageSource, PathBuf, PendingFileWrite,
-    TextBuffer, TextureRefsCache, TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    FilesTarget, ItemTextureRef, JobMsg, MaterialTextureRef, Modal, PageSource, PathBuf,
+    PendingFileWrite, TextBuffer, TextureRefsCache, TextureRefsKey, ACCENT, LOAD_NOTE, MUTED,
+    WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, same_texture_set,
@@ -105,6 +106,41 @@ fn filter_indices(
     })
 }
 
+/// File-type census popup body: scope first (the loaded
+/// index, filters ignored), then the three handling
+/// groups with their definitions and per-extension
+/// counts. The same extension can appear in two groups
+/// when handling depends on location (`xml`); the note
+/// says so instead of letting it look like a bug.
+fn file_types_body(census: &modforge_core::files::FileTypeCensus, scope: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Scope: {scope} — all {} indexed file(s) in the loaded source. \
+         Search and type filters are ignored; counts are per file, so an \
+         extension whose handling depends on location (xml) can appear in \
+         two groups.",
+        census.total
+    );
+    for (handling, rows) in &census.groups {
+        let _ = writeln!(
+            out,
+            "\n{} — {} file(s)\n  {}",
+            handling.label(),
+            census.group_total(*handling),
+            handling.definition()
+        );
+        if rows.is_empty() {
+            let _ = writeln!(out, "  (none)");
+        }
+        for (ext, count) in rows {
+            let _ = writeln!(out, "  {ext} — {count}");
+        }
+    }
+    out
+}
+
 impl App {
     /// Files list/detail body (Files and Textures kinds;
     /// `textures` marks the Textures kind, whose typed
@@ -118,6 +154,7 @@ impl App {
         textures: bool,
     ) {
         let key = self.list_keyboard(ui, kind);
+        let mut show_file_types = false;
         let open = self.kind_toolbar_row(
             ui,
             kind,
@@ -136,10 +173,38 @@ impl App {
                     150.0,
                     None,
                 );
+                if !textures {
+                    let loaded = !app.files_state(target).entries.is_empty();
+                    let button = ui
+                        .add_enabled(loaded, egui::Button::new("File types"))
+                        .on_hover_text(if loaded {
+                            "Count the loaded index by file type, grouped by how                              ModForge handles each format"
+                        } else {
+                            "Load a source first — counts cover the loaded index"
+                        });
+                    if button.clicked() {
+                        show_file_types = true;
+                    }
+                }
             },
         );
         if let Some(path) = open {
             self.enqueue_load(crate::app::QueuedLoad::kind(kind, PageSource::Custom(path)));
+        }
+        if show_file_types {
+            // Census on click only (never per frame): one
+            // pass over the loaded index, filters ignored.
+            let state = self.files_state(target);
+            let census = modforge_core::files::file_type_census(&state.entries);
+            let scope = if state.source_label.is_empty() {
+                "loaded source".to_owned()
+            } else {
+                state.source_label.clone()
+            };
+            self.modal = Some(Modal::Message {
+                title: "File types".to_owned(),
+                body: file_types_body(&census, &scope),
+            });
         }
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the

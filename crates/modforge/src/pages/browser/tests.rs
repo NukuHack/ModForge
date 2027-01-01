@@ -67,3 +67,49 @@ fn ctrl_f_targets_each_kinds_own_list() {
         assert_eq!(kind.search_id(), search_id, "{kind:?}");
     }
 }
+
+#[test]
+fn typed_editor_files_are_specially_handled_in_census() {
+    // The Files file-type census grouping derives from the
+    // same classification as the editor jump; pin the
+    // contract so the popup can never call a file with a
+    // dedicated editor "not parsed".
+    use modforge_core::files::{handling_of, FileHandling};
+    for (inner, source) in [
+        ("Libs/UI/Textures/Icons/x.dds", "loose"),
+        ("a/b.dds.1", "loose"),
+        ("Objects/rock_dif.tif", "loose"),
+        ("Scripts/Mods/m.lua", "loose"),
+        ("Libs/Tables/item/food.xml", "loose"),
+        ("Localization/English/text.xml", "loose"),
+        ("text_ui.xml", "Localization/english_xml.pak"),
+        ("Entities/e.ent", "loose"),
+        ("Objects/x.mtl", "loose"),
+        ("Animations/x.adb", "loose"),
+        ("Music/x.ogg", "loose"),
+        ("Libs/Storm/storm.xml", "loose"),
+    ] {
+        assert!(editor_kind_for(inner, source).is_some(), "{inner}");
+        assert_eq!(
+            handling_of(inner, source),
+            FileHandling::Special,
+            "{inner} in {source}"
+        );
+    }
+    // No typed editor, and the census agrees on why:
+    // raster image is parsed, flac/bank are not decoded.
+    assert_eq!(editor_kind_for("Objects/tex.png", "loose"), None);
+    assert_eq!(
+        handling_of("Objects/tex.png", "loose"),
+        FileHandling::Parsed
+    );
+    assert_eq!(editor_kind_for("Music/x.flac", "loose"), None);
+    assert_eq!(
+        handling_of("Music/x.flac", "loose"),
+        FileHandling::NotParsed
+    );
+    assert_eq!(
+        handling_of("Music/x.bank", "loose"),
+        FileHandling::NotParsed
+    );
+}

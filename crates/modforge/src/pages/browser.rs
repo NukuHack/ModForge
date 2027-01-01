@@ -1062,55 +1062,29 @@ impl App {
 /// (for XML) location. `None` = the Files detail (preview +
 /// raw section) is its editor already.
 pub(super) fn editor_kind_for(inner: &str, source: &str) -> Option<BrowserKind> {
-    // Shared classification home (inventory); the two
-    // guards keep this jump's old shape: raster images
-    // that are not DDS/TIFF and .flac stay in Files.
-    // Source-aware: a bare inner `text_ui.xml` inside
-    // `Localization/english_xml.pak` (any casing) is
-    // localization, though the inner path alone has no
-    // folder to judge by.
     use modforge_core::inventory::ContentKind as Kind;
-    let source_file = source.rsplit(['/', '\\']).next().unwrap_or(source);
-    let source_stem = source_file
-        .get(..source_file.len().saturating_sub(4))
-        .filter(|_| {
-            source_file
-                .get(source_file.len().saturating_sub(4)..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(".pak"))
-        })
-        .unwrap_or(source_file);
-    let lang_stem = source_stem
-        .to_lowercase()
-        .strip_suffix("_xml")
-        .map(str::to_owned)
-        .unwrap_or_else(|| source_stem.to_owned());
-    let in_localization_pak = source
-        .split(['/', '\\'])
-        .next()
-        .is_some_and(|top| top.eq_ignore_ascii_case("Localization"))
-        || modforge_core::language::Language::from_any(&lang_stem).is_some();
-    let dest;
-    let classify_as =
-        if in_localization_pak && modforge_core::util::ends_with_ignore_case(inner, ".xml") {
-            dest = format!("Localization/{inner}");
-            &dest
-        } else {
-            inner
-        };
-    match modforge_core::inventory::classify_content(classify_as) {
+    // Source-aware classification is shared with the Files
+    // file-type census (parse inventory), so the editor
+    // jump and the census grouping cannot drift apart.
+    match modforge_core::inventory::classify_content_source(inner, source) {
+        Kind::TableXml => Some(BrowserKind::Items),
+        Kind::Storm => Some(BrowserKind::Storm),
+        Kind::Localization => Some(BrowserKind::Localization),
+        Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
+        Kind::Adb => Some(BrowserKind::Adb),
+        Kind::Material => Some(BrowserKind::Materials),
         Kind::Texture | Kind::Icon if modforge_core::files::is_texture_file(inner) => {
             Some(BrowserKind::Textures)
         }
-        Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
-        Kind::Material => Some(BrowserKind::Materials),
-        Kind::Adb => Some(BrowserKind::Adb),
-        Kind::Audio if !modforge_core::util::ends_with_ignore_case(inner, ".flac") => {
+        Kind::Audio
+            if !inner
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("flac")) =>
+        {
             Some(BrowserKind::Audio)
         }
-        Kind::Localization => Some(BrowserKind::Localization),
-        Kind::Storm => Some(BrowserKind::Storm),
-        Kind::TableXml => Some(BrowserKind::Items),
-        _ => None,
+        Kind::Texture | Kind::Icon | Kind::Audio | Kind::Xml | Kind::Other => None,
     }
 }
 

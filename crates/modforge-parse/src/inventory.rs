@@ -240,6 +240,44 @@ pub fn classify_content(dest: &str) -> ContentKind {
     )
 }
 
+/// Classify a Browser index row by inner path + source
+/// label: a bare inner `text_ui.xml` inside
+/// `Localization/english_xml.pak` (any casing) is
+/// localization, though the inner path alone has no
+/// folder to judge by. The one home for that source
+/// rule — the Browser editor jump and the Files
+/// file-type census both derive from it.
+#[must_use]
+pub fn classify_content_source(inner: &str, source: &str) -> ContentKind {
+    if !ends_with_ignore_case(inner, ".xml") {
+        return classify_content(inner);
+    }
+    let source_file = source.rsplit(['/', '\\']).next().unwrap_or(source);
+    let stem = strip_suffix_ci(source_file, ".pak").unwrap_or(source_file);
+    let stem = strip_suffix_ci(stem, "_xml").unwrap_or(stem);
+    let in_localization_pak = source
+        .split(['/', '\\'])
+        .next()
+        .is_some_and(|top| top.eq_ignore_ascii_case("Localization"))
+        || crate::language::Language::from_any(stem).is_some();
+    if in_localization_pak {
+        // `Localization/<inner>` without joining: prefixed
+        // blocks the libs/... rules, localization is given.
+        classify_impl(inner, true, true)
+    } else {
+        classify_content(inner)
+    }
+}
+
+/// Case-insensitive suffix strip keeping the remainder's
+/// casing; `None` when the suffix is absent or would
+/// empty the string.
+fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    (text.len() > suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes()))
+    .then(|| &text[..text.len() - suffix.len()])
+}
+
 /// Classify `top/rel` without building the joined string
 /// (inventory's per-file path). Only the two real tops take
 /// the alloc-free path; any other top falls back to the

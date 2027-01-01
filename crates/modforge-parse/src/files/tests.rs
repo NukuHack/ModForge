@@ -616,3 +616,146 @@ fn texture_sets_group_filtered_rows_once() {
     assert_eq!(sets[1].len(), 1);
     assert_eq!(sets[2][0].inner, "tex/z.tif");
 }
+
+#[test]
+fn handling_groups_match_actual_editors_and_parsers() {
+    use FileHandling::{NotParsed, Parsed, Special};
+    let cases: &[(&str, &str, FileHandling)] = &[
+        // Specially handled: dedicated editor/preview/player.
+        ("Objects/tex.dds", "loose", Special),
+        ("Objects/tex.dds.1", "loose", Special),
+        ("Objects/tex.tif", "loose", Special),
+        ("Music/x.ogg", "loose", Special),
+        ("Music/x.wav", "loose", Special),
+        ("Animations/x.adb", "loose", Special),
+        ("Objects/x.mtl", "loose", Special),
+        ("Entities/e.ent", "loose", Special),
+        ("Scripts/Mods/m.lua", "loose", Special),
+        ("Libs/Tables/item/food.xml", "loose", Special),
+        ("Libs/Storm/storm.xml", "loose", Special),
+        ("Localization/English/text.xml", "loose", Special),
+        ("text_ui.xml", "Localization/english_xml.pak", Special),
+        ("Objects/x.cdf", "loose", Special),
+        ("mod.manifest", "loose", Special),
+        ("mod.cfg", "loose", Special),
+        ("Data.pak", "loose", Special),
+        ("a.zip", "loose", Special),
+        ("a.rar", "loose", Special),
+        ("a.7z", "loose", Special),
+        // CrCh family: chunk-table preview + validate.
+        ("Objects/model.cgf", "loose", Special),
+        ("Objects/model.skin", "loose", Special),
+        ("Animations/a.caf", "loose", Special),
+        ("Animations/a.dba", "loose", Special),
+        ("Objects/a.cga", "loose", Special),
+        ("Objects/a.chr", "loose", Special),
+        ("Objects/a.cgfm", "loose", Special),
+        ("Objects/a.cgam", "loose", Special),
+        ("Objects/a.skina", "loose", Special),
+        ("Objects/a.skinm", "loose", Special),
+        ("Objects/a.cax", "loose", Special),
+        // Movie headers.
+        ("Libs/UI/hud.gfx", "loose", Special),
+        ("Video/intro.bk2", "loose", Special),
+        // Parsed: format read, no dedicated editor.
+        ("readme.txt", "loose", Parsed),
+        ("data.json", "loose", Parsed),
+        ("notes.md", "loose", Parsed),
+        ("a.csv", "loose", Parsed),
+        ("a.ini", "loose", Parsed),
+        ("Libs/UI/layout.xml", "loose", Parsed),
+        ("Libs/UI/x.ui", "loose", Parsed),
+        ("schema.xsd", "loose", Parsed),
+        ("Objects/tex.png", "loose", Parsed),
+        ("Objects/tex.jpg", "loose", Parsed),
+        ("Objects/tex.tga", "loose", Parsed),
+        ("Libs/Tables/item/food.tbl", "loose", Parsed),
+        ("odd.tbl", "loose", Parsed),
+        // Not parsed: recognized at most, never decoded.
+        ("Music/x.bank", "loose", NotParsed),
+        ("Music/x.fsb", "loose", NotParsed),
+        ("Music/x.mp3", "loose", NotParsed),
+        ("Music/x.flac", "loose", NotParsed),
+        ("Video/x.mp4", "loose", NotParsed),
+        ("Video/x.webm", "loose", NotParsed),
+        ("Objects/x.mesh", "loose", NotParsed),
+        ("Animations/x.anm", "loose", NotParsed),
+        ("a.bin", "loose", NotParsed),
+        ("noext", "loose", NotParsed),
+    ];
+    for (inner, source, want) in cases {
+        assert_eq!(handling_of(inner, source), *want, "{inner} in {source}");
+    }
+    // Every FileKind extension lands in the group its
+    // handling implies; new kind_of arms fail here until
+    // grouped deliberately.
+    for inner in [
+        "a.ent",
+        "a.mtl",
+        "a.adb",
+        "a.manifest",
+        "a.cdf",
+        "a.lua",
+        "a.dds",
+        "a.ogg",
+        "a.wav",
+        "a.gfx",
+        "a.bk2",
+        "a.cgf",
+        "a.caf",
+        "a.dba",
+        "a.cfg",
+        "a.pak",
+    ] {
+        assert_eq!(handling_of(inner, "loose"), Special, "{inner}");
+    }
+}
+
+#[test]
+fn file_type_census_groups_counts_and_scope() {
+    let file = |inner: &str, source: &str| {
+        IndexedFile::new(None, source.into(), inner.to_owned(), 1, None)
+    };
+    let entries = vec![
+        file("Objects/a.dds", "loose"),
+        file("Objects/b.DDS", "loose"),
+        file("Objects/c.dds.1", "loose"),
+        file("Libs/Tables/item/food.xml", "loose"),
+        file("Libs/UI/layout.xml", "loose"),
+        file("text_ui.xml", "Localization/english_xml.pak"),
+        file("readme.txt", "loose"),
+        file("data.json", "loose"),
+        file("Objects/model.cgf", "loose"),
+        file("Animations/a.dba", "loose"),
+        file("Music/x.bank", "loose"),
+        file("noext", "loose"),
+        file("a.bin", "loose"),
+    ];
+    let census = file_type_census(&entries);
+    assert_eq!(census.total, entries.len());
+    assert_eq!(census.group_total(FileHandling::Special), 7);
+    assert_eq!(census.group_total(FileHandling::Parsed), 3);
+    assert_eq!(census.group_total(FileHandling::NotParsed), 3);
+    let special = &census.groups[0].1;
+    // Count desc, then extension asc; case folded; xml in
+    // two groups by location (table/localization vs UI).
+    assert_eq!(special[0], ("dds".to_owned(), 2));
+    assert_eq!(special[1], ("xml".to_owned(), 2));
+    assert!(special.contains(&("dds.*".to_owned(), 1)));
+    assert!(special.contains(&("cgf".to_owned(), 1)));
+    assert!(special.contains(&("dba".to_owned(), 1)));
+    let parsed = &census.groups[1].1;
+    assert!(parsed.contains(&("xml".to_owned(), 1)));
+    assert!(parsed.contains(&("txt".to_owned(), 1)));
+    let not_parsed = &census.groups[2].1;
+    assert!(not_parsed.contains(&("(no extension)".to_owned(), 1)));
+    assert!(not_parsed.contains(&("bank".to_owned(), 1)));
+    // Groups sum to the total: nothing double-counted.
+    let summed: usize = census
+        .groups
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().map(|(_, count)| count))
+        .sum();
+    assert_eq!(summed, census.total);
+    assert_eq!(file_type_census(&[]).total, 0);
+}
