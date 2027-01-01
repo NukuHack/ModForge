@@ -2140,4 +2140,29 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>今すぐ読み込む</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>待機中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>読み込み中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>実行中の読み込みの後ろで待機中 — クリックでキャンセル</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} の読み込みを開始できませんでした。キューの残りは続行します</Cell>
+	</Row>
 </Table>

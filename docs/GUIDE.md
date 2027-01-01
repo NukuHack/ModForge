@@ -1908,7 +1908,15 @@ data is not loaded or while the selected mod is still metadata-only
 demand — see Mods). Every
 Load button and Load now (game data, mods, localization, scripts, entities,
 materials, files, adb, audio) runs in the background: the window stays usable
-with only the sidebar spinner showing, and results swap in when ready. Item icons load with
+with only the sidebar spinner showing, and results swap in when ready.
+Every load queues instead of refusing while another load runs — Settings
+**Load now**/**Reload**, **Refresh all**, Browser kind **Load** prompts,
+**Load all kinds**, goto/relation Load buttons, mod pool loads: click as
+many as you want (clicking through kinds included), they run one at a time
+in click order, the button shows **Queued…** (click it again to cancel
+that one) then **Loading…**; the same kind+source clicked twice dedupes,
+Unload cancels a queued reload of that kind, and a load that cannot start
+warns without dropping the rest of the queue. Item icons load with
 game data (the old load-icons toggle is gone from Settings; the
 `loadAllIcons` config key is still honoured when set by hand). From a terminal,
 `ModForge --settings` shows current values and keys, and

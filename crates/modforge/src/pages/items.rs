@@ -223,7 +223,12 @@ impl App {
                     if self.list_load_prompt(
                         ui,
                         source_loaded,
-                        self.busy.is_some(),
+                        &match self.item_source() {
+                            Some(index) => self
+                                .mod_content_load(index)
+                                .unwrap_or(crate::app::QueuedLoad::Mods),
+                            None => crate::app::QueuedLoad::GameData,
+                        },
                         &self.t("ui_load_items"),
                         &self.t("ui_items_not_loaded"),
                         items.is_empty(),
@@ -306,22 +311,17 @@ impl App {
         if load_clicked {
             match self.item_source() {
                 Some(index) => {
-                    self.ensure_mod_loaded_async(index, None);
+                    if let Some(load) = self.mod_content_load(index) {
+                        self.enqueue_load(load);
+                    }
                 }
-                None => self.load_base_items(),
+                None => {
+                    if self.game_dir_or_warn().is_some() {
+                        self.enqueue_load(crate::app::QueuedLoad::GameData);
+                    }
+                }
             }
         }
-    }
-
-    /// Items page Load button (base game selected, game data not
-    /// loaded yet): load game data only — mods keep whatever
-    /// state they had — on a worker, swapped into the live
-    /// forge; UI stays usable with only the sidebar spinner.
-    pub(super) fn load_base_items(&mut self) {
-        if self.busy.is_some() || self.game_dir_or_warn().is_none() {
-            return;
-        }
-        self.load_game_data_async();
     }
 
     pub(super) fn filter_key_matches(&self, key: &crate::app::FilterKey) -> bool {

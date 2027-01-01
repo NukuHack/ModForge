@@ -2140,4 +2140,29 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>Load now</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>Queued…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>Loading…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>Queued behind the running load — click to cancel</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} could not start loading; the rest of the queue continues</Cell>
+	</Row>
 </Table>

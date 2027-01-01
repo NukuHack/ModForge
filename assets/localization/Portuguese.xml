@@ -2140,4 +2140,29 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>Carregar agora</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>Na fila…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>A carregar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>Na fila atrás do carregamento em curso — clique para cancelar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} não pôde começar a carregar; o resto da fila continua</Cell>
+	</Row>
 </Table>

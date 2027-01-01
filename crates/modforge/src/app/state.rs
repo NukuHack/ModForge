@@ -108,6 +108,120 @@ impl BrowserKind {
     }
 }
 
+/// Where a load sits in the queue, for button labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadQueueState {
+    Idle,
+    /// 1-based position among waiting loads.
+    Queued(usize),
+    Running,
+}
+
+/// What an enqueue click did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    Queued,
+    /// Already queued: the click cancelled it.
+    Cancelled,
+    /// Already running: deduped, no second load.
+    AlreadyRunning,
+}
+
+/// FIFO load queue: at most one running, each load queued
+/// at most once (dedupe is by the load's identity, kind +
+/// source). Pure state; `App` starts the actual jobs.
+#[derive(Debug)]
+pub struct LoadQueue<T> {
+    running: Option<T>,
+    queued: std::collections::VecDeque<T>,
+}
+
+impl<T> Default for LoadQueue<T> {
+    fn default() -> Self {
+        Self {
+            running: None,
+            queued: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl<T: PartialEq> LoadQueue<T> {
+    pub fn state(&self, load: &T) -> LoadQueueState {
+        if self.running.as_ref() == Some(load) {
+            LoadQueueState::Running
+        } else if let Some(pos) = self.queued.iter().position(|q| q == load) {
+            LoadQueueState::Queued(pos + 1)
+        } else {
+            LoadQueueState::Idle
+        }
+    }
+
+    /// State of the first queued/running load matching
+    /// `pred` (Settings shows a kind queued from any
+    /// source, not only the selector's current one).
+    pub fn state_matching(&self, pred: impl Fn(&T) -> bool) -> LoadQueueState {
+        if self.running.as_ref().is_some_and(&pred) {
+            LoadQueueState::Running
+        } else if let Some(pos) = self.queued.iter().position(&pred) {
+            LoadQueueState::Queued(pos + 1)
+        } else {
+            LoadQueueState::Idle
+        }
+    }
+
+    /// Queue `load`, or cancel it if already queued
+    /// (clicking Queued… again). Running loads dedupe.
+    pub fn enqueue(&mut self, load: T) -> EnqueueOutcome {
+        match self.state(&load) {
+            LoadQueueState::Running => EnqueueOutcome::AlreadyRunning,
+            LoadQueueState::Queued(_) => {
+                self.queued.retain(|q| q != &load);
+                EnqueueOutcome::Cancelled
+            }
+            LoadQueueState::Idle => {
+                self.queued.push_back(load);
+                EnqueueOutcome::Queued
+            }
+        }
+    }
+
+    /// Drop queued loads matching `pred` without starting
+    /// them (Unload clicked while its reload waited).
+    /// Running loads are untouched: unload's gate
+    /// invalidation drops their landing, as before.
+    pub fn cancel_queued_matching(&mut self, pred: impl Fn(&T) -> bool) {
+        self.queued.retain(|q| !pred(q));
+    }
+
+    pub fn running_is(&self, pred: impl Fn(&T) -> bool) -> bool {
+        self.running.as_ref().is_some_and(pred)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.running.is_none() && self.queued.is_empty()
+    }
+}
+
+impl<T: Clone + PartialEq> LoadQueue<T> {
+    /// Take the next load to start, marking it running.
+    pub fn take_next(&mut self) -> Option<T> {
+        if self.running.is_some() {
+            return None;
+        }
+        let load = self.queued.pop_front()?;
+        self.running = Some(load.clone());
+        Some(load)
+    }
+
+    /// The running load's job finished (or failed to
+    /// start): clear it so the next can start. A failed
+    /// start never drops the rest of the queue.
+    pub fn finish_running(&mut self) {
+        self.running = None;
+    }
+}
+
 /// Which file index/detail slot a Files-body render or
 /// action targets: the shared Files index (Files kind and
 /// every kind's raw section) or the Textures kind's own

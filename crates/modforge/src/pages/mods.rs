@@ -5,12 +5,11 @@ use std::fmt::Write as _;
 use super::{
     card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
     filled_frame, form_row, form_text_toggle, generate_mod_id, icon_small_button, is_user_mod,
-    load_mod_metadata, load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid,
-    mods_dir, muted_label, muted_small, open_in_file_manager, page_header, primary_button,
-    search_field, section_label, text_buffer_ui, trash_list, trash_move, trash_restore,
-    write_manifest, App, ConfirmAction, ConvertOffer, ExportOptions, GameRunningGate,
-    IncompleteLoadGate, JobMsg, ModCheckOffer, ModData, ModForm, ModItem, Modal, Page, PathBuf,
-    TextBuffer, SUCCESS, TITLEBAR, WARNING,
+    load_mod_metadata, load_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
+    muted_small, open_in_file_manager, page_header, primary_button, search_field, section_label,
+    text_buffer_ui, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
+    ConvertOffer, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModCheckOffer,
+    ModData, ModForm, ModItem, Modal, Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -226,9 +225,9 @@ impl App {
                     // offer the deliberate load here in the list
                     // area, like the other pages.
                     let note = self.t("ui_mods_not_loaded");
-                    if self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), &note);
-                    } else if load_prompt(ui, &self.t("ui_load_mods"), &note) {
+                    let idle = self.t("ui_load_mods");
+                    let label = self.queued_load_label(&crate::app::QueuedLoad::Mods, &idle);
+                    if load_prompt(ui, &label, &note) {
                         load_clicked = true;
                     }
                 }
@@ -297,8 +296,8 @@ impl App {
             }
         });
         if load_clicked && self.game_dir_or_warn().is_some() {
-            // Async scan; the count toast fires when it lands.
-            self.rescan_mods_announcing(true);
+            // Queued scan; the count toast fires when it lands.
+            self.enqueue_load(crate::app::QueuedLoad::Mods);
         }
         if let Some(id) = copied_id {
             self.success_key("ui_copied_id", &[&id]);
@@ -521,9 +520,11 @@ impl App {
                     .save(&forge.config_dir.join("recent-mods.properties"));
             }
             self.navigate(Page::ModEdit);
-            // Pools load on a worker; the form works
-            // meanwhile (manifest/config are already in).
-            self.ensure_mod_loaded_async(index, None);
+            // Pools load on a worker (queued behind any
+            // running load); the form works meanwhile.
+            if let Some(load) = self.mod_content_load(index) {
+                self.enqueue_load(load);
+            }
         }
     }
 
@@ -1060,9 +1061,11 @@ impl App {
         // Preview/checks read the pools: a metadata-only
         // mod full-loads first, preview continues on land.
         let id = self.forge().mods[index].id.clone();
-        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::Export(id)))
-            != crate::app::ModLoadStart::AlreadyFull
-        {
+        if self.forge().mods[index].is_metadata() {
+            self.enqueue_load(crate::app::QueuedLoad::ModContent {
+                id: id.clone(),
+                then: Some(crate::app::PendingModAction::Export(id)),
+            });
             return;
         }
         self.export_preview(index);
@@ -1130,9 +1133,11 @@ impl App {
         self.apply_mod_form(index);
         self.mark_unexported(index);
         let id = self.forge().mods[index].id.clone();
-        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::ExportAs(id)))
-            != crate::app::ModLoadStart::AlreadyFull
-        {
+        if self.forge().mods[index].is_metadata() {
+            self.enqueue_load(crate::app::QueuedLoad::ModContent {
+                id: id.clone(),
+                then: Some(crate::app::PendingModAction::ExportAs(id)),
+            });
             return;
         }
         self.export_as_preview(index);

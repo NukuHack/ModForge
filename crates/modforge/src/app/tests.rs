@@ -2817,3 +2817,97 @@ mod smoke_tests {
         render(app);
     }
 }
+
+#[cfg(test)]
+mod load_queue_tests {
+    use super::super::*;
+
+    fn kind(kind: BrowserKind) -> QueuedLoad {
+        QueuedLoad::kind(kind, PageSource::BaseGame)
+    }
+
+    #[test]
+    fn fifo_order_and_states() {
+        let mut q = LoadQueue::default();
+        assert_eq!(q.enqueue(QueuedLoad::GameData), EnqueueOutcome::Queued);
+        assert_eq!(
+            q.enqueue(kind(BrowserKind::Textures)),
+            EnqueueOutcome::Queued
+        );
+        assert_eq!(q.enqueue(QueuedLoad::Mods), EnqueueOutcome::Queued);
+        assert_eq!(q.state(&QueuedLoad::GameData), LoadQueueState::Queued(1));
+        assert_eq!(q.state(&QueuedLoad::Mods), LoadQueueState::Queued(3));
+        // One at a time, click order.
+        assert_eq!(q.take_next(), Some(QueuedLoad::GameData));
+        assert_eq!(q.state(&QueuedLoad::GameData), LoadQueueState::Running);
+        assert_eq!(q.take_next(), None);
+        q.finish_running();
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Textures)));
+        q.finish_running();
+        assert_eq!(q.take_next(), Some(QueuedLoad::Mods));
+        q.finish_running();
+        assert!(q.is_empty());
+        assert_eq!(q.take_next(), None);
+    }
+
+    #[test]
+    fn dedupe_is_per_kind_and_source() {
+        let mut q = LoadQueue::default();
+        q.enqueue(kind(BrowserKind::Files));
+        // Same kind, another source: a different load.
+        assert_eq!(
+            q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(2))),
+            EnqueueOutcome::Queued
+        );
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Files)));
+        // Running click dedupes: no second load queued.
+        assert_eq!(
+            q.enqueue(kind(BrowserKind::Files)),
+            EnqueueOutcome::AlreadyRunning
+        );
+        // Queued click cancels only that source's load.
+        assert_eq!(
+            q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(2))),
+            EnqueueOutcome::Cancelled
+        );
+        q.finish_running();
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn failed_start_continues_queue() {
+        // Pump loop shape: a load that cannot start is
+        // finished and the next is taken, never dropped.
+        let mut q = LoadQueue::default();
+        q.enqueue(QueuedLoad::GameData);
+        q.enqueue(kind(BrowserKind::Audio));
+        q.enqueue(QueuedLoad::ReloadAll);
+        let mut started = Vec::new();
+        while let Some(load) = q.take_next() {
+            if load != kind(BrowserKind::Audio) {
+                started.push(load);
+            }
+            q.finish_running();
+        }
+        assert_eq!(started, [QueuedLoad::GameData, QueuedLoad::ReloadAll]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn unload_cancels_only_queued() {
+        let mut q = LoadQueue::default();
+        q.enqueue(kind(BrowserKind::Files));
+        q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(1)));
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Files)));
+        // Unload cancels the kind's queued loads, any
+        // source; the running one is untouched.
+        q.cancel_queued_matching(
+            |load| matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == BrowserKind::Files),
+        );
+        assert_eq!(q.state(&kind(BrowserKind::Files)), LoadQueueState::Running);
+        assert_eq!(
+            q.state(&QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(1))),
+            LoadQueueState::Idle
+        );
+    }
+}

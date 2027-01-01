@@ -3,7 +3,8 @@
 use super::{
     author_name_problem, card, game_dir_problems, grid_row, language_selector, muted_label,
     page_header, path_pick_button, pick_folder, primary_button, wide_text, App, BrowserKind,
-    ConfirmAction, FilesTarget, JobMsg, PageSource, PathPick, UnloadTarget, MUTED,
+    ConfirmAction, FilesTarget, JobMsg, LoadQueueState, PageSource, PathPick, QueuedLoad,
+    UnloadTarget, MUTED,
 };
 
 /// Browser-kind autoload toggles (JSON keys): settings save
@@ -84,18 +85,81 @@ impl App {
             self.t("ui_unload"),
             self.t("ui_load_textures_startup"),
         );
+        let (load_now_label, queued_label, loading_label, queued_hint) = (
+            self.t("ui_load_now"),
+            self.t("ui_load_queued"),
+            self.t("ui_load_loading"),
+            self.t("ui_load_queued_hint"),
+        );
+        let browser_kind = |kind: LoadNow| match kind {
+            LoadNow::Materials => Some(BrowserKind::Materials),
+            LoadNow::Lua => Some(BrowserKind::Scripts),
+            LoadNow::Audio => Some(BrowserKind::Audio),
+            LoadNow::Files => Some(BrowserKind::Files),
+            LoadNow::Adb => Some(BrowserKind::Adb),
+            LoadNow::Textures => Some(BrowserKind::Textures),
+            LoadNow::GameData | LoadNow::Mods => None,
+        };
+        let queued_loads: Vec<(LoadNow, QueuedLoad)> = loaded_flags
+            .iter()
+            .map(|(k, _)| {
+                let load = match browser_kind(*k) {
+                    Some(kind) => QueuedLoad::kind(kind, self.pointed_source(kind)),
+                    None if *k == LoadNow::GameData => QueuedLoad::GameData,
+                    None => QueuedLoad::Mods,
+                };
+                (*k, load)
+            })
+            .collect();
+        let queued_load = |kind: LoadNow| {
+            queued_loads
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, load)| load.clone())
+                .expect("every Settings row has a queued load")
+        };
+        // Kind rows show queued/running from any source.
+        let queue_states: Vec<(LoadNow, LoadQueueState)> = loaded_flags
+            .iter()
+            .map(|(k, _)| {
+                let state = match browser_kind(*k) {
+                    Some(kind) => self.kind_queue_state(kind),
+                    None => self.load_queue.state(&queued_load(*k)),
+                };
+                (*k, state)
+            })
+            .collect();
         let load_buttons =
             |ui: &mut egui::Ui, is_loaded: bool, kind: LoadNow, action: &mut Option<LoadAction>| {
+                // Fixed size: Load now / Queued… / Loading…
+                // (and Reload) never resize the row. Queued
+                // is clickable = cancel; Loading dedupes.
+                let state = queue_states
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map_or(LoadQueueState::Idle, |(_, v)| *v);
+                let label = match state {
+                    LoadQueueState::Running => &loading_label,
+                    LoadQueueState::Queued(_) => &queued_label,
+                    LoadQueueState::Idle if is_loaded => &reload_label,
+                    LoadQueueState::Idle => &load_now_label,
+                };
                 ui.horizontal(|ui| {
-                    if is_loaded {
-                        if ui.button(&reload_label).clicked() {
-                            *action = Some(LoadAction::Load(kind));
-                        }
-                        if ui.button(&unload_label).clicked() {
-                            *action = Some(LoadAction::Unload(kind));
-                        }
-                    } else if ui.button("Load now").clicked() {
+                    let button = ui.add_sized([92.0, 24.0], egui::Button::new(label.as_str()));
+                    let button = if matches!(state, LoadQueueState::Queued(_)) {
+                        button.on_hover_text(queued_hint.as_str())
+                    } else {
+                        button
+                    };
+                    if button.clicked() {
                         *action = Some(LoadAction::Load(kind));
+                    }
+                    if is_loaded
+                        && ui
+                            .add_sized([92.0, 24.0], egui::Button::new(unload_label.as_str()))
+                            .clicked()
+                    {
+                        *action = Some(LoadAction::Unload(kind));
                     }
                 });
             };
@@ -307,56 +371,32 @@ impl App {
                     ui.end_row();
                 });
         });
+        // Clicks enqueue FIFO: while one load runs the
+        // next clicks queue (Queued… on the button, click
+        // again to cancel) instead of being busy-refused.
         match load_action {
-            Some(LoadAction::Load(LoadNow::GameData)) => {
-                self.load_game_data_async();
-            }
-            Some(LoadAction::Load(LoadNow::Mods)) => {
-                self.rescan_mods_announcing(true);
-            }
-            Some(LoadAction::Load(LoadNow::Materials)) => {
-                let source = self.pointed_source(BrowserKind::Materials);
-                self.load_kind(BrowserKind::Materials, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Files)) => {
-                let source = self.pointed_source(BrowserKind::Files);
-                self.load_kind(BrowserKind::Files, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Adb)) => {
-                let source = self.pointed_source(BrowserKind::Adb);
-                self.load_kind(BrowserKind::Adb, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Lua)) => {
-                if self.scripts.dirty {
-                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+            Some(LoadAction::Load(kind)) => self.enqueue_load(queued_load(kind)),
+            Some(LoadAction::Unload(kind)) => {
+                if let Some(bk) = browser_kind(kind) {
+                    self.load_queue.cancel_queued_matching(
+                        |load| matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == bk),
+                    );
                 } else {
-                    if !self.scripts_source_chosen() {
-                        self.set_scripts_pointed(PageSource::BaseGame);
-                    }
-                    self.scripts_reload();
+                    let load = queued_load(kind);
+                    self.load_queue
+                        .cancel_queued_matching(|queued| queued == &load);
                 }
+                self.unload_kind(match kind {
+                    LoadNow::GameData => UnloadTarget::Game,
+                    LoadNow::Mods => UnloadTarget::Mods,
+                    LoadNow::Materials => UnloadTarget::Kind(BrowserKind::Materials),
+                    LoadNow::Lua => UnloadTarget::Kind(BrowserKind::Scripts),
+                    LoadNow::Audio => UnloadTarget::Kind(BrowserKind::Audio),
+                    LoadNow::Files => UnloadTarget::Kind(BrowserKind::Files),
+                    LoadNow::Adb => UnloadTarget::Kind(BrowserKind::Adb),
+                    LoadNow::Textures => UnloadTarget::Kind(BrowserKind::Textures),
+                });
             }
-            Some(LoadAction::Load(LoadNow::Audio)) => {
-                let source = self.pointed_source(BrowserKind::Audio);
-                self.load_kind(BrowserKind::Audio, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Textures)) => {
-                // Textures' own index/state, independent of
-                // Files; its type filter is its saved state,
-                // not something Settings rewrites.
-                let source = self.pointed_source(BrowserKind::Textures);
-                self.load_kind(BrowserKind::Textures, &source);
-            }
-            Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
-                LoadNow::GameData => UnloadTarget::Game,
-                LoadNow::Mods => UnloadTarget::Mods,
-                LoadNow::Materials => UnloadTarget::Kind(BrowserKind::Materials),
-                LoadNow::Lua => UnloadTarget::Kind(BrowserKind::Scripts),
-                LoadNow::Audio => UnloadTarget::Kind(BrowserKind::Audio),
-                LoadNow::Files => UnloadTarget::Kind(BrowserKind::Files),
-                LoadNow::Adb => UnloadTarget::Kind(BrowserKind::Adb),
-                LoadNow::Textures => UnloadTarget::Kind(BrowserKind::Textures),
-            }),
             None => {}
         }
         // Loads run on workers and swap into the live forge:
@@ -366,8 +406,16 @@ impl App {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_settings();
             }
-            if ui.button(self.t("ui_refresh_all")).clicked() {
-                self.reload_all();
+            let refresh_label = match self.load_queue.state(&QueuedLoad::ReloadAll) {
+                LoadQueueState::Running => self.t("ui_load_loading"),
+                LoadQueueState::Queued(_) => self.t("ui_load_queued"),
+                LoadQueueState::Idle => self.t("ui_refresh_all"),
+            };
+            if ui
+                .add_sized([120.0, 24.0], egui::Button::new(refresh_label.as_str()))
+                .clicked()
+            {
+                self.enqueue_load(QueuedLoad::ReloadAll);
             }
         });
         ui.add_space(12.0);
@@ -797,16 +845,16 @@ impl App {
             Err(e) => self.error_core(&e),
         }
         if mods_newly_enabled && !game_dir_changed {
-            self.rescan_mods();
+            self.enqueue_load(QueuedLoad::Mods);
         }
         if autoload_newly_enabled && !game_dir_changed {
             // Just switched on: load now instead of next restart.
-            self.autoload_startup_pages();
+            self.enqueue_load(QueuedLoad::StartupKinds);
         }
         if game_dir_changed || icons_changed {
             // loaded mods belong to the old install / icon set is
             // stale; reload everything (also clears the icon cache)
-            self.reload_all();
+            self.enqueue_load(QueuedLoad::ReloadAll);
         }
     }
 

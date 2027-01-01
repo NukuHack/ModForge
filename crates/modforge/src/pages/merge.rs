@@ -2276,8 +2276,9 @@ impl App {
         ui.add_space(6.0);
         if !self.merge.folder_mode && !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
             muted_label(ui, "Mods aren't loaded yet.");
-            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
-                self.rescan_mods_announcing(true);
+            let label = self.queued_load_label(&crate::app::QueuedLoad::Mods, "Load mods");
+            if ui.button(label.as_ref()).clicked() && self.game_dir_or_warn().is_some() {
+                self.enqueue_load(crate::app::QueuedLoad::Mods);
             }
             // Folder source needs no installed mods: the
             // toggle stays reachable from here.

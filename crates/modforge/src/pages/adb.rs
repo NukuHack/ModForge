@@ -480,9 +480,6 @@ impl App {
     pub fn load_adb_source(&mut self, source: &super::PageSource) {
         <AdbKind as super::entry_page::EntryKind>::load_source(self, source);
     }
-    pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
-        <AdbKind as super::entry_page::EntryKind>::load_from(self, path, label);
-    }
     /// Ctrl+S / Save button: write the selected loose .adb.
     pub fn save_adb(&mut self) {
         <AdbKind as super::entry_page::EntryKind>::save(self);

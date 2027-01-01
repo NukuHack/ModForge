@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use crate::jobs::{run_job_catching, JobFailure};
 pub use crate::jobs::{JobMsg, JobRecovery, ScriptsPayload};
-use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource};
+use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource, ScriptsAfterLoad};
 
 mod modal;
 mod nav;
@@ -39,6 +39,59 @@ pub use shell::{
 mod state;
 
 pub use state::*;
+
+/// One load the user clicked, anywhere loads are offered
+/// (Settings, Browser kind Load prompts, goto Load,
+/// relation Load buttons, Load all kinds, Refresh all).
+/// Loads are single-flight (`App::busy`), so clicks queue
+/// FIFO in `App::load_queue` instead of being refused
+/// while one runs. Identity is kind + source (mod id /
+/// language), so the same kind from two sources queues
+/// twice and the same click twice dedupes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuedLoad {
+    GameData,
+    Mods,
+    Kind {
+        kind: BrowserKind,
+        source: PageSource,
+        /// Scripts only: collect entities in the same job.
+        entities: bool,
+        /// Scripts only: reselect/open after landing.
+        after: Option<ScriptsAfterLoad>,
+        /// Scripts only: user already confirmed discarding
+        /// dirty edits (the confirm modal), so the dirty
+        /// guard does not ask again at start.
+        discard_confirmed: bool,
+    },
+    Language(Language),
+    /// Full-load one metadata-only mod, by id (indices
+    /// move under a queued rescan; ids do not).
+    ModContent {
+        id: String,
+        then: Option<PendingModAction>,
+    },
+    /// Entities for the scripts source (scripts loaded).
+    Entities(PageSource),
+    /// Settings Refresh all (game data + mods, one job).
+    ReloadAll,
+    /// Browser Load all kinds (one combined job).
+    AllKinds,
+    /// Settings-save startup kinds (one combined job).
+    StartupKinds,
+}
+
+impl QueuedLoad {
+    pub const fn kind(kind: BrowserKind, source: PageSource) -> Self {
+        Self::Kind {
+            kind,
+            source,
+            entities: false,
+            after: None,
+            discard_confirmed: false,
+        }
+    }
+}
 
 pub struct App {
     pub forge: Option<Forge>,
@@ -98,6 +151,11 @@ pub struct App {
     /// settings save rescanning mods and reloading for icons):
     /// runs when busy clears instead of being dropped.
     pub pending_reload_all: bool,
+    /// FIFO queue of user-clicked loads (Settings Load
+    /// now/Reload, Refresh all, Load all kinds): clicks
+    /// enqueue instead of being busy-refused, one load
+    /// runs at a time in click order.
+    pub load_queue: LoadQueue<QueuedLoad>,
     /// Mod ids whose pools are full-loading on a worker
     /// (metadata scan -> full). Browser pool kinds show
     /// Loading for these; cleared when the load lands
@@ -340,6 +398,7 @@ impl App {
             busy: None,
             pending_rescan_mods: false,
             pending_reload_all: false,
+            load_queue: LoadQueue::default(),
             mod_content_loading: Default::default(),
             seen_warnings: Default::default(),
             large_load_confirmed: Default::default(),
@@ -2284,6 +2343,187 @@ impl App {
         })
     }
 
+    /// Queue a user-clicked load — anywhere loads are
+    /// offered. While another job runs the click queues
+    /// FIFO instead of being busy-refused; clicking a
+    /// queued load again cancels it, clicking the running
+    /// one dedupes. Starts immediately when idle. No load
+    /// is ever started that the user did not click.
+    pub fn enqueue_load(&mut self, load: QueuedLoad) {
+        // Dirty scripts ask before queueing, exactly as the
+        // direct click did; the confirm runs the reload
+        // itself, outside the queue.
+        if matches!(
+            load,
+            QueuedLoad::Kind {
+                kind: BrowserKind::Scripts,
+                discard_confirmed: false,
+                ..
+            }
+        ) && self.scripts.dirty
+            && self.load_queue.state(&load) == LoadQueueState::Idle
+        {
+            self.confirm_discard(PendingDiscard::ReloadScripts);
+            return;
+        }
+        self.load_queue.enqueue(load);
+        self.pump_load_queue();
+    }
+
+    /// Queue a scripts reload (after-save/create flows),
+    /// carrying its reselect/open continuation.
+    pub fn enqueue_scripts_reload(&mut self, after: Option<ScriptsAfterLoad>, entities: bool) {
+        let source = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
+        self.enqueue_load(QueuedLoad::Kind {
+            kind: BrowserKind::Scripts,
+            source,
+            entities,
+            after,
+            discard_confirmed: false,
+        });
+    }
+
+    /// Queued-load identity for full-loading mod `index`.
+    pub fn mod_content_load(&self, index: usize) -> Option<QueuedLoad> {
+        self.forge
+            .as_ref()
+            .and_then(|f| f.mods.get(index))
+            .map(|m| QueuedLoad::ModContent {
+                id: m.id.clone(),
+                then: None,
+            })
+    }
+
+    /// Queue state of a kind from any source (Settings
+    /// rows, whose selector may have moved since queueing).
+    pub fn kind_queue_state(&self, kind: BrowserKind) -> LoadQueueState {
+        self.load_queue.state_matching(|load| {
+            matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == kind)
+                || (kind == BrowserKind::Scripts && matches!(load, QueuedLoad::Entities(_)))
+        })
+    }
+
+    /// Button label for a load: idle label, Queued… or
+    /// Loading… — visible wherever it was triggered.
+    pub fn queued_load_label<'a>(
+        &'a self,
+        load: &QueuedLoad,
+        idle: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        match self.load_queue.state(load) {
+            LoadQueueState::Running => std::borrow::Cow::Owned(self.t("ui_load_loading")),
+            LoadQueueState::Queued(_) => std::borrow::Cow::Owned(self.t("ui_load_queued")),
+            LoadQueueState::Idle => std::borrow::Cow::Borrowed(idle),
+        }
+    }
+
+    /// Start queued loads while idle, in click order. A
+    /// load that cannot start (no game dir, dirty scripts
+    /// by the time its turn came, …) toasts and the rest
+    /// of the queue still runs.
+    pub fn pump_load_queue(&mut self) {
+        while self.busy.is_none() {
+            let Some(load) = self.load_queue.take_next() else {
+                return;
+            };
+            if self.start_queued_load(&load) {
+                return;
+            }
+            self.load_queue.finish_running();
+            let name = self.queued_load_name(&load);
+            self.warn_key("ui_load_queue_failed", &[&name]);
+        }
+    }
+
+    fn queued_load_name(&self, load: &QueuedLoad) -> String {
+        match load {
+            QueuedLoad::GameData => "Game data".to_owned(),
+            QueuedLoad::Mods => "Mods".to_owned(),
+            QueuedLoad::Kind { kind, .. } => self.t(kind.title_key()),
+            QueuedLoad::Language(lang) => lang.display_name().to_owned(),
+            QueuedLoad::ModContent { id, .. } => id.clone(),
+            QueuedLoad::Entities(_) => "Entities".to_owned(),
+            QueuedLoad::ReloadAll => self.t("ui_refresh_all"),
+            QueuedLoad::AllKinds => "Load all kinds".to_owned(),
+            QueuedLoad::StartupKinds => "Load kinds".to_owned(),
+        }
+    }
+
+    /// Start one queued load now; true when a job spawned
+    /// (or a confirm modal parked it, the large-mod gate).
+    /// Pump only calls this while idle, so a spawned job
+    /// is visible as `busy`.
+    fn start_queued_load(&mut self, load: &QueuedLoad) -> bool {
+        match load {
+            QueuedLoad::GameData => self.load_game_data_async(),
+            QueuedLoad::Mods => self.rescan_mods_announcing(true),
+            QueuedLoad::Kind {
+                kind: BrowserKind::Scripts,
+                source,
+                entities,
+                after,
+                discard_confirmed,
+            } => {
+                // Dirtied while queued: never discard edits
+                // the click did not see (unless confirmed).
+                if self.scripts.dirty && !discard_confirmed {
+                    return false;
+                }
+                self.set_scripts_pointed(source.clone());
+                self.scripts_reload_with(after.clone(), *entities)
+            }
+            QueuedLoad::Kind { kind, source, .. } => {
+                self.load_kind(*kind, source) && self.busy.is_some()
+            }
+            QueuedLoad::Language(lang) => {
+                self.load_language_async_for(*lang);
+                self.busy.is_some()
+            }
+            QueuedLoad::ModContent { id, then } => {
+                let Some(index) = self
+                    .forge
+                    .as_ref()
+                    .and_then(|f| f.mods.iter().position(|m| &m.id == id))
+                else {
+                    return false;
+                };
+                match self.ensure_mod_loaded_async(index, then.clone()) {
+                    ModLoadStart::Started => true,
+                    // Already full (loaded meanwhile): run
+                    // the continuation, queue continues.
+                    ModLoadStart::AlreadyFull => {
+                        self.load_queue.finish_running();
+                        self.on_mod_content_loaded(Vec::new(), then.clone());
+                        self.pump_load_queue();
+                        true
+                    }
+                    ModLoadStart::Refused => {
+                        matches!(self.modal, Some(Modal::LargeModLoad { .. }))
+                    }
+                }
+            }
+            QueuedLoad::Entities(_) => {
+                self.ensure_entities_loaded();
+                self.busy.is_some() || self.scripts.entities_loaded
+            }
+            QueuedLoad::ReloadAll => {
+                self.reload_all();
+                self.busy.is_some()
+            }
+            QueuedLoad::AllKinds => {
+                self.load_all_kinds();
+                self.busy.is_some() || matches!(self.modal, Some(Modal::LargeModLoad { .. }))
+            }
+            QueuedLoad::StartupKinds => {
+                self.autoload_startup_pages();
+                self.busy.is_some()
+            }
+        }
+    }
+
     /// Is this mod index's pool load in flight?
     pub fn mod_is_loading(&self, index: Option<usize>) -> bool {
         index
@@ -2412,15 +2652,30 @@ impl App {
                 }
             }
         }
-        match action {
-            LargeLoadAction::EnsureMod { index, then } => {
-                self.ensure_mod_loaded_async(index, then);
+        // The confirmed load may be the queue's running
+        // slot parked on this modal: free it, then queue
+        // the load so it starts (or waits its turn).
+        let load = match action {
+            LargeLoadAction::EnsureMod { index, then } => self
+                .forge
+                .as_ref()
+                .and_then(|f| f.mods.get(index))
+                .map(|m| QueuedLoad::ModContent {
+                    id: m.id.clone(),
+                    then,
+                }),
+            LargeLoadAction::MergeAnalyze => {
+                self.merge_mods_analyze();
+                None
             }
-            LargeLoadAction::MergeAnalyze => self.merge_mods_analyze(),
-            LargeLoadAction::LoadAllKinds => self.load_all_kinds(),
-            LargeLoadAction::LoadOnly { index } => {
-                self.ensure_mod_loaded_async(index, None);
+            LargeLoadAction::LoadAllKinds => Some(QueuedLoad::AllKinds),
+            LargeLoadAction::LoadOnly { index } => self.mod_content_load(index),
+        };
+        if let Some(load) = load {
+            if self.load_queue.running_is(|running| running == &load) {
+                self.load_queue.finish_running();
             }
+            self.enqueue_load(load);
         }
     }
 
@@ -3171,6 +3426,25 @@ impl App {
                 .pointed
                 .clone();
             self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
+        }
+        // Load queue: the running load's job (or an
+        // unrelated job queued loads waited behind) is
+        // done — start the next clicked load. A parked
+        // large-mod confirm still owns the running slot.
+        if self.busy.is_none()
+            && !matches!(
+                self.modal,
+                Some(
+                    Modal::LargeModLoad { .. }
+                        | Modal::Confirm {
+                            action: ConfirmAction::DiscardPending,
+                            ..
+                        }
+                )
+            )
+        {
+            self.load_queue.finish_running();
+            self.pump_load_queue();
         }
     }
 

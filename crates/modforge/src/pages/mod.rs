@@ -3,8 +3,9 @@
 
 use crate::app::{
     open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, ConvertOffer, FilesTarget,
-    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, ModCheckOffer, Modal, Page,
-    UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, LoadQueueState, ModCheckOffer,
+    Modal, Page, QueuedLoad, UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -52,7 +53,7 @@ pub use widgets::{
     flattened_rows, form_row, form_text_toggle, grid_row, header, icon_small_button, kind_controls,
     kind_count, kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
     list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
-    loading_prompt, muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
+    muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
     removable_list, search_field, section_label, stepped_pos, text_buffer_ui, truncate_ellipsis,
     truncated_label, undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line,
@@ -1831,6 +1832,7 @@ pub enum ScriptsTab {
 /// What to do once an async scripts collect lands (entity
 /// save/create flows used to reselect/open synchronously after
 /// a main-thread reload).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptsAfterLoad {
     ReselectEntity(String),
     ReselectEntityAndOpenScript {

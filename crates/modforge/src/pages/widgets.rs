@@ -1286,21 +1286,6 @@ pub fn attr_rows(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
 /// Empty-state load button, where the list would be: the only
 /// load trigger besides Settings (startup toggle / Load now)
 /// and opening a folder/file. Selecting a source never loads.
-/// Spinner + label where a Load button would be, while a
-/// background load runs (sidebar busy label says the same;
-/// this keeps the empty list area honest instead of offering
-/// a button that would be refused as busy).
-pub fn loading_label(ui: &mut egui::Ui, text: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(24.0);
-        ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
-            ui.spinner();
-            ui.label(text);
-        });
-    });
-}
-
 fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
     let mut clicked = false;
     ui.vertical_centered(|ui| {
@@ -1318,13 +1303,6 @@ pub fn load_prompt(ui: &mut egui::Ui, button: &str, note: &str) -> bool {
     let clicked = load_button(ui, button);
     muted_label(ui, note);
     clicked
-}
-
-/// `load_prompt` while the load runs: spinner where the
-/// button was, same note under it.
-pub fn loading_prompt(ui: &mut egui::Ui, loading: &str, note: &str) {
-    loading_label(ui, loading);
-    muted_label(ui, note);
 }
 
 #[cfg(test)]

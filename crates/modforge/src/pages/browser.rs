@@ -13,8 +13,8 @@
 //! separate; Textures here is browse/preview/clone/PNG.
 
 use super::{
-    kind_controls, list_key, load_prompt, loading_prompt, muted_label, page_header_with_action,
-    stepped_pos, App, BrowserKind, FilesTarget, ListKey,
+    kind_controls, list_key, load_prompt, muted_label, page_header_with_action, stepped_pos, App,
+    BrowserKind, FilesTarget, ListKey,
 };
 use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
 
@@ -277,9 +277,11 @@ impl App {
     }
 
     /// The list-column head every kind shares: Load prompt
-    /// (or loading spinner) when not loaded, empty-list
-    /// wording when loaded but filtered to nothing.
-    /// Returns true when Load was clicked.
+    /// when not loaded, empty-list wording when loaded but
+    /// filtered to nothing. Returns true on click; the
+    /// caller enqueues `load` FIFO — while another load
+    /// runs the prompt stays clickable and queues; queued
+    /// shows Queued… (click cancels), running Loading….
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per prompt input; a struct would just rename them"
@@ -288,7 +290,7 @@ impl App {
         &self,
         ui: &mut egui::Ui,
         loaded: bool,
-        loading: bool,
+        load: &crate::app::QueuedLoad,
         load_label: &str,
         note: &str,
         filtered_empty: bool,
@@ -299,13 +301,10 @@ impl App {
             if filtered_empty {
                 self.empty_list_label(ui, total, noun);
             }
-            false
-        } else if loading {
-            loading_prompt(ui, &self.t("ui_loading"), note);
-            false
-        } else {
-            load_prompt(ui, load_label, note)
+            return false;
         }
+        let label = self.queued_load_label(load, load_label);
+        load_prompt(ui, &label, note)
     }
 
     /// Drop one kind's filtered-row cache (the next frame
@@ -336,7 +335,7 @@ impl App {
     /// action). Pool kinds with a mod source full-load
     /// that mod; with the base game they ride game data /
     /// language loading (false: callers handle those).
-    pub(super) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
+    pub(crate) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
         match kind {
             BrowserKind::Files => {
                 self.load_files_source(FilesTarget::Shared, BrowserKind::Files, source);
@@ -361,7 +360,7 @@ impl App {
     }
 
     /// The source a kind's selector currently points at.
-    pub(super) fn pointed_source(&self, kind: BrowserKind) -> super::PageSource {
+    pub(crate) fn pointed_source(&self, kind: BrowserKind) -> super::PageSource {
         self.browser.kinds[kind].list.pointed.clone()
     }
 
@@ -444,24 +443,26 @@ impl App {
             source: source.clone(),
         });
         self.apply_pending_selection();
-        if self.browser.pending_selection.is_some()
-            && policy == LoadPolicy::OnClick
-            && !self.load_kind(kind, &source)
-        {
-            match kind {
-                BrowserKind::Localization
-                    if source.mod_index().is_none() && !self.kind_load_state(kind).is_loaded() =>
-                {
+        if self.browser.pending_selection.is_some() && policy == LoadPolicy::OnClick {
+            // Queue the load this click needs; clicking
+            // through kinds never waits on a running load.
+            let load = match (kind, source.mod_index()) {
+                (BrowserKind::Localization, None) if !self.kind_load_state(kind).is_loaded() => {
                     // The chosen language may not be in the
                     // game-data snapshot; load it directly.
-                    self.load_language_async();
+                    Some(crate::app::QueuedLoad::Language(self.lang_choice()))
                 }
-                BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization
-                    if source.mod_index().is_none() =>
-                {
-                    self.load_game_data_async();
+                (BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization, None) => {
+                    Some(crate::app::QueuedLoad::GameData)
                 }
-                _ => {}
+                (
+                    BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization,
+                    Some(index),
+                ) => self.mod_content_load(index),
+                _ => Some(crate::app::QueuedLoad::kind(kind, source)),
+            };
+            if let Some(load) = load {
+                self.enqueue_load(load);
             }
         }
         self.record_nav();
@@ -1012,11 +1013,13 @@ impl App {
             self.t(self.browser.kind.title_key())
         );
         let note = self.browser.kind.spec().note;
+        let load_all_label =
+            self.queued_load_label(&crate::app::QueuedLoad::AllKinds, "Load all kinds");
         let load_all = page_header_with_action(
             ui,
             &title,
             note,
-            "Load all kinds",
+            &load_all_label,
             "Load every Browser kind for the current mod/base game; selectors move there, searches/filters clear",
         );
         let mut switch: Option<BrowserKind> = None;
@@ -1035,7 +1038,7 @@ impl App {
             self.set_browser(kind);
         }
         if load_all {
-            self.load_all_kinds();
+            self.enqueue_load(crate::app::QueuedLoad::AllKinds);
         }
         ui.add_space(4.0);
 

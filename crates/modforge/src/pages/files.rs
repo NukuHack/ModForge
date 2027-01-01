@@ -138,8 +138,7 @@ impl App {
             },
         );
         if let Some(path) = open {
-            let label = path.display().to_string();
-            self.load_files_from(target, kind, path, label);
+            self.enqueue_load(crate::app::QueuedLoad::kind(kind, PageSource::Custom(path)));
         }
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
@@ -237,7 +236,6 @@ impl App {
         let list_height = self.browser_list_height();
         let pointed = self.browser.kinds[kind].list.pointed.clone();
         let loaded = self.index_load_state(target, &pointed).is_loaded();
-        let loading = self.files_state(target).load_gate.is_loading() || self.busy.is_some();
         let noun = if textures { "textures" } else { "files" };
         // Display rows: filtered indices (Files), or one
         // representative per split set (Textures).
@@ -346,7 +344,7 @@ impl App {
                 if self.list_load_prompt(
                     ui,
                     loaded,
-                    loading,
+                    &crate::app::QueuedLoad::kind(kind, pointed.clone()),
                     if textures {
                         "Load textures"
                     } else {
@@ -468,7 +466,7 @@ impl App {
             self.spawn_texture_thumbs(thumb_wanted.into_inner());
         }
         if load_clicked {
-            self.load_files_source(target, kind, &pointed);
+            self.enqueue_load(crate::app::QueuedLoad::kind(kind, pointed.clone()));
         }
         if let Some(idx) = select {
             self.open_file(target, kind, idx);
@@ -3617,9 +3615,16 @@ impl App {
                         );
                     }
                 }
+                let items_load = match textures_source.mod_index() {
+                    Some(index) => self
+                        .mod_content_load(index)
+                        .unwrap_or(crate::app::QueuedLoad::Mods),
+                    None => crate::app::QueuedLoad::GameData,
+                };
+                let items_label = self.queued_load_label(&items_load, "Load items to search");
                 if !items_missing.is_empty()
                     && ui
-                        .button("Load items to search")
+                        .button(items_label.as_ref())
                         .on_hover_text(
                             "Load the item pools for this texture's source, then search them",
                         )
@@ -3682,8 +3687,15 @@ impl App {
                         ui,
                         "Materials not searched — the Materials kind is not loaded.",
                     );
+                    let materials_label = self.queued_load_label(
+                        &crate::app::QueuedLoad::kind(
+                            BrowserKind::Materials,
+                            textures_source.clone(),
+                        ),
+                        "Load materials to search",
+                    );
                     if ui
-                        .button("Load materials to search")
+                        .button(materials_label.as_ref())
                         .on_hover_text("Load materials for this texture's source, then search them")
                         .clicked()
                     {
@@ -3731,13 +3743,20 @@ impl App {
         let textures_source = textures_source.clone();
         let materials_source = materials_source.clone();
         if load_items {
-            let source = PageSource::from_mod_index(textures_source.mod_index());
-            if !self.load_kind(BrowserKind::Items, &source) {
-                self.load_game_data_async();
+            match textures_source.mod_index() {
+                Some(index) => {
+                    if let Some(load) = self.mod_content_load(index) {
+                        self.enqueue_load(load);
+                    }
+                }
+                None => self.enqueue_load(crate::app::QueuedLoad::GameData),
             }
         }
         if load_materials {
-            self.load_kind(BrowserKind::Materials, &textures_source);
+            self.enqueue_load(crate::app::QueuedLoad::kind(
+                BrowserKind::Materials,
+                textures_source.clone(),
+            ));
         }
         if let Some(referrer) = jump_item
             && let Some(item) = self
@@ -4168,7 +4187,7 @@ impl App {
                     .list
                     .pointed
                     .clone();
-                self.load_materials_source(&source);
+                self.enqueue_load(crate::app::QueuedLoad::kind(BrowserKind::Materials, source));
             }
             Some(BrowserKind::Adb)
                 if !self.adb.dirty
@@ -4177,17 +4196,24 @@ impl App {
                         == Some(self.browser.kinds[BrowserKind::Adb].list.pointed.clone()) =>
             {
                 let source = self.browser.kinds[BrowserKind::Adb].list.pointed.clone();
-                self.load_adb_source(&source);
+                self.enqueue_load(crate::app::QueuedLoad::kind(BrowserKind::Adb, source));
             }
             Some(BrowserKind::Scripts)
                 if modforge_core::util::ends_with_ignore_case(&entry.inner, ".ent")
                     && !self.scripts.dirty
                     && self.scripts_loaded() =>
             {
-                self.scripts_reload_with(
-                    Some(super::ScriptsAfterLoad::ReselectEntity(entry.inner.clone())),
-                    true,
-                );
+                let source = self.browser.kinds[BrowserKind::Scripts]
+                    .list
+                    .pointed
+                    .clone();
+                self.enqueue_load(crate::app::QueuedLoad::Kind {
+                    kind: BrowserKind::Scripts,
+                    source,
+                    entities: true,
+                    after: Some(super::ScriptsAfterLoad::ReselectEntity(entry.inner.clone())),
+                    discard_confirmed: false,
+                });
             }
             Some(BrowserKind::Items | BrowserKind::Storm) => {
                 self.refresh_item_pool_after_raw_save(entry);

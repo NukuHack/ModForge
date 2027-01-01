@@ -102,9 +102,6 @@ impl App {
     pub fn load_materials_source(&mut self, source: &super::PageSource) {
         <MaterialsKind as super::entry_page::EntryKind>::load_source(self, source);
     }
-    pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
-        <MaterialsKind as super::entry_page::EntryKind>::load_from(self, path, label);
-    }
     /// Ctrl+S / Save button: write the selected loose material.
     pub fn save_material(&mut self) {
         <MaterialsKind as super::entry_page::EntryKind>::save(self);

@@ -379,7 +379,10 @@ pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
             if app.list_load_prompt(
                 ui,
                 app.kind_load_state(K::KIND).is_loaded(),
-                K::pane(app).load_gate.is_loading() || app.busy.is_some(),
+                &crate::app::QueuedLoad::kind(
+                    K::KIND,
+                    app.browser.kinds[K::KIND].list.pointed.clone(),
+                ),
                 K::LOAD_LABEL,
                 LOAD_NOTE,
                 indices.is_empty(),
@@ -435,7 +438,7 @@ pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
     app.note_list_visible(K::LIST_ID, visible);
     if load_clicked {
         let source = app.browser.kinds[K::KIND].list.pointed.clone();
-        K::load_source(app, &source);
+        app.enqueue_load(crate::app::QueuedLoad::kind(K::KIND, source));
     }
     if let Some(idx) = select {
         app.select_kind_entry(K::KIND, idx);

@@ -106,8 +106,10 @@ impl App {
             },
         );
         if let Some(path) = open {
-            let label = path.display().to_string();
-            self.load_audio_from(path, label, false);
+            self.enqueue_load(crate::app::QueuedLoad::kind(
+                BrowserKind::Audio,
+                PageSource::Custom(path),
+            ));
         }
         let filter = AudioFilter {
             language: self.audio.language,
@@ -165,7 +167,10 @@ impl App {
                 if self.list_load_prompt(
                     ui,
                     self.kind_load_state(BrowserKind::Audio).is_loaded(),
-                    self.audio.load_gate.is_loading() || self.busy.is_some(),
+                    &crate::app::QueuedLoad::kind(
+                        BrowserKind::Audio,
+                        self.browser.kinds[BrowserKind::Audio].list.pointed.clone(),
+                    ),
                     "Load audio",
                     LOAD_NOTE,
                     indices.is_empty(),
@@ -256,7 +261,7 @@ impl App {
         self.note_list_visible("audio_list", visible);
         if load_clicked {
             let source = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
-            self.load_audio_source(&source);
+            self.enqueue_load(crate::app::QueuedLoad::kind(BrowserKind::Audio, source));
         }
         if let Some(idx) = select {
             self.select_kind_entry(BrowserKind::Audio, idx);

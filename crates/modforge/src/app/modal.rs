@@ -1,8 +1,9 @@
 //! Modal dialogs and confirm-action dispatch.
 
 use super::{
-    open_in_browser, App, BundleIds, CloseState, ConfirmAction, GameRunningGate, JobMsg,
-    ModCheckAction, Modal, NativeAction, PendingDiscard, MUTED, SURFACE,
+    open_in_browser, App, BrowserKind, BundleIds, CloseState, ConfirmAction, GameRunningGate,
+    JobMsg, ModCheckAction, Modal, NativeAction, PageSource, PendingDiscard, QueuedLoad, MUTED,
+    SURFACE,
 };
 
 impl App {
@@ -604,7 +605,17 @@ impl App {
                         }
                     }
                     Some(PendingDiscard::ReloadScripts) => {
-                        self.scripts_reload();
+                        let source = self.browser.kinds[BrowserKind::Scripts]
+                            .list
+                            .pointed
+                            .clone();
+                        self.enqueue_load(QueuedLoad::Kind {
+                            kind: BrowserKind::Scripts,
+                            source,
+                            entities: false,
+                            after: None,
+                            discard_confirmed: true,
+                        });
                     }
                     Some(PendingDiscard::OpenModEdit(index)) => {
                         self.open_mod_edit(index);
@@ -615,14 +626,20 @@ impl App {
                     Some(PendingDiscard::NewMod) => {
                         self.new_mod();
                     }
-                    Some(PendingDiscard::LoadMaterials(path, label)) => {
-                        self.load_materials_from(path, label);
+                    Some(PendingDiscard::LoadMaterials(path, _label)) => {
+                        self.enqueue_load(QueuedLoad::kind(
+                            BrowserKind::Materials,
+                            PageSource::Custom(path),
+                        ));
                     }
-                    Some(PendingDiscard::LoadFiles(path, label, target, kind)) => {
-                        self.load_files_from(target, kind, path, label);
+                    Some(PendingDiscard::LoadFiles(path, _label, _target, kind)) => {
+                        self.enqueue_load(QueuedLoad::kind(kind, PageSource::Custom(path)));
                     }
-                    Some(PendingDiscard::LoadAdb(path, label)) => {
-                        self.load_adb_from(path, label);
+                    Some(PendingDiscard::LoadAdb(path, _label)) => {
+                        self.enqueue_load(QueuedLoad::kind(
+                            BrowserKind::Adb,
+                            PageSource::Custom(path),
+                        ));
                     }
                     Some(PendingDiscard::OpenFile(index, target, kind, source, inner)) => {
                         if self

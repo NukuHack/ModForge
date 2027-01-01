@@ -208,7 +208,13 @@ impl App {
                 if self.list_load_prompt(
                     ui,
                     self.scripts_loaded(),
-                    self.scripts.load_gate.is_loading() || self.busy.is_some(),
+                    &crate::app::QueuedLoad::kind(
+                        BrowserKind::Scripts,
+                        self.browser.kinds[BrowserKind::Scripts]
+                            .list
+                            .pointed
+                            .clone(),
+                    ),
                     "Load scripts",
                     "Nothing loads by itself — Load, or Load LUA at startup / Load now in Settings.",
                     filtered.is_empty(),
@@ -407,11 +413,11 @@ impl App {
             });
         });
         if load_clicked {
-            if self.scripts.dirty {
-                self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
-            } else {
-                self.scripts_reload();
-            }
+            let source = self.browser.kinds[BrowserKind::Scripts]
+                .list
+                .pointed
+                .clone();
+            self.enqueue_load(crate::app::QueuedLoad::kind(BrowserKind::Scripts, source));
         }
         self.scripts.mod_id = mod_id;
         self.note_list_visible("scripts_list", visible);
@@ -735,9 +741,17 @@ impl App {
                 if self.list_load_prompt(
                     ui,
                     false,
-                    self.scripts.entities_gate.is_loading()
-                        || self.scripts.load_gate.is_loading()
-                        || self.busy.is_some(),
+                    &if self.scripts_loaded() {
+                        crate::app::QueuedLoad::Entities(pointed.clone())
+                    } else {
+                        crate::app::QueuedLoad::Kind {
+                            kind: BrowserKind::Scripts,
+                            source: pointed.clone(),
+                            entities: true,
+                            after: None,
+                            discard_confirmed: false,
+                        }
+                    },
                     "Load entities",
                     "Nothing loads by itself — Load entities when ready.",
                     false,
@@ -749,12 +763,17 @@ impl App {
             });
             if load_clicked {
                 if self.scripts_loaded() {
-                    self.ensure_entities_loaded();
-                } else if self.scripts.dirty {
-                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+                    self.enqueue_load(crate::app::QueuedLoad::Entities(pointed));
                 } else {
-                    // One job collects scripts + entities.
-                    self.scripts_reload_with(None, true);
+                    // One job collects scripts + entities;
+                    // dirty scripts confirm inside enqueue.
+                    self.enqueue_load(crate::app::QueuedLoad::Kind {
+                        kind: BrowserKind::Scripts,
+                        source: pointed,
+                        entities: true,
+                        after: None,
+                        discard_confirmed: false,
+                    });
                 }
             }
             return;
@@ -1158,7 +1177,7 @@ impl App {
         let message = super::EntrySave::saved_message(dest, &lossy);
         if self.write_file_toast(dest, ent.render(), message) {
             let inner = ent.inner;
-            self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
+            self.enqueue_scripts_reload(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
     }
 
@@ -1219,7 +1238,7 @@ impl App {
             self.scripts.new_entity_script.clear();
             let inner = ent.inner;
             self.set_scripts_tab(ScriptsTab::Entities);
-            self.scripts_reload_with(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
+            self.enqueue_scripts_reload(Some(ScriptsAfterLoad::ReselectEntity(inner)), true);
         }
     }
 
@@ -1257,7 +1276,7 @@ impl App {
                 .entity_index()
                 .and_then(|i| self.scripts.entities.get(i))
                 .map(|e| e.inner.clone());
-            self.scripts_reload_with(
+            self.enqueue_scripts_reload(
                 Some(ScriptsAfterLoad::ReselectEntityAndOpenScript {
                     entity: entity_inner,
                     script,
@@ -1333,8 +1352,6 @@ impl App {
             self.scripts.loading_discard_text =
                 self.scripts.dirty.then(|| self.scripts.text.clone());
             self.scripts.pending_after_load = after;
-        } else {
-            self.warn("Another load is already running — try again in a moment".to_owned());
         }
         spawned
     }
@@ -1442,7 +1459,7 @@ impl App {
 
     /// Collect entities on the Entities tab Load button, on a
     /// worker (was a main-thread collect).
-    pub(super) fn ensure_entities_loaded(&mut self) {
+    pub(crate) fn ensure_entities_loaded(&mut self) {
         if self.scripts.entities_loaded
             || self.scripts.entities_gate.is_loading()
             || !self.scripts_loaded()
@@ -1456,14 +1473,10 @@ impl App {
             .list
             .pointed
             .clone();
-        let spawned =
-            crate::jobs::spawn_gated!(self, self.scripts.entities_gate, source, |token, tx| {
-                let entities = modforge_core::entities::collect_entities(&folder);
-                let _ = tx.send(JobMsg::EntitiesLoaded(token, entities));
-            });
-        if !spawned {
-            self.warn("Another load is already running — try again in a moment".to_owned());
-        }
+        crate::jobs::spawn_gated!(self, self.scripts.entities_gate, source, |token, tx| {
+            let entities = modforge_core::entities::collect_entities(&folder);
+            let _ = tx.send(JobMsg::EntitiesLoaded(token, entities));
+        });
     }
 
     /// Filtered script indices for the current search text, cached
@@ -1611,7 +1624,7 @@ impl App {
         }
         let template = modforge_core::lua::entry_point_template(&m.id, &m.name);
         if self.write_file_toast(&path, template, format!("Created {}", path.display())) {
-            self.scripts_reload();
+            self.enqueue_scripts_reload(None, false);
         }
     }
 
@@ -1663,7 +1676,7 @@ impl App {
                 self.invalidate_previews();
                 self.success(format!("Saved {}", dest.display()));
                 if was_pak {
-                    self.scripts_reload();
+                    self.enqueue_scripts_reload(None, false);
                 }
             }
             Err(e) => self.error(e.to_string()),
