@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>分塊表問題</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>開啟條目原始編輯</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>開啟物品原始編輯</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>單行原始編輯</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>將所在檔案複製到模組</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>包裝上下文按原樣保留並在兩種模式中顯示；如需編輯請使用整檔 Raw 部分。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>正在載入所在檔案…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>檔案中此標識的第 {0} 行，共 {1} 行</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>位於 pak 內：pak 本身不會被重寫——使用另存新檔或複製到模組可寫出編輯後的所在檔案。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>儲存到所在檔案</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>所在檔案另存新檔…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>單行原始編輯不可用：未設定遊戲目錄（設定）。</Cell>
+	</Row>
 </Table>

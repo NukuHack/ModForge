@@ -582,7 +582,8 @@ impl App {
         let mut text_changed = false;
         card(ui, "", |ui| {
             if let Some(buffer) = &mut form.text {
-                text_changed = text_buffer_ui(ui, buffer, ("mod_manifest_text", index), 28);
+                text_changed =
+                    text_buffer_ui(ui, buffer, ("mod_manifest_text", index), 28, "Manifest XML");
                 return;
             }
             egui::Grid::new("mod_form")

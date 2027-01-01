@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 		<Cell/>
 		<Cell>Problémy tabuľky chunkov</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Otvoriť raw záznamu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Otvoriť raw položky</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Raw jedného riadku</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>Klonovať obsahujúci súbor do modu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>Kontext obalu sa zachováva a zobrazuje v oboch režimoch; upravte ho v sekcii Raw celého súboru.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>Načítavanie obsahujúceho súboru…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Výskyt {0} z {1} riadkov s touto identitou v súbore</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Vnútri paku: pak sa neprepisuje — Uložiť ako… alebo Klonovať do modu zapíše obsahujúci súbor s upraveným riadkom.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>Uložiť do obsahujúceho súboru</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>Uložiť obsahujúci súbor ako…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Raw jedného riadku nie je dostupný: nie je nastavený priečinok hry (Nastavenia).</Cell>
+	</Row>
 </Table>

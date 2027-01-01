@@ -588,6 +588,12 @@ impl App {
                     Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
                         self.open_lang_editor_standalone(key, value);
                     }
+                    Some(PendingDiscard::OpenSingleRawItem(item, source, occurrence)) => {
+                        self.open_single_raw_item(item, source, occurrence);
+                    }
+                    Some(PendingDiscard::OpenSingleRawLang(key, value, language, source)) => {
+                        self.open_single_raw_lang(key, value, language, source);
+                    }
                     Some(PendingDiscard::OpenScript(index, expected)) => {
                         // Verify the clicked script is still at
                         // that index (a load may have landed

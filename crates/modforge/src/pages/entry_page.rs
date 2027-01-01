@@ -263,10 +263,9 @@ pub(super) trait EntryKind {
             },
         );
         warning_line(ui, "Novel shapes", entry.novel_shapes());
-        let text_changed = entry
-            .text
-            .as_mut()
-            .is_some_and(|buffer| text_buffer_ui(ui, buffer, (Self::DETAIL_ID, selected), 36));
+        let text_changed = entry.text.as_mut().is_some_and(|buffer| {
+            text_buffer_ui(ui, buffer, (Self::DETAIL_ID, selected), 36, "Entry XML")
+        });
         if text_changed {
             let entry = &mut Self::pane_mut(app).entries[selected];
             let text = entry

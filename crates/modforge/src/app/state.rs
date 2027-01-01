@@ -41,6 +41,11 @@ pub enum Page {
     Storm,
     #[name = "ui_localization_edit"]
     LangEdit,
+    /// Scoped single-row raw editor (one item row / one
+    /// localization entry with wrapper context, Form|Text);
+    /// the whole-file Raw section stays in the Browser.
+    #[name = "ui_single_raw"]
+    SingleRaw,
     #[name = "ui_archive_title"]
     Archive,
     #[name = "ui_kcd_title"]
@@ -1192,6 +1197,10 @@ pub enum PendingDiscard {
     OpenItemEditor(ModItem, Option<usize>),
     OpenLangEditorItem(ModItem),
     OpenLangEditorStandalone(String, String),
+    /// (item, source, duplicate occurrence in its file)
+    OpenSingleRawItem(ModItem, Option<usize>, usize),
+    /// (key, value, language, source)
+    OpenSingleRawLang(String, String, Language, Option<usize>),
     /// (index, expected inner path — verified on confirm:
     /// a load landing behind the modal must not open a
     /// different script than the one clicked)
@@ -1361,6 +1370,8 @@ pub enum DirtySource {
     LangEditor,
     #[name = "STORM editor"]
     StormEditor,
+    #[name = "single-row raw editor"]
+    SingleRawEditor,
     #[name = "Lua script"]
     Scripts,
     #[name = "materials"]
@@ -1382,11 +1393,14 @@ pub enum DirtySource {
 }
 
 impl DirtySource {
-    /// The three modal editors `navigate_back` discards.
+    /// The modal editors `navigate_back` discards.
     pub const fn is_editor(self) -> bool {
         matches!(
             self,
-            DirtySource::ItemEditor | DirtySource::LangEditor | DirtySource::StormEditor
+            DirtySource::ItemEditor
+                | DirtySource::LangEditor
+                | DirtySource::StormEditor
+                | DirtySource::SingleRawEditor
         )
     }
 }

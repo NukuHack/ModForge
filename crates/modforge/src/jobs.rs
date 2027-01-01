@@ -230,6 +230,11 @@ pub enum JobMsg {
         crate::app::RowRawKey,
         modforge_core::row_anchor::ContainingFile,
     ),
+    /// Single-row raw editor: containing file resolved,
+    /// read and scoped-extracted on a plain worker thread
+    /// (generation, ready state or named failure); stale
+    /// generations are dropped.
+    SingleRawLoaded(u64, Result<Box<crate::editors::SingleRawReady>, String>),
     /// DDS preview decoded on a plain worker thread
     /// (location + mip images/note or failure note).
     TexturePreviewLoaded(

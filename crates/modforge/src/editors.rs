@@ -5,7 +5,7 @@
 //! toasting success, STORM "Save to Mod" actually saves, language switching
 //! does not silently discard edits.
 
-use crate::app::{App, BrowserKind, ConfirmAction, Page, ACCENT, MUTED, SUCCESS, WARNING};
+use crate::app::{App, BrowserKind, ConfirmAction, Page, ACCENT, DANGER, MUTED, SUCCESS, WARNING};
 use crate::pages::{
     card, danger_button, form_text_toggle, header, icon_small_button, language_selector,
     primary_button, removable_list, section_label, text_buffer_ui, undo_redo_buttons, vscroll_min,
@@ -244,6 +244,407 @@ pub struct LangEntry {
     pub value: String,
 }
 
+// ── Single-row raw editor ─────────────────────────────────────────────────
+//
+// One table row / one localization entry cut out of its
+// containing file with wrapper context (`single_raw` in
+// core), Form | Text like the other editors. The whole-file
+// Raw section is untouched; this is the additional scoped
+// action. Save splices the row back into the containing
+// file (loose in place; pak entries save-as/clone, like
+// whole-file raw), siblings byte-identical.
+
+/// What a single-row raw editor was opened for.
+pub enum SingleRawTarget {
+    Item {
+        item: ModItem,
+        source: Option<usize>,
+        /// Duplicate occurrence in the containing file,
+        /// from the selected duplicate's pool position.
+        occurrence: usize,
+    },
+    Lang {
+        key: String,
+        value: String,
+        language: Language,
+        source: Option<usize>,
+    },
+}
+
+impl SingleRawTarget {
+    const fn source(&self) -> Option<usize> {
+        match self {
+            SingleRawTarget::Item { source, .. } | SingleRawTarget::Lang { source, .. } => *source,
+        }
+    }
+    fn identity_label(&self) -> String {
+        match self {
+            SingleRawTarget::Item { item, .. } => {
+                format!("{} '{}'", item.entry.class, item.id)
+            }
+            SingleRawTarget::Lang { key, language, .. } => {
+                format!("{} '{key}'", language.display_name())
+            }
+        }
+    }
+}
+
+/// Form-mode model of the scoped row.
+pub enum SingleRawForm {
+    Item(ModItem),
+    Lang { key: String, value: String },
+}
+
+/// Loaded scoped state: containing file, extracted
+/// wrapper+row, the editable scoped text and the Form
+/// model synced with it.
+pub struct SingleRawReady {
+    pub entry: modforge_core::files::IndexedFile,
+    pub scoped: modforge_core::single_raw::ScopedRaw,
+    /// Scoped text as extracted/last saved: dirty is
+    /// derived against it (invalid text is dirty too).
+    pub original_text: String,
+    pub buffer: TextBuffer,
+    pub form: SingleRawForm,
+    /// Row projection of the last valid text: the Form
+    /// diff-sync baseline.
+    pub baseline_row: XmlNode,
+    pub anchor: modforge_core::row_anchor::RowAnchor,
+    pub occurrence: modforge_core::single_raw::Occurrence,
+    /// Unexported-mod stale note, as the whole-file raw
+    /// section shows it.
+    pub stale_note: Option<String>,
+}
+
+pub enum SingleRawState {
+    Loading,
+    Failed(String),
+    Ready(Box<SingleRawReady>),
+}
+
+pub struct SingleRawEditor {
+    pub generation: u64,
+    pub target: SingleRawTarget,
+    pub state: SingleRawState,
+    pub text_mode: bool,
+    pub dirty: bool,
+    /// Clone-into-mod target (defaults to the source mod).
+    pub clone_mod: Option<usize>,
+    /// Undo/redo over valid scoped-text states (both
+    /// modes write the same buffer, so one history
+    /// covers Form and Text like the other editors).
+    pub history: History<String>,
+}
+
+impl SingleRawEditor {
+    pub fn identity_label(&self) -> String {
+        // The Form model carries renames; the target is
+        // the identity as opened (loading/failed states).
+        match &self.state {
+            SingleRawState::Ready(ready) => match &ready.form {
+                SingleRawForm::Item(item) => {
+                    format!("{} '{}'", item.entry.class, item.id)
+                }
+                SingleRawForm::Lang { key, .. } => match &self.target {
+                    SingleRawTarget::Lang { language, .. } => {
+                        format!("{} '{key}'", language.display_name())
+                    }
+                    SingleRawTarget::Item { .. } => key.clone(),
+                },
+            },
+            _ => self.target.identity_label(),
+        }
+    }
+
+    pub fn containing_label(&self) -> String {
+        match &self.state {
+            SingleRawState::Ready(ready) => ready.entry.location(),
+            SingleRawState::Loading => "loading containing file".to_owned(),
+            SingleRawState::Failed(_) => "containing file unavailable".to_owned(),
+        }
+    }
+
+    pub fn recovery_text(&self) -> String {
+        match &self.state {
+            SingleRawState::Ready(ready) => ready.buffer.text.clone(),
+            _ => self.target.identity_label(),
+        }
+    }
+
+    pub fn remap_source(&mut self, remap: &dyn Fn(Option<usize>) -> Option<usize>) {
+        match &mut self.target {
+            SingleRawTarget::Item { source, .. } | SingleRawTarget::Lang { source, .. } => {
+                *source = remap(*source);
+            }
+        }
+        self.clone_mod = remap(self.clone_mod);
+    }
+
+    fn text_error(&self) -> Option<&str> {
+        match &self.state {
+            SingleRawState::Ready(ready) => ready.buffer.error.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Re-validate the scoped text after an edit: valid
+    /// updates the Form model + baseline; invalid keeps
+    /// the text intact, blocks switch-back/save, and is
+    /// dirty (unsaved work exists).
+    pub(crate) fn sync_from_text(&mut self) {
+        let SingleRawState::Ready(ready) = &mut self.state else {
+            return;
+        };
+        let text = ready.buffer.text.clone();
+        let result = match &self.target {
+            SingleRawTarget::Item { item, .. } => {
+                modforge_core::single_raw::validate_item_text(&text, item, &ready.scoped).map(
+                    |validated| {
+                        (
+                            SingleRawForm::Item(validated.item),
+                            validated.row,
+                            validated.warnings,
+                        )
+                    },
+                )
+            }
+            SingleRawTarget::Lang { .. } => {
+                modforge_core::single_raw::validate_lang_text(&text, &ready.scoped).map(
+                    |validated| {
+                        (
+                            SingleRawForm::Lang {
+                                key: validated.key,
+                                value: validated.value,
+                            },
+                            validated.row,
+                            validated.warnings,
+                        )
+                    },
+                )
+            }
+        };
+        let valid = result.is_ok();
+        match result {
+            Ok((form, row, warnings)) => {
+                ready.form = form;
+                ready.baseline_row = row;
+                ready.buffer.error = None;
+                ready.buffer.warnings = warnings;
+            }
+            Err(e) => {
+                ready.buffer.error = Some(e.0);
+                ready.buffer.warnings.clear();
+            }
+        }
+        self.dirty = ready.buffer.text != ready.original_text || ready.buffer.error.is_some();
+        if valid {
+            let text = ready.buffer.text.clone();
+            self.history.checkpoint(&text, false, String::eq);
+        }
+    }
+
+    /// Push a Form edit into the scoped text via trivia
+    /// diff-sync (only touched fields rewrite; row
+    /// comments/layout survive), then re-derive dirty.
+    pub(crate) fn sync_from_form(&mut self) {
+        let SingleRawState::Ready(ready) = &mut self.state else {
+            return;
+        };
+        let edited_row = match &ready.form {
+            SingleRawForm::Item(item) => {
+                let text = modforge_core::services::item_to_xml_text(item);
+                match modforge_core::xml::parse_str(&text) {
+                    Some(row) => row,
+                    None => return,
+                }
+            }
+            SingleRawForm::Lang { key, value } => {
+                modforge_core::single_raw::lang_row_with(&ready.baseline_row, key, value)
+            }
+        };
+        let (row_tag, row_tag_ci) = match &self.target {
+            SingleRawTarget::Item { item, .. } => (item.entry.xml_obj_name, false),
+            SingleRawTarget::Lang { .. } => ("Row", true),
+        };
+        let text = modforge_core::single_raw::scoped_text_with_form_row(
+            &ready.scoped,
+            &ready.buffer.text,
+            row_tag,
+            row_tag_ci,
+            &ready.baseline_row,
+            &edited_row,
+        );
+        ready.buffer.text = text;
+        ready.baseline_row = edited_row;
+        // A Form edit can make the row invalid (id
+        // attribute removed/emptied, lang key cleared):
+        // surface it like a text error, blocking save,
+        // without replacing the Form model being typed in.
+        let validation = match &self.target {
+            SingleRawTarget::Item { item, .. } => modforge_core::single_raw::validate_item_text(
+                &ready.buffer.text,
+                item,
+                &ready.scoped,
+            )
+            .map(|v| v.warnings),
+            SingleRawTarget::Lang { .. } => {
+                modforge_core::single_raw::validate_lang_text(&ready.buffer.text, &ready.scoped)
+                    .map(|v| v.warnings)
+            }
+        };
+        let valid = validation.is_ok();
+        match validation {
+            Ok(warnings) => {
+                ready.buffer.error = None;
+                ready.buffer.warnings = warnings;
+            }
+            Err(e) => {
+                ready.buffer.error = Some(e.0);
+                ready.buffer.warnings.clear();
+            }
+        }
+        self.dirty = ready.buffer.text != ready.original_text || ready.buffer.error.is_some();
+        if valid {
+            let text = ready.buffer.text.clone();
+            self.history.checkpoint(&text, false, String::eq);
+        }
+    }
+
+    /// One undo/redo step: restore the scoped text and
+    /// re-derive the Form model from it. History only
+    /// holds valid states, and stepping is blocked while
+    /// the current text is invalid (it would discard the
+    /// broken text), like the other editors.
+    pub(crate) fn history_step(&mut self, do_undo: bool) {
+        if self.text_error().is_some() {
+            return;
+        }
+        let Some(text) = self.history.step(do_undo) else {
+            return;
+        };
+        if let SingleRawState::Ready(ready) = &mut self.state {
+            ready.buffer.text = text;
+        }
+        self.sync_from_text();
+    }
+}
+
+/// Duplicate occurrence of `item` among pool rows with the
+/// same identity in the same file: pool order is file
+/// order, and duplicates that differ in content are told
+/// apart by content; identical duplicates are
+/// interchangeable, so the first identical one is exact.
+pub fn single_raw_occurrence(pool: &[ModItem], item: &ModItem) -> usize {
+    let same_identity = |row: &ModItem| {
+        row.entry.class == item.entry.class && row.id == item.id && row.path == item.path
+    };
+    for (occurrence, row) in pool.iter().filter(|row| same_identity(row)).enumerate() {
+        if row.same_content(item) {
+            return occurrence;
+        }
+    }
+    0
+}
+
+enum SingleRawAction {
+    None,
+    Save,
+    SaveAs,
+    Clone,
+    Back,
+}
+
+/// Keep `item.id` and its id attribute(s) one value in
+/// Form mode: the id is rebuilt from the attributes, as
+/// in text mode (the XML owns the id; renaming is editing
+/// the id attribute).
+fn sync_item_id_attrs(item: &mut ModItem) {
+    item.id = item
+        .entry
+        .id_keys()
+        .map(|key| {
+            item.find_attr_exact(key)
+                .map_or_else(String::new, Attribute::serialize)
+        })
+        .collect::<Vec<_>>()
+        .join("+");
+}
+
+/// Worker half of opening single-row raw: resolve the
+/// containing file (the row's own pak/loose file, never a
+/// namesake), read it, cut the row out with its wrapper,
+/// and validate the scoped text into the Form model.
+fn load_single_raw(
+    target: &SingleRawTarget,
+    root: &std::path::Path,
+    root_is_mod: bool,
+    stale_note: Option<String>,
+) -> Result<SingleRawReady, String> {
+    use modforge_core::row_anchor::{ContainingFile, RowAnchor};
+    use modforge_core::single_raw::Occurrence;
+    let (containing, anchor, occurrence) = match &target {
+        SingleRawTarget::Item {
+            item, occurrence, ..
+        } => (
+            modforge_core::row_anchor::resolve_item_file(root, root_is_mod, item),
+            RowAnchor::for_item(item),
+            Occurrence::Nth(*occurrence),
+        ),
+        SingleRawTarget::Lang { key, language, .. } => (
+            modforge_core::row_anchor::resolve_lang_file(root, *language, key),
+            RowAnchor::for_lang_key(key),
+            // The pool value is the last duplicate's.
+            Occurrence::Last,
+        ),
+    };
+    let entry = match containing {
+        ContainingFile::Found(entry) => *entry,
+        ContainingFile::NotOnDisk(message) | ContainingFile::RowNotInFile(message) => {
+            return Err(message);
+        }
+    };
+    let bytes = modforge_core::files::read_indexed(&entry).map_err(|e| e.to_string())?;
+    let scoped =
+        modforge_core::single_raw::extract_scoped(&bytes, &anchor, occurrence).map_err(|e| e.0)?;
+    let text = scoped.text();
+    let (form, baseline_row, warnings) = match &target {
+        SingleRawTarget::Item { item, .. } => {
+            let validated = modforge_core::single_raw::validate_item_text(&text, item, &scoped)
+                .map_err(|e| e.0)?;
+            (
+                SingleRawForm::Item(validated.item),
+                validated.row,
+                validated.warnings,
+            )
+        }
+        SingleRawTarget::Lang { .. } => {
+            let validated =
+                modforge_core::single_raw::validate_lang_text(&text, &scoped).map_err(|e| e.0)?;
+            (
+                SingleRawForm::Lang {
+                    key: validated.key,
+                    value: validated.value,
+                },
+                validated.row,
+                validated.warnings,
+            )
+        }
+    };
+    let mut buffer = TextBuffer::new(text.clone());
+    buffer.warnings = warnings;
+    Ok(SingleRawReady {
+        entry,
+        scoped,
+        original_text: text,
+        buffer,
+        form,
+        baseline_row,
+        anchor,
+        occurrence,
+        stale_note,
+    })
+}
+
 pub struct StormEditor {
     /// The item's body *is* the storm being edited — one source of truth.
     pub item: ModItem,
@@ -317,6 +718,7 @@ impl App {
         match self.page {
             Page::ItemEdit => self.save_item_editor(),
             Page::LangEdit => self.save_lang_editor(),
+            Page::SingleRaw => self.save_single_raw(),
             Page::Storm => self.save_storm_editor(),
             Page::Config => self.save_config(),
             Page::Loadouts => self.save_loadouts(),
@@ -652,7 +1054,8 @@ impl App {
             let mut text_changed = false;
             card(ui, labels[6].as_ref(), |ui| {
                 if let Some(buffer) = &mut editor.text {
-                    text_changed = text_buffer_ui(ui, buffer, ("item_text", &editor_scope), 28);
+                    text_changed =
+                        text_buffer_ui(ui, buffer, ("item_text", &editor_scope), 28, "Item XML");
                 }
             });
             if text_changed {
@@ -1004,7 +1407,7 @@ impl App {
             let mut text_changed = false;
             card(ui, "", |ui| {
                 if let Some(buffer) = &mut editor.text {
-                    text_changed = text_buffer_ui(ui, buffer, "lang_text", 24);
+                    text_changed = text_buffer_ui(ui, buffer, "lang_text", 24, "Localization XML");
                 }
             });
             if text_changed {
@@ -1078,6 +1481,716 @@ impl App {
         }
         self.mark_unexported(target);
         self.success_key("ui_entries_added", &[&count.to_string()]);
+    }
+
+    // ── Single-row raw page ───────────────────────────────────────────────
+
+    pub fn open_single_raw_item(
+        &mut self,
+        item: ModItem,
+        source: Option<usize>,
+        occurrence: usize,
+    ) {
+        if self.single_raw_editor.as_ref().is_some_and(|e| e.dirty) && !self.discard_confirmed {
+            self.confirm_discard(crate::app::PendingDiscard::OpenSingleRawItem(
+                item, source, occurrence,
+            ));
+            return;
+        }
+        self.open_single_raw(SingleRawTarget::Item {
+            item,
+            source,
+            occurrence,
+        });
+    }
+
+    pub fn open_single_raw_lang(
+        &mut self,
+        key: String,
+        value: String,
+        language: Language,
+        source: Option<usize>,
+    ) {
+        if self.single_raw_editor.as_ref().is_some_and(|e| e.dirty) && !self.discard_confirmed {
+            self.confirm_discard(crate::app::PendingDiscard::OpenSingleRawLang(
+                key, value, language, source,
+            ));
+            return;
+        }
+        self.open_single_raw(SingleRawTarget::Lang {
+            key,
+            value,
+            language,
+            source,
+        });
+    }
+
+    /// The click is the deliberate trigger (nothing loads
+    /// by itself): navigate at once with a loading
+    /// placeholder, resolve + read + extract the
+    /// containing file on a worker, drop stale landings
+    /// by generation.
+    fn open_single_raw(&mut self, target: SingleRawTarget) {
+        let lang = matches!(target, SingleRawTarget::Lang { .. });
+        let Some((root, root_is_mod, stale_note)) = self.row_raw_root(target.source(), lang) else {
+            self.warn_key("ui_single_raw_unavailable", &[]);
+            return;
+        };
+        self.single_raw_generation += 1;
+        let generation = self.single_raw_generation;
+        let clone_mod = target.source();
+        // Worker inputs, cloned only for the spawn.
+        let job_target = match &target {
+            SingleRawTarget::Item {
+                item, occurrence, ..
+            } => SingleRawTarget::Item {
+                item: item.clone(),
+                source: target.source(),
+                occurrence: *occurrence,
+            },
+            SingleRawTarget::Lang {
+                key,
+                value,
+                language,
+                ..
+            } => SingleRawTarget::Lang {
+                key: key.clone(),
+                value: value.clone(),
+                language: *language,
+                source: target.source(),
+            },
+        };
+        self.single_raw_editor = Some(SingleRawEditor {
+            generation,
+            target,
+            state: SingleRawState::Loading,
+            text_mode: false,
+            dirty: false,
+            clone_mod,
+            history: History::default(),
+        });
+        self.navigate(Page::SingleRaw);
+        let tx = self.tx.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let result = load_single_raw(&job_target, &root, root_is_mod, stale_note);
+            let _ = tx.send(crate::jobs::JobMsg::SingleRawLoaded(
+                generation,
+                result.map(Box::new),
+            ));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn on_single_raw_loaded(
+        &mut self,
+        generation: u64,
+        result: Result<Box<SingleRawReady>, String>,
+    ) {
+        let Some(editor) = &mut self.single_raw_editor else {
+            return;
+        };
+        if editor.generation != generation {
+            return;
+        }
+        editor.state = match result {
+            Ok(ready) => {
+                editor.history = History::new(ready.original_text.clone());
+                SingleRawState::Ready(ready)
+            }
+            Err(message) => SingleRawState::Failed(message),
+        };
+        editor.dirty = false;
+    }
+
+    pub fn single_raw_page(&mut self, ui: &mut egui::Ui) {
+        header(ui, &self.t("ui_single_raw"));
+        let Some(editor) = &self.single_raw_editor else {
+            self.empty_editor(ui, "ui_no_item");
+            return;
+        };
+        ui.label(
+            egui::RichText::new(editor.identity_label())
+                .strong()
+                .size(16.0),
+        );
+        match &editor.state {
+            SingleRawState::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(self.t("ui_single_raw_loading"));
+                });
+                if danger_button(ui, &self.t("ui_back")).clicked() {
+                    self.navigate_back();
+                }
+                return;
+            }
+            SingleRawState::Failed(message) => {
+                let message = message.clone();
+                ui.label(egui::RichText::new(message).color(WARNING).size(13.0));
+                if danger_button(ui, &self.t("ui_back")).clicked() {
+                    self.navigate_back();
+                }
+                return;
+            }
+            SingleRawState::Ready(_) => {}
+        }
+        // Containing file + wrapper context, visible in
+        // both modes (layout-stable lines above the toggle).
+        let (containing, stale_note, occurrence_note, pak_note) = {
+            let editor = self.single_raw_editor.as_ref().expect("ready checked");
+            let SingleRawState::Ready(ready) = &editor.state else {
+                return;
+            };
+            (
+                ready.entry.location(),
+                ready.stale_note.clone(),
+                (ready.scoped.matches > 1).then(|| {
+                    self.tf(
+                        "ui_single_raw_occurrence",
+                        &[
+                            &(ready.scoped.occurrence + 1).to_string(),
+                            &ready.scoped.matches.to_string(),
+                        ],
+                    )
+                }),
+                ready.entry.loose.is_none(),
+            )
+        };
+        ui.label(
+            egui::RichText::new(format!("{} {containing}", self.tr("ui_path")))
+                .color(MUTED)
+                .size(12.0),
+        );
+        if let Some(note) = stale_note {
+            ui.label(egui::RichText::new(note).color(WARNING).size(12.0));
+        }
+        if let Some(note) = occurrence_note {
+            ui.label(egui::RichText::new(note).color(MUTED).size(12.0));
+        }
+        ui.label(
+            egui::RichText::new(self.t("ui_single_raw_context"))
+                .color(MUTED)
+                .size(12.0),
+        );
+        if pak_note {
+            ui.label(
+                egui::RichText::new(self.t("ui_single_raw_pak_note"))
+                    .color(WARNING)
+                    .size(12.0),
+            );
+        }
+        ui.add_space(8.0);
+        // Form | Text toggle, same contract as the other
+        // editors: invalid text blocks switching back with
+        // the text intact; switching alone never dirties.
+        let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
+        let text_mode = self.single_raw_editor.as_ref().is_some_and(|e| e.text_mode);
+        if let Some(to_text) = form_text_toggle(ui, text_mode, &form_label, &text_label) {
+            if to_text {
+                if let Some(editor) = &mut self.single_raw_editor {
+                    editor.text_mode = true;
+                }
+            } else if let Some(error) = self
+                .single_raw_editor
+                .as_ref()
+                .and_then(|e| e.text_error().map(str::to_owned))
+            {
+                self.error(error);
+            } else if let Some(editor) = &mut self.single_raw_editor {
+                editor.text_mode = false;
+            }
+        }
+        let text_mode = self.single_raw_editor.as_ref().is_some_and(|e| e.text_mode);
+        if text_mode {
+            let mut changed = false;
+            card(ui, "", |ui| {
+                if let Some(editor) = &mut self.single_raw_editor
+                    && let SingleRawState::Ready(ready) = &mut editor.state
+                {
+                    changed = text_buffer_ui(
+                        ui,
+                        &mut ready.buffer,
+                        ("single_raw_text", editor.generation),
+                        28,
+                        "Single-row XML",
+                    );
+                }
+            });
+            if changed && let Some(editor) = &mut self.single_raw_editor {
+                editor.sync_from_text();
+            }
+        } else {
+            self.single_raw_form_ui(ui);
+        }
+        self.single_raw_status_and_buttons(ui);
+    }
+
+    /// Form mode: the existing item attribute editor for a
+    /// table row, key/value fields for a localization
+    /// entry — scoped to this one row, with the wrapper
+    /// header/footer shown as read-only context around it.
+    fn single_raw_form_ui(&mut self, ui: &mut egui::Ui) {
+        let (header_text, footer_text) = {
+            let Some(editor) = &self.single_raw_editor else {
+                return;
+            };
+            let SingleRawState::Ready(ready) = &editor.state else {
+                return;
+            };
+            (ready.scoped.header.clone(), ready.scoped.footer.clone())
+        };
+        if !header_text.trim().is_empty() {
+            ui.label(
+                egui::RichText::new(header_text.trim_end())
+                    .monospace()
+                    .color(MUTED)
+                    .size(12.0),
+            );
+        }
+        let mut changed = false;
+        let attrs_label = self.t("ui_attributes");
+        let attribute_label = self.t("ui_attribute");
+        card(ui, &attrs_label, |ui| {
+            let Some(editor) = &mut self.single_raw_editor else {
+                return;
+            };
+            let SingleRawState::Ready(ready) = &mut editor.state else {
+                return;
+            };
+            match &mut ready.form {
+                SingleRawForm::Item(item) => {
+                    // Id is edited through its attribute
+                    // below (renaming the row), like text
+                    // mode; this line just names it. The
+                    // anchor/occurrence splice still targets
+                    // the opened row.
+                    ui.label(format!("id ({}): {}", item.entry.id_key, item.id));
+                    let scope = format!("single_raw:{}", item.path);
+                    let mut remove_attr: Option<usize> = None;
+                    for (i, attr) in item.attributes_mut().into_iter().flatten().enumerate() {
+                        if ui
+                            .push_id((&scope, i), |ui| attribute_editor(ui, attr))
+                            .inner
+                        {
+                            changed = true;
+                        }
+                        if remove_button(ui) {
+                            remove_attr = Some(i);
+                        }
+                        ui.separator();
+                    }
+                    if let Some(i) = remove_attr {
+                        if let Some(attrs) = item.attributes_mut() {
+                            attrs.remove(i);
+                        }
+                        changed = true;
+                    }
+                    if ui.button(format!("＋ {attribute_label}")).clicked() {
+                        if let Some(attrs) = item.attributes_mut() {
+                            attrs.push(Attribute::string("new_attribute", ""));
+                        }
+                        changed = true;
+                    }
+                }
+                SingleRawForm::Lang { key, value } => {
+                    ui.horizontal(|ui| {
+                        ui.monospace(key.as_str());
+                        if icon_small_button(ui, "❐", "Copy key") {
+                            ui.ctx().copy_text(key.clone());
+                        }
+                    });
+                    changed |= ui
+                        .text_edit_singleline(key)
+                        .accessible_name("Key".to_owned())
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::multiline(value)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .accessible_name("Value".to_owned())
+                        .changed();
+                }
+            }
+        });
+        if !footer_text.trim().is_empty() {
+            ui.label(
+                egui::RichText::new(footer_text.trim_end())
+                    .monospace()
+                    .color(MUTED)
+                    .size(12.0),
+            );
+        }
+        if let Some(error) = self
+            .single_raw_editor
+            .as_ref()
+            .and_then(|e| e.text_error().map(str::to_owned))
+        {
+            ui.label(egui::RichText::new(error).color(DANGER).size(12.0));
+        }
+        if changed && let Some(editor) = &mut self.single_raw_editor {
+            // Keep item.id and its id attribute(s) in sync
+            // the way text mode does (id from the XML).
+            if let SingleRawState::Ready(ready) = &mut editor.state
+                && let SingleRawForm::Item(item) = &mut ready.form
+            {
+                sync_item_id_attrs(item);
+            }
+            editor.sync_from_form();
+        }
+    }
+
+    fn single_raw_status_and_buttons(&mut self, ui: &mut egui::Ui) {
+        let dirty = self.single_raw_editor.as_ref().is_some_and(|e| e.dirty);
+        let (can_undo, can_redo) = self.single_raw_editor.as_ref().map_or((false, false), |e| {
+            let ok = e.text_error().is_none();
+            (ok && e.history.can_undo(), ok && e.history.can_redo())
+        });
+        let (undo_label, redo_label, hint) = (
+            self.tr("ui_undo"),
+            self.tr("ui_redo"),
+            self.tr("ui_undo_hint"),
+        );
+        let mut step = (false, false);
+        ui.horizontal(|ui| {
+            let (text, color) = if dirty {
+                (self.t("ui_unsaved_changes"), WARNING)
+            } else {
+                (self.t("ui_no_pending_changes"), SUCCESS)
+            };
+            ui.label(egui::RichText::new(text).color(color).italics());
+            step = undo_redo_buttons(
+                ui,
+                &undo_label,
+                &redo_label,
+                can_undo,
+                can_redo,
+                Some(&hint),
+            );
+        });
+        if (step.0 || step.1)
+            && let Some(editor) = &mut self.single_raw_editor
+        {
+            editor.history_step(step.0);
+        }
+        let mut action = SingleRawAction::None;
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, &self.t("ui_single_raw_save")).clicked() {
+                action = SingleRawAction::Save;
+            }
+            if ui.button(self.t("ui_single_raw_save_as")).clicked() {
+                action = SingleRawAction::SaveAs;
+            }
+            let mut clone_mod = self.single_raw_editor.as_ref().and_then(|e| e.clone_mod);
+            self.mod_selector(ui, "single_raw_clone_mod", &mut clone_mod, false, None);
+            if let Some(editor) = &mut self.single_raw_editor {
+                editor.clone_mod = clone_mod;
+            }
+            if ui
+                .add_enabled(
+                    clone_mod.is_some(),
+                    egui::Button::new(self.t("ui_single_raw_clone")),
+                )
+                .clicked()
+            {
+                action = SingleRawAction::Clone;
+            }
+            if danger_button(ui, &self.t("ui_back")).clicked() {
+                action = SingleRawAction::Back;
+            }
+        });
+        match action {
+            SingleRawAction::None => {}
+            SingleRawAction::Back => self.navigate_back(),
+            SingleRawAction::Save => self.save_single_raw(),
+            SingleRawAction::SaveAs => self.save_single_raw_as(),
+            SingleRawAction::Clone => self.clone_single_raw(),
+        }
+    }
+
+    /// Spliced containing-file bytes for the current
+    /// scoped text, or a named refusal (invalid text,
+    /// row vanished, typed/whole-file edits in the way).
+    /// The containing file is re-read at save time, so the
+    /// splice lands on the file as it is now.
+    fn single_raw_spliced_bytes(&mut self) -> Option<Vec<u8>> {
+        let editor = self.single_raw_editor.as_ref()?;
+        if let Some(error) = editor.text_error().map(str::to_owned) {
+            self.error(error);
+            return None;
+        }
+        let SingleRawState::Ready(ready) = &editor.state else {
+            return None;
+        };
+        // Unsaved whole-file raw edits for this file, or
+        // unsaved typed-editor edits for this row, would
+        // overwrite (or be overwritten by) this save:
+        // refuse until one side is saved/discarded, like
+        // the whole-file raw save guards.
+        if self.files.dirty()
+            && self
+                .files
+                .detail_entry
+                .as_ref()
+                .is_some_and(|d| d.same_location(&ready.entry))
+        {
+            self.warn(
+                "Unsaved whole-file raw edits for this file — save or discard them \
+                 before saving the single row."
+                    .to_owned(),
+            );
+            return None;
+        }
+        if self.single_raw_typed_dirty() {
+            self.warn(
+                "Unsaved typed-editor edits for this row — save or discard them \
+                 before saving the single row."
+                    .to_owned(),
+            );
+            return None;
+        }
+        let bytes = match modforge_core::files::read_indexed(&ready.entry) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.error(e.to_string());
+                return None;
+            }
+        };
+        let result = match &editor.target {
+            SingleRawTarget::Item { item, .. } => modforge_core::single_raw::splice_item(
+                &bytes,
+                &ready.anchor,
+                ready.occurrence,
+                &ready.buffer.text,
+                item,
+                &ready.scoped,
+            ),
+            SingleRawTarget::Lang { .. } => modforge_core::single_raw::splice_lang(
+                &bytes,
+                &ready.anchor,
+                ready.occurrence,
+                &ready.buffer.text,
+                &ready.scoped,
+            ),
+        };
+        match result {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                self.error(e.0);
+                None
+            }
+        }
+    }
+
+    fn single_raw_typed_dirty(&self) -> bool {
+        let Some(editor) = &self.single_raw_editor else {
+            return false;
+        };
+        match &editor.target {
+            SingleRawTarget::Item { item, .. } => self.item_editor.as_ref().is_some_and(|e| {
+                e.dirty
+                    && e.item.entry.class == item.entry.class
+                    && e.item.id == item.id
+                    && e.item.path == item.path
+            }),
+            SingleRawTarget::Lang { key, language, .. } => {
+                self.lang_editor.as_ref().is_some_and(|e| {
+                    e.dirty
+                        && e.language == *language
+                        && e.entries.iter().any(|entry| &entry.key == key)
+                })
+            }
+        }
+    }
+
+    /// Save in place (loose containing file): splice,
+    /// write atomically, refresh the typed pool and
+    /// re-select the row under its (possibly renamed)
+    /// identity. Pak entries refuse with the save-as /
+    /// clone route named, like whole-file raw.
+    pub fn save_single_raw(&mut self) {
+        let Some(editor) = &self.single_raw_editor else {
+            return;
+        };
+        let SingleRawState::Ready(ready) = &editor.state else {
+            return;
+        };
+        if !editor.dirty {
+            return;
+        }
+        let Some(path) = ready.entry.loose.clone() else {
+            self.warn_key("ui_single_raw_pak_note", &[]);
+            return;
+        };
+        let entry = ready.entry.clone();
+        let Some(bytes) = self.single_raw_spliced_bytes() else {
+            return;
+        };
+        if let Err(e) = modforge_core::util::write_atomic(&path, &bytes) {
+            self.error(format!("Cannot save {}: {e}", path.display()));
+            return;
+        }
+        // Point the row-raw resolution at this row under
+        // its new identity so the shared pool refresh
+        // re-selects it (a rename included) instead of
+        // clearing the selection.
+        self.point_row_raw_at_single(&entry);
+        self.refresh_single_raw_after_save(&bytes);
+        self.success(format!("Saved {}", path.display()));
+        self.after_raw_save(&entry);
+    }
+
+    /// After an in-place save: clean, and re-derive the
+    /// anchor/occurrence/scoped context from the saved
+    /// bytes under the (possibly renamed) identity — the
+    /// saved row is the occurrence whose projection is
+    /// the one just written, so a second save targets
+    /// the same row even after a rename into duplicates.
+    /// The buffer text stays as the user wrote it.
+    fn refresh_single_raw_after_save(&mut self, saved_bytes: &[u8]) {
+        let Some(editor) = &mut self.single_raw_editor else {
+            return;
+        };
+        let SingleRawState::Ready(ready) = &mut editor.state else {
+            return;
+        };
+        ready.original_text.clone_from(&ready.buffer.text);
+        editor.dirty = false;
+        let anchor = match &ready.form {
+            SingleRawForm::Item(item) => modforge_core::row_anchor::RowAnchor::for_item(item),
+            SingleRawForm::Lang { key, .. } => {
+                modforge_core::row_anchor::RowAnchor::for_lang_key(key)
+            }
+        };
+        let mut occurrence = 0;
+        loop {
+            match modforge_core::single_raw::extract_scoped(
+                saved_bytes,
+                &anchor,
+                modforge_core::single_raw::Occurrence::Nth(occurrence),
+            ) {
+                Ok(scoped) => {
+                    if scoped.matches == 1 || scoped.row_projection == ready.baseline_row {
+                        ready.scoped = scoped;
+                        ready.occurrence = modforge_core::single_raw::Occurrence::Nth(occurrence);
+                        ready.anchor = anchor;
+                        return;
+                    }
+                    occurrence += 1;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn point_row_raw_at_single(&mut self, entry: &modforge_core::files::IndexedFile) {
+        let Some(editor) = &self.single_raw_editor else {
+            return;
+        };
+        let SingleRawState::Ready(ready) = &editor.state else {
+            return;
+        };
+        let (key, anchor) = match (&editor.target, &ready.form) {
+            (SingleRawTarget::Item { source, .. }, SingleRawForm::Item(item)) => (
+                crate::app::RowRawKey::item(BrowserKind::Items, *source, item),
+                modforge_core::row_anchor::RowAnchor::for_item(item),
+            ),
+            (
+                SingleRawTarget::Lang {
+                    language, source, ..
+                },
+                SingleRawForm::Lang { key, .. },
+            ) => (
+                crate::app::RowRawKey::Lang {
+                    source: *source,
+                    language: *language,
+                    key: key.clone(),
+                },
+                modforge_core::row_anchor::RowAnchor::for_lang_key(key),
+            ),
+            _ => return,
+        };
+        let mut state = crate::app::RowRawState::new(key, anchor);
+        state.resolution = crate::app::RowRawResolution::Found(entry.clone());
+        state.scroll_pending = false;
+        self.browser.row_raw = Some(state);
+    }
+
+    fn save_single_raw_as(&mut self) {
+        let Some(editor) = &self.single_raw_editor else {
+            return;
+        };
+        let SingleRawState::Ready(ready) = &editor.state else {
+            return;
+        };
+        let file_name = ready
+            .entry
+            .inner
+            .rsplit('/')
+            .next()
+            .unwrap_or("file.xml")
+            .to_owned();
+        let entry = ready.entry.clone();
+        // Validate/splice before the dialog, like
+        // whole-file save-as: invalid text never opens it.
+        let Some(bytes) = self.single_raw_spliced_bytes() else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new().set_file_name(&file_name).save_file() else {
+            return;
+        };
+        let saved_in_place = entry.loose.as_deref() == Some(path.as_path());
+        match modforge_core::util::write_atomic(&path, &bytes) {
+            Ok(()) => {
+                self.success(format!("Saved {}", path.display()));
+                if saved_in_place {
+                    self.point_row_raw_at_single(&entry);
+                    self.refresh_single_raw_after_save(&bytes);
+                    self.after_raw_save(&entry);
+                }
+            }
+            Err(e) => self.error(format!("Cannot save {}: {e}", path.display())),
+        }
+    }
+
+    fn clone_single_raw(&mut self) {
+        let Some(editor) = &self.single_raw_editor else {
+            return;
+        };
+        let Some(mod_index) = editor.clone_mod else {
+            return;
+        };
+        let SingleRawState::Ready(ready) = &editor.state else {
+            return;
+        };
+        let inner = ready.entry.inner.clone();
+        let is_lang = matches!(editor.target, SingleRawTarget::Lang { .. });
+        let Some(bytes) = self.single_raw_spliced_bytes() else {
+            return;
+        };
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(mod_index) else {
+            return;
+        };
+        let mod_folder = modforge_core::paths::mod_folder(&forge.user_config.game_dir, &m.id);
+        // Item tables live under Data/, localization
+        // tables under Localization/ (the entry inner is
+        // the table file name there).
+        let base = if is_lang {
+            modforge_core::paths::existing_child_ci(&mod_folder, "Localization")
+        } else {
+            modforge_core::paths::existing_child_ci(&mod_folder, "Data")
+        };
+        let done = format!("Cloned {inner} into mod {}", m.id);
+        self.write_or_confirm(crate::pages::PendingFileWrite::single(
+            base, inner, bytes, done,
+        ));
     }
 
     // ── STORM page ────────────────────────────────────────────────────────
@@ -1194,7 +2307,7 @@ impl App {
             if let Some(editor) = &mut self.storm_editor {
                 card(ui, "XML", |ui| {
                     if let Some(buffer) = &mut editor.text {
-                        text_changed = text_buffer_ui(ui, buffer, "storm_text", 32);
+                        text_changed = text_buffer_ui(ui, buffer, "storm_text", 32, "STORM XML");
                     }
                 });
                 if text_changed {
@@ -1489,25 +2602,29 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
     let info = field_info(attr.name);
     ui.horizontal_top(|ui| {
         let label = info.label_or(attr.name);
-        ui.allocate_ui_with_layout(
-            egui::vec2(210.0, 20.0),
-            egui::Layout::left_to_right(egui::Align::TOP),
-            |ui| {
-                let label = ui.strong(label);
-                match info.help {
-                    None => label.on_hover_text(attr.name),
-                    Some(help) => label.on_hover_text(format!("{} — {help}", attr.name)),
-                }
-            },
-        );
+        let label_id = ui
+            .allocate_ui_with_layout(
+                egui::vec2(210.0, 20.0),
+                egui::Layout::left_to_right(egui::Align::TOP),
+                |ui| {
+                    let label = ui.strong(label);
+                    match info.help {
+                        None => label.on_hover_text(attr.name),
+                        Some(help) => label.on_hover_text(format!("{} — {help}", attr.name)),
+                    }
+                    .id
+                },
+            )
+            .inner;
         match &mut attr.value {
             AttrValue::Bool(b) => {
-                changed |= ui.checkbox(b, "").changed();
+                changed |= ui.checkbox(b, "").labelled_by(label_id).changed();
             }
             AttrValue::Double(d) => {
                 let mut shown = *d / info.scale;
                 if ui
                     .add(egui::DragValue::new(&mut shown).speed(0.5))
+                    .labelled_by(label_id)
                     .changed()
                 {
                     *d = shown * info.scale;
@@ -1524,7 +2641,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
             } => {
                 if let Some(values) = enum_values(enum_name) {
                     // Row label already printed at the left.
-                    egui::ComboBox::from_id_salt(("enum", &attr.name))
+                    let combo = egui::ComboBox::from_id_salt(("enum", &attr.name))
                         .selected_text(format!("[{value}] {constant}"))
                         .show_ui(ui, |ui| {
                             for entry in values {
@@ -1541,6 +2658,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                                 }
                             }
                         });
+                    combo.response.labelled_by(label_id);
                 } else {
                     ui.label(format!("[{value}] {constant}"));
                 }
@@ -1553,6 +2671,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
                     )
+                    .labelled_by(label_id)
                     .changed()
                 {
                     *items = text
@@ -1593,6 +2712,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                 } else {
                     ui.add(egui::TextEdit::singleline(s).desired_width(width))
                 }
+                .labelled_by(label_id)
                 .changed();
             }
             AttrValue::XmlNode(node) => {
@@ -1603,7 +2723,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                         // Name is the target, the rest are parameters.
                         for (name, value) in &mut node.attrs {
                             ui.horizontal(|ui| {
-                                ui.label(
+                                let field_label = ui.label(
                                     egui::RichText::new(format!("{name}:"))
                                         .color(MUTED)
                                         .size(12.0),
@@ -1613,6 +2733,7 @@ fn attribute_editor(ui: &mut egui::Ui, attr: &mut Attribute) -> bool {
                                         egui::TextEdit::singleline(value)
                                             .desired_width(ui.available_width().max(120.0)),
                                     )
+                                    .labelled_by(field_label.id)
                                     .changed();
                             });
                         }

@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>チャンクテーブルの問題</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>エントリ Raw を開く</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>アイテム Raw を開く</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>単一行 Raw</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>含むファイルを MOD に複製</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>ラッパーの文脈はそのまま保持され両モードで表示されます。編集はファイル全体の Raw セクションで。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>含むファイルを読み込み中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>ファイル内の同一 ID 行 {1} 件中 {0} 件目</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>pak 内です。pak 自体は書き換えられません。「名前を付けて保存」か「MOD に複製」で編集済みファイルが書き出されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>含むファイルに保存</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>含むファイルを名前を付けて保存…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>単一行 Raw は利用できません。ゲームフォルダが未設定です（設定）。</Cell>
+	</Row>
 </Table>

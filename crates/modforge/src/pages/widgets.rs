@@ -1382,14 +1382,19 @@ pub fn text_buffer_ui(
     buffer: &mut TextBuffer,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     rows: usize,
+    // Accessible name: the buffer has no visible label of
+    // its own (the card/page title names it visually).
+    name: &str,
 ) -> bool {
-    let resp = ui.add(
-        egui::TextEdit::multiline(&mut buffer.text)
-            .id_salt(id_salt)
-            .code_editor()
-            .desired_rows(rows)
-            .desired_width(f32::INFINITY),
-    );
+    let resp = ui
+        .add(
+            egui::TextEdit::multiline(&mut buffer.text)
+                .id_salt(id_salt)
+                .code_editor()
+                .desired_rows(rows)
+                .desired_width(f32::INFINITY),
+        )
+        .accessible_name(name.to_owned());
     if let Some(error) = &buffer.error {
         ui.label(egui::RichText::new(error).color(DANGER).size(12.0));
     }

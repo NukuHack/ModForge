@@ -1098,7 +1098,7 @@ impl App {
     /// with unexported edits may differ from its files on
     /// disk — the raw section shows the saved file and
     /// says so instead of silently copying stale content.
-    pub(super) fn row_raw_root(
+    pub(crate) fn row_raw_root(
         &self,
         source: Option<usize>,
         lang: bool,
@@ -2593,10 +2593,9 @@ impl App {
             return;
         };
         if detail.show_raw && detail.text.is_some() {
-            let text_changed = detail
-                .text
-                .as_mut()
-                .is_some_and(|buffer| text_buffer_ui(ui, buffer, ("raw_text", &entry.inner), 36));
+            let text_changed = detail.text.as_mut().is_some_and(|buffer| {
+                text_buffer_ui(ui, buffer, ("raw_text", &entry.inner), 36, "Raw file")
+            });
             if text_changed {
                 let text = detail
                     .text
@@ -4293,7 +4292,7 @@ impl App {
     /// so its form shows the saved version instead of
     /// silently overwriting it on the next typed save.
     /// Never loads an unloaded kind.
-    fn after_raw_save(&mut self, entry: &IndexedFile) {
+    pub(crate) fn after_raw_save(&mut self, entry: &IndexedFile) {
         self.invalidate_previews();
         match super::browser::editor_kind_for(&entry.inner, &entry.source) {
             Some(BrowserKind::Materials)

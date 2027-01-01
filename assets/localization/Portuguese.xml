@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Problemas da tabela de chunks</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Abrir raw da entrada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Abrir raw do item</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Raw de uma linha</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>Clonar arquivo contenedor para o mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>O contexto do wrapper é preservado e mostrado nos dois modos; edite-o na seção Raw do arquivo inteiro.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>Carregando arquivo contenedor…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Ocorrência {0} de {1} linhas com esta identidade no arquivo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Dentro de um pak: o pak não é reescrito — Salvar como… ou Clonar para o mod grava o arquivo contenedor com esta linha editada.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>Salvar no arquivo contenedor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>Salvar arquivo contenedor como…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Raw de uma linha indisponível: nenhuma pasta do jogo configurada (Configurações).</Cell>
+	</Row>
 </Table>

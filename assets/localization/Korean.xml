@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell/>
 		<Cell>청크 테이블 문제</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>항목 Raw 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>아이템 Raw 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>단일 행 Raw</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>포함 파일을 모드에 복제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>래퍼 컨텍스트는 원본 그대로 유지되어 두 모드 모두에 표시됩니다. 편집은 전체 파일 Raw 섹션에서 하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>포함 파일 불러오는 중…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>파일 내 동일 식별 행 {1}개 중 {0}번째</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>pak 안에 있습니다. pak 자체는 다시 쓰지 않습니다. 다른 이름으로 저장 또는 모드에 복제로 편집된 파일을 씁니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>포함 파일에 저장</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>포함 파일 다른 이름으로 저장…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>단일 행 Raw를 사용할 수 없습니다. 게임 폴더가 설정되지 않았습니다(설정).</Cell>
+	</Row>
 </Table>

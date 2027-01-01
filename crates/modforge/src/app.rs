@@ -252,6 +252,13 @@ pub struct App {
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
     pub storm_editor: Option<crate::editors::StormEditor>,
+    /// Scoped single-row raw editor (one slot, like the
+    /// other modal editors; opening another row replaces
+    /// it behind the dirty-discard confirm).
+    pub single_raw_editor: Option<crate::editors::SingleRawEditor>,
+    /// Generation counter keying single-raw worker loads:
+    /// a landing for a superseded open is dropped.
+    pub single_raw_generation: u64,
     // Localization list state lives in `browser.kinds`;
     // only its row caches stay here.
     /// Cached localization rows; rebuilding them scans every item and
@@ -435,6 +442,8 @@ impl App {
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
+            single_raw_editor: None,
+            single_raw_generation: 0,
             lang_cache: None,
             lang_filtered: None,
             settings: Default::default(),
@@ -1481,6 +1490,10 @@ impl App {
             DirtySource::StormEditor,
             self.storm_editor.as_ref().is_some_and(|e| e.dirty),
         );
+        out.set(
+            DirtySource::SingleRawEditor,
+            self.single_raw_editor.as_ref().is_some_and(|e| e.dirty),
+        );
         out.set(DirtySource::Scripts, self.scripts.dirty);
         out.set(DirtySource::Materials, self.materials.dirty);
         out.set(DirtySource::Files, self.files.dirty());
@@ -1593,6 +1606,19 @@ impl App {
                                 page(Page::Storm),
                                 editor.item.id,
                                 mod_label(editor.target_mod)
+                            ),
+                        ));
+                    }
+                }
+                DirtySource::SingleRawEditor => {
+                    if let Some(editor) = &self.single_raw_editor {
+                        out.push((
+                            source,
+                            format!(
+                                "{}: {} ({})",
+                                page(Page::SingleRaw),
+                                editor.identity_label(),
+                                editor.containing_label()
                             ),
                         ));
                     }
@@ -1803,6 +1829,7 @@ impl App {
                 DirtySource::ItemEditor => self.item_editor = None,
                 DirtySource::LangEditor => self.lang_editor = None,
                 DirtySource::StormEditor => self.storm_editor = None,
+                DirtySource::SingleRawEditor => self.single_raw_editor = None,
                 _ => {}
             }
         }
@@ -1888,6 +1915,16 @@ impl App {
                 "== {} ==\n{}\n",
                 reason_for(DirtySource::StormEditor),
                 editor.storm().serialize()
+            );
+        }
+        if let Some(editor) = &self.single_raw_editor
+            && editor.dirty
+        {
+            let _ = writeln!(
+                out,
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::SingleRawEditor),
+                editor.recovery_text()
             );
         }
         if self.scripts.dirty {
@@ -2226,6 +2263,9 @@ impl App {
         if let Some(e) = &mut self.storm_editor {
             e.target_mod = remap(e.target_mod);
         }
+        if let Some(e) = &mut self.single_raw_editor {
+            e.remap_source(&remap);
+        }
         // Every modal carrying a mod index remaps; a vanished
         // target closes the modal (plain usize, no None state)
         // instead of acting on whichever mod took its place.
@@ -2258,7 +2298,11 @@ impl App {
                 Some(n) => *i = n,
                 None => self.pending_discard = None,
             },
-            Some(PendingDiscard::OpenItemEditor(_, source)) => {
+            Some(
+                PendingDiscard::OpenItemEditor(_, source)
+                | PendingDiscard::OpenSingleRawItem(_, source, _)
+                | PendingDiscard::OpenSingleRawLang(_, _, _, source),
+            ) => {
                 *source = remap(*source);
             }
             _ => {}
@@ -3256,6 +3300,9 @@ impl App {
                 }
                 JobMsg::RowRawResolved(key, containing) => {
                     self.on_row_raw_resolved(&key, containing);
+                }
+                JobMsg::SingleRawLoaded(generation, result) => {
+                    self.on_single_raw_loaded(generation, result);
                 }
                 JobMsg::TexturePreviewLoaded(location, result) => {
                     self.on_texture_preview_loaded(ctx, location, result);

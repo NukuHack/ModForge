@@ -2175,4 +2175,59 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>Problèmes de la table des chunks</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Ouvrir le brut de l'entrée</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Ouvrir le brut de l'objet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Brut d'une seule ligne</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>Cloner le fichier contenant dans le mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>Le contexte d'enveloppe est préservé et affiché dans les deux modes ; modifiez-le dans la section Raw du fichier entier.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>Chargement du fichier contenant…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Occurrence {0} sur {1} lignes avec cette identité dans le fichier</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Dans un pak : le pak n'est pas réécrit — Enregistrer sous… ou Cloner dans le mod écrit le fichier contenant avec cette ligne modifiée.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>Enregistrer dans le fichier contenant</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>Enregistrer le fichier contenant sous…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Brut d'une ligne indisponible : aucun dossier de jeu configuré (Paramètres).</Cell>
+	</Row>
 </Table>

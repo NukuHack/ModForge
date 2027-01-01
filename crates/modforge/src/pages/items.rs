@@ -733,6 +733,21 @@ impl App {
                     if ui.button(self.tr("ui_edit_item")).clicked() {
                         self.open_item_editor(item.clone(), self.item_source());
                     }
+                    // Scoped raw: this one row with its
+                    // wrapper context, no siblings (the
+                    // whole-file Raw section below stays).
+                    // STORM/file-handler rows are whole
+                    // documents already — no scoped form.
+                    if !item.is_storm()
+                        && !item.entry.is_file_handler()
+                        && ui.button(self.tr("ui_open_item_raw")).clicked()
+                    {
+                        let occurrence = crate::editors::single_raw_occurrence(
+                            self.source_items(self.item_source()),
+                            &item,
+                        );
+                        self.open_single_raw_item(item.clone(), self.item_source(), occurrence);
+                    }
                     if ui
                         .button("Show in Files")
                         .on_hover_text("Open the containing file in the Files kind, same source")

@@ -502,7 +502,7 @@ impl App {
             let mut text_changed = false;
             ui.add_enabled_ui(!readonly, |ui| {
                 if let Some(buffer) = &mut self.config.text {
-                    text_changed = text_buffer_ui(ui, buffer, "config_text", 36);
+                    text_changed = text_buffer_ui(ui, buffer, "config_text", 36, "Config text");
                 }
             });
             if text_changed {

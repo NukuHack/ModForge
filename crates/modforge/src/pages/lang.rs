@@ -217,6 +217,17 @@ impl App {
                         if ui.button(self.t("ui_edit_lang")).clicked() {
                             self.open_lang_editor_standalone(key.clone(), value.clone());
                         }
+                        // Scoped raw: this one entry with
+                        // its <Table> wrapper, no siblings
+                        // (whole-file Raw section below stays).
+                        if ui.button(self.t("ui_open_entry_raw")).clicked() {
+                            self.open_single_raw_lang(
+                                key.clone(),
+                                value.clone(),
+                                self.lang_choice(),
+                                self.lang_source(),
+                            );
+                        }
                     });
                     if !related.is_empty() {
                         ui.add_space(8.0);

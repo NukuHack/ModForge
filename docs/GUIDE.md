@@ -459,6 +459,31 @@ and the detail pane scroll independently:
   for that key); a containing file that is not on disk yet (a row
   copied into a mod but not exported) or no longer holds the row
   says so instead of showing a same-named file from another source.
+  Beside that, an item row's Actions have **Open item raw** and a
+  localisation entry has **Open entry raw**: a scoped editor for
+  that single row/entry only — no hundreds of siblings — with its
+  wrapper context shown and preserved (`<database><perk_companions>`
+  …row… `</perk_companions></database>`, `<Table>` …entry…
+  `</Table>`). It has the same **Form | Text** toggle as the other
+  editors (Form is the typed attribute/key-value editor scoped to
+  the row, header/footer shown around it; Text is the scoped XML),
+  validates like the merge manual editor (full wrapper, group
+  alone, or bare row; root/id checks; line/column errors block
+  switch-back and save with the text intact), and **Save to
+  containing file** splices exactly that row back into the
+  containing file — siblings, comments and layout outside the row
+  stay byte-identical, duplicate-id rows edit the occurrence you
+  selected, and the typed pool/selection refresh like a whole-file
+  raw save. The wrapper itself is preserved context (edit it in
+  the whole-file Raw section; changing it here is a named error,
+  never a silent drop). A row inside a pak is not rewritten in
+  place — **Save containing file as…** / **Clone containing file
+  into mod** write the edited containing file, as whole-file raw
+  does. STORM and file-handler rows are whole documents already,
+  so they keep only the whole-file Raw section. Opening loads the
+  containing file on a worker (placeholder meanwhile); nothing
+  loads by itself, and unsaved scoped edits guard quit/back/open
+  like the other editors, with the exact reason named.
 
 | Kind | List rows | Typed section |
 |---|---|---|
@@ -707,6 +732,11 @@ kept intact; shapes the model drops/moves (comments, mixed text, …) warn
 instead of vanishing. The root tag and id attribute(s) must stay valid (the
 id is edited in the XML in text mode; the path prefix stays a form field).
 Undo/redo work across both modes, and switching modes alone never dirties.
+The single-row raw editor (**Open item raw** / **Open entry raw**, above)
+is the scoped sibling of these: same Form | Text contract, but the text
+carries the table/group wrapper context and saving splices the one row
+back into its containing file instead of upserting the typed pool for
+export.
 
 *Technical:* attribute values are typed on load (`Bool`, `Double`, `Enum`, `List`,
 `BuffParams`, `Str`, `Uuid`, `XmlNode`) and serialize back to the game's format —

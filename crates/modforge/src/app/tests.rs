@@ -1178,6 +1178,27 @@ mod smoke_tests {
                 }),
             ),
             (
+                DirtySource::SingleRawEditor,
+                "Single-row raw",
+                "Perk 'p1'",
+                Box::new(|app| {
+                    let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+                    app.single_raw_editor = Some(crate::editors::SingleRawEditor {
+                        generation: 1,
+                        target: crate::editors::SingleRawTarget::Item {
+                            item: ModItem::new(entry, "p1", "Tables.pak:Libs/Tables/perk.xml"),
+                            source: None,
+                            occurrence: 0,
+                        },
+                        state: crate::editors::SingleRawState::Loading,
+                        text_mode: true,
+                        dirty: true,
+                        clone_mod: None,
+                        history: crate::editors::History::default(),
+                    });
+                }),
+            ),
+            (
                 DirtySource::Scripts,
                 "Browser / Scripts (Lua)",
                 "'Scripts/Mods/my_mod.lua' (mod 'my_mod')",
@@ -1874,6 +1895,329 @@ mod smoke_tests {
             "selected value refreshed"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Build a ready single-row raw editor over a loose
+    /// containing file, the way the worker landing does.
+    fn single_raw_ready_editor(
+        target: crate::editors::SingleRawTarget,
+        entry: IndexedFile,
+        bytes: &[u8],
+    ) -> crate::editors::SingleRawEditor {
+        use modforge_core::row_anchor::RowAnchor;
+        use modforge_core::single_raw::Occurrence;
+        let (anchor, occurrence) = match &target {
+            crate::editors::SingleRawTarget::Item {
+                item, occurrence, ..
+            } => (RowAnchor::for_item(item), Occurrence::Nth(*occurrence)),
+            crate::editors::SingleRawTarget::Lang { key, .. } => {
+                (RowAnchor::for_lang_key(key), Occurrence::Last)
+            }
+        };
+        let scoped = modforge_core::single_raw::extract_scoped(bytes, &anchor, occurrence).unwrap();
+        let text = scoped.text();
+        let (form, baseline_row) = match &target {
+            crate::editors::SingleRawTarget::Item { item, .. } => {
+                let validated =
+                    modforge_core::single_raw::validate_item_text(&text, item, &scoped).unwrap();
+                (
+                    crate::editors::SingleRawForm::Item(validated.item),
+                    validated.row,
+                )
+            }
+            crate::editors::SingleRawTarget::Lang { .. } => {
+                let validated =
+                    modforge_core::single_raw::validate_lang_text(&text, &scoped).unwrap();
+                (
+                    crate::editors::SingleRawForm::Lang {
+                        key: validated.key,
+                        value: validated.value,
+                    },
+                    validated.row,
+                )
+            }
+        };
+        crate::editors::SingleRawEditor {
+            generation: 1,
+            target,
+            state: crate::editors::SingleRawState::Ready(Box::new(
+                crate::editors::SingleRawReady {
+                    entry,
+                    scoped,
+                    original_text: text.clone(),
+                    buffer: crate::pages::TextBuffer::new(text.clone()),
+                    form,
+                    baseline_row,
+                    anchor,
+                    occurrence,
+                    stale_note: None,
+                },
+            )),
+            text_mode: true,
+            dirty: false,
+            clone_mod: None,
+            history: crate::editors::History::new(text),
+        }
+    }
+
+    #[test]
+    fn single_raw_save_in_place_splices_and_refreshes_pool() {
+        let mut app = populated_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-single-raw-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let loose = dir.join("perk.xml");
+        let table = "<database>\n  <perks>\n    \
+            <perk perk_id=\"base_perk\" perk_name=\"Old\"/>\n    \
+            <perk perk_id=\"sibling\" perk_name=\"Keep\"/>\n  \
+            </perks>\n</database>\n";
+        std::fs::write(&loose, table).expect("loose");
+        let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Items);
+        app.set_selected_item(Some(item.clone()));
+        let entry = IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "Libs/Tables/perk.xml".to_owned(),
+            table.len() as u64,
+            Some(loose.clone()),
+        );
+        app.single_raw_editor = Some(single_raw_ready_editor(
+            crate::editors::SingleRawTarget::Item {
+                item,
+                source: None,
+                occurrence: 0,
+            },
+            entry,
+            table.as_bytes(),
+        ));
+        // Scoped text: wrapper shown, sibling absent.
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        assert!(ready.buffer.text.contains("<database>"));
+        assert!(ready.buffer.text.contains("<perks>"));
+        assert!(!ready.buffer.text.contains("sibling"));
+        ready.buffer.text = ready.buffer.text.replace("Old", "Edited");
+        editor.sync_from_text();
+        assert!(editor.dirty);
+        // Undo restores the loaded text (clean), redo the edit.
+        editor.history_step(true);
+        assert!(!editor.dirty, "undo to loaded text is clean");
+        editor.history_step(false);
+        assert!(editor.dirty, "redo restores the edit");
+        app.save_single_raw();
+        assert!(
+            !app.single_raw_editor.as_ref().unwrap().dirty,
+            "clean after save"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("Old", "Edited"),
+            "siblings/headers byte-identical"
+        );
+        let pool = &app.forge.as_ref().expect("forge").game.items;
+        assert!(
+            pool.iter()
+                .any(|i| i.id == "base_perk"
+                    && i.attr_string("perk_name").as_deref() == Some("Edited")),
+            "typed pool reflects scoped save"
+        );
+        assert_eq!(
+            app.selected_item().map(|i| i.id.as_str()),
+            Some("base_perk"),
+            "selection re-selected from refreshed pool"
+        );
+        // Invalid text blocks save, text and file intact.
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        ready.buffer.text =
+            "<database><perks><perk perk_id=\"base_perk\"></perks></database>".to_owned();
+        editor.sync_from_text();
+        assert!(editor.dirty, "invalid text is unsaved work");
+        app.save_single_raw();
+        assert!(app.single_raw_editor.as_ref().unwrap().dirty);
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("Old", "Edited"),
+            "invalid save wrote nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_raw_lang_save_in_place_refreshes_pool() {
+        let mut app = populated_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-single-raw-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let loose = dir.join("text.xml");
+        let table = "<Table>\n  \
+            <Row><Cell>k1</Cell><Cell>k1</Cell><Cell>old</Cell></Row>\n  \
+            <Row><Cell>k2</Cell><Cell>k2</Cell><Cell>keep</Cell></Row>\n\
+            </Table>\n";
+        std::fs::write(&loose, table).expect("loose");
+        if let Some(forge) = &mut app.forge {
+            forge
+                .game
+                .localizations
+                .entry(Language::ENGLISH)
+                .or_default()
+                .insert("k1".to_owned(), "old".to_owned());
+        }
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Localization);
+        app.set_lang_selected(Some(("k1".to_owned(), "old".to_owned(), Vec::new())));
+        let entry = IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "text__test.xml".to_owned(),
+            table.len() as u64,
+            Some(loose.clone()),
+        );
+        app.single_raw_editor = Some(single_raw_ready_editor(
+            crate::editors::SingleRawTarget::Lang {
+                key: "k1".to_owned(),
+                value: "old".to_owned(),
+                language: Language::ENGLISH,
+                source: None,
+            },
+            entry,
+            table.as_bytes(),
+        ));
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        assert!(ready.buffer.text.contains("<Table>"));
+        assert!(!ready.buffer.text.contains("keep"), "no siblings");
+        ready.buffer.text = ready.buffer.text.replace("old", "new");
+        editor.sync_from_text();
+        app.save_single_raw();
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("old", "new")
+        );
+        assert_eq!(
+            app.forge.as_ref().expect("forge").game.localizations[&Language::ENGLISH]["k1"],
+            "new"
+        );
+        assert_eq!(
+            app.lang_selected().map(|(_, value, _)| value.as_str()),
+            Some("new")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_raw_landing_stale_generation_drops() {
+        let mut app = test_app();
+        let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        app.single_raw_editor = Some(crate::editors::SingleRawEditor {
+            generation: 2,
+            target: crate::editors::SingleRawTarget::Item {
+                item: ModItem::new(entry, "p1", "Tables.pak:Libs/Tables/perk.xml"),
+                source: None,
+                occurrence: 0,
+            },
+            state: crate::editors::SingleRawState::Loading,
+            text_mode: false,
+            dirty: false,
+            clone_mod: None,
+            history: crate::editors::History::default(),
+        });
+        app.on_single_raw_loaded(1, Err("stale".to_owned()));
+        assert!(
+            matches!(
+                app.single_raw_editor.as_ref().unwrap().state,
+                crate::editors::SingleRawState::Loading
+            ),
+            "stale landing dropped"
+        );
+        app.on_single_raw_loaded(2, Err("not on disk".to_owned()));
+        assert!(
+            matches!(
+                &app.single_raw_editor.as_ref().unwrap().state,
+                crate::editors::SingleRawState::Failed(message) if message == "not on disk"
+            ),
+            "current landing applied"
+        );
+    }
+
+    #[test]
+    fn single_raw_page_renders_form_and_text() {
+        for text_mode in [false, true] {
+            let mut app = populated_app();
+            let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+            let table = "<database><perks>\
+                <perk perk_id=\"base_perk\" perk_name=\"Old\"/>\
+                </perks></database>";
+            let entry = IndexedFile::from_parts(
+                Some(PathBuf::from("Tables.pak")),
+                "Tables.pak".to_owned(),
+                "Libs/Tables/perk.xml".to_owned(),
+                table.len() as u64,
+                None,
+            );
+            let mut editor = single_raw_ready_editor(
+                crate::editors::SingleRawTarget::Item {
+                    item,
+                    source: None,
+                    occurrence: 0,
+                },
+                entry,
+                table.as_bytes(),
+            );
+            editor.text_mode = text_mode;
+            app.single_raw_editor = Some(editor);
+            app.page = Page::SingleRaw;
+            render(app);
+            // Same for a localisation entry (key/value form).
+            let mut app = populated_app();
+            let table = "<Table>\
+                <Row><Cell>k1</Cell><Cell>k1</Cell><Cell>old</Cell></Row>\
+                </Table>";
+            let entry = IndexedFile::from_parts(
+                None,
+                "loose".to_owned(),
+                "text__test.xml".to_owned(),
+                table.len() as u64,
+                None,
+            );
+            let mut editor = single_raw_ready_editor(
+                crate::editors::SingleRawTarget::Lang {
+                    key: "k1".to_owned(),
+                    value: "old".to_owned(),
+                    language: Language::ENGLISH,
+                    source: None,
+                },
+                entry,
+                table.as_bytes(),
+            );
+            editor.text_mode = text_mode;
+            app.single_raw_editor = Some(editor);
+            app.page = Page::SingleRaw;
+            render(app);
+        }
+    }
+
+    #[test]
+    fn single_raw_occurrence_tells_duplicates_apart() {
+        let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        let row = |name: &str| {
+            let mut item = ModItem::new(entry, "dup", "Tables.pak:Libs/Tables/perk.xml");
+            if let Some(attrs) = item.attributes_mut() {
+                attrs.push(modforge_core::model::Attribute::string("perk_name", name));
+            }
+            item
+        };
+        let pool = vec![row("first"), row("second")];
+        assert_eq!(crate::editors::single_raw_occurrence(&pool, &pool[0]), 0);
+        assert_eq!(crate::editors::single_raw_occurrence(&pool, &pool[1]), 1);
     }
 
     #[test]

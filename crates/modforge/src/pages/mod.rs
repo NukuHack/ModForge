@@ -2275,6 +2275,7 @@ impl App {
             Page::ItemEdit => self.item_edit_page(ui),
             Page::Storm => self.storm_page(ui),
             Page::LangEdit => self.lang_edit_page(ui),
+            Page::SingleRaw => self.single_raw_page(ui),
             Page::Archive => self.archive_page(ui),
             Page::KcdConverter => self.kcd_page(ui),
             Page::Loadouts => self.loadouts_page(ui),
