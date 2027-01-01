@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>所選範本的來源未載入 — 在下方載入它或選擇其他範本</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>編輯生成的行 XML；本地化行仍來自表單（編輯 UIName/UIDesc 會重新命名其鍵）。無效 XML 會阻止建置和切換回去。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML 文字編輯已生效，生成的行以它為準。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>放棄 XML 編輯</Cell>
+	</Row>
 </Table>

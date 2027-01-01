@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>選択したテンプレートのソースが未読み込みです。下で読み込むか別のテンプレートを選んでください</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>生成行をXMLとして編集。ローカライズ行はフォームから生成（UIName/UIDesc の編集でキーが変わります）。無効なXMLはビルドと切り替えをブロックします。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XMLテキストの編集が有効で、生成行ではフォームより優先されます。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML編集を破棄</Cell>
+	</Row>
 </Table>

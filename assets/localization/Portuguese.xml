@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>A fonte do modelo escolhido não está carregada — carregue-a abaixo ou escolha outro modelo</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Edite as linhas geradas como XML; linhas de localização vêm do formulário (editar UIName/UIDesc renomeia as chaves). XML inválido bloqueia construir e voltar.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Edições de texto XML ativas vencem o formulário nas linhas geradas.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Descartar edições XML</Cell>
+	</Row>
 </Table>

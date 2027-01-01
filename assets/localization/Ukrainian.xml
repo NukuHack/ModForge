@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 		<Cell/>
 		<Cell>Джерело вибраного шаблона не завантажено — завантажте його нижче або виберіть інший шаблон</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Редагуйте згенеровані рядки як XML; рядки локалізації й далі з форми (правка UIName/UIDesc перейменовує ключі). Невалідний XML блокує збірку й повернення.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Правки XML-тексту активні й важливіші за форму для згенерованих рядків.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Відкинути правки XML</Cell>
+	</Row>
 </Table>

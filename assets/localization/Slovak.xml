@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 		<Cell/>
 		<Cell>Zdroj vybranej šablóny nie je načítaný — načítajte ho nižšie, alebo vyberte inú šablónu</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Upravte XML generovaných riadkov; lokalizačné riadky zostávajú z formulára (úprava UIName/UIDesc premenuje ich kľúče). Neplatné XML blokuje zostavenie aj prepnutie späť.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Úpravy XML textu sú aktívne a pre generované riadky majú prednosť pred formulárom.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Zahodiť úpravy XML</Cell>
+	</Row>
 </Table>

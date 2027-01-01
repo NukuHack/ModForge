@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Źródło wybranego szablonu nie jest wczytane — wczytaj je poniżej albo wybierz inny szablon</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Edytuj wygenerowane wiersze jako XML; wiersze lokalizacji nadal pochodzą z formularza (edycja UIName/UIDesc zmienia ich klucze). Nieprawidłowy XML blokuje budowanie i powrót.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Edycje tekstu XML są aktywne i wygrywają z formularzem dla wygenerowanych wierszy.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Odrzuć edycje XML</Cell>
+	</Row>
 </Table>

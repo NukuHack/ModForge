@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>Seçili şablon kaynağı yüklü değil — aşağıdan yükleyin veya başka şablon seçin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Oluşturulan satırları XML olarak düzenleyin; yerelleştirme satırları formdan gelir (UIName/UIDesc düzenlemek anahtarları yeniden adlandırır). Geçersiz XML, oluşturmayı ve geri dönmeyi engeller.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML metin düzenlemeleri aktif ve oluşturulan satırlarda forma üstün gelir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML düzenlemelerini at</Cell>
+	</Row>
 </Table>

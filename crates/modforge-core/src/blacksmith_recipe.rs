@@ -1630,7 +1630,22 @@ pub fn validate_bundle(target: &ModData, plan: &RecipePlan) -> Vec<String> {
         problems.push("teaching perk row is missing".into());
     }
     let english = target.localizations.get(&Language::ENGLISH);
-    for key in [plan.spec.name_key(), plan.spec.desc_key()] {
+    // Keys from the recipe row itself: text-view edits
+    // may have renamed UIName/UIDesc away from the
+    // spec-derived keys.
+    let recipe_row = plan
+        .rows
+        .iter()
+        .find(|row| row.item.entry.class == "BlacksmithRecipe");
+    let keys = [
+        recipe_row
+            .and_then(|row| row.item.attr_string("UIName"))
+            .unwrap_or_else(|| plan.spec.name_key()),
+        recipe_row
+            .and_then(|row| row.item.attr_string("UIDesc"))
+            .unwrap_or_else(|| plan.spec.desc_key()),
+    ];
+    for key in keys {
         if english.and_then(|map| map.get(&key)).is_none() {
             problems.push(format!("English localisation key {key} is not defined"));
         }
@@ -1715,6 +1730,471 @@ pub fn apply_plan(target: &mut ModData, plan: &RecipePlan) -> Result<AppliedReci
         recipe_id: plan.recipe_id.clone(),
         rows_added: plan.rows.len(),
         localization_added: plan.localization.len(),
+    })
+}
+
+// ── Editable bundle text (the builder's Text view) ───────
+
+/// The generated bundle as editable XML text: one row
+/// element per planned row (sibling-row fragment, the
+/// merge manual editor's shape), each preceded by a
+/// comment naming its class and destination file.
+/// Localisation rows are not row XML — they stay
+/// generated from the form; the trailing comment names
+/// their keys, and editing the recipe row's
+/// `UIName`/`UIDesc` in the text renames them (see
+/// [`plan_from_bundle_text`]).
+#[must_use]
+pub fn bundle_text(plan: &RecipePlan) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for row in &plan.rows {
+        let _ = writeln!(
+            out,
+            "<!-- {} -> Data/{} -->",
+            row.item.entry.class, row.inner_path
+        );
+        out.push_str(&crate::services::item_to_xml_text(&row.item));
+    }
+    let recipe = plan
+        .rows
+        .iter()
+        .find(|row| row.item.entry.class == "BlacksmithRecipe");
+    if let Some(recipe) = recipe {
+        let name_key = recipe.item.attr_string("UIName").unwrap_or_default();
+        let desc_key = recipe.item.attr_string("UIDesc").unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "<!-- Localisation rows come from the form: {name_key} / {desc_key} \
+             (editing UIName/UIDesc above renames them) -->"
+        );
+    }
+    out
+}
+
+/// Rebuild a plan from edited bundle text (the Text
+/// view). Validation is the merge manual editor's:
+/// sibling-row fragment parsing with line/column parse
+/// errors, then per-row parsing through
+/// `items_from_xml_text` (tag/id rules, lossy-shape
+/// warnings). The row set is fixed — exactly the planned
+/// classes, once each; adding/removing rows is a named
+/// error, contents are fully editable. Cross-references
+/// must stay coherent (sketch → recipe, perk rows →
+/// perk/recipe, recipe `PerkId` when present), and
+/// `UIName`/`UIDesc` must stay non-empty and distinct;
+/// incoherent text is `Err` (the editor keeps it intact
+/// and blocks switching/building). Everything else —
+/// id shapes, ingredient/product references against
+/// `known_items`, collisions with `target`/the loaded
+/// pool, localisation-key collisions — is recomputed as
+/// plan issues, so text edits can fix form errors and
+/// the generated bundle reflects the text as written.
+/// Localisation texts still come from the form spec;
+/// only their keys follow `UIName`/`UIDesc`.
+pub fn plan_from_bundle_text(
+    plan: &RecipePlan,
+    text: &str,
+    target: &ModData,
+    known_items: Option<&[&ModItem]>,
+) -> std::result::Result<RecipePlan, String> {
+    let elements = crate::xml::parse_fragment(text).map_err(|e| e.to_string())?;
+    // Match elements to planned rows by row tag.
+    let mut rows: Vec<PlannedRow> = Vec::with_capacity(plan.rows.len());
+    let mut used = vec![false; elements.len()];
+    for planned in &plan.rows {
+        let tag = planned.item.entry.xml_obj_name;
+        let matches: Vec<usize> = elements
+            .iter()
+            .enumerate()
+            .filter(|(_, element)| element.tag == tag)
+            .map(|(index, _)| index)
+            .collect();
+        match matches.as_slice() {
+            [] => {
+                return Err(format!(
+                    "missing <{tag}> row ({}): the bundle row set is fixed, edit row contents instead of removing rows",
+                    planned.item.entry.class
+                ));
+            }
+            [index] => {
+                used[*index] = true;
+                let rendered = elements[*index].render(0);
+                let parsed = crate::services::items_from_xml_text(&rendered, &planned.item)
+                    .map_err(|e| format!("<{tag}> row: {e}"))?;
+                let item = parsed
+                    .items
+                    .into_iter()
+                    .next()
+                    .expect("one row element parses to one row");
+                rows.push(PlannedRow {
+                    item,
+                    inner_path: planned.inner_path.clone(),
+                });
+            }
+            many => {
+                return Err(format!(
+                    "{} <{tag}> rows: the bundle holds exactly one {} row",
+                    many.len(),
+                    planned.item.entry.class
+                ));
+            }
+        }
+    }
+    if let Some((_, element)) = elements.iter().enumerate().find(|(index, _)| !used[*index]) {
+        return Err(format!(
+            "unexpected <{}> row: the bundle row set is fixed ({}), edit row contents instead of adding rows",
+            element.tag,
+            plan.rows
+                .iter()
+                .map(|row| row.item.entry.xml_obj_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let row_of = |class: &str| rows.iter().find(|row| row.item.entry.class == class);
+    let recipe = row_of("BlacksmithRecipe").expect("planned bundle has a recipe row");
+    let document = row_of("Document").expect("planned bundle has a sketch row");
+    let perk = row_of("Perk").expect("planned bundle has a perk row");
+    let recipe_id = recipe.item.id.clone();
+    let document_id = document.item.id.clone();
+    let perk_id = perk.item.id.clone();
+    // Cross-reference coherence: a bundle whose rows
+    // point elsewhere is not this recipe.
+    let check_ref = |what: &str,
+                     actual: Option<String>,
+                     want: &str|
+     -> std::result::Result<(), String> {
+        match actual {
+            Some(actual) if actual == want => Ok(()),
+            Some(actual) => Err(format!(
+                "{what} is '{actual}', expected '{want}': bundle cross-references must stay coherent"
+            )),
+            None => Err(format!(
+                "{what} is missing, expected '{want}': bundle cross-references must stay coherent"
+            )),
+        }
+    };
+    check_ref(
+        "Document.BlacksmithRecipeId",
+        document.item.attr_string("BlacksmithRecipeId"),
+        &recipe_id,
+    )?;
+    if let Some(perk_ref) = [
+        "PerkId",
+        "perk_id",
+        "Perk",
+        "TeachingPerkId",
+        "RequiredPerkId",
+    ]
+    .iter()
+    .find_map(|name| recipe.item.attr_string(name))
+    {
+        check_ref("BlacksmithRecipe perk reference", Some(perk_ref), &perk_id)?;
+    }
+    if let Some(script) = row_of("PerkScript") {
+        check_ref(
+            "perk_script.perk_id",
+            script.item.attr_string("perk_id"),
+            &perk_id,
+        )?;
+    }
+    if let Some(link) = row_of("PerkRecipe") {
+        check_ref(
+            "perk_recipe.perk_id",
+            link.item.attr_string("perk_id"),
+            &perk_id,
+        )?;
+        check_ref(
+            "perk_recipe.recipe_id",
+            link.item.attr_string("recipe_id"),
+            &recipe_id,
+        )?;
+    }
+    let name_key = recipe.item.attr_string("UIName").unwrap_or_default();
+    let desc_key = recipe.item.attr_string("UIDesc").unwrap_or_default();
+    if name_key.trim().is_empty() || desc_key.trim().is_empty() {
+        return Err(
+            "BlacksmithRecipe UIName/UIDesc must stay non-empty: they name the localisation rows"
+                .into(),
+        );
+    }
+    if name_key == desc_key {
+        return Err(format!(
+            "BlacksmithRecipe UIName and UIDesc are both '{name_key}': name and description need distinct localisation keys"
+        ));
+    }
+    // Localisation keys follow UIName/UIDesc; texts stay
+    // the form's. Old keys come from the input plan's
+    // recipe row, so repeated text edits keep renaming.
+    let old_recipe = plan
+        .rows
+        .iter()
+        .find(|row| row.item.entry.class == "BlacksmithRecipe");
+    let old_name_key = old_recipe
+        .and_then(|row| row.item.attr_string("UIName"))
+        .unwrap_or_else(|| plan.spec.name_key());
+    let old_desc_key = old_recipe
+        .and_then(|row| row.item.attr_string("UIDesc"))
+        .unwrap_or_else(|| plan.spec.desc_key());
+    let localization: Vec<(Language, String, String)> = plan
+        .localization
+        .iter()
+        .map(|(lang, key, text)| {
+            let key = if *key == old_name_key {
+                name_key.clone()
+            } else if *key == old_desc_key {
+                desc_key.clone()
+            } else {
+                key.clone()
+            };
+            (*lang, key, text.clone())
+        })
+        .collect();
+
+    // Ingredients/products read back from the recipe
+    // row's children (same aliases as template cloning).
+    let mut ingredients: Vec<Ingredient> = Vec::new();
+    let mut products: Vec<Product> = Vec::new();
+    let mut issues: Vec<RecipeIssue> = Vec::new();
+    // Comments are annotations in bundle text (the seed
+    // itself carries header comments) and never ship;
+    // other lossy shapes still warn.
+    for warning in crate::xml::text_edit_warnings(text)
+        .into_iter()
+        .filter(|warning| !warning.to_lowercase().contains("comment"))
+    {
+        issues.push(RecipeIssue::warning(warning));
+    }
+    // Keep the form plan's warnings that text cannot
+    // change; its errors are recomputed below.
+    for issue in &plan.issues {
+        if issue.severity == IssueSeverity::Warning
+            && !issue.message.contains("unverified")
+            && !issue.message.contains("child elements")
+        {
+            issues.push(issue.clone());
+        }
+    }
+    for child in child_nodes(&recipe.item) {
+        let Some(item_attr) = child_item_attr(&child) else {
+            continue;
+        };
+        let item = child.attr(&item_attr).unwrap_or_default().to_owned();
+        if is_ingredient_child(&child.tag) {
+            let amount_text =
+                child_amount_attr(&child).and_then(|name| child.attr(&name).map(str::to_owned));
+            let amount = match amount_text.as_deref() {
+                None => NonZeroU32::MIN,
+                Some(raw) => {
+                    if let Some(amount) = raw.trim().parse::<u32>().ok().and_then(NonZeroU32::new) {
+                        amount
+                    } else {
+                        issues.push(RecipeIssue::error(format!(
+                            "ingredient '{item}' amount '{raw}' is not a whole number >= 1"
+                        )));
+                        NonZeroU32::MIN
+                    }
+                }
+            };
+            ingredients.push(Ingredient { item, amount });
+        } else if is_product_child(&child.tag) {
+            let threshold_text =
+                child_threshold_attr(&child).and_then(|name| child.attr(&name).map(str::to_owned));
+            let threshold = match threshold_text.as_deref() {
+                None => 0,
+                Some(raw) => match raw.trim().parse::<u32>() {
+                    Ok(value) if value <= 100 => value,
+                    _ => {
+                        issues.push(RecipeIssue::error(format!(
+                            "product '{item}' threshold '{raw}' is outside 0..=100"
+                        )));
+                        0
+                    }
+                },
+            };
+            if let Ok(product) = Product::new(item, threshold) {
+                products.push(product);
+            }
+        }
+    }
+
+    // Recomputed validation (mirrors plan_recipe).
+    if plan.spec.name.trim().is_empty() {
+        issues.push(RecipeIssue::error("recipe name is empty".into()));
+    }
+    if recipe_id.is_empty()
+        || !recipe_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        issues.push(RecipeIssue::error(format!(
+            "recipe id '{recipe_id}' may only contain letters, digits, '_', '-' and '.'"
+        )));
+    }
+    if !is_uuid(&document_id) {
+        issues.push(RecipeIssue::error(format!(
+            "document_id '{document_id}' is not a GUID"
+        )));
+    }
+    if !is_uuid(&perk_id) {
+        issues.push(RecipeIssue::error(format!(
+            "perk_id '{perk_id}' is not a GUID"
+        )));
+    }
+    if ingredients.is_empty() {
+        issues.push(RecipeIssue::error(
+            "recipe has no ingredients; add at least one".into(),
+        ));
+    }
+    if products.is_empty() {
+        issues.push(RecipeIssue::error(
+            "recipe has no products; add at least one".into(),
+        ));
+    }
+    for (label, ids) in [
+        (
+            "ingredient",
+            ingredients
+                .iter()
+                .map(|i| i.item.trim())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "product",
+            products.iter().map(|p| p.item.trim()).collect::<Vec<_>>(),
+        ),
+    ] {
+        for (index, id) in ids.iter().enumerate() {
+            if id.is_empty() {
+                issues.push(RecipeIssue::error(format!(
+                    "{label} {} has no item id",
+                    index + 1
+                )));
+            } else if ids[..index].contains(id) {
+                issues.push(RecipeIssue::error(format!(
+                    "{label} '{id}' is listed twice; merge the amounts"
+                )));
+            }
+        }
+    }
+    let known: &[&ModItem] = known_items.unwrap_or(&[]);
+    if known.is_empty() {
+        issues.push(RecipeIssue::warning(
+            "ingredient/product references are unverified: no item pool is loaded (load base-game data to check them)".into(),
+        ));
+    } else {
+        for (label, id) in ingredients
+            .iter()
+            .map(|i| ("ingredient", i.item.trim()))
+            .chain(products.iter().map(|p| ("product", p.item.trim())))
+        {
+            if !id.is_empty() && !known.iter().any(|item| item.id == id) {
+                issues.push(RecipeIssue::error(format!(
+                    "{label} item '{id}' is not in the loaded item pool"
+                )));
+            }
+        }
+    }
+    for row in &rows {
+        if target
+            .items
+            .iter()
+            .any(|item| item.entry.class == row.item.entry.class && item.id == row.item.id)
+        {
+            issues.push(RecipeIssue::error(format!(
+                "target mod {} already has a {} row '{}'; pick another id/name",
+                target.id, row.item.entry.class, row.item.id
+            )));
+        }
+    }
+    for (class, id) in [
+        ("BlacksmithRecipe", &recipe_id),
+        ("Document", &document_id),
+        ("Perk", &perk_id),
+    ] {
+        if known
+            .iter()
+            .any(|item| item.entry.class == class && &item.id == id)
+        {
+            issues.push(RecipeIssue::error(format!(
+                "{class} id '{id}' already exists in the loaded pool; pick another id/name"
+            )));
+        }
+    }
+    for (lang, key, text) in &localization {
+        if let Some(existing) = target.localizations.get(lang).and_then(|map| map.get(key)) {
+            if existing == text {
+                issues.push(RecipeIssue::warning(format!(
+                    "target mod already defines {key} ({}) with the same text",
+                    lang.name()
+                )));
+            } else {
+                issues.push(RecipeIssue::error(format!(
+                    "target mod already defines {key} ({}) as {existing:?}; rename the recipe or remove that row",
+                    lang.name()
+                )));
+            }
+        }
+    }
+
+    let mut spec = plan.spec.clone();
+    spec.recipe_id.clone_from(&recipe_id);
+    spec.document_id.clone_from(&document_id);
+    spec.perk_id.clone_from(&perk_id);
+    spec.ingredients = ingredients;
+    spec.products = products;
+    if let Some(category) = ["Category", "category"]
+        .iter()
+        .find_map(|name| recipe.item.attr_string(name))
+        .and_then(|value| RecipeCategory::parse(&value))
+    {
+        spec.category = category;
+    }
+    if let Some(workpiece) = ["Workpiece", "workpiece", "WorkPiece"]
+        .iter()
+        .find_map(|name| recipe.item.attr_string(name))
+    {
+        spec.workpiece = Workpiece::parse(&workpiece);
+    }
+    if let Some(skill) = ["MinSkill", "min_skill", "MinCraftsmanship", "Skill"]
+        .iter()
+        .find_map(|name| recipe.item.attr_string(name))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+    {
+        spec.min_skill = skill;
+    }
+    let provenance = {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "Blacksmith recipe {recipe_id} ({:?}) generated by ModForge recipe builder, edited in its text view",
+            spec.name.trim()
+        );
+        let _ = writeln!(out, "Sketch Document: {document_id}");
+        let _ = writeln!(out, "Teaching perk: {perk_id}");
+        for row in &rows {
+            let _ = writeln!(
+                out,
+                "Row {} {} -> Data/{}",
+                row.item.entry.class, row.item.id, row.inner_path
+            );
+        }
+        for (lang, key, _) in &localization {
+            let _ = writeln!(out, "Localisation {} {key}", lang.name());
+        }
+        out
+    };
+    Ok(RecipePlan {
+        spec,
+        recipe_id,
+        document_id,
+        perk_id,
+        rows,
+        localization,
+        issues,
+        provenance,
     })
 }
 

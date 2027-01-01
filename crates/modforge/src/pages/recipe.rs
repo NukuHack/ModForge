@@ -15,9 +15,9 @@ use super::{
     SUCCESS, WARNING,
 };
 use modforge_core::blacksmith_recipe::{
-    apply_plan, plan_recipe, spec_from_template, template_choices, template_from_pool, Ingredient,
-    IssueSeverity, LocalizationScope, Product, RecipeCategory, RecipePlan, RecipeSpec,
-    RecipeTemplate, TemplateChoice, Workpiece,
+    apply_plan, bundle_text, plan_from_bundle_text, plan_recipe, spec_from_template,
+    template_choices, template_from_pool, Ingredient, IssueSeverity, LocalizationScope, Product,
+    RecipeCategory, RecipeIssue, RecipePlan, RecipeSpec, RecipeTemplate, TemplateChoice, Workpiece,
 };
 use std::num::NonZeroU32;
 
@@ -91,6 +91,27 @@ pub struct RecipeState {
     product_picker_cache: Option<(u64, String, Vec<PickerRow>)>,
     /// Cached dry-run plan, keyed by form fingerprint.
     plan_cache: Option<(String, RecipePlan)>,
+    /// Cached Text-override plan, keyed by (form
+    /// fingerprint, override text): applying the text
+    /// parses XML and scans the known pool, which must
+    /// not happen per frame.
+    text_plan_cache: Option<(String, String, RecipePlan)>,
+    /// Text view open (editable bundle XML) vs the form's
+    /// plan preview.
+    pub view_text: bool,
+    /// Text-view buffer. Kept intact while invalid:
+    /// invalid text blocks switching back and building,
+    /// never gets silently reverted.
+    pub xml_text: String,
+    /// Last text seeded from the plan; an unedited buffer
+    /// reseeds when the form plan changes.
+    xml_seed: String,
+    /// Valid edited bundle text: wins over the form for
+    /// the generated rows until discarded.
+    pub xml_override: Option<String>,
+    /// Why the current buffer is not a coherent bundle
+    /// (line/column for parse errors).
+    pub xml_error: Option<String>,
     pub status: Option<String>,
 }
 
@@ -310,7 +331,7 @@ impl App {
                 self.recipe.apply_template_spec(spec);
             }
         });
-        muted_small(ui, label_sources_note.clone());
+        muted_small(ui, label_sources_note);
         if !game_loaded {
             muted_small(ui, self.t("ui_recipe_game_not_loaded"));
         }
@@ -523,7 +544,7 @@ impl App {
                 }
             });
 
-        // ── Live validation + plan preview ──
+        // ── Live validation + plan preview / XML text ──
         section_label(ui, self.t("ui_recipe_plan"));
         let Some(target_index) = self.recipe.target_mod else {
             muted_label(ui, self.t("ui_recipe_no_mod"));
@@ -541,17 +562,72 @@ impl App {
             };
             ui.colored_label(color, &issue.message);
         }
-        egui::ScrollArea::vertical()
-            .id_salt("recipe_plan_preview")
-            .max_height(220.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.monospace(plan.to_text());
-            });
+        // Form/Text toggle: Form is the plan preview, Text
+        // is the generated bundle as editable XML.
+        // Invalid text blocks switching back (buffer kept
+        // intact) and blocks Build below.
+        ui.horizontal(|ui| {
+            if ui
+                .selectable_label(!self.recipe.view_text, self.t("ui_edit_form"))
+                .clicked()
+                && self.recipe.xml_error.is_none()
+            {
+                self.recipe.view_text = false;
+            }
+            if ui
+                .selectable_label(self.recipe.view_text, self.t("ui_edit_text"))
+                .clicked()
+                && !self.recipe.view_text
+            {
+                // Seed from the current plan when the buffer
+                // is empty or still holds the last seed
+                // unedited; edited text is never reseeded
+                // away.
+                if self.recipe.xml_text.is_empty() || self.recipe.xml_text == self.recipe.xml_seed {
+                    self.recipe.xml_text = bundle_text(&plan);
+                    self.recipe.xml_seed.clone_from(&self.recipe.xml_text);
+                    self.recipe.xml_error = None;
+                }
+                self.recipe.view_text = true;
+            }
+            if self.recipe.xml_override.is_some() {
+                muted_small(ui, self.t("ui_recipe_xml_edited"));
+                if ui.small_button(self.t("ui_recipe_xml_reset")).clicked() {
+                    self.recipe.xml_override = None;
+                    self.recipe.xml_error = None;
+                    self.recipe.xml_text.clear();
+                    self.recipe.xml_seed.clear();
+                    self.recipe.view_text = false;
+                }
+            }
+        });
+        if self.recipe.view_text {
+            muted_small(ui, self.t("ui_recipe_xml_note"));
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut self.recipe.xml_text)
+                    .code_editor()
+                    .desired_rows(18)
+                    .desired_width(f32::INFINITY),
+            );
+            if response.changed() {
+                self.recipe_validate_xml(target_index);
+            }
+            if let Some(error) = &self.recipe.xml_error {
+                ui.colored_label(DANGER, error.clone());
+            }
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("recipe_plan_preview")
+                .max_height(220.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.monospace(plan.to_text());
+                });
+        }
         if let Some(status) = &self.recipe.status {
             ui.colored_label(SUCCESS, status.clone());
         }
-        let build_enabled = !plan.has_errors();
+        let build_enabled = !plan.has_errors() && self.recipe.xml_error.is_none();
         if ui
             .add_enabled(build_enabled, egui::Button::new(self.t("ui_recipe_build")))
             .clicked()
@@ -656,11 +732,103 @@ impl App {
         rows
     }
 
+    /// Reference/collision pool: every already-loaded
+    /// pool (vanilla + full-loaded mods; the target is
+    /// among them when loaded, and contributes nothing
+    /// while metadata-only).
+    fn recipe_known_pool(&self) -> Vec<&modforge_core::model::ModItem> {
+        let mut known: Vec<&modforge_core::model::ModItem> = Vec::new();
+        if self.forge().game_data_loaded {
+            known.extend(self.forge().game.items.iter());
+        }
+        for m in self.forge().mods.iter().filter(|m| !m.is_metadata()) {
+            known.extend(m.items.iter());
+        }
+        known
+    }
+
+    /// The plan the page shows and Build applies: the
+    /// form plan, with valid Text-view edits winning for
+    /// the generated rows. An override that no longer
+    /// validates (target loaded meanwhile and now
+    /// collides, …) surfaces as a plan error, never a
+    /// silent fallback to the form bundle.
+    fn recipe_plan(&mut self, target_index: usize) -> RecipePlan {
+        let base = self.recipe_base_plan(target_index);
+        let Some(text) = self.recipe.xml_override.clone() else {
+            return base;
+        };
+        let fingerprint = self
+            .recipe
+            .plan_cache
+            .as_ref()
+            .map(|(fingerprint, _)| fingerprint.clone())
+            .unwrap_or_default();
+        if let Some((cached_fingerprint, cached_text, plan)) = &self.recipe.text_plan_cache
+            && *cached_fingerprint == fingerprint
+            && *cached_text == text
+        {
+            return plan.clone();
+        }
+        let known = self.recipe_known_pool();
+        let plan = match plan_from_bundle_text(
+            &base,
+            &text,
+            &self.forge().mods[target_index],
+            if known.is_empty() {
+                None
+            } else {
+                Some(known.as_slice())
+            },
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let mut plan = base;
+                plan.issues.push(RecipeIssue {
+                    severity: IssueSeverity::Error,
+                    message: error,
+                });
+                plan
+            }
+        };
+        self.recipe.text_plan_cache = Some((fingerprint, text, plan.clone()));
+        plan
+    }
+
+    /// Validate the Text-view buffer against the form
+    /// plan: coherent text becomes the override (the
+    /// generated bundle reflects it), incoherent text
+    /// records the error and blocks switching/building
+    /// with the buffer kept intact.
+    fn recipe_validate_xml(&mut self, target_index: usize) {
+        let base = self.recipe_base_plan(target_index);
+        let known = self.recipe_known_pool();
+        let text = self.recipe.xml_text.clone();
+        match plan_from_bundle_text(
+            &base,
+            &text,
+            &self.forge().mods[target_index],
+            if known.is_empty() {
+                None
+            } else {
+                Some(known.as_slice())
+            },
+        ) {
+            Ok(_) => {
+                self.recipe.xml_override = Some(text);
+                self.recipe.xml_error = None;
+            }
+            Err(error) => {
+                self.recipe.xml_error = Some(error);
+            }
+        }
+    }
+
     /// Dry-run plan for the current form, cached by form
     /// fingerprint (planning scans the known pool per
     /// reference; the form only changes on edits). Pins
     /// generated GUIDs into the form so preview == build.
-    fn recipe_plan(&mut self, target_index: usize) -> RecipePlan {
+    fn recipe_base_plan(&mut self, target_index: usize) -> RecipePlan {
         let spec = self.recipe.spec();
         let target = &self.forge().mods[target_index];
         // Template source is part of the fingerprint: the
@@ -682,19 +850,10 @@ impl App {
             return plan.clone();
         }
         let template = self.recipe_template();
-        // Reference/collision pool: every already-loaded
-        // pool (vanilla + full-loaded mods; the target is
-        // among them when loaded, and contributes nothing
-        // while metadata-only). An ingredient/product
-        // from a loaded mod validates; an id another
-        // loaded pool already owns collides by name.
-        let mut known: Vec<&modforge_core::model::ModItem> = Vec::new();
-        if self.forge().game_data_loaded {
-            known.extend(self.forge().game.items.iter());
-        }
-        for m in self.forge().mods.iter().filter(|m| !m.is_metadata()) {
-            known.extend(m.items.iter());
-        }
+        // An ingredient/product from a loaded mod
+        // validates; an id another loaded pool already
+        // owns collides by name.
+        let known = self.recipe_known_pool();
         let plan = plan_recipe(
             &spec,
             target,
@@ -721,6 +880,10 @@ impl App {
     /// loaded mod applies with snapshot rollback inside
     /// core. Export writes the bundle like any other edit.
     fn recipe_build(&mut self, target_index: usize) {
+        if let Some(error) = self.recipe.xml_error.clone() {
+            self.warn(error);
+            return;
+        }
         if !self.ensure_mod_loaded_sync(target_index) {
             return;
         }

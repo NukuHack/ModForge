@@ -1862,6 +1862,20 @@ minimal shape is generated with its warning. Building edits the target
 mod in memory (a metadata-only target full-loads at that deliberate
 click); export writes the bundle like any other edit.
 
+The plan preview has a **Form/Text** toggle. **Text** shows the
+generated bundle as editable XML — one row element per generated row,
+comment headers naming each destination file. Edits are validated like
+the merge manual editor (sibling-row fragment, line/column parse
+errors): the row set is fixed (edit contents, don't add/remove rows),
+cross-references must stay coherent, and invalid text blocks both
+switching back to Form and **Build**, with the buffer kept intact.
+Valid text wins over the form for the generated rows until discarded
+(**Discard XML edits**); ingredient/product references, collisions and
+id shapes are rechecked against the loaded pools, so text can also fix
+a form error. Localisation rows still come from the form — only their
+keys follow the recipe row's `UIName`/`UIDesc` when you edit those.
+Comments in the text are annotations and never ship.
+
 Headless, the same build is `--blacksmith-recipe <mod-folder> <spec.json>
 [--dry-run] [--json]` (Command line below). The spec is one JSON object —
 unknown keys are named errors, never silently dropped:

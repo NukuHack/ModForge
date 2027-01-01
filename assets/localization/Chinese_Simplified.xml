@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 		<Cell/>
 		<Cell>所选模板的来源未加载 — 在下方加载它或选择其他模板</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>编辑生成的行 XML；本地化行仍来自表单（编辑 UIName/UIDesc 会重命名其键）。无效 XML 会阻止构建和切换回去。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML 文本编辑已生效，生成的行以它为准。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>放弃 XML 编辑</Cell>
+	</Row>
 </Table>

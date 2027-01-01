@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>Die Quelle der gewählten Vorlage ist nicht geladen — unten laden oder andere Vorlage wählen</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Generierte Zeilen als XML bearbeiten; Lokalisierungszeilen kommen weiter aus dem Formular (UIName/UIDesc umbenennen ihre Schlüssel). Ungültiges XML blockiert Bauen und Zurückschalten.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML-Textänderungen sind aktiv und gewinnen für die generierten Zeilen über das Formular.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML-Änderungen verwerfen</Cell>
+	</Row>
 </Table>

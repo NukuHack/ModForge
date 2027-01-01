@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>La fuente de la plantilla elegida no está cargada — cárgala abajo o elige otra plantilla</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Edita las filas generadas como XML; las filas de localización vienen del formulario (editar UIName/UIDesc renombra sus claves). XML inválido bloquea construir y volver.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Las ediciones XML están activas y ganan al formulario en las filas generadas.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Descartar ediciones XML</Cell>
+	</Row>
 </Table>

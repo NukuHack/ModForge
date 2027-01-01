@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell/>
 		<Cell>Источник выбранного шаблона не загружен — загрузите его ниже или выберите другой шаблон</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Редактируйте сгенерированные строки как XML; строки локализации по-прежнему из формы (правка UIName/UIDesc переименовывает ключи). Неверный XML блокирует сборку и возврат.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Правки XML-текста активны и важнее формы для сгенерированных строк.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Отбросить правки XML</Cell>
+	</Row>
 </Table>

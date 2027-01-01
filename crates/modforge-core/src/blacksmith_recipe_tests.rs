@@ -571,3 +571,106 @@ fn mod_pool_templates_and_refs_validate_like_vanilla() {
         plan.issues
     );
 }
+
+#[test]
+fn bundle_text_round_trips_and_edits_reflect_in_plan() {
+    let known_pool = known_pool();
+    let known: Vec<&ModItem> = known_pool.iter().collect();
+    let plan = plan_recipe(&spec(), &target(), Some(&known), None);
+    let text = bundle_text(&plan);
+    assert!(text.contains("BlacksmithRecipes__my_mod.xml"), "{text}");
+    assert!(text.contains("ui_nm_recipe_guild_sword"), "{text}");
+    // Unedited seed parses back to the same bundle.
+    let again = plan_from_bundle_text(&plan, &text, &target(), Some(&known)).unwrap();
+    assert!(!again.has_errors(), "{:?}", again.issues);
+    assert_eq!(again.recipe_id, plan.recipe_id);
+    assert_eq!(again.rows.len(), plan.rows.len());
+    // Edits: amount, a custom attribute, renamed
+    // localisation keys. The bundle reflects all three.
+    let edited = text
+        .replace("Amount=\"2\"", "Amount=\"5\"")
+        .replace("MinSkill=\"3\"", "MinSkill=\"7\" CustomFlag=\"text-edit\"")
+        .replace("ui_nm_recipe_guild_sword", "ui_nm_my_custom_name")
+        .replace("ui_in_recipe_guild_sword", "ui_in_my_custom_desc");
+    let edited_plan = plan_from_bundle_text(&plan, &edited, &target(), Some(&known)).unwrap();
+    assert!(!edited_plan.has_errors(), "{:?}", edited_plan.issues);
+    assert_eq!(edited_plan.spec.ingredients[0].amount.get(), 5);
+    assert_eq!(edited_plan.spec.min_skill, 7);
+    let recipe = &edited_plan.rows[0].item;
+    assert_eq!(
+        recipe.attr_string("CustomFlag").as_deref(),
+        Some("text-edit")
+    );
+    assert!(
+        edited_plan
+            .localization
+            .iter()
+            .any(|(_, key, text)| key == "ui_nm_my_custom_name" && text == "Guild Sword"),
+        "{:?}",
+        edited_plan.localization
+    );
+    // Applying writes the edited rows + renamed keys and
+    // the bundle self-check agrees.
+    let mut target = target();
+    apply_plan(&mut target, &edited_plan).unwrap();
+    assert!(validate_bundle(&target, &edited_plan).is_empty());
+    let english = &target.localizations[&Language::ENGLISH];
+    assert_eq!(english["ui_nm_my_custom_name"], "Guild Sword");
+    let children = child_nodes(
+        target
+            .items
+            .iter()
+            .find(|i| i.entry.class == "BlacksmithRecipe")
+            .unwrap(),
+    );
+    assert_eq!(children[0].attr("Amount"), Some("5"));
+}
+
+#[test]
+fn bundle_text_invalid_blocks_with_named_errors() {
+    let known_pool = known_pool();
+    let known: Vec<&ModItem> = known_pool.iter().collect();
+    let plan = plan_recipe(&spec(), &target(), Some(&known), None);
+    let text = bundle_text(&plan);
+    // Broken XML: line/column parse error.
+    let broken = text.replace("</BlacksmithRecipe>", "</BlacksmithRecip>");
+    let err = plan_from_bundle_text(&plan, &broken, &target(), Some(&known)).unwrap_err();
+    assert!(err.contains("line"), "{err}");
+    // Missing row and extra row are named.
+    let missing = text.replace("<perk ", "<perk_gone ");
+    let err = plan_from_bundle_text(&plan, &missing, &target(), Some(&known)).unwrap_err();
+    assert!(err.contains("missing <perk>"), "{err}");
+    let extra = format!("{text}<Buff buff_id=\"x\"/>\n");
+    let err = plan_from_bundle_text(&plan, &extra, &target(), Some(&known)).unwrap_err();
+    assert!(err.contains("unexpected <Buff>"), "{err}");
+    // Incoherent cross-reference.
+    let incoherent = text.replace(
+        "BlacksmithRecipeId=\"r_guild_sword\"",
+        "BlacksmithRecipeId=\"r_elsewhere\"",
+    );
+    let err = plan_from_bundle_text(&plan, &incoherent, &target(), Some(&known)).unwrap_err();
+    assert!(err.contains("BlacksmithRecipeId"), "{err}");
+    // Unknown ingredient: coherent text, plan error
+    // blocks the build instead.
+    let unknown = text.replace(IRON, "not-a-loaded-item");
+    let plan2 = plan_from_bundle_text(&plan, &unknown, &target(), Some(&known)).unwrap();
+    assert!(
+        plan2
+            .errors()
+            .any(|e| e.message.contains("not-a-loaded-item")),
+        "{:?}",
+        plan2.issues
+    );
+    let mut apply_target = target();
+    apply_plan(&mut apply_target, &plan2).unwrap_err();
+    assert!(apply_target.items.is_empty());
+    // Text can also fix a form error: unknown ingredient
+    // in the form, corrected in the text.
+    let mut bad_spec = spec();
+    bad_spec.ingredients[0].item = "not-a-loaded-item".into();
+    let bad_plan = plan_recipe(&bad_spec, &target(), Some(&known), None);
+    assert!(bad_plan.has_errors());
+    let fixed = bundle_text(&bad_plan).replace("not-a-loaded-item", IRON);
+    let fixed_plan = plan_from_bundle_text(&bad_plan, &fixed, &target(), Some(&known)).unwrap();
+    assert!(!fixed_plan.has_errors(), "{:?}", fixed_plan.issues);
+}

@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>Zdroj vybrané šablony není načtený — načtěte ho níže, nebo vyberte jinou šablonu</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Upravte XML generovaných řádků; lokalizační řádky zůstávají z formuláře (úprava UIName/UIDesc přejmenuje jejich klíče). Neplatné XML blokuje sestavení i přepnutí zpět.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Úpravy XML textu jsou aktivní a pro generované řádky mají přednost před formulářem.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Zahodit úpravy XML</Cell>
+	</Row>
 </Table>

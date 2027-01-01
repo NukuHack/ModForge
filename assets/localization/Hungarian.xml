@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>A választott sablon forrása nincs betöltve — töltsd be lent, vagy válassz másik sablont</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Szerkeszd a generált sorokat XML-ként; a lokalizációs sorok továbbra is az űrlapról jönnek (az UIName/UIDesc átnevezik a kulcsaikat). Az érvénytelen XML blokkolja az építést és a visszakapcsolást.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Az XML-szöveg módosításai aktívak, és a generált soroknál felülírják az űrlapot.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML-módosítások elvetése</Cell>
+	</Row>
 </Table>

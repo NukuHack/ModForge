@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell/>
 		<Cell>선택한 템플릿 소스가 로드되지 않았습니다. 아래에서 로드하거나 다른 템플릿을 선택하세요</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>생성된 행을 XML로 편집하세요. 현지화 행은 여전히 양식에서 옵니다(UIName/UIDesc 편집 시 키 이름 변경). 잘못된 XML은 빌드와 전환을 막습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML 텍스트 편집이 활성화되어 생성된 행에서는 양식보다 우선합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML 편집 버리기</Cell>
+	</Row>
 </Table>

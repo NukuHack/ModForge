@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cel
 		<Cell/>
 		<Cell>La sorgente del modello scelto non è caricata — caricala sotto o scegli un altro modello</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Modifica le righe generate come XML; le righe di localizzazione restano dal modulo (modificare UIName/UIDesc rinomina le chiavi). XML non valido blocca costruzione e ritorno.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Le modifiche XML sono attive e prevalgono sul modulo per le righe generate.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Scarta modifiche XML</Cell>
+	</Row>
 </Table>

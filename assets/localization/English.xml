@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Selected template source is not loaded — load it below or pick another template</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Edit the generated rows as XML; localisation rows still come from the form (editing UIName/UIDesc renames their keys). Invalid XML blocks Build and switching back.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML text edits are active and win over the form for the generated rows.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Discard XML edits</Cell>
+	</Row>
 </Table>

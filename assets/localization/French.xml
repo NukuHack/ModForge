@@ -2250,4 +2250,19 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>La source du modèle choisi n'est pas chargée — chargez-la ci-dessous ou choisissez un autre modèle</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Modifiez les lignes générées en XML ; les lignes de localisation viennent du formulaire (modifier UIName/UIDesc renomme leurs clés). Un XML invalide bloque la construction et le retour.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Les modifications XML sont actives et priment sur le formulaire pour les lignes générées.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Abandonner les modifications XML</Cell>
+	</Row>
 </Table>
