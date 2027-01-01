@@ -662,16 +662,16 @@ pub fn lang_row_with(baseline: &XmlNode, key: &str, value: &str) -> XmlNode {
         .collect();
     if let Some(&first) = cells.first() {
         let old_key = row.children[first].text.trim().to_owned();
-        row.children[first].text = key.to_owned();
+        key.clone_into(&mut row.children[first].text);
         if cells.len() == 3 {
             let middle = cells[1];
             if row.children[middle].text.trim() == old_key {
-                row.children[middle].text = key.to_owned();
+                key.clone_into(&mut row.children[middle].text);
             }
         }
     }
     if let Some(&last) = cells.last() {
-        row.children[last].text = value.to_owned();
+        value.clone_into(&mut row.children[last].text);
     }
     row
 }

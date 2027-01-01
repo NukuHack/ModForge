@@ -109,7 +109,7 @@ fn invalid_text_blocks_with_line_column_and_named_rules() {
     assert!(err.0.contains("perk_id"), "{err}");
     // Wrong root/group.
     let wrong = "<database><perks><perk perk_id=\"b\"/></perks></database>";
-    assert!(validate_item_text(wrong, &template, &scoped).is_err());
+    let _ = validate_item_text(wrong, &template, &scoped).unwrap_err();
     // Two rows: single-row rule, named.
     let two = "<perk_companion perk_id=\"b\" forward_perk_id=\"y\"/>\
                <perk_companion perk_id=\"c\" forward_perk_id=\"z\"/>";
@@ -126,15 +126,15 @@ fn invalid_text_blocks_with_line_column_and_named_rules() {
     let err = validate_item_text(&beside, &template, &scoped).unwrap_err();
     assert!(err.0.contains("whole file"), "{err}");
     // Splice refuses the same invalid text (save path).
-    assert!(splice_item(
+    let _ = splice_item(
         TABLE.as_bytes(),
         &anchor,
         Occurrence::Nth(0),
         &broken,
         &template,
-        &scoped
+        &scoped,
     )
-    .is_err());
+    .unwrap_err();
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn duplicate_id_targets_the_named_occurrence() {
     assert_eq!(String::from_utf8(out).unwrap(), expected);
     // First occurrence untouched by the second's edit, and
     // a vanished occurrence is a named refusal.
-    assert!(extract_scoped(table.as_bytes(), &anchor, Occurrence::Nth(2)).is_err());
+    let _ = extract_scoped(table.as_bytes(), &anchor, Occurrence::Nth(2)).unwrap_err();
 }
 
 #[test]
@@ -257,15 +257,15 @@ fn localization_entry_extract_edit_splice() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("<Cell>bare</Cell>"));
-    assert!(validate_lang_text("<Row><Cell>k2</Cell></Row>", &scoped).is_err());
-    assert!(validate_lang_text(
+    let _ = validate_lang_text("<Row><Cell>k2</Cell></Row>", &scoped).unwrap_err();
+    let _ = validate_lang_text(
         "<Table><Row><Cell></Cell><Cell/><Cell>v</Cell></Row></Table>",
-        &scoped
+        &scoped,
     )
-    .is_err());
+    .unwrap_err();
     let two = "<Table><Row><Cell>k2</Cell><Cell/><Cell>v</Cell></Row>\
                <Row><Cell>k3</Cell><Cell/><Cell>w</Cell></Row></Table>";
-    assert!(validate_lang_text(two, &scoped).is_err());
+    let _ = validate_lang_text(two, &scoped).unwrap_err();
 }
 
 #[test]
@@ -324,5 +324,5 @@ fn trivia_refused_document_is_named_refusal() {
     assert!(err.0.contains("whole-file Raw"), "{err}");
     // Missing row is named too.
     let gone = RowAnchor::for_item(&companion("zzz+x"));
-    assert!(extract_scoped(TABLE.as_bytes(), &gone, Occurrence::Nth(0)).is_err());
+    let _ = extract_scoped(TABLE.as_bytes(), &gone, Occurrence::Nth(0)).unwrap_err();
 }
