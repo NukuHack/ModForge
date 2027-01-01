@@ -1,0 +1,72 @@
+ZIP /home/hatch/workspace/user/files/merged_perks.zip
+  install placed=[merged_perks] warn=0
+  inv=[9 table files, 1 localization files, 3 scripts, 297 icons, 4 other files] unreadable_paks=0 inv_warn=0 modcfg_keys=0 collect[mat=0/0skip adb=0/0skip lua=3 entry=0]
+  files=400 bytes=4121405 paks=44 pak_entries=395 pak_verify=44/44 manifest=1/1 xml=94/94 trivia_exact=94/94 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=1 exact=1 cfg_problems=0 lua=3 lua_problems=0 loc=16 loc_entries=10790 skipped_big=0 ms=1805
+ZIP /home/hatch/workspace/user/files/Small_Perks.zip
+  install placed=[merged_mod_izoapeaz] warn=0
+  inv=[10 table files, 1 localization files, 3 scripts, 73 icons, 4 xml files, 3 other files] unreadable_paks=0 inv_warn=0 modcfg_keys=0 collect[mat=0/0skip adb=0/0skip lua=3 entry=0]
+  files=166 bytes=624373 paks=31 pak_entries=162 pak_verify=30/31 manifest=1/1 xml=84/85 trivia_exact=84/85 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=1 exact=1 cfg_problems=0 lua=3 lua_problems=0 loc=2 loc_entries=49 skipped_big=0 ms=720
+  FAIL pak verify: /home/hatch/workspace/blood-parse-port/work/e2e/staging/1/mods/merged_mod_izoapeaz/Data/frosty_pugilistic_henry.pak: pak verification failed: entry 0 is frosty_pugilistic_henry.pak, expected Libs/Tables/rpg/perk__kcd2__frosty_pugilistic_henry.xml
+  FAIL xml parse none: /home/hatch/workspace/blood-parse-port/work/e2e/staging/1/mods/merged_mod_izoapeaz/mod.xml (1542 B)
+  FAIL trivia refuse: /home/hatch/workspace/blood-parse-port/work/e2e/staging/1/mods/merged_mod_izoapeaz/mod.xml: byte 422: second root element: expected exactly one root
+ZIP /home/hatch/workspace/user/files/adb-data-test.zip
+  install placed=[faster_trough,instant_gather,keep_your_head] warn=0
+  inv=[2 adb, 1 xml files] unreadable_paks=0 inv_warn=0 modcfg_keys=0 collect[mat=0/0skip adb=2/0skip lua=0 entry=0]
+  files=14 bytes=19065023 paks=3 pak_entries=7 pak_verify=2/3 manifest=3/3 xml=0/3 trivia_exact=0/3 mtl=0/0 exact=0 adb=7/7 exact=7 cfg=1 exact=1 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=10769
+  FAIL pak verify: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/faster_trough/Data/Faster_Trough.pak: pak verification failed: 4 entries written, 1 staged
+  FAIL xml parse none: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/faster_trough/mod.xml (168 B)
+  FAIL trivia refuse: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/faster_trough/mod.xml: byte 167: second root element: expected exactly one root
+  FAIL xml parse none: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/instant_gather/mod.xml (160 B)
+  FAIL trivia refuse: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/instant_gather/mod.xml: byte 159: second root element: expected exactly one root
+  FAIL xml parse none: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/keep_your_head/mod.xml (186 B)
+  FAIL trivia refuse: /home/hatch/workspace/blood-parse-port/work/e2e/staging/2/mods/keep_your_head/mod.xml: byte 185: second root element: expected exactly one root
+ZIP /home/hatch/workspace/user/files/Materials.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=693
+  
+  files=693 bytes=827920 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=0/0 trivia_exact=0/0 mtl=686/686 exact=686 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=13245
+ZIP /home/hatch/workspace/user/files/Mannequin.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=270
+  
+  files=270 bytes=20525319 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=174/174 trivia_exact=174/174 mtl=0/0 exact=0 adb=96/96 exact=96 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=11121
+ZIP /home/hatch/workspace/user/files/Entities.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=144
+  
+  files=144 bytes=13338 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=0/0 trivia_exact=0/0 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=2750
+ZIP /home/hatch/workspace/user/files/Scripts.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=415
+  
+  files=415 bytes=5451700 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=117/120 trivia_exact=117/120 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=290 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=8746
+  FAIL xml parse none: Scripts/CommandExecutor/profiling_points_output/name_pos_pairs.xml (61681 B)
+  FAIL trivia refuse: Scripts/CommandExecutor/profiling_points_output/name_pos_pairs.xml: byte 0: text outside the root element
+  FAIL xml parse none: Scripts/CommandExecutor/profiling_points_output/profiling_points_output.xml (691832 B)
+  FAIL trivia refuse: Scripts/CommandExecutor/profiling_points_output/profiling_points_output.xml: byte 217: second root element: expected exactly one root
+  FAIL xml parse none: Scripts/CommandExecutor/snapshots_outskirts.xml (17793 B)
+  FAIL trivia refuse: Scripts/CommandExecutor/snapshots_outskirts.xml: byte 17778: mismatched closing tag </Commands>: expected </Wait>
+ZIP /home/hatch/workspace/user/files/blendSpace.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=33
+  
+  files=33 bytes=26558 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=0/0 trivia_exact=0/0 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=667
+ZIP /home/hatch/workspace/user/files/fast_combat_anims.zip
+  install placed=[fast_combat_anims] warn=0
+  inv=[13 table files, 1 adb, 1 xml files] unreadable_paks=0 inv_warn=0 modcfg_keys=0 collect[mat=0/0skip adb=1/0skip lua=0 entry=0]
+  files=16 bytes=7938020 paks=1 pak_entries=14 pak_verify=0/1 manifest=1/1 xml=13/14 trivia_exact=13/14 mtl=0/0 exact=0 adb=1/1 exact=1 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=1645
+  FAIL pak verify: /home/hatch/workspace/blood-parse-port/work/e2e/staging/8/mods/fast_combat_anims/Data/fast_cmb_anims.pak: pak verification failed: entry 0 is Libs/Tables/combat/combat_action_attack.xml, expected Animations/Mannequin/ADB/kcd_male_combat_generated.adb
+  FAIL xml parse none: /home/hatch/workspace/blood-parse-port/work/e2e/staging/8/mods/fast_combat_anims/mod.xml (169 B)
+  FAIL trivia refuse: /home/hatch/workspace/blood-parse-port/work/e2e/staging/8/mods/fast_combat_anims/mod.xml: byte 168: second root element: expected exactly one root
+ZIP /home/hatch/workspace/user/files/ani-spawn.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=4
+  
+  files=4 bytes=4643 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=3/3 trivia_exact=3/3 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=1 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=94
+ZIP /home/hatch/workspace/user/files/auto-greet-bug.zip
+  install FAILED: archive contains two mod roots for the same destination folder "auto_greeting" (/home/hatch/workspace/blood-parse-port/work/e2e/staging/10/mods/.install-89f417a2c2a8/auto_greeting and /home/hatch/workspace/blood-parse-port/work/e2e/staging/10/mods/.install-89f417a2c2a8/automatic_greetings); refusing to install either | fallback entries=21
+  
+  files=92 bytes=1324038 paks=15 pak_entries=86 pak_verify=14/15 manifest=2/2 xml=14/16 trivia_exact=14/16 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=0 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=908
+  FAIL xml parse none: auto_greeting/mod.xml (177 B)
+  FAIL trivia refuse: auto_greeting/mod.xml: byte 176: second root element: expected exactly one root
+  FAIL xml parse none: automatic_greetings/mod.xml (177 B)
+  FAIL trivia refuse: automatic_greetings/mod.xml: byte 176: second root element: expected exactly one root
+  FAIL pak verify: automatic_greetings/Data/automatic_greetings.pak: pak verification failed: entry 0 is libs/Storm/storm__automatic_greetings.xml, expected Libs/Storm/contexts/automatic_greetings.xml
+ZIP /home/hatch/workspace/user/files/jsons.zip
+  install FAILED: No mod.manifest found in the archive – this does not look like a KCD2 mod. | fallback entries=4
+  
+  files=4 bytes=5850017 paks=0 pak_entries=0 pak_verify=0/0 manifest=0/0 xml=0/0 trivia_exact=0/0 mtl=0/0 exact=0 adb=0/0 exact=0 cfg=0 exact=0 cfg_problems=0 lua=1 lua_problems=0 loc=0 loc_entries=0 skipped_big=0 ms=117
