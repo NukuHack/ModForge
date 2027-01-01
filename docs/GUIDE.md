@@ -761,6 +761,9 @@ alpha companion is reported (the colour main is previewed; an
 alpha-only set previews the alpha). **Channel** isolates
 RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
 and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
+Fit fills the viewport at every mip level: large mips shrink to
+fit, small mips scale up to fill it (snapping to an integer
+scale when that still fills the viewport), in compare halves too.
 **Save as PNG… / TGA… / TIFF…** converts the assembled
 texture through the tex engine (gloss merged into alpha;
 TIFF keeps BC5 normal float packing, PNG 16-bit, TGA 8-bit),

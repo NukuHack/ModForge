@@ -135,6 +135,36 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
     }
 }
 
+/// Manual zoom ceiling (512×): high enough that scroll /
+/// percent zoom starting from a small mip's fit scale
+/// (a 1×1 mip fits a 320px viewport at 320×) never clamps
+/// *down* on the first step.
+pub(super) const MAX_TEX_ZOOM: f32 = 512.0;
+
+/// Scale that fits `tex_size` inside `viewport`, filling
+/// it: large images shrink, small ones (a deep mip level)
+/// scale *up* without a cap — a 32×32 mip in a 320px-high
+/// viewport fits at 10×, not at a capped 4×. When the
+/// upscale is at least 2× and the integer scale below it
+/// still fills ≥90% as much, snap to that integer so
+/// pixels stay uniform (crisp); otherwise keep the exact
+/// fill scale (nearest sampling past 200% keeps it crisp
+/// enough). Degenerate sizes fit at 1×.
+#[must_use]
+pub(super) fn fit_scale(viewport: egui::Vec2, tex_size: egui::Vec2) -> f32 {
+    if viewport.x <= 0.0 || viewport.y <= 0.0 || tex_size.x <= 0.0 || tex_size.y <= 0.0 {
+        return 1.0;
+    }
+    let raw = (viewport.x / tex_size.x).min(viewport.y / tex_size.y);
+    if raw >= 2.0 {
+        let integer = raw.floor();
+        if integer >= raw * 0.9 {
+            return integer;
+        }
+    }
+    raw
+}
+
 /// Draw one texture centred in `rect` over a checkerboard
 /// (alpha reads as transparency), clipped to `rect` — the
 /// preview viewport and every compare mode share it.
@@ -866,5 +896,48 @@ pub(super) fn xsd_field_ui(
     }
     if let Some(pattern) = &attr.pattern {
         muted_small(ui, format!("pattern {pattern} (not verified)"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_scale;
+
+    fn fit(viewport: (f32, f32), tex: (f32, f32)) -> f32 {
+        fit_scale(egui::vec2(viewport.0, viewport.1), egui::vec2(tex.0, tex.1))
+    }
+
+    #[test]
+    fn fit_scales_small_mips_up_to_fill_viewport() {
+        // 320px-high preview viewport, wide detail pane:
+        // deep mips of a 1024 texture fill the height
+        // instead of stopping at the old 4x cap.
+        assert_eq!(fit((800.0, 320.0), (64.0, 64.0)), 5.0);
+        assert_eq!(fit((800.0, 320.0), (32.0, 32.0)), 10.0);
+        assert_eq!(fit((800.0, 320.0), (16.0, 16.0)), 20.0);
+        assert_eq!(fit((800.0, 320.0), (4.0, 4.0)), 80.0);
+        assert_eq!(fit((800.0, 320.0), (1.0, 1.0)), 320.0);
+        // Width-limited small mip fills the width.
+        assert_eq!(fit((300.0, 320.0), (30.0, 10.0)), 10.0);
+    }
+
+    #[test]
+    fn fit_snaps_to_integer_only_when_it_still_fills() {
+        // 320/60 = 5.33: integer 5 fills 94% as much, snap.
+        assert_eq!(fit((800.0, 320.0), (60.0, 60.0)), 5.0);
+        // 320/128 = 2.5: integer 2 would fill only 80%,
+        // keep the exact fill scale.
+        assert_eq!(fit((800.0, 320.0), (128.0, 128.0)), 2.5);
+        // Below 2x there is no integer to snap to but 1x,
+        // which would not fill: exact scale.
+        assert_eq!(fit((800.0, 320.0), (256.0, 256.0)), 1.25);
+    }
+
+    #[test]
+    fn fit_shrinks_large_textures_and_guards_degenerate() {
+        assert_eq!(fit((800.0, 320.0), (1024.0, 1024.0)), 0.3125);
+        assert_eq!(fit((800.0, 320.0), (2048.0, 512.0)), 0.390_625);
+        assert_eq!(fit((0.0, 320.0), (32.0, 32.0)), 1.0);
+        assert_eq!(fit((800.0, 320.0), (0.0, 32.0)), 1.0);
     }
 }

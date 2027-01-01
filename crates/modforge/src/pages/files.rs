@@ -24,8 +24,9 @@ use modforge_core::xml::XmlNode;
 mod detail;
 use detail::{
     build_file_detail, decode_texture_set, decode_thumbnail_entry, draw_texture_in_rect,
-    export_texture_set, scene_field_ui, truncate_chars, xml_element_ui, xml_summary_lines,
-    xsd_field_ui, FileAction, RowPoolSource, RowResolveJob, XmlAnchor,
+    export_texture_set, fit_scale, scene_field_ui, truncate_chars, xml_element_ui,
+    xml_summary_lines, xsd_field_ui, FileAction, RowPoolSource, RowResolveJob, XmlAnchor,
+    MAX_TEX_ZOOM,
 };
 pub(super) use detail::{RawActions, RawSection, RowRawRequest, RowResolve};
 
@@ -2795,23 +2796,23 @@ impl App {
                 .as_ref()
                 .and_then(|p| p.shown())
                 .map_or(100.0, |rgba| {
-                    ((ui.available_width() / rgba.width.max(1) as f32)
-                        .min(VIEWPORT_H / rgba.height.max(1) as f32)
-                        .min(4.0))
-                        * 100.0
+                    fit_scale(
+                        egui::vec2(ui.available_width(), VIEWPORT_H),
+                        egui::vec2(rgba.width.max(1) as f32, rgba.height.max(1) as f32),
+                    ) * 100.0
                 });
             let mut percent = zoom.map_or(fit_percent, |z| z * 100.0);
             if ui
                 .add_enabled(
                     has_preview,
                     egui::DragValue::new(&mut percent)
-                        .range(5.0..=1600.0)
+                        .range(5.0..=MAX_TEX_ZOOM * 100.0)
                         .suffix("%")
                         .speed(1.0),
                 )
                 .changed()
             {
-                zoom = Some((percent / 100.0).clamp(0.05, 16.0));
+                zoom = Some((percent / 100.0).clamp(0.05, MAX_TEX_ZOOM));
             }
             ui.separator();
             for (format, label) in [
@@ -2891,14 +2892,12 @@ impl App {
             && let (Some(handle), Some(rgba)) = (&preview.handle, preview.shown())
         {
             let tex_size = egui::vec2(rgba.width.max(1) as f32, rgba.height.max(1) as f32);
-            let fit = (rect.width() / tex_size.x)
-                .min(rect.height() / tex_size.y)
-                .min(4.0);
+            let fit = fit_scale(rect.size(), tex_size);
             let scale = zoom.unwrap_or(fit);
             if response.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll != 0.0 {
-                    zoom = Some((scale * (1.0 + scroll * 0.001)).clamp(0.05, 16.0));
+                    zoom = Some((scale * (1.0 + scroll * 0.001)).clamp(0.05, MAX_TEX_ZOOM));
                 }
             }
             let compare = self
@@ -2934,9 +2933,8 @@ impl App {
                             let left = egui::Rect::from_min_size(rect.min, half);
                             let right =
                                 egui::Rect::from_min_size(rect.min + egui::vec2(half.x, 0.0), half);
-                            let fit_in = |r: egui::Rect, size: egui::Vec2| {
-                                (r.width() / size.x).min(r.height() / size.y).min(4.0)
-                            };
+                            let fit_in =
+                                |r: egui::Rect, size: egui::Vec2| fit_scale(r.size(), size);
                             draw_texture_in_rect(
                                 ui,
                                 left,
@@ -3073,7 +3071,18 @@ impl App {
         if let Some(preview) = &mut self.browser.texture_preview
             && entry.location_eq(&preview.location)
         {
-            let nearest = zoom.is_some_and(|z| z >= 2.0);
+            // Pixel-nearest past 200% of *effective* scale:
+            // a small mip on Fit is upscaled just as much as
+            // a manual zoom, so it gets the same crispness.
+            let effective = zoom.unwrap_or_else(|| {
+                preview.shown().map_or(1.0, |rgba| {
+                    fit_scale(
+                        rect.size(),
+                        egui::vec2(rgba.width.max(1) as f32, rgba.height.max(1) as f32),
+                    )
+                })
+            });
+            let nearest = effective >= 2.0;
             if preview.channel != channel || preview.mip != mip || preview.nearest != nearest {
                 preview.view_dirty = true;
             }
