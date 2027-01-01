@@ -2,13 +2,22 @@
 //! multi-entry cache.
 //!
 //! A list row never decodes full resolution: the decode
-//! picks the first mip whose larger dimension is ≤64
-//! (exactly the mip a KCD split set's main `.dds` starts
-//! with, so a thumbnail needs only the main part — the
-//! `.1..N` larger mips are never read), decodes that one
-//! mip, and box-downscales to the row size. Off-screen
-//! rows decode nothing: the GUI only asks for visible
-//! rows, on a worker.
+//! picks the first mip whose larger dimension is ≤64 and
+//! decodes that one mip from the main part alone — the
+//! `.1..N` larger mips are never read — then
+//! box-downscales to the row size. Where the main part's
+//! tail actually starts is derived from its payload size
+//! (the suffix of the declared chain it matches), never
+//! assumed: a main holding only ≤32px mips, or one still
+//! holding a 128px mip, decodes the right mip either
+//! way. Off-screen rows decode nothing: the GUI only
+//! asks for visible rows, on a worker.
+//!
+//! Thumbnails are opaque RGB: a diffuse's alpha channel
+//! is gloss data (often 0), not transparency, and
+//! premultiplying it in the list would render the row
+//! black. The detail preview over its checkerboard
+//! remains the honest alpha view.
 //!
 //! The cache is bounded by entries *and* bytes with LRU
 //! eviction; synthetic measurement (tests) pins the bound
@@ -17,6 +26,7 @@
 
 use crate::tex::codec::{decode_dds_mip_obj, Rgba};
 use crate::tex::kcd::header_len;
+use crate::tex::set::parse_header;
 use crate::tex::{Result, TexError};
 use rusty_dds::{Dds, DdsView};
 use std::collections::{HashMap, VecDeque};
@@ -28,7 +38,8 @@ pub const THUMB_MIP_MAX: u32 = 64;
 /// Decode a thumbnail from a complete DDS or a split
 /// set's main part alone (`trimmed_magic` for `.dds.a`).
 /// Result's larger dimension is ≤ `max_dim` (never
-/// upscaled). Only the chosen small mip is decoded.
+/// upscaled) and its alpha is opaque (module doc). Only
+/// the chosen small mip is decoded.
 pub fn decode_thumbnail_dds(bytes: &[u8], trimmed_magic: bool, max_dim: u32) -> Result<Rgba> {
     let owned;
     let bytes: &[u8] = if trimmed_magic {
@@ -56,35 +67,108 @@ pub fn decode_thumbnail_dds(bytes: &[u8], trimmed_magic: bool, max_dim: u32) -> 
             break;
         }
     }
-    let rgba = match decode_dds_mip_obj(&view, chosen) {
-        Ok(rgba) => rgba,
-        Err(complete_err) => {
-            // Split-set main part: payload is only the tail
-            // mips from `chosen` down. Re-head it as a DDS
-            // whose mip 0 is that tail start and decode
-            // there — the larger mips are absent by design,
-            // never read.
-            let hl = header_len(bytes)?;
-            let tail = bytes.get(hl..).ok_or(complete_err)?;
-            if tail.is_empty() {
-                return Err(TexError::msg("DDS main part has no mip payload"));
+    let rgba = match decode_tail_mip(bytes, &view, mips, chosen) {
+        Some(rgba) => rgba?,
+        None => match decode_dds_mip_obj(&view, chosen) {
+            Ok(rgba) => rgba,
+            Err(complete_err) => {
+                // Payload matches no chain tail (unknown
+                // format, cubemap/array, trailing data):
+                // last resort, re-head the payload as if
+                // it started at the chosen mip — the old
+                // assumption, kept only where size math
+                // cannot judge. Errors stay errors, so the
+                // row shows a placeholder, never garbage
+                // presented as the texture.
+                let hl = header_len(bytes)?;
+                let tail = bytes.get(hl..).ok_or(complete_err)?;
+                if tail.is_empty() {
+                    return Err(TexError::msg("DDS main part has no mip payload"));
+                }
+                decode_reheaded(&view, width, height, mips, chosen, chosen, tail)?
             }
-            let (w, h) = mip_dims(width, height, chosen);
-            let mut header = view.header;
-            header.width = w;
-            header.height = h;
-            header.mip_map_count = Some(mips - chosen);
-            header.pitch = None;
-            header.linear_size = None;
-            let dds = Dds {
-                header,
-                header10: view.header10,
-                data: tail.to_vec(),
-            };
-            decode_dds_mip_obj(&dds, 0)?
-        }
+        },
     };
-    Ok(downscale(rgba, max_dim.max(1)))
+    let mut thumb = downscale(rgba, max_dim.max(1));
+    make_opaque(&mut thumb);
+    Ok(thumb)
+}
+
+/// Decode the chosen mip from a payload that is exactly
+/// a tail of the declared chain — a complete file (tail
+/// starts at mip 0) or a split main part (tail starts
+/// wherever its payload size says: the larger mips ship
+/// as `.1..N` and are absent by design, never read).
+/// `None` = the payload matches no tail, so this path
+/// cannot judge it. When the tail starts below the
+/// chosen mip (main holds only ≤32px mips), the tail's
+/// first mip is the thumbnail; when it starts above
+/// (main still holds 128px), the chosen mip is decoded
+/// from inside the tail.
+fn decode_tail_mip(
+    bytes: &[u8],
+    view: &DdsView<'_>,
+    mips: u32,
+    chosen: u32,
+) -> Option<Result<Rgba>> {
+    let info = parse_header(bytes, bytes.len() as u64, false)?;
+    // `expected_parts` is the count of larger mips shipped
+    // as parts, i.e. the first mip present in this payload.
+    let tail_start = info.expected_parts(bytes.len() as u64)?;
+    if tail_start >= mips {
+        return None; // empty tail: no mip payload at all
+    }
+    let hl = header_len(bytes).ok()?;
+    let tail = bytes.get(hl..)?;
+    if tail.is_empty() {
+        return None;
+    }
+    let target = chosen.max(tail_start);
+    Some(decode_reheaded(
+        view,
+        view.header.width,
+        view.header.height,
+        mips,
+        tail_start,
+        target,
+        tail,
+    ))
+}
+
+/// Re-head `tail` (mips `tail_start..mips` of a
+/// `width`×`height` chain) as a DDS whose mip 0 is
+/// `tail_start`, and decode mip `target` from it.
+fn decode_reheaded(
+    view: &DdsView<'_>,
+    width: u32,
+    height: u32,
+    mips: u32,
+    tail_start: u32,
+    target: u32,
+    tail: &[u8],
+) -> Result<Rgba> {
+    let (w, h) = mip_dims(width, height, tail_start);
+    let mut header = view.header.clone();
+    header.width = w;
+    header.height = h;
+    header.mip_map_count = Some(mips - tail_start);
+    header.pitch = None;
+    header.linear_size = None;
+    let dds = Dds {
+        header,
+        header10: view.header10.clone(),
+        data: tail.to_vec(),
+    };
+    decode_dds_mip_obj(&dds, target - tail_start)
+}
+
+/// Force alpha opaque: list thumbnails show RGB, and a
+/// gloss/data alpha channel must not premultiply the row
+/// to black (module doc). Raster thumbnails share this.
+pub fn make_opaque(img: &mut Rgba) {
+    for px in img.pixels.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
 }
 
 fn mip_dims(width: u32, height: u32, mip: u32) -> (u32, u32) {

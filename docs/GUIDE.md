@@ -743,7 +743,11 @@ split-DDS set (main `.dds` + `.1…N` larger mips + `.a` alpha
 companion + `.1a…`, total size and part count on the row; the same
 inner path in two paks stays two rows) plus raster `.tif`/`.tiff`
 textures. Each row carries a 20px thumbnail decoded on a worker
-from the smallest mip (≤64px) of the main part alone — the
+from a small mip (≤64px) of the main part alone — where the
+main part's mip tail starts is derived from its payload size,
+so sets whose main holds only smaller mips (or a larger one)
+still thumbnail correctly, and the thumbnail shows opaque RGB
+(a diffuse's gloss alpha does not blacken it). The
 `.1…N` larger mips are never read for the list, off-screen rows
 decode nothing, and a bounded LRU cache (128 entries / 4 MiB,
 failures cached as placeholders) evicts least-recently-used

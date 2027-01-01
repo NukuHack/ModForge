@@ -325,7 +325,11 @@ pub(super) fn decode_thumbnail_entry(
         Some(_) => None,
         None => {
             let rgba = modforge_core::tex::codec::decode_raster(&bytes).ok()?;
-            Some(modforge_core::tex::thumbnail::downscale(rgba, 48))
+            // Opaque like DDS thumbnails: the row shows
+            // RGB, alpha/gloss must not premultiply it away.
+            let mut thumb = modforge_core::tex::thumbnail::downscale(rgba, 48);
+            modforge_core::tex::thumbnail::make_opaque(&mut thumb);
+            Some(thumb)
         }
     }
 }
