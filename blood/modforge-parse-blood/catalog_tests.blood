@@ -1,0 +1,566 @@
+/// Parity tests for the Blood port of `catalog.rs`.
+/// `catalog_and_validation` and `field_info_price_scale`
+/// mirror `crates/modforge-parse/src/catalog/tests.rs`.
+/// The same XSD/table documents are built as `modforge_parse.xml.XmlNode`
+/// trees for `from_entries`, and written into a real
+/// `Tables.pak` for the `load` test at the end. The
+/// remaining tests pin validator
+/// branches the Rust tests do not reach, with exact
+/// message text.
+namespace modforge_parse.catalog
+
+priv fn node(
+    tag: str,
+    attrs: Vec<(str, str)>,
+    children: Vec<modforge_parse.xml.XmlNode>,
+) -> modforge_parse.xml.XmlNode {
+    modforge_parse.xml.XmlNode { tag: tag.clone(), attrs: attrs.clone(), children: children.clone(), text: "" }
+}
+
+priv fn xsd_attr(
+    name: str,
+    type_name: str,
+    use_name: Option<str>,
+) -> modforge_parse.xml.XmlNode {
+    let attrs: Vec<(str, str)> = [("name", name.clone()), ("type", type_name.clone())]
+    match use_name {
+        .Some(u) => attrs.push(("use", u.clone())),
+        .None => {}
+    }
+    node("xs:attribute", attrs, [])
+}
+
+priv fn fixture_xsd() -> modforge_parse.xml.XmlNode {
+    node(
+        "xs:schema",
+        [("xmlns:xs", "http://www.w3.org/2001/XMLSchema")],
+        [
+            node(
+                "xs:element",
+                [("name", "database")],
+                [node("xs:complexType", [], [])],
+            ),
+            node(
+                "xs:element",
+                [("name", "MiscItem")],
+                [
+                    node(
+                        "xs:complexType",
+                        [],
+                        [
+                            xsd_attr("Id", "xs:string", .Some("required")),
+                            xsd_attr("Name", "xs:NCName", .Some("required")),
+                            xsd_attr("Price", "xs:int", .None),
+                            xsd_attr("Weight", "xs:float", .None),
+                            xsd_attr("IsQuestItem", "xs:boolean", .None),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    )
+}
+
+priv fn fixture_table() -> modforge_parse.xml.XmlNode {
+    node(
+        "database",
+        [],
+        [
+            node(
+                "ItemClasses",
+                [("version", "8")],
+                [
+                    node(
+                        "MiscItem",
+                        [
+                            ("Id", "aaaaaaaa-1111-2222-3333-444444444444"),
+                            ("Name", "apple"),
+                            ("Price", "10"),
+                            ("Weight", "0.5"),
+                            ("IsQuestItem", "false"),
+                            ("Extra", "7"),
+                        ],
+                        [],
+                    ),
+                    node(
+                        "MiscItem",
+                        [
+                            ("Id", "bbbbbbbb-1111-2222-3333-444444444444"),
+                            ("Name", "pear"),
+                            ("Price", "100"),
+                            ("Weight", "2.5"),
+                            ("IsQuestItem", "true"),
+                            ("Extra", "9"),
+                        ],
+                        [],
+                    ),
+                ],
+            ),
+        ],
+    )
+}
+
+/// Fixture parser: entry bytes are one marker byte
+/// naming the fixture document (`x` = XSD, `t` = table,
+/// anything else = malformed).
+priv fn fixture_parse(data: [u8]) -> Option<modforge_parse.xml.XmlNode> {
+    if data.len() == 1 && data[0] == 'x' {
+        .Some(fixture_xsd())
+    } else if data.len() == 1 && data[0] == 't' {
+        .Some(fixture_table())
+    } else {
+        .None
+    }
+}
+
+priv fn fixture_catalog() -> ItemCatalog {
+    let entries: Vec<modforge_parse.pak.PakEntry> = [
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/item.xsd", data: ['x'] },
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/item.xml", data: ['t'] },
+    ]
+    ItemCatalog.from_entries(entries, fixture_parse) catch {
+        e => {
+            assert e.display() == "unreachable fixture failure"
+            ItemCatalog.new()
+        }
+    }
+}
+
+priv fn attrs_of(
+    pairs: Vec<(str, str)>,
+) -> std.OrderedMap<str, str> {
+    let map = std.OrderedMap.new<str, str>()
+    for (k, v) in pairs {
+        map.insert(k.clone(), v.clone())
+    }
+    map
+}
+
+priv fn valid_attrs() -> std.OrderedMap<str, str> {
+    attrs_of([
+        ("Id", "cccccccc-1111-2222-3333-444444444444"),
+        ("Name", "new_item"),
+        ("Price", "50"),
+    ])
+}
+
+test "catalog and validation" {
+    let catalog = fixture_catalog()
+    assert catalog.size() == 2
+    assert catalog.by_name("APPLE").is_some()
+    let schema = catalog.schema("MiscItem") ?? []
+    let price: Option<AttrSpec> = .None
+    let saw_extra = false
+    for spec in schema {
+        if spec.name == "Price" {
+            price = .Some(spec.clone())
+        }
+        if spec.name == "Extra" {
+            saw_extra = true
+        }
+    }
+    // Vanilla-only attr allowed (schema extended).
+    assert saw_extra
+    match price {
+        .Some(spec) => match spec.numeric {
+            .Some(numeric) => {
+                assert numeric.kind == .Int
+                assert numeric.lo == 10.0
+                assert numeric.hi == 100.0
+            }
+            .None => assert false
+        },
+        .None => assert false
+    }
+
+    let attrs = valid_attrs()
+    assert validate_item("MiscItem", attrs, catalog).is_empty()
+
+    attrs.insert("Price", "9999")
+    let issues = validate_item("MiscItem", attrs, catalog)
+    assert issues.len() == 1
+    assert issues[0].severity == .Warning
+    assert issues[0].check == .Balance
+    assert issues[0].message
+        == "Price 9999 is above the highest vanilla value (100)."
+
+    attrs.insert("Name", "apple")
+    attrs.insert("Bogus", "1")
+    let issues = validate_item("MiscItem", attrs, catalog)
+    let errors: u64 = 0
+    for issue in issues {
+        if issue.severity == .Error {
+            errors += 1
+        }
+    }
+    assert errors >= 2
+
+    assert validate_item("Nope", attrs, catalog).len() == 1
+    assert validate_item_no_catalog().len() == 1
+}
+
+test "field info price scale" {
+    assert field_info("Price").scale == 10.0
+    assert field_info("Whatever").label_or("Whatever") == "Whatever"
+    assert field_info("Whatever").group == "Other"
+    assert field_info("Price").label_or("Price") == "Price"
+}
+
+test "from entries errors and filtering" {
+    // Missing XSD: exact Rust `load` error text.
+    let no_xsd: Vec<modforge_parse.pak.PakEntry> = [
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/item.xml", data: ['t'] },
+    ]
+    let missing = try ItemCatalog.from_entries(no_xsd, fixture_parse)
+    match missing {
+        .Err(e) => assert e.display()
+            == "item.xsd is missing from Tables.pak",
+        .Ok(_) => assert false,
+    }
+    // Malformed XSD: exact Parse error text.
+    let bad_xsd: Vec<modforge_parse.pak.PakEntry> = [
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/item.xsd", data: ['?'] },
+    ]
+    let malformed = try ItemCatalog.from_entries(bad_xsd, fixture_parse)
+    match malformed {
+        .Err(e) => assert e.display()
+            == "item.xsd: not readable: malformed XML",
+        .Ok(_) => assert false,
+    }
+    // Non-item entries are ignored; a malformed table is
+    // skipped, not an error; backslash/case spellings of
+    // the XSD path still match.
+    let mixed: Vec<modforge_parse.pak.PakEntry> = [
+        modforge_parse.pak.PakEntry { name: "Libs\\Tables\\Item\\ITEM.XSD", data: ['x'] },
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/item__broken.xml", data: ['?'] },
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/item/other.xml", data: ['t'] },
+        modforge_parse.pak.PakEntry { name: "Libs/Tables/buff/buff.xml", data: ['t'] },
+    ]
+    let catalog = ItemCatalog.from_entries(mixed, fixture_parse) catch {
+        e => {
+            assert e.display() == "unreachable fixture failure"
+            ItemCatalog.new()
+        }
+    }
+    assert catalog.size() == 0
+    assert catalog.schema("MiscItem").is_some()
+}
+
+test "item table name classification" {
+    assert is_item_table("libs/tables/item/item.xml")
+    assert is_item_table("Libs\\Tables\\Item\\Item__Weapons.XML")
+    assert !is_item_table("libs/tables/item/item.xsd")
+    assert !is_item_table("libs/tables/item/items.xml")
+    assert !is_item_table("libs/tables/item/item2.xml")
+    assert !is_item_table("libs/tables/item/.xml")
+    assert !is_item_table("libs/tables/buff/item.xml")
+    assert path_eq("Libs\\Tables\\item.xsd", "libs/tables/item.xsd")
+    assert !path_eq("libs/tables/item.xsd", "libs/tables/item.xml")
+}
+
+test "validator exact messages" {
+    let catalog = fixture_catalog()
+
+    // No catalog / unknown type.
+    let none_issues = validate_item_no_catalog()
+    assert none_issues[0].display()
+        == "[Game data] Game data is not available. Set the KCD2 install folder in Settings."
+    let nope = validate_item("Nope", valid_attrs(), catalog)
+    assert nope[0].display()
+        == "[Item type] 'Nope' is not an item type of this game version."
+
+    // GUID shape + name shape, in that order.
+    let attrs = attrs_of([
+        ("Id", "AAAAAAAA-1111-2222-3333-444444444444"),
+        ("Name", "bad name!"),
+    ])
+    let issues = validate_item("MiscItem", attrs, catalog)
+    assert issues[0].message
+        == "'AAAAAAAA-1111-2222-3333-444444444444' is not a canonical lowercase GUID."
+    assert issues[0].attribute == .Some("Id")
+    assert issues[1].message
+        == "Internal name 'bad name!' may only contain letters, digits, '_', '-' and '.'."
+
+    // Override of a vanilla item under the wrong tag:
+    // schema exists for MiscItem, guid belongs to it, so
+    // use a second tag sharing the schema shape via a
+    // hand-built catalog instead — here the same-tag
+    // override is clean and the name clash is suppressed.
+    let attrs = attrs_of([
+        ("Id", "aaaaaaaa-1111-2222-3333-444444444444"),
+        ("Name", "apple"),
+        ("Price", "10"),
+    ])
+    assert validate_item("MiscItem", attrs, catalog).is_empty()
+
+    // Name clash with a vanilla item (new guid).
+    let attrs = valid_attrs()
+    attrs.insert("Name", "APPLE")
+    let issues = validate_item("MiscItem", attrs, catalog)
+    assert issues.len() == 1
+    assert issues[0].message
+        == "Internal name 'APPLE' is already used by the vanilla item aaaaaaaa-1111-2222-3333-444444444444."
+
+    // Unknown attribute, missing required (blank counts),
+    // boolean, whole-number, not-a-number, balance below.
+    let attrs = attrs_of([
+        ("Id", "cccccccc-1111-2222-3333-444444444444"),
+        ("Name", "  "),
+        ("Bogus", "1"),
+        ("IsQuestItem", "yes"),
+        ("Price", "1.5"),
+        ("Weight", "heavy"),
+        ("Extra", "3"),
+    ])
+    let issues = validate_item("MiscItem", attrs, catalog)
+    let messages: Vec<str> = []
+    for issue in issues {
+        messages.push(issue.message.clone())
+    }
+    assert messages == [
+        "Internal name '  ' may only contain letters, digits, '_', '-' and '.'.",
+        "'Bogus' is not a valid attribute for MiscItem. The game would refuse to load the item table.",
+        "Required attribute 'Name' is missing.",
+        "Quest item must be true or false.",
+        "Price must be a whole number.",
+        "Price 1.5 is below the lowest vanilla value (10).",
+        "Weight must be a number, got 'heavy'.",
+        "Extra 3 is below the lowest vanilla value (7).",
+    ]
+}
+
+test "validator ncname value and check names" {
+    let catalog = fixture_catalog()
+    // Name is NCName-typed but skipped in the value loop;
+    // a non-Id/Name NCName spec exercises the branch.
+    let manual = ItemCatalog.new()
+    manual.parse_xsd(node(
+        "xs:schema",
+        [],
+        [
+            node(
+                "xs:element",
+                [("name", "MiscItem")],
+                [
+                    node(
+                        "xs:complexType",
+                        [],
+                        [
+                            xsd_attr("Id", "xs:string", .Some("required")),
+                            xsd_attr("Name", "xs:NCName", .Some("required")),
+                            xsd_attr("Icon", "xs:NCName", .None),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    ))
+    let attrs = valid_attrs()
+    let _ = attrs.remove("Price")
+    attrs.insert("Icon", "bad icon!")
+    let issues = validate_item("MiscItem", attrs, manual)
+    assert issues.len() == 1
+    assert issues[0].message
+        == "Icon contains characters the game does not accept: 'bad icon!'."
+    assert catalog.size() == 2
+
+    let checks: [Check; 11] = [
+        .GameData, .ItemType, .Guid, .Name, .Override,
+        .Attribute, .Required, .Value, .Balance,
+        .Duplicate, .Manifest,
+    ]
+    let names: Vec<str> = []
+    for check in checks {
+        names.push(check.name())
+    }
+    assert names == [
+        "Game data", "Item type", "GUID", "Name",
+        "Override", "Attribute", "Required", "Value",
+        "Balance", "Duplicate", "Manifest",
+    ]
+}
+
+test "validate mod duplicates" {
+    let items: Vec<(str, std.OrderedMap<str, str>)> = [
+        ("MiscItem", attrs_of([("Id", "g1"), ("Name", "apple")])),
+        ("MiscItem", attrs_of([("Id", "g2"), ("Name", "pear")])),
+        ("MiscItem", attrs_of([("Id", "g1"), ("Name", "APPLE")])),
+        ("MiscItem", attrs_of([("Id", "g1"), ("Name", "")])),
+    ]
+    let issues = validate_mod(items)
+    let messages: Vec<str> = []
+    for issue in issues {
+        assert issue.check == .Duplicate
+        assert issue.severity == .Error
+        messages.push(issue.message.clone())
+    }
+    // Third item duplicates guid and (folded) name; the
+    // fourth duplicates the guid again, reported against
+    // the third item's label (registrations overwrite),
+    // and its empty name is a first registration.
+    assert messages == [
+        "'APPLE' and 'apple' share a GUID.",
+        "'APPLE' and 'apple' share an internal name.",
+        "'g1' and 'APPLE' share a GUID.",
+    ]
+}
+
+test "parse double and bound formatting" {
+    assert modforge_parse.util.parse_double("10") == .Some(10.0)
+    assert modforge_parse.util.parse_double(" 0.5 ") == .Some(0.5)
+    assert modforge_parse.util.parse_double("1e3") == .Some(1000.0)
+    assert modforge_parse.util.parse_double("5d") == .Some(5.0)
+    assert modforge_parse.util.parse_double("5F") == .Some(5.0)
+    assert modforge_parse.util.parse_double("Infinity") == .Some(std.f64.INFINITY)
+    assert modforge_parse.util.parse_double("-Infinity") == .Some(std.f64.NEG_INFINITY)
+    // Rust strips the trailing `f` first: "inf" -> "in",
+    // which does not parse; "infinity" survives intact.
+    assert modforge_parse.util.parse_double("inf").is_none()
+    assert modforge_parse.util.parse_double("infinity") == .Some(std.f64.INFINITY)
+    match modforge_parse.util.parse_double("NaN") {
+        .Some(d) => assert std.f64.is_nan(d),
+        .None => assert false,
+    }
+    assert modforge_parse.util.parse_double("").is_none()
+    assert modforge_parse.util.parse_double("1_000").is_none()
+    assert modforge_parse.util.parse_double("0x1p4").is_none()
+    assert modforge_parse.util.parse_double("heavy").is_none()
+    assert modforge_parse.util.parse_double("5dd").is_none()
+
+    assert fmt_bound(100.0) == "100"
+    assert fmt_bound(1.5) == "1.5"
+    assert fmt_bound(-0.0) == "0"
+    assert fmt_bound(0.00001) == "0.00001"
+    assert fmt_bound(0.000000123) == "0.000000123"
+    assert fmt_bound(-0.00001) == "-0.00001"
+    assert fmt_bound(std.f64.INFINITY) == "9223372036854775807"
+    assert fmt_bound(std.f64.NAN) == "NaN"
+}
+
+test "catalog first occurrence wins" {
+    let catalog = ItemCatalog.new()
+    catalog.parse_xsd(fixture_xsd())
+    catalog.parse_table(fixture_table())
+    catalog.parse_table(node(
+        "database",
+        [],
+        [
+            node(
+                "ItemClasses",
+                [],
+                [
+                    node(
+                        "MiscItem",
+                        [
+                            ("Id", "AAAAAAAA-1111-2222-3333-444444444444"),
+                            ("Name", "APPLE"),
+                            ("Price", "1"),
+                        ],
+                        [],
+                    ),
+                ],
+            ),
+        ],
+    ))
+    // Same guid (folded) and same name (folded): the
+    // first row stays.
+    assert catalog.size() == 2
+    match catalog.by_name("apple") {
+        .Some(item) => {
+            assert item.guid
+                == "aaaaaaaa-1111-2222-3333-444444444444"
+            assert item.attrs.get_cloned("Price") == .Some("10")
+        }
+        .None => assert false,
+    }
+    catalog.infer_numeric()
+    // Weight inferred float, Extra int, boolean not numeric.
+    match catalog.spec("MiscItem", "Weight") {
+        .Some(spec) => match spec.numeric {
+            .Some(n) => {
+                assert n.kind == .Float
+                assert n.lo == 0.5
+                assert n.hi == 2.5
+            }
+            .None => assert false,
+        },
+        .None => assert false,
+    }
+    match catalog.spec("MiscItem", "IsQuestItem") {
+        .Some(spec) => assert spec.numeric.is_none(),
+        .None => assert false,
+    }
+    match catalog.spec("MiscItem", "Extra") {
+        .Some(spec) => match spec.numeric {
+            .Some(n) => {
+                assert n.kind == .Int
+                assert n.lo == 7.0
+                assert n.hi == 9.0
+            }
+            .None => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "load reads tables pak from game dir" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        // Missing Tables.pak: exact Rust error text.
+        let missing = try ItemCatalog.load("/game")
+        match missing {
+            .Err(e) => assert e.display()
+                == "Tables.pak not found in /game",
+            .Ok(_) => assert false,
+        }
+        // A directory where the pak should be is also
+        // "not found" (Rust `is_file`).
+        std.sys.Fs.make_dir_all("/game/Data/Tables.pak")?
+        let folder = try ItemCatalog.load("/game")
+        match folder {
+            .Err(e) => assert e.display()
+                == "Tables.pak not found in /game",
+            .Ok(_) => assert false,
+        }
+        std.sys.Fs.remove_tree("/game/Data/Tables.pak")?
+        // The Rust fixture, as a real pak: XSD + table
+        // load, ranges inferred, unrelated entries not
+        // decompressed into the catalog.
+        let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"database\"><xs:complexType/></xs:element><xs:element name=\"MiscItem\"><xs:complexType><xs:attribute name=\"Id\" type=\"xs:string\" use=\"required\"/><xs:attribute name=\"Name\" type=\"xs:NCName\" use=\"required\"/><xs:attribute name=\"Price\" type=\"xs:int\"/><xs:attribute name=\"Weight\" type=\"xs:float\"/><xs:attribute name=\"IsQuestItem\" type=\"xs:boolean\"/></xs:complexType></xs:element></xs:schema>"
+        let table = "<database><ItemClasses version=\"8\"><MiscItem Id=\"aaaaaaaa-1111-2222-3333-444444444444\" Name=\"apple\" Price=\"10\" Weight=\"0.5\" IsQuestItem=\"false\" Extra=\"7\"/><MiscItem Id=\"bbbbbbbb-1111-2222-3333-444444444444\" Name=\"pear\" Price=\"100\" Weight=\"2.5\" IsQuestItem=\"true\" Extra=\"9\"/></ItemClasses></database>"
+        let entries: Vec<(str, Vec<u8>)> = [
+            ("Libs/Tables/item/item.xsd", std.bytes.of_str(xsd)),
+            ("Libs/Tables/item/item.xml", std.bytes.of_str(table)),
+            ("Libs/Tables/buff/buff.xml", std.bytes.of_str(table)),
+        ]
+        modforge_parse.pak.write_pak("/game/Data/Tables.pak", entries)?
+        let catalog = ItemCatalog.load("/game")?
+        assert catalog.size() == 2
+        assert catalog.by_name("APPLE").is_some()
+        assert validate_item("MiscItem", valid_attrs(), catalog).is_empty()
+        // Pak without the XSD: exact error.
+        let no_xsd: Vec<(str, Vec<u8>)> = [
+            ("Libs/Tables/item/item.xml", std.bytes.of_str(table)),
+        ]
+        modforge_parse.pak.write_pak("/game/Data/Tables.pak", no_xsd)?
+        let missing_xsd = try ItemCatalog.load("/game")
+        match missing_xsd {
+            .Err(e) => assert e.display()
+                == "item.xsd is missing from Tables.pak",
+            .Ok(_) => assert false,
+        }
+        // Malformed XSD in the pak: exact Parse error.
+        let bad_xsd: Vec<(str, Vec<u8>)> = [
+            (
+                "Libs/Tables/item/item.xsd",
+                std.bytes.of_str("<xs:schema"),
+            ),
+        ]
+        modforge_parse.pak.write_pak("/game/Data/Tables.pak", bad_xsd)?
+        let malformed = try ItemCatalog.load("/game")
+        match malformed {
+            .Err(e) => assert e.display()
+                == "item.xsd: not readable: malformed XML",
+            .Ok(_) => assert false,
+        }
+    }
+}

@@ -1,0 +1,102 @@
+/// Parity tests for the Blood port of `language.rs`.
+/// The first two tests mirror
+/// `crates/modforge-parse/src/language/tests.rs` in
+/// ModForge; the rest pin the invariants the port relies
+/// on (index bound, value == index) and the exact
+/// `normalize_identity` behavior.
+namespace modforge_parse.language
+
+test "languages" {
+    assert Language.valid().len() == 18
+    assert (Language.from_iso_code("ZH-cn") ?? ENGLISH).name()
+        == "Chinese (Simplified)"
+    assert Language.from_any("ENGLISH") == .Some(ENGLISH)
+    assert (Language.from_any("Magyar") ?? ENGLISH).iso_code() == "hu"
+    assert (Language.from_iso_code("zh-CN") ?? ENGLISH).pak_stem() == "Chineses"
+    assert (Language.from_iso_code("zh-TW") ?? ENGLISH).pak_stem() == "Chineset"
+    assert ENGLISH.pak_stem() == "English"
+}
+
+test "language identity is case insensitive" {
+    // english_xml.pak / ENGLISH.PAK / czech_xml.pak are the
+    // same language identity; display canonicalizes.
+    for name in ["english", "ENGLISH", "English", "en", "EN"] {
+        assert Language.from_any(name) == .Some(ENGLISH)
+    }
+    assert Language.from_any("english") == .Some(ENGLISH)
+    assert (Language.from_any("chineses") ?? ENGLISH).pak_stem() == "Chineses"
+    assert (Language.from_any("CHINESE_SIMPLIFIED") ?? ENGLISH).pak_stem()
+        == "Chineses"
+    assert (Language.from_any("chinese traditional") ?? ENGLISH).pak_stem()
+        == "Chineset"
+    assert (Language.from_any("magyar") ?? ENGLISH).iso_code() == "hu"
+    assert (Language.from_any("Čeština") ?? ENGLISH).name() == "Czech"
+    assert Language.from_any("klingon") == .None
+    // The not-valid table entry is not an identity:
+    // from_any searches valid languages only.
+    assert Language.from_any("NOT_VALID") == .None
+    assert Language.from_any("Not valid") == .None
+    // Mod-added Vietnamese, any casing/spelling.
+    for name in ["Vietnamese", "vietnamese", "VIETNAMESE", "vi", "Tiếng Việt"] {
+        let lang = Language.from_any(name) ?? ENGLISH
+        assert lang.pak_stem() == "Vietnamese"
+        assert lang.display_name() == "Tiếng Việt"
+    }
+}
+
+test "table shape the port relies on" {
+    // The refined index bound (19) is the table length,
+    // and Eq/Ord/Hash by index agree with Rust's by-value
+    // impls because value == index on every row.
+    assert modforge_parse.data_tables.LANGUAGES.len() == 19
+    assert Language.all().len() == 19
+    let index = 0
+    for lang in Language.all() {
+        assert lang.value() == index
+        index += 1
+    }
+    // valid() is all() without the not-valid head.
+    assert Language.valid()[0].constant() == "CHINESE_SIMPLIFIED"
+    assert Language.all()[0].constant() == "NOT_VALID"
+    // ENGLISH is row 4 and the default.
+    assert ENGLISH.constant() == "ENGLISH"
+    assert ENGLISH.value() == 4
+    assert Language.default() == ENGLISH
+    // Ord follows value: table order is sorted order.
+    assert Ord.cmp(Language.all()[0], ENGLISH) == .Less
+    assert Ord.cmp(ENGLISH, Language.all()[18]) == .Less
+    assert Ord.cmp(ENGLISH, ENGLISH) == .Equal
+}
+
+test "from_iso_code covers the whole table" {
+    // Unlike from_any, from_iso_code searches all rows,
+    // including the not-valid entry's "n/a".
+    assert (Language.from_iso_code("n/a") ?? ENGLISH).constant() == "NOT_VALID"
+    assert (Language.from_iso_code("N/A") ?? ENGLISH).constant() == "NOT_VALID"
+    assert Language.from_iso_code("xx") == .None
+    assert Language.from_iso_code("") == .None
+    assert Language.from_iso_code(" en") == .None
+}
+
+test "normalize_identity matches the Rust original" {
+    assert normalize_identity("Chinese (Simplified)") == "chinese simplified"
+    assert normalize_identity("CHINESE_SIMPLIFIED") == "chinese simplified"
+    assert normalize_identity("  chinese--traditional  ") == "chinese traditional"
+    assert normalize_identity("__en__") == "en"
+    assert normalize_identity("") == ""
+    assert normalize_identity("   ") == ""
+    assert normalize_identity("Čeština") == "čeština"
+    assert normalize_identity("Tiếng Việt") == "tiếng việt"
+    assert normalize_identity("Русский") == "русский"
+    // Rust per-char to_lowercase: İ expands, Σ has no
+    // final-sigma context.
+    assert normalize_identity("İ") == "i\u{307}"
+    assert normalize_identity("ΣΣ") == "σσ"
+    // Rust trim strips Pattern_White_Space, not just ASCII.
+    assert normalize_identity("\u{85}en\u{2003}") == "en"
+    assert normalize_identity("\u{3000}en\u{3000}") == "en"
+    // …but not a BOM.
+    assert normalize_identity("\u{feff}en") == "\u{feff}en"
+    // Interior non-space whitespace is kept, not collapsed.
+    assert normalize_identity("a\t\tb") == "a\t\tb"
+}

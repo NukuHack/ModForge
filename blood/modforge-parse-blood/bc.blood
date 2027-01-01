@@ -1,0 +1,1378 @@
+/// Pure-Blood BC (block compression) decoders: BC1,
+/// BC2, BC3, BC4, BC5, BC6H and BC7, block data +
+/// dimensions -> tightly packed RGBA8 (`decode`), or
+/// RGBA f32 for BC6H (`decode_hdr`).
+///
+/// Why this file exists: Blood has no DDS/BC codec, so
+/// `tex.codec.decode_dds*` in this port was a typed
+/// refusal. The block formats themselves are small and
+/// fully specified (Microsoft's BC1–BC7 documentation),
+/// so the decode half is written here from the spec.
+/// Encoders are NOT here yet. BC7 (all 8 modes,
+/// partition tables in `bc7_partitions.blood`) and
+/// BC6H (all 14 modes + reserved, UF16 and SF16) are;
+/// their reserved modes decode to transparent black /
+/// zero RGB, as the reference decoder does.
+///
+/// Channel presentation matches what ModForge's Rust
+/// `decode_dds_mip_obj` (rusty_dds `decode_rgba8`, plus
+/// its post-processing) produced, so wiring this in is
+/// a drop-in:
+///
+/// - BC1: RGB565 endpoints; `c0 > c1` is the opaque
+///   4-colour mode, `c0 <= c1` is punch-through (index 3
+///   is transparent black). sRGB vs UNORM tagging does
+///   not change the decoded bytes.
+/// - BC2: explicit 4-bit alpha (expanded `n * 17`),
+///   colour block always 4-colour.
+/// - BC3: interpolated alpha block, colour block always
+///   4-colour.
+/// - BC4 UNORM: single channel presented as grey
+///   `(v, v, v, 255)` — ModForge's post-process; raw
+///   rusty_dds returned `(v, 0, 0, 255)`.
+/// - BC5 UNORM: `(r, g, 0, 255)`.
+/// - BC7: endpoints/indices as specified; alpha is
+///   255 in modes without alpha bits (0–3).
+/// - BC4/BC5 SNORM: ModForge avoided the wrapping 8-bit
+///   path and remapped the f32 decode with
+///   `round((clamp(v, -1, 1) + 1) * 127.5)`, blue pinned
+///   at 128. BC5 SNORM is therefore
+///   `(map(r), map(g), 128, 255)` and BC4 SNORM is
+///   `(map(r), 128, 128, 255)` (the f32 decode's green
+///   was 0). That BC4 green is a quirk of the Rust
+///   original, preserved here deliberately; changing it
+///   is a presentation decision, not a codec fix.
+///
+/// Rounding follows the reference decoder ModForge
+/// shipped against (bcdec, via rusty_dds): 565 expansion
+/// and colour interpolation use its integer formulas,
+/// BC3 alpha uses `(6*a + b + 1) / 7`-style truncation,
+/// and BC4/BC5 UNORM palettes use its fixed-point
+/// weights. SNORM palettes are the exact rationals
+/// `(w0*e0 + w1*e1) / (n * 127)` in f32, as rusty_dds'
+/// f32 path computed them, so the remap above lands on
+/// the same byte.
+///
+/// BC6H presentation: `decode_hdr` returns RGBA f32
+/// (alpha pinned 1.0 — BC6H carries none), exactly
+/// rusty_dds' `decode_rgba_f32` output that ModForge
+/// tonemapped for preview. `decode` refuses BC6H
+/// (`BcError.HdrFormat`) rather than silently
+/// tonemapping in the codec layer; the tonemap choice
+/// stays with the caller, as in Rust.
+///
+/// Wired into `tex.codec.decode_dds_mip_obj`: header
+/// via `tex.set`, mip payload slice, format label ->
+/// `bc.Format`, `BcError` -> `TexError.Dds`.
+namespace modforge_parse.tex.bc
+
+/// A BC format this module decodes.
+@derive(Copy, Eq, Show)
+pub enum Format {
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc4Unorm,
+    Bc4Snorm,
+    Bc5Unorm,
+    Bc5Snorm,
+    Bc6hUf16,
+    Bc6hSf16,
+    Bc7,
+}
+
+/// Why a decode refused. Never a partial image: either
+/// the whole `width * height * 4` RGBA8 buffer comes
+/// back or one of these does.
+@derive(Copy, Eq, Show)
+pub enum BcError {
+    /// Width or height was zero.
+    ZeroSize,
+    /// Fewer block bytes than the dimensions need.
+    /// Trailing bytes beyond `needed` are fine (a mip
+    /// chain payload can be passed whole).
+    Truncated { needed: u64, got: u64 },
+    /// Dimensions would allocate more than
+    /// `MAX_PIXELS` pixels of RGBA8.
+    TooLarge { width: u32, height: u32 },
+    /// BC6H handed to the RGBA8 `decode`; use
+    /// `decode_hdr` (the caller owns tonemapping).
+    HdrFormat,
+    /// A non-BC6H format handed to `decode_hdr`.
+    NotHdrFormat,
+}
+
+/// Allocation guard: 256M pixels = 1 GiB of RGBA8,
+/// the same order as ModForge's DDS payload cap.
+pub const MAX_PIXELS: u64 = 256 * 1024 * 1024
+
+pub fn BcError.message(e: BcError) -> str {
+    match e {
+        .ZeroSize => "image has zero size",
+        .Truncated { needed, got } =>
+            "truncated BC data: ${got} bytes, need ${needed}",
+        .TooLarge { width, height } =>
+            "image ${width}×${height} too large to decode",
+        .HdrFormat =>
+            "BC6H is HDR float data; decode_hdr + tonemap required",
+        .NotHdrFormat => "format is not BC6H HDR data",
+    }
+}
+
+pub fn Format.label(format: Format) -> str {
+    match format {
+        .Bc1 => "BC1",
+        .Bc2 => "BC2",
+        .Bc3 => "BC3",
+        .Bc4Unorm => "BC4 UNORM",
+        .Bc4Snorm => "BC4 SNORM",
+        .Bc5Unorm => "BC5 UNORM",
+        .Bc5Snorm => "BC5 SNORM",
+        .Bc6hUf16 => "BC6H UF16",
+        .Bc6hSf16 => "BC6H SF16",
+        .Bc7 => "BC7",
+    }
+}
+
+/// Compressed bytes per 4x4 block.
+pub fn Format.block_bytes(format: Format) -> u64 {
+    match format {
+        .Bc1 => 8,
+        .Bc4Unorm => 8,
+        .Bc4Snorm => 8,
+        _ => 16,
+    }
+}
+
+/// Block bytes a `width`x`height` image needs
+/// (dimensions round up to whole 4x4 blocks).
+pub fn required_len(format: Format, width: u32, height: u32) -> u64 {
+    let blocks_x = (width.to_u64() + 3) / 4
+    let blocks_y = (height.to_u64() + 3) / 4
+    blocks_x * blocks_y * format.block_bytes()
+}
+
+/// BC6H (either sign) is HDR float data: `decode_hdr`
+/// only, never the RGBA8 `decode`.
+pub fn Format.is_hdr(format: Format) -> bool {
+    format == .Bc6hUf16 || format == .Bc6hSf16
+}
+
+/// Decode `data` (at least `required_len` bytes; extra
+/// trailing bytes are ignored) to tightly packed
+/// RGBA8, row-major, `width * height * 4` bytes.
+/// Non-multiple-of-4 dimensions crop the edge blocks.
+/// BC6H refuses (`BcError.HdrFormat`); see
+/// `decode_hdr`.
+pub fn decode(
+    format: Format,
+    data: [u8],
+    width: u32,
+    height: u32,
+) -> Vec<u8> fails { BcError } {
+    if format.is_hdr() {
+        fail BcError.HdrFormat
+    }
+    if width == 0 || height == 0 {
+        fail BcError.ZeroSize
+    }
+    if width.to_u64() * height.to_u64() > MAX_PIXELS {
+        fail BcError.TooLarge { width, height }
+    }
+    let needed = required_len(format, width, height)
+    if data.len() < needed {
+        fail BcError.Truncated { needed, got: data.len() }
+    }
+    let out: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    let blocks_x = (width.to_u64() + 3) / 4
+    let blocks_y = (height.to_u64() + 3) / 4
+    let block_bytes = format.block_bytes()
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let at = (by * blocks_x + bx) * block_bytes
+            let block = data[at..at + block_bytes]
+            decode_block(format, block, mut out, width, bx * 4, by * 4)
+        }
+    }
+    out
+}
+
+/// Decode BC6H `data` to tightly packed RGBA f32,
+/// row-major, `width * height * 4` floats, alpha
+/// pinned 1.0 (BC6H has no alpha channel) — rusty_dds'
+/// `decode_rgba_f32` shape, ready for
+/// `tex.codec.tonemap_f32`. Same length/crop rules as
+/// `decode`; non-BC6H formats refuse
+/// (`BcError.NotHdrFormat`).
+pub fn decode_hdr(
+    format: Format,
+    data: [u8],
+    width: u32,
+    height: u32,
+) -> Vec<f32> fails { BcError } {
+    if !format.is_hdr() {
+        fail BcError.NotHdrFormat
+    }
+    if width == 0 || height == 0 {
+        fail BcError.ZeroSize
+    }
+    if width.to_u64() * height.to_u64() > MAX_PIXELS {
+        fail BcError.TooLarge { width, height }
+    }
+    let needed = required_len(format, width, height)
+    if data.len() < needed {
+        fail BcError.Truncated { needed, got: data.len() }
+    }
+    let signed = format == .Bc6hSf16
+    let out: Vec<f32> = []
+    for _ in 0..width.to_u64() * height.to_u64() * 4 {
+        out.push(0.0)
+    }
+    let blocks_x = (width.to_u64() + 3) / 4
+    let blocks_y = (height.to_u64() + 3) / 4
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let at = (by * blocks_x + bx) * 16
+            let px = bc6h_block(data[at..at + 16], signed)
+            for row in 0..4 {
+                let y = by * 4 + row
+                if y >= height.to_u64() {
+                    break
+                }
+                for col in 0..4 {
+                    let x = bx * 4 + col
+                    if x >= width.to_u64() {
+                        break
+                    }
+                    let src = (row * 4 + col) * 4
+                    let dst = (y * width.to_u64() + x) * 4
+                    out[dst] = px[src]
+                    out[dst + 1] = px[src + 1]
+                    out[dst + 2] = px[src + 2]
+                    out[dst + 3] = 1.0
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decode one 4x4 block into `out` at pixel origin
+/// (`x0`, `y0`), cropping at the image edges. The
+/// caller has already length-checked the block.
+priv fn decode_block(
+    format: Format,
+    block: [u8],
+    mut out: Vec<u8>,
+    width: u32,
+    x0: u64,
+    y0: u64,
+) {
+    // Palette of 16 RGBA pixels for this block.
+    let px: Vec<u8> = Vec.filled(64, 0)
+    match format {
+        .Bc1 => color_block(block, true, mut px),
+        .Bc2 => {
+            color_block(block[8..16], false, mut px)
+            for i in 0..16 {
+                let row = block[(i / 4) * 2].to_u64()
+                    | block[(i / 4) * 2 + 1].to_u64() << 8
+                px[i * 4 + 3] = ((row >> (4 * (i % 4))) & 0xf).to_u8() * 17
+            }
+        },
+        .Bc3 => {
+            color_block(block[8..16], false, mut px)
+            let alpha = alpha_palette(block[0], block[1])
+            let indices = indices48(block)
+            for i in 0..16 {
+                px[i * 4 + 3] = alpha[(indices >> (3 * i)) & 7]
+            }
+        },
+        .Bc4Unorm => {
+            let pal = channel_palette(block[0], block[1])
+            let indices = indices48(block)
+            for i in 0..16 {
+                let v = pal[(indices >> (3 * i)) & 7]
+                px[i * 4] = v
+                px[i * 4 + 1] = v
+                px[i * 4 + 2] = v
+                px[i * 4 + 3] = 255
+            }
+        },
+        .Bc4Snorm => {
+            let pal = snorm_palette(block[0], block[1])
+            let indices = indices48(block)
+            for i in 0..16 {
+                px[i * 4] = snorm_map(pal[(indices >> (3 * i)) & 7])
+                px[i * 4 + 1] = 128
+                px[i * 4 + 2] = 128
+                px[i * 4 + 3] = 255
+            }
+        },
+        .Bc5Unorm => {
+            let pr = channel_palette(block[0], block[1])
+            let pg = channel_palette(block[8], block[9])
+            let ir = indices48(block)
+            let ig = indices48(block[8..16])
+            for i in 0..16 {
+                px[i * 4] = pr[(ir >> (3 * i)) & 7]
+                px[i * 4 + 1] = pg[(ig >> (3 * i)) & 7]
+                px[i * 4 + 2] = 0
+                px[i * 4 + 3] = 255
+            }
+        },
+        .Bc5Snorm => {
+            let pr = snorm_palette(block[0], block[1])
+            let pg = snorm_palette(block[8], block[9])
+            let ir = indices48(block)
+            let ig = indices48(block[8..16])
+            for i in 0..16 {
+                px[i * 4] = snorm_map(pr[(ir >> (3 * i)) & 7])
+                px[i * 4 + 1] = snorm_map(pg[(ig >> (3 * i)) & 7])
+                px[i * 4 + 2] = 128
+                px[i * 4 + 3] = 255
+            }
+        },
+        .Bc7 => bc7_block(block, mut px),
+        // Unreachable: `decode` refuses BC6H up front.
+        .Bc6hUf16 => {},
+        .Bc6hSf16 => {},
+    }
+    let w = width.to_u64()
+    let height_px = out.len() / (w * 4)
+    for row in 0..4 {
+        let y = y0 + row
+        if y >= height_px {
+            break
+        }
+        for col in 0..4 {
+            let x = x0 + col
+            if x >= w {
+                break
+            }
+            let src = (row * 4 + col) * 4
+            let dst = (y * w + x) * 4
+            out[dst] = px[src]
+            out[dst + 1] = px[src + 1]
+            out[dst + 2] = px[src + 2]
+            out[dst + 3] = px[src + 3]
+        }
+    }
+}
+
+/// The 48 index bits of an 8-byte BC3-alpha/BC4 block
+/// (bytes 2..8, little-endian, 3 bits per pixel).
+priv fn indices48(block: [u8]) -> u64 {
+    let v: u64 = 0
+    for i in 0..6 {
+        v = v | block[2 + i].to_u64() << (8 * i)
+    }
+    v
+}
+
+/// BC1/BC2/BC3 colour block: two RGB565 endpoints and
+/// 2-bit indices. `punch_through` is BC1's mode select
+/// (`c0 <= c1` makes index 3 transparent); BC2/BC3
+/// colour blocks are always opaque 4-colour.
+priv fn color_block(block: [u8], punch_through: bool, mut px: Vec<u8>) {
+    let c0 = block[0].to_u64() | block[1].to_u64() << 8
+    let c1 = block[2].to_u64() | block[3].to_u64() << 8
+    let r0 = c0 >> 11 & 0x1f
+    let g0 = c0 >> 5 & 0x3f
+    let b0 = c0 & 0x1f
+    let r1 = c1 >> 11 & 0x1f
+    let g1 = c1 >> 5 & 0x3f
+    let b1 = c1 & 0x1f
+    // Four palette entries, RGBA each. Expansion and
+    // interpolation are the reference decoder's integer
+    // formulas (exact 565->888 rounding, thirds/halves
+    // rounded to nearest).
+    let pal: Vec<u8> = [
+        ((r0 * 527 + 23) >> 6).to_u8(),
+        ((g0 * 259 + 33) >> 6).to_u8(),
+        ((b0 * 527 + 23) >> 6).to_u8(),
+        255,
+        ((r1 * 527 + 23) >> 6).to_u8(),
+        ((g1 * 259 + 33) >> 6).to_u8(),
+        ((b1 * 527 + 23) >> 6).to_u8(),
+        255,
+        0, 0, 0, 255,
+        0, 0, 0, 255,
+    ]
+    if c0 > c1 || !punch_through {
+        pal[8] = (((2 * r0 + r1) * 351 + 61) >> 7).to_u8()
+        pal[9] = (((2 * g0 + g1) * 2763 + 1039) >> 11).to_u8()
+        pal[10] = (((2 * b0 + b1) * 351 + 61) >> 7).to_u8()
+        pal[12] = (((r0 + 2 * r1) * 351 + 61) >> 7).to_u8()
+        pal[13] = (((g0 + 2 * g1) * 2763 + 1039) >> 11).to_u8()
+        pal[14] = (((b0 + 2 * b1) * 351 + 61) >> 7).to_u8()
+    } else {
+        pal[8] = (((r0 + r1) * 1053 + 125) >> 8).to_u8()
+        pal[9] = (((g0 + g1) * 4145 + 1019) >> 11).to_u8()
+        pal[10] = (((b0 + b1) * 1053 + 125) >> 8).to_u8()
+        pal[15] = 0
+    }
+    let indices = block[4].to_u64()
+        | block[5].to_u64() << 8
+        | block[6].to_u64() << 16
+        | block[7].to_u64() << 24
+    for i in 0..16 {
+        let src = ((indices >> (2 * i)) & 3) * 4
+        px[i * 4] = pal[src]
+        px[i * 4 + 1] = pal[src + 1]
+        px[i * 4 + 2] = pal[src + 2]
+        px[i * 4 + 3] = pal[src + 3]
+    }
+}
+
+/// BC3 alpha palette: 8 entries interpolated between
+/// the endpoints (6 steps when `a0 > a1`, else 4 steps
+/// plus explicit 0 and 255).
+priv fn alpha_palette(a0: u8, a1: u8) -> Vec<u8> {
+    let x = a0.to_u64()
+    let y = a1.to_u64()
+    if x > y {
+        [
+            a0,
+            a1,
+            ((6 * x + y + 1) / 7).to_u8(),
+            ((5 * x + 2 * y + 1) / 7).to_u8(),
+            ((4 * x + 3 * y + 1) / 7).to_u8(),
+            ((3 * x + 4 * y + 1) / 7).to_u8(),
+            ((2 * x + 5 * y + 1) / 7).to_u8(),
+            ((x + 6 * y + 1) / 7).to_u8(),
+        ]
+    } else {
+        [
+            a0,
+            a1,
+            ((4 * x + y + 1) / 5).to_u8(),
+            ((3 * x + 2 * y + 1) / 5).to_u8(),
+            ((2 * x + 3 * y + 1) / 5).to_u8(),
+            ((x + 4 * y + 1) / 5).to_u8(),
+            0,
+            255,
+        ]
+    }
+}
+
+/// BC4/BC5 UNORM channel palette. Same shape as BC3
+/// alpha, but the reference decoder's fixed-point
+/// weights (round-to-nearest of the exact fraction)
+/// instead of BC3's truncating division — the two
+/// genuinely differ by a level on some endpoints, and
+/// each format keeps its own.
+priv fn channel_palette(a0: u8, a1: u8) -> Vec<u8> {
+    let x = a0.to_i64()
+    let y = a1.to_i64()
+    if x > y {
+        [
+            a0,
+            a1,
+            channel_lerp(x, y, 56173, 9363),
+            channel_lerp(x, y, 46812, 18724),
+            channel_lerp(x, y, 37450, 28086),
+            channel_lerp(x, y, 28086, 37450),
+            channel_lerp(x, y, 18724, 46812),
+            channel_lerp(x, y, 9363, 56173),
+        ]
+    } else {
+        [
+            a0,
+            a1,
+            channel_lerp(x, y, 52429, 13107),
+            channel_lerp(x, y, 39321, 26215),
+            channel_lerp(x, y, 26215, 39321),
+            channel_lerp(x, y, 13107, 52429),
+            0,
+            255,
+        ]
+    }
+}
+
+priv fn channel_lerp(x: i64, y: i64, wx: i64, wy: i64) -> u8 {
+    ((wx * x + wy * y + 32768) >> 16).to_u8()
+}
+
+/// BC4/BC5 SNORM channel palette in f32: endpoints are
+/// signed bytes clamped to -127 (the -128 code is
+/// unused), entries are the exact rationals over 127.
+priv fn snorm_palette(a0: u8, a1: u8) -> Vec<f32> {
+    let e0 = snorm_endpoint(a0)
+    let e1 = snorm_endpoint(a1)
+    if e0 > e1 {
+        [
+            snorm_lerp(e0, e1, 7, 0),
+            snorm_lerp(e0, e1, 0, 7),
+            snorm_lerp(e0, e1, 6, 1),
+            snorm_lerp(e0, e1, 5, 2),
+            snorm_lerp(e0, e1, 4, 3),
+            snorm_lerp(e0, e1, 3, 4),
+            snorm_lerp(e0, e1, 2, 5),
+            snorm_lerp(e0, e1, 1, 6),
+        ]
+    } else {
+        [
+            snorm_lerp5(e0, e1, 5, 0),
+            snorm_lerp5(e0, e1, 0, 5),
+            snorm_lerp5(e0, e1, 4, 1),
+            snorm_lerp5(e0, e1, 3, 2),
+            snorm_lerp5(e0, e1, 2, 3),
+            snorm_lerp5(e0, e1, 1, 4),
+            -1.0,
+            1.0,
+        ]
+    }
+}
+
+priv fn snorm_endpoint(a: u8) -> i64 {
+    let v = if a >= 128 { a.to_i64() - 256 } else { a.to_i64() }
+    if v < -127 { -127 } else { v }
+}
+
+priv fn snorm_lerp(e0: i64, e1: i64, w0: i64, w1: i64) -> f32 {
+    (w0 * e0 + w1 * e1).to_f32() / 889.0
+}
+
+priv fn snorm_lerp5(e0: i64, e1: i64, w0: i64, w1: i64) -> f32 {
+    (w0 * e0 + w1 * e1).to_f32() / 635.0
+}
+
+/// ModForge's SNORM presentation remap:
+/// `round((clamp(v, -1, 1) + 1) * 127.5)`.
+priv fn snorm_map(v: f32) -> u8 {
+    let clamped = std.f32.min(std.f32.max(v, -1.0), 1.0)
+    std.f32.round((clamped + 1.0) * 127.5).to_u8()
+}
+
+/// BC7 block decode, all 8 modes. Bit order is
+/// little-endian throughout: mode is the position of
+/// the first set bit, then partition/rotation/endpoint/
+/// p-bit/index fields follow in spec order. Endpoint
+/// precision per mode (RGB bits, alpha bits):
+/// 0:(4,0) 1:(6,0) 2:(5,0) 3:(7,0) 4:(5,6) 5:(7,8)
+/// 6:(7,7) 7:(5,5); modes 0,1,3,6,7 carry p-bits
+/// (shared per endpoint pair in mode 1, unique per
+/// endpoint otherwise). Interpolation weights are the
+/// spec tables for 2/3/4-bit indices, applied as
+/// `(a*(64-w) + b*w + 32) >> 6`.
+priv fn bc7_block(block: [u8], mut px: Vec<u8>) {
+    // Bit cursor over the 128-bit block: state is
+    // [low 64 bits, high 64 bits, next bit position].
+    let low: u64 = 0
+    let high: u64 = 0
+    for i in 0..8 {
+        low = low | block[i].to_u64() << (8 * i)
+        high = high | block[8 + i].to_u64() << (8 * i)
+    }
+    let state: Vec<u64> = [low, high, 0]
+    let mode: u64 = 0
+    while mode < 8 && bc7_read(mut state, 1) == 0 {
+        mode += 1
+    }
+    if mode >= 8 {
+        // Reserved mode: transparent black (px is
+        // already zeroed).
+        return
+    }
+    let num_partitions: u64 = 1
+    let partition: u64 = 0
+    if mode == 0 || mode == 1 || mode == 2 || mode == 3 || mode == 7 {
+        num_partitions = if mode == 0 || mode == 2 { 3 } else { 2 }
+        partition = bc7_read(mut state, if mode == 0 { 4 } else { 6 })
+    }
+    let num_endpoints = num_partitions * 2
+    let rotation: u64 = 0
+    let index_selection: u64 = 0
+    if mode == 4 || mode == 5 {
+        rotation = bc7_read(mut state, 2)
+        if mode == 4 {
+            index_selection = bc7_read(mut state, 1)
+        }
+    }
+    let rgb_bits = bc7_rgb_bits(mode)
+    let alpha_bits = bc7_alpha_bits(mode)
+    // Endpoints, flat RGBA x6.
+    let ep: Vec<u64> = []
+    for _ in 0..24 {
+        ep.push(0)
+    }
+    for channel in 0..3 {
+        for e in 0..num_endpoints {
+            ep[e * 4 + channel] = bc7_read(mut state, rgb_bits)
+        }
+    }
+    if alpha_bits > 0 {
+        for e in 0..num_endpoints {
+            ep[e * 4 + 3] = bc7_read(mut state, alpha_bits)
+        }
+    }
+    // P-bits: shift every component left one, then OR
+    // the p-bit into each component of the endpoint.
+    let has_pbits = mode == 0 || mode == 1 || mode == 3
+        || mode == 6 || mode == 7
+    if has_pbits {
+        for e in 0..num_endpoints {
+            for channel in 0..4 {
+                ep[e * 4 + channel] = ep[e * 4 + channel] << 1
+            }
+        }
+        if mode == 1 {
+            // One shared p-bit per endpoint pair.
+            let p0 = bc7_read(mut state, 1)
+            let p1 = bc7_read(mut state, 1)
+            for channel in 0..3 {
+                ep[channel] = ep[channel] | p0
+                ep[4 + channel] = ep[4 + channel] | p0
+                ep[8 + channel] = ep[8 + channel] | p1
+                ep[12 + channel] = ep[12 + channel] | p1
+            }
+        } else {
+            for e in 0..num_endpoints {
+                let p = bc7_read(mut state, 1)
+                for channel in 0..4 {
+                    ep[e * 4 + channel] = ep[e * 4 + channel] | p
+                }
+            }
+        }
+    }
+    // Expand endpoints to 8 bits: MSB to bit 7, then
+    // replicate the top bits into the revealed LSBs.
+    let pbit = if has_pbits { 1 } else { 0 }
+    for e in 0..num_endpoints {
+        let j = rgb_bits + pbit
+        for channel in 0..3 {
+            let v = ep[e * 4 + channel] << (8 - j)
+            ep[e * 4 + channel] = v | v >> j
+        }
+        let ja = alpha_bits + pbit
+        let v = ep[e * 4 + 3] << (8 - ja)
+        ep[e * 4 + 3] = v | v >> ja
+        if alpha_bits == 0 {
+            ep[e * 4 + 3] = 255
+        }
+    }
+    let index_bits = bc7_index_bits(mode)
+    let index_bits2: u64 = if mode == 4 {
+        3
+    } else if mode == 5 {
+        2
+    } else {
+        0
+    }
+    // Pass 1: primary indices (fix-up texels store one
+    // bit less; subset 0's fix-up is texel 0).
+    let indices: Vec<u64> = []
+    for i in 0..16 {
+        let subset = bc7_subset(num_partitions, partition, i)
+        let bits = if subset & 0x80 != 0 {
+            index_bits - 1
+        } else {
+            index_bits
+        }
+        indices.push(bc7_read(mut state, bits))
+    }
+    // Pass 2: secondary indices (modes 4/5) in texel
+    // order, interpolate, rotate.
+    for i in 0..16 {
+        let subset = bc7_subset(num_partitions, partition, i) & 3
+        let weight = bc7_weight(index_bits, indices[i])
+        let weight2: u64 = 0
+        if index_bits2 > 0 {
+            let bits2 = if i == 0 { index_bits2 - 1 } else { index_bits2 }
+            weight2 = bc7_weight(index_bits2, bc7_read(mut state, bits2))
+        }
+        let colour_weight = if index_selection == 1 { weight2 } else { weight }
+        let alpha_weight = if index_bits2 == 0 {
+            weight
+        } else if index_selection == 1 {
+            weight
+        } else {
+            weight2
+        }
+        let a = subset * 8
+        let rgba: Vec<u64> = [
+            bc7_interp(ep[a], ep[a + 4], colour_weight),
+            bc7_interp(ep[a + 1], ep[a + 5], colour_weight),
+            bc7_interp(ep[a + 2], ep[a + 6], colour_weight),
+            bc7_interp(ep[a + 3], ep[a + 7], alpha_weight),
+        ]
+        if rotation == 1 {
+            let t = rgba[3]
+            rgba[3] = rgba[0]
+            rgba[0] = t
+        } else if rotation == 2 {
+            let t = rgba[3]
+            rgba[3] = rgba[1]
+            rgba[1] = t
+        } else if rotation == 3 {
+            let t = rgba[3]
+            rgba[3] = rgba[2]
+            rgba[2] = t
+        }
+        px[i * 4] = rgba[0].to_u8()
+        px[i * 4 + 1] = rgba[1].to_u8()
+        px[i * 4 + 2] = rgba[2].to_u8()
+        px[i * 4 + 3] = rgba[3].to_u8()
+    }
+}
+
+/// Read `bits` (at most 8) little-endian bits at the
+/// cursor `state[2]` over the block halves in
+/// `state[0..2]`, advancing the cursor.
+priv fn bc7_read(mut state: Vec<u64>, bits: u64) -> u64 {
+    let pos = state[2]
+    let value = if pos < 64 {
+        let v = state[0] >> pos
+        if pos + bits > 64 {
+            v | state[1] << (64 - pos)
+        } else {
+            v
+        }
+    } else {
+        state[1] >> (pos - 64)
+    }
+    state[2] = pos + bits
+    value & ((1 << bits) - 1)
+}
+
+/// Subset index (plus 0x80 fix-up flag) for texel `i`
+/// (0..16, row-major) of a partition shape.
+priv fn bc7_subset(num_partitions: u64, partition: u64, i: u64) -> u64 {
+    if num_partitions == 1 {
+        if i == 0 { 128 } else { 0 }
+    } else if num_partitions == 2 {
+        PARTITIONS_2[partition * 16 + i].to_u64()
+    } else {
+        PARTITIONS_3[partition * 16 + i].to_u64()
+    }
+}
+
+priv fn bc7_rgb_bits(mode: u64) -> u64 {
+    match mode {
+        0 => 4,
+        1 => 6,
+        2 => 5,
+        3 => 7,
+        4 => 5,
+        5 => 7,
+        6 => 7,
+        _ => 5,
+    }
+}
+
+priv fn bc7_alpha_bits(mode: u64) -> u64 {
+    match mode {
+        4 => 6,
+        5 => 8,
+        6 => 7,
+        7 => 5,
+        _ => 0,
+    }
+}
+
+priv fn bc7_index_bits(mode: u64) -> u64 {
+    if mode == 0 || mode == 1 {
+        3
+    } else if mode == 6 {
+        4
+    } else {
+        2
+    }
+}
+
+/// Spec interpolation weights by index bit count.
+priv fn bc7_weight(bits: u64, index: u64) -> u64 {
+    if bits == 2 {
+        [0u64, 21, 43, 64][index]
+    } else if bits == 3 {
+        [0u64, 9, 18, 27, 37, 46, 55, 64][index]
+    } else {
+        [0u64, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64][index]
+    }
+}
+
+priv fn bc7_interp(a: u64, b: u64, weight: u64) -> u64 {
+    (a * (64 - weight) + b * weight + 32) >> 6
+}
+
+/// BC6H partition shapes (32 two-region sets, row-major
+/// texels, subset index plus 0x80 fix-up flag) — spec
+/// data, same table the reference decoder uses.
+priv const BC6H_PARTITIONS: [u8; 512] = [
+    128, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 129,
+    128, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 129,
+    128, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 129,
+    128, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 129,
+    128, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 129,
+    128, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 129,
+    128, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 129,
+    128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 129,
+    128, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 129,
+    128, 1, 129, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    128, 0, 0, 0, 0, 0, 0, 0, 129, 0, 0, 0, 1, 1, 1, 0,
+    128, 1, 129, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0,
+    128, 0, 129, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    128, 0, 0, 0, 1, 0, 0, 0, 129, 1, 0, 0, 1, 1, 1, 0,
+    128, 0, 0, 0, 0, 0, 0, 0, 129, 0, 0, 0, 1, 1, 0, 0,
+    128, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 129,
+    128, 0, 129, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0,
+    128, 0, 0, 0, 1, 0, 0, 0, 129, 0, 0, 0, 1, 1, 0, 0,
+    128, 1, 129, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0,
+    128, 0, 129, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0,
+    128, 0, 0, 1, 0, 1, 1, 1, 129, 1, 1, 0, 1, 0, 0, 0,
+    128, 0, 0, 0, 1, 1, 1, 1, 129, 1, 1, 1, 0, 0, 0, 0,
+    128, 1, 129, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0,
+    128, 0, 129, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0,
+]
+
+/// Endpoint bit counts per BC6H mode (internal mode
+/// 0..14): row 0 is endpoint W, rows 1..3 the delta
+/// endpoints' R/G/B precision.
+priv const BC6H_BITS: [[u64; 14]; 4] = [
+    [10, 7, 11, 11, 11, 9, 8, 8, 8, 6, 10, 11, 12, 16],
+    [5, 6, 5, 4, 4, 5, 6, 5, 5, 6, 10, 9, 8, 4],
+    [5, 6, 4, 5, 4, 5, 5, 6, 5, 6, 10, 9, 8, 4],
+    [5, 6, 4, 4, 5, 5, 5, 5, 6, 6, 10, 9, 8, 4],
+]
+
+/// One BC6H block -> 16 RGBA f32 pixels (alpha 1.0).
+/// Field order per mode follows the spec's bit layout
+/// (the same order bcdec_rs 0.2.1, MIT, reads them —
+/// the reference decoder rusty_dds mirrors; vectors in
+/// `bc_vectors_tests.blood` pin every mode, signed and
+/// unsigned, against it). Endpoints live flat in `ep`:
+/// channel (R=0, G=1, B=2) * 4 + endpoint (W, X, Y, Z);
+/// two-region modes use all four, single-region modes
+/// (internal 10..14) only W/X. Reserved mode patterns
+/// decode to zero RGB, per spec.
+priv fn bc6h_block(block: [u8], signed: bool) -> Vec<f32> {
+    let low: u64 = 0
+    let high: u64 = 0
+    for i in 0..8 {
+        low = low | block[i].to_u64() << (8 * i)
+        high = high | block[8 + i].to_u64() << (8 * i)
+    }
+    let state: Vec<u64> = [low, high, 0]
+    let ep: Vec<i64> = []
+    for _ in 0..12 {
+        ep.push(0)
+    }
+    let partition: u64 = 0
+    // Mode: 2 bits, plus 3 more when the first two
+    // exceed 1 (patterns 0b00/0b01 are modes 1/2 alone).
+    let pattern = bc6h_read(mut state, 2)
+    if pattern > 1 {
+        pattern = pattern | bc6h_read(mut state, 3) << 2
+    }
+    let mode: u64 = 0
+    match pattern {
+        // BC6H mode 1 (pattern 0b00).
+        0b00 => {
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 5)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 0
+        },
+        // BC6H mode 2 (pattern 0b01).
+        0b01 => {
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 5)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 5)
+            ep[0] = ep[0] | bc6h_read(mut state, 7)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 7)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 7)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 6)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 6)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 6)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 6)
+            ep[3] = ep[3] | bc6h_read(mut state, 6)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 1
+        },
+        // BC6H mode 3 (pattern 0b00010).
+        0b00010 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 5)
+            ep[0] = ep[0] | (bc6h_read(mut state, 1) << 10)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 4)
+            ep[4] = ep[4] | (bc6h_read(mut state, 1) << 10)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 4)
+            ep[8] = ep[8] | (bc6h_read(mut state, 1) << 10)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 2
+        },
+        // BC6H mode 4 (pattern 0b00110).
+        0b00110 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 4)
+            ep[0] = ep[0] | (bc6h_read(mut state, 1) << 10)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 5)
+            ep[4] = ep[4] | (bc6h_read(mut state, 1) << 10)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 4)
+            ep[8] = ep[8] | (bc6h_read(mut state, 1) << 10)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 4)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 4)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 3
+        },
+        // BC6H mode 5 (pattern 0b01010).
+        0b01010 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 4)
+            ep[0] = ep[0] | (bc6h_read(mut state, 1) << 10)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 4)
+            ep[4] = ep[4] | (bc6h_read(mut state, 1) << 10)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 5)
+            ep[8] = ep[8] | (bc6h_read(mut state, 1) << 10)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 4)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 4)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 4
+        },
+        // BC6H mode 6 (pattern 0b01110).
+        0b01110 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 9)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 9)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 9)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 5)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 5
+        },
+        // BC6H mode 7 (pattern 0b10010).
+        0b10010 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 8)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 8)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 8)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 6)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 6)
+            ep[3] = ep[3] | bc6h_read(mut state, 6)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 6
+        },
+        // BC6H mode 8 (pattern 0b10110).
+        0b10110 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 8)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 8)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 5)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 8)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 5)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 6)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 7
+        },
+        // BC6H mode 9 (pattern 0b11010).
+        0b11010 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 8)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 8)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 5)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 8)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 5)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 6)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[3] = ep[3] | bc6h_read(mut state, 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 8
+        },
+        // BC6H mode 10 (pattern 0b11110).
+        0b11110 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 6)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 4)
+            ep[11] = ep[11] | bc6h_read(mut state, 1)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 1)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 4)
+            ep[4] = ep[4] | bc6h_read(mut state, 6)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 5)
+            ep[10] = ep[10] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 2)
+            ep[6] = ep[6] | (bc6h_read(mut state, 1) << 4)
+            ep[8] = ep[8] | bc6h_read(mut state, 6)
+            ep[7] = ep[7] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 3)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 5)
+            ep[11] = ep[11] | (bc6h_read(mut state, 1) << 4)
+            ep[1] = ep[1] | bc6h_read(mut state, 6)
+            ep[6] = ep[6] | bc6h_read(mut state, 4)
+            ep[5] = ep[5] | bc6h_read(mut state, 6)
+            ep[7] = ep[7] | bc6h_read(mut state, 4)
+            ep[9] = ep[9] | bc6h_read(mut state, 6)
+            ep[10] = ep[10] | bc6h_read(mut state, 4)
+            ep[2] = ep[2] | bc6h_read(mut state, 6)
+            ep[3] = ep[3] | bc6h_read(mut state, 6)
+            partition = bc6h_read(mut state, 5).to_u64()
+            mode = 9
+        },
+        // BC6H mode 11 (pattern 0b00011).
+        0b00011 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 10)
+            ep[5] = ep[5] | bc6h_read(mut state, 10)
+            ep[9] = ep[9] | bc6h_read(mut state, 10)
+            mode = 10
+        },
+        // BC6H mode 12 (pattern 0b00111).
+        0b00111 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 9)
+            ep[0] = ep[0] | (bc6h_read(mut state, 1) << 10)
+            ep[5] = ep[5] | bc6h_read(mut state, 9)
+            ep[4] = ep[4] | (bc6h_read(mut state, 1) << 10)
+            ep[9] = ep[9] | bc6h_read(mut state, 9)
+            ep[8] = ep[8] | (bc6h_read(mut state, 1) << 10)
+            mode = 11
+        },
+        // BC6H mode 13 (pattern 0b01011).
+        0b01011 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 8)
+            ep[0] = ep[0] | (bc6h_read_r(mut state, 2) << 10)
+            ep[5] = ep[5] | bc6h_read(mut state, 8)
+            ep[4] = ep[4] | (bc6h_read_r(mut state, 2) << 10)
+            ep[9] = ep[9] | bc6h_read(mut state, 8)
+            ep[8] = ep[8] | (bc6h_read_r(mut state, 2) << 10)
+            mode = 12
+        },
+        // BC6H mode 14 (pattern 0b01111).
+        0b01111 => {
+            ep[0] = ep[0] | bc6h_read(mut state, 10)
+            ep[4] = ep[4] | bc6h_read(mut state, 10)
+            ep[8] = ep[8] | bc6h_read(mut state, 10)
+            ep[1] = ep[1] | bc6h_read(mut state, 4)
+            ep[0] = ep[0] | (bc6h_read_r(mut state, 6) << 10)
+            ep[5] = ep[5] | bc6h_read(mut state, 4)
+            ep[4] = ep[4] | (bc6h_read_r(mut state, 6) << 10)
+            ep[9] = ep[9] | bc6h_read(mut state, 4)
+            ep[8] = ep[8] | (bc6h_read_r(mut state, 6) << 10)
+            mode = 13
+        },
+        _ => {
+            // Reserved patterns: all-zero RGB.
+            let px: Vec<f32> = []
+            for _ in 0..16 {
+                px.push(0.0)
+                px.push(0.0)
+                px.push(0.0)
+                px.push(1.0)
+            }
+            return px
+        },
+    }
+    let two_region = mode < 10
+    let endpoints: u64 = if two_region { 4 } else { 2 }
+    let w_bits = BC6H_BITS[0][mode]
+    if signed {
+        for channel in 0..3 {
+            ep[channel * 4] = bc6h_extend_sign(ep[channel * 4], w_bits.to_i64())
+        }
+    }
+    // Delta endpoints sign-extend at their own
+    // precision (modes 10/11 store X explicitly, so
+    // only the signed form extends there).
+    if mode != 9 && mode != 10 || signed {
+        for e in 1..endpoints {
+            for channel in 0..3 {
+                let bits = BC6H_BITS[channel + 1][mode].to_i64()
+                ep[channel * 4 + e] = bc6h_extend_sign(
+                    ep[channel * 4 + e],
+                    bits,
+                )
+            }
+        }
+    }
+    // Delta transform: endpoint = (delta + W) masked to
+    // W's precision (then sign-extended when signed).
+    if mode != 9 && mode != 10 {
+        for e in 1..endpoints {
+            for channel in 0..3 {
+                ep[channel * 4 + e] = bc6h_transform_inverse(
+                    ep[channel * 4 + e],
+                    ep[channel * 4],
+                    w_bits.to_i64(),
+                    signed,
+                )
+            }
+        }
+    }
+    for e in 0..endpoints {
+        for channel in 0..3 {
+            ep[channel * 4 + e] = bc6h_unquantize(
+                ep[channel * 4 + e],
+                w_bits.to_i64(),
+                signed,
+            )
+        }
+    }
+    let px: Vec<f32> = []
+    for i in 0..16 {
+        let subset: u64 = 0
+        let fixup = false
+        if two_region {
+            let shape = BC6H_PARTITIONS[partition * 16 + i].to_u64()
+            subset = shape & 1
+            fixup = shape & 0x80 != 0
+        } else {
+            fixup = i == 0
+        }
+        let index_bits: u64 = if two_region { 3 } else { 4 }
+        if fixup {
+            index_bits -= 1
+        }
+        let index = bc6h_read(mut state, index_bits).to_u64()
+        let weight = bc7_weight(index_bits + if fixup { 1 } else { 0 }, index)
+        let a = subset * 2
+        for channel in 0..3 {
+            let v = bc6h_interp(
+                ep[channel * 4 + a],
+                ep[channel * 4 + a + 1],
+                weight.to_i64(),
+            )
+            px.push(half_to_f32(bc6h_finish(v, signed)))
+        }
+        px.push(1.0)
+    }
+    px
+}
+
+/// Read `bits` little-endian bits at the cursor,
+/// returned as i64 (endpoint fields are signed math).
+priv fn bc6h_read(mut state: Vec<u64>, bits: u64) -> i64 {
+    bc7_read(mut state, bits).to_i64()
+}
+
+/// Reversed-bit field (BC6H modes 13/14 W high bits).
+priv fn bc6h_read_r(mut state: Vec<u64>, bits: u64) -> i64 {
+    let v = bc6h_read(mut state, bits)
+    let out: i64 = 0
+    for _ in 0..bits {
+        out = out << 1 | v & 1
+        v >>= 1
+    }
+    out
+}
+
+priv fn bc6h_extend_sign(val: i64, bits: i64) -> i64 {
+    if val >= 1i64 << (bits - 1) {
+        val - (1i64 << bits)
+    } else {
+        val
+    }
+}
+
+priv fn bc6h_transform_inverse(
+    val: i64,
+    w: i64,
+    bits: i64,
+    signed: bool,
+) -> i64 {
+    let out = (val + w) & ((1i64 << bits) - 1)
+    if signed {
+        bc6h_extend_sign(out, bits)
+    } else {
+        out
+    }
+}
+
+/// Spec unquantization to the 16-bit endpoint range.
+priv fn bc6h_unquantize(val_in: i64, bits: i64, signed: bool) -> i64 {
+    let val = val_in
+    if !signed {
+        if bits >= 15 {
+            val
+        } else if val == 0 {
+            0
+        } else if val == (1i64 << bits) - 1 {
+            0xffff
+        } else {
+            ((val << 16) + 0x8000) >> bits
+        }
+    } else {
+        let sign: i64 = 1
+        if val < 0 {
+            sign = -1
+            val = -val
+        }
+        let unq = if val == 0 {
+            0
+        } else if val >= (1i64 << (bits - 1)) - 1 {
+            0x7fff
+        } else {
+            ((val << 15) + 0x4000) >> (bits - 1)
+        }
+        sign * unq
+    }
+}
+
+priv fn bc6h_interp(a: i64, b: i64, weight: i64) -> i64 {
+    (a * (64 - weight) + b * weight + 32) >> 6
+}
+
+/// Final scale to half-float bits: unsigned by 31/64,
+/// signed by 31/32 with sign bit.
+priv fn bc6h_finish(val: i64, signed: bool) -> u64 {
+    if !signed {
+        ((val * 31) >> 6).to_u64()
+    } else {
+        let scaled = if val < 0 {
+            -((-val * 31) >> 5)
+        } else {
+            (val * 31) >> 5
+        }
+        if scaled < 0 {
+            0x8000 | (-scaled).to_u64()
+        } else {
+            scaled.to_u64()
+        }
+    }
+}
+
+/// IEEE half bits -> f32, arithmetic form (exact:
+/// every half value is a dyadic rational f32 holds).
+priv fn half_to_f32(half: u64) -> f32 {
+    let sign = if half & 0x8000 != 0 { -1.0 } else { 1.0 }
+    let exp = (half >> 10) & 0x1f
+    let frac = (half & 0x3ff).to_f32()
+    if exp == 0x1f {
+        if frac == 0.0 {
+            sign * (1.0 / 0.0)
+        } else {
+            0.0 / 0.0
+        }
+    } else if exp == 0 {
+        sign * (frac / 1024.0) * std.f32.pow(2.0, -14.0)
+    } else {
+        sign * (1.0 + frac / 1024.0)
+            * std.f32.pow(2.0, exp.to_f32() - 15.0)
+    }
+}

@@ -1,0 +1,344 @@
+/// Texture backend, ported from
+/// `crates/modforge-parse/src/tex/mod.rs` in ModForge
+/// (Rust).
+///
+/// * `tex.kcd`       – Kingdom Come split-DDS loader
+///   (`x.dds`, `x.dds.1..N`, `x.dds.a`, `x.dds.1a..`)
+/// * `tex.convert`   – KCD texture -> TIFF / raw DDS
+///   pipeline (port of `KCDTextureExporter`)
+/// * `tex.codec`     – plain DDS decode / encode helpers
+///   (icons, imports)
+/// * `tex.replace`   – replace-in-place plan/apply
+///   (encode, confirm, backup)
+/// * `tex.set`       – typed split-set unit: part kinds,
+///   header/format detection, diagnosis, disassembly
+/// * `tex.thumbnail` – list thumbnails: smallest-mip
+///   decode (split main part alone) + bounded LRU cache
+///
+/// BLOCKED: all BCn codec work. Rust delegated it to
+/// `rusty_dds`; Blood has no DDS container and no
+/// BC1–BC7 codec, so decode/encode entry points are
+/// typed refusals (`tex.codec.DdsUnavailable`, aligned
+/// with the seam `image.blood` already carries) and
+/// everything that does not need pixels — naming,
+/// header/format detection, set diagnosis, split
+/// disassembly/reassembly, replace planning, thumbnail
+/// sizing/cache, convert pipeline shape — is ported
+/// faithfully around that seam. When a BC codec lands
+/// (or the Rust one is FFI'd in), only the seam
+/// functions change.
+///
+/// Differences from the Rust original:
+/// - `TexError.Dds`/`TexError.Tiff` carry the message
+///   text where Rust carried the typed `rusty_dds` /
+///   `tiff` error (same choice `error.blood` made for
+///   its `Tex` variant); `display` text is identical.
+/// - The assembled `Dds` type is this port's own
+///   (header bytes verbatim + payload) where Rust
+///   re-exported `rusty_dds::Dds`. Writing it back is
+///   byte-identical to the assembled input; `rusty_dds`
+///   could normalize header fields on write.
+/// - Paths are `str` (Blood paths are UTF-8); Rust
+///   `PathBuf` could carry non-UTF8 names, which the
+///   display-lossy call sites already mangled.
+namespace modforge_parse.tex
+
+@derive(Eq, Show)
+pub enum TexError {
+    Io { error: std.sys.IoError },
+    Dds { message: str },
+    Tiff { message: str },
+    Msg { message: str },
+}
+
+pub fn TexError.msg(move message: str) -> TexError {
+    .Msg { message }
+}
+
+pub fn TexError.display(e: TexError) -> str {
+    match e {
+        .Io { error } => "I/O error: ${io_display(error)}",
+        .Dds { message } => "DDS error: ${message}",
+        .Tiff { message } => "TIFF error: ${message}",
+        .Msg { message } => message.clone(),
+    }
+}
+
+/// Rust rendered the OS error string; Blood's `IoError`
+/// carries kind + path, so that is what renders.
+pub fn io_display(error: std.sys.IoError) -> str {
+    "${error.kind} at ${error.path}"
+}
+
+/// Wrap a `util.write_atomic` failure the way Rust's
+/// `?` into `TexError` did (io errors stay `Io`, the
+/// folder-in-the-way message stays a plain message).
+pub fn write_atomic(path: str, bytes: [u8]) -> ()
+    needs { std.sys.Fs, std.sys.Random }
+    fails { TexError }
+{
+    modforge_parse.util.write_atomic(path, bytes) catch {
+        std.sys.IoError { kind, path: named } => fail .Io {
+            error: std.sys.IoError { kind, path: named },
+        }
+        std.os.Errno { .. } => fail TexError.msg(
+            "I/O error writing ${path} (random source failed)",
+        )
+        modforge_parse.util.FolderInWay { path: folder } =>
+            fail TexError.msg(
+                "cannot write ${folder}: a folder is in the way",
+            )
+    }
+}
+
+/// Assembled DDS (GUI export/compare hold one): header
+/// bytes verbatim (magic + 124-byte header, + DX10
+/// extension when present) and the full mip payload,
+/// largest mip first. Mirrors the shape of Rust's
+/// `rusty_dds::Dds` (`header`, `header10`, `data`) with
+/// the two header pieces kept as one byte string.
+@derive(Eq, Show)
+pub struct Dds {
+    pub header_bytes: Vec<u8> = [],
+    pub data: Vec<u8> = [],
+}
+
+/// Header facts, when the header parses.
+pub fn Dds.header(dds: Dds) -> Option<modforge_parse.tex.set.HeaderInfo> {
+    modforge_parse.tex.set.parse_header(
+        dds.header_bytes,
+        dds.header_bytes.len() + dds.data.len(),
+        false,
+    )
+}
+
+pub fn Dds.width(dds: Dds) -> u32 {
+    match dds.header() {
+        .Some(info) => info.width,
+        .None => 0,
+    }
+}
+
+pub fn Dds.height(dds: Dds) -> u32 {
+    match dds.header() {
+        .Some(info) => info.height,
+        .None => 0,
+    }
+}
+
+/// Declared mip count, 1 when the header claims none
+/// (Rust `header.mip_map_count.unwrap_or(1).max(1)`).
+pub fn Dds.mip_count(dds: Dds) -> u32 {
+    match dds.header() {
+        .Some(info) => {
+            let mips = info.mips ?? 1
+            if mips < 1 { 1 } else { mips }
+        },
+        .None => 1,
+    }
+}
+
+/// The whole file: header bytes + payload.
+pub fn Dds.to_bytes(dds: Dds) -> Vec<u8> {
+    let out = dds.header_bytes.clone()
+    out.push_bytes(dds.data)
+    out
+}
+
+/// One texture conversion, file or folder, either
+/// direction — the single dispatch the GUI page and the
+/// `tex` CLI both format (they used to each re-derive
+/// dir-vs-file, the output file-vs-folder extension
+/// rule, and the direction match, with two direction
+/// enums). Batch entries carry their own outcome:
+/// `(path, written)` or `(path, error message)`.
+@derive(Eq, Show)
+pub enum TexOutcome {
+    Single(Vec<str>),
+    Batch(Vec<(str, Result<Vec<str>, TexError>)>),
+}
+
+/// Run `direction` on `input`: a folder converts in
+/// batch (`output` is the output folder, `.None` =
+/// beside the input; `recursive` descends), a file
+/// converts singly (`output` with a
+/// direction-appropriate extension — `.dds` importing,
+/// `.tif`/`.tiff`/`.png`/`.tga` exporting — is the
+/// output file, any other `output` is its folder,
+/// `.None` = beside the input). `opts.output` is
+/// overwritten for single files; batch ignores it. A
+/// missing input is an error, never empty success.
+pub fn run(
+    direction: modforge_parse.image.KcdDirection,
+    input: str,
+    output: Option<str>,
+    mut opts: modforge_parse.tex.convert.Options,
+    recursive: bool,
+) -> TexOutcome
+    needs { std.sys.Fs, std.sys.Random }
+    fails { TexError }
+{
+    if is_dir(input) {
+        let results = match direction {
+            .Importer => modforge_parse.tex.convert.import_batch(
+                input,
+                output,
+                opts,
+                recursive,
+            )?,
+            .Exporter => modforge_parse.tex.convert.batch(
+                input,
+                output,
+                opts,
+                recursive,
+            )?,
+        }
+        return .Batch(move results)
+    }
+    if !is_file(input) {
+        fail TexError.msg(
+            "Input path is not a file or a directory: ${input}",
+        )
+    }
+    opts.output = match output {
+        .Some(out) if output_is_file(direction, out) =>
+            modforge_parse.tex.convert.Output.File(out.clone()),
+        .Some(out) => modforge_parse.tex.convert.Output.Dir(out.clone()),
+        .None => modforge_parse.tex.convert.Output.BesideInput,
+    }
+    let written = match direction {
+        .Importer => modforge_parse.tex.convert.import(input, opts)?,
+        .Exporter => modforge_parse.tex.convert.convert(input, opts)?,
+    }
+    .Single(move written)
+}
+
+priv fn output_is_file(
+    direction: modforge_parse.image.KcdDirection,
+    out: str,
+) -> bool {
+    let ext = modforge_parse.util.extension_of(out) ?? return false
+    match direction {
+        .Importer => std.text.eq_ignore_ascii_case(ext, "dds"),
+        .Exporter =>
+            std.text.eq_ignore_ascii_case(ext, "tif")
+                || std.text.eq_ignore_ascii_case(ext, "tiff")
+                || std.text.eq_ignore_ascii_case(ext, "png")
+                || std.text.eq_ignore_ascii_case(ext, "tga"),
+    }
+}
+
+// ── Path helpers shared by the tex submodules ────────────────
+// Rust used `Path`/`PathBuf`; these are the exact
+// spellings the tex code relied on, over `str` paths
+// with `/` separators.
+
+pub fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let statted: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    statted
+}
+
+/// `Path::is_dir` (follows symlinks).
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.kind == .Dir,
+        .None => false,
+    }
+}
+
+/// `Path::is_file` (follows symlinks).
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.kind == .File,
+        .None => false,
+    }
+}
+
+/// `Path::exists` (follows symlinks; a dangling link
+/// does not exist).
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    stat_opt(path) is .Some(_)
+}
+
+/// Join `name` under `base` with one `/`.
+pub fn join_path(base: str, name: str) -> str {
+    if base.is_empty() {
+        name.clone()
+    } else if base.ends_with("/") {
+        "${base}${name}"
+    } else {
+        "${base}/${name}"
+    }
+}
+
+/// Parent directory spelling, or `.None` for the root.
+/// Rust `Path::parent`: `a/b` -> `a`, `/a` -> `/`,
+/// `a` -> `Some("")`, `/` -> `None`. The empty parent
+/// is spelled `.Some("")` here too; callers skip it.
+pub fn parent_of(path: str) -> Option<str> {
+    if path == "/" {
+        return .None
+    }
+    let trimmed = trim_trailing_slashes(path)
+    let found: Option<u64> = try trimmed.rfind("/")
+    if found is .Some(i) {
+        if i == 0 {
+            .Some("/")
+        } else {
+            .Some(trimmed[..i].clone())
+        }
+    } else {
+        .Some("")
+    }
+}
+
+priv fn trim_trailing_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path[end - 1..end] == "/" {
+        end -= 1
+    }
+    path[..end].clone()
+}
+
+/// File name component, or `.None` when the path ends
+/// in `..` or is the root (Rust `Path::file_name`).
+pub fn file_name_of(path: str) -> Option<str> {
+    let trimmed = trim_trailing_slashes(path)
+    if trimmed.is_empty() || trimmed == "/" || trimmed == ".." {
+        return .None
+    }
+    let found: Option<u64> = try trimmed.rfind("/")
+    let name = if found is .Some(i) {
+        trimmed[i + 1..].clone()
+    } else {
+        trimmed
+    }
+    if name == ".." {
+        .None
+    } else {
+        .Some(name)
+    }
+}
+
+/// Rust `Path::with_extension`: replace the file name's
+/// extension (a leading dot is not an extension), or
+/// add one when there is none.
+pub fn with_extension(path: str, ext: str) -> str {
+    let slash: Option<u64> = try path.rfind("/")
+    let name_start = if slash is .Some(i) { i + 1 } else { 0 }
+    let name = path[name_start..]
+    let dot: Option<u64> = try name.rfind(".")
+    if dot is .Some(i) && i > 0 {
+        "${path[..name_start + i]}.${ext}"
+    } else {
+        "${path}.${ext}"
+    }
+}
+
+/// Rust `Path::with_file_name`.
+pub fn with_file_name(path: str, name: str) -> str {
+    match parent_of(path) {
+        .Some(parent) if !parent.is_empty() => join_path(parent, name),
+        _ => name.clone(),
+    }
+}

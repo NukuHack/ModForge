@@ -1,0 +1,692 @@
+/// Generated-input property tests: deterministic PRNG
+/// (seeded LCG, same family as the cfg fixpoint test)
+/// drives thousands of synthetic documents/entry sets
+/// through the round-trip surfaces and asserts the
+/// invariants each module promises:
+///
+/// - cfg: render fixpoint, byte-render stability,
+///   unedited byte-exactness on clean documents,
+///   set/remove visibility after reparse.
+/// - xml trivia: unedited byte-exact, attribute edits
+///   patch only that value, insert/delete child keeps
+///   siblings' bytes.
+/// - json trivia: unedited byte-exact, edited
+///   diff-sync reparses to the edited model.
+/// - pak: write/read round-trip, verify_pak,
+///   deterministic bytes across writes and shuffles.
+/// - archive guards: generated hostile names never
+///   escape the staging base via safe_join/safe_name.
+///
+/// A failure reproduces from the seed alone: the LCG
+/// sequence is fixed, so the failing case index in the
+/// assertion order identifies the input.
+namespace modforge_parse.property_tests
+
+// Not @derive(Copy): the state must advance in place
+// through `mut` parameters; a copy would replay the
+// same sequence. (lint[unmarked_copy] advice noted.)
+priv struct Rng {
+    state: u64,
+}
+
+priv fn Rng.new(seed: u64) -> Rng {
+    Rng { state: seed % 2147483648 }
+}
+
+priv fn Rng.next(mut rng: Rng) -> u64 {
+    rng.state = (rng.state * 1103515245 + 12345) % 2147483648
+    rng.state / 65536
+}
+
+priv fn Rng.below(mut rng: Rng, n: u64) -> u64 {
+    rng.next() % n
+}
+
+priv fn Rng.chance(mut rng: Rng, pct: u64) -> bool {
+    rng.below(100) < pct
+}
+
+priv fn Rng.pick(mut rng: Rng, items: [str]) -> str {
+    items[rng.below(items.len())].clone()
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    std.text.into_bytes(text.clone()).into_vec()
+}
+
+// ── cfg ───────────────────────────────────────────────
+
+priv fn gen_cfg_line(mut rng: Rng, clean: bool, blocks: bool) -> str {
+    let keys = [
+        "r_VSync", "wh_sys_PreferredDB", "sys_spec", "g_godMode",
+        "r_MotionBlur", "e_Dissolve", "a", "Key_1", "x.y", "con_restricted",
+    ]
+    let values = [
+        "0", "1", "0.3", "XML", "hello world", "", "-1", "1e5",
+        "\"quoted\"", "'single'", "a=b", "path/to/file", "don't",
+        "http://example", "1;2", "  padded  ", "tab\there",
+    ]
+    let roll = rng.below(100)
+    if roll < 55 {
+        let line = rng.pick(keys)
+        line.push(rng.pick(["=", " = ", "= ", " =", "\t=\t", " "]))
+        line.push(rng.pick(values))
+        if rng.chance(35) {
+            line.push(rng.pick([" ; ", "; ", " -- ", " ;; "]))
+            line.push(rng.pick(["note", "keep me", "x = y", ""]))
+        } else if !clean && rng.chance(20) {
+            line.push(rng.pick([" // ", " # "]))
+            line.push(rng.pick(["invalid marker", "note"]))
+        }
+        line
+    } else if roll < 65 {
+        let line = rng.pick(["; ", ";; ", "-- "])
+        line.push(rng.pick(["comment", "r_VSync = 9", "", "  spaced"]))
+        line
+    } else if roll < 70 && !clean {
+        let line = rng.pick(["// ", "# "])
+        line.push(rng.pick(["invalid", "key = 1"]))
+        line
+    } else if roll < 78 {
+        rng.pick(["", "   ", "\t"])
+    } else if roll < 86 {
+        let line = "bind "
+        line.push(rng.pick(["f1", "6", "mouse1", "lctrl"]))
+        line.push(" ")
+        line.push(rng.pick(["t_scale 0.3", "jump", "g_godMode 1"]))
+        if rng.chance(30) {
+            line.push(rng.pick([" ; slow-mo", " -- note"]))
+        }
+        line
+    } else if roll < 93 {
+        if blocks {
+            rng.pick([
+                "weird line", "/* block start", "inside = block", "*/",
+                "key==double", "=orphan", "key =", "  indented = 1",
+                "exec userconfig.cfg", "[section]",
+            ])
+        } else {
+            // No block pieces: an unclosed /* would
+            // swallow a setting appended by set(), in
+            // Rust exactly as here — generator artifact,
+            // not a round-trip break.
+            rng.pick([
+                "weird line", "key==double", "=orphan", "key =",
+                "  indented = 1", "exec userconfig.cfg", "[section]",
+            ])
+        }
+    } else {
+        let line = ";"
+        line.push(rng.pick(keys))
+        line.push(" = ")
+        line.push(rng.pick(values))
+        line
+    }
+}
+
+priv fn gen_cfg_doc(mut rng: Rng, clean: bool, blocks: bool) -> str {
+    let text = ""
+    if rng.chance(15) {
+        text.push("\u{feff}")
+    }
+    let lines = 1 + rng.below(30)
+    for i in 0..lines {
+        text.push(gen_cfg_line(mut rng, clean, blocks))
+        if i + 1 < lines || rng.chance(80) {
+            text.push(rng.pick(["\n", "\n", "\r\n"]))
+        }
+    }
+    text
+}
+
+test "property cfg render fixpoint and byte stability" {
+    let rng = Rng.new(0xC0FFEE)
+    for _case in 0..2000 {
+        let text = gen_cfg_doc(mut rng, false, true)
+        let rendered = modforge_parse.cfg.CfgDocument.parse(text).render()
+        assert modforge_parse.cfg.CfgDocument.parse(rendered).render()
+            == rendered
+        let bytes = modforge_parse.cfg.CfgDocument.parse_bytes(
+            bytes_of(text),
+        ).render_bytes()?
+        let again = modforge_parse.cfg.CfgDocument.parse_bytes(
+            bytes,
+        ).render_bytes()?
+        assert again == bytes
+    }
+}
+
+test "property cfg clean documents are byte exact unedited" {
+    let rng = Rng.new(0xBADC0DE)
+    for _case in 0..1000 {
+        let text = gen_cfg_doc(mut rng, true, true)
+        let bytes = bytes_of(text)
+        let doc = modforge_parse.cfg.CfgDocument.parse_bytes(bytes)
+        assert doc.is_unedited()
+        assert doc.render_bytes()? == bytes
+    }
+}
+
+test "property cfg set and remove survive reparse" {
+    let rng = Rng.new(0xFEED)
+    for _case in 0..500 {
+        let text = gen_cfg_doc(mut rng, false, false)
+        let doc = modforge_parse.cfg.CfgDocument.parse(text)
+        let value = rng.pick(["0", "1", "XML", "hello"])
+        doc.set("prop_test_key", value, .None)
+        let reparsed = modforge_parse.cfg.CfgDocument.parse(doc.render())
+        assert reparsed.get("prop_test_key") == .Some(value.clone())
+        reparsed.remove("prop_test_key")
+        let again = modforge_parse.cfg.CfgDocument.parse(reparsed.render())
+        assert again.get("prop_test_key") is .None
+    }
+}
+
+// ── archive guards ────────────────────────────────────
+
+priv fn gen_hostile_name(mut rng: Rng) -> str {
+    let parts = [
+        "..", ".", "...", "a", "Data", "CON", "con.txt", "nul",
+        "file.txt", "", " ", "x ", "y.", "C:", "a:b", "com1",
+        "lpt9.txt", "..\\", "....", ".hidden", "üñïçødé", "a b",
+        "aux", "prn.pak", "conin$", "..;", "e\u{301}",
+    ]
+    let name = ""
+    if rng.chance(20) {
+        name.push(rng.pick(["/", "\\", "//", "\\\\", "C:\\", "C:/"]))
+    }
+    let count = 1 + rng.below(5)
+    for i in 0..count {
+        if i > 0 {
+            name.push(rng.pick(["/", "\\", "//", "/./", "\\..\\"]))
+        }
+        name.push(rng.pick(parts))
+    }
+    if rng.chance(15) {
+        name.push(rng.pick(["/", "\\", "/..", "\\.."]))
+    }
+    name
+}
+
+test "property safe_join never escapes base" {
+    let rng = Rng.new(0x5AFE)
+    let base = "Mods/staging"
+    for _case in 0..5000 {
+        let name = gen_hostile_name(mut rng)
+        match modforge_parse.pak.safe_join(base, name) {
+            .Some(joined) => {
+                assert joined == base
+                    || joined.starts_with("Mods/staging/")
+                // No surviving traversal or separator games.
+                assert !joined.contains("\\")
+                for part in joined.split("/") {
+                    assert part != ".."
+                }
+            },
+            .None => {},
+        }
+        // safe_name: a single component, never empty,
+        // never a traversal or separator carrier.
+        let safe = modforge_parse.archive.safe_name(name)
+        assert !safe.is_empty()
+        assert safe != "." && safe != ".."
+        assert !safe.contains("/") && !safe.contains("\\")
+        assert !safe.starts_with(".")
+    }
+}
+
+// ── xml trivia ────────────────────────────────────────
+
+priv fn gen_xml_attrs(mut rng: Rng, count: u64, allow_id: bool) -> str {
+    let names = ["id", "name", "x", "y", "class", "data-v", "xml:lang"]
+    let values = [
+        "1", "hello", "a &amp; b", "&lt;tag&gt;", "üñï", "",
+        " spaced ", "a&gt;b", "&#65;&#x42;", "it's", "say &quot;hi&quot;",
+    ]
+    let out = ""
+    let used: Vec<str> = []
+    for _i in 0..count {
+        let name = rng.pick(names)
+        if used.contains(name) || (!allow_id && name == "id") {
+            continue
+        }
+        used.push(name.clone())
+        out.push(rng.pick([" ", "  ", "\n\t", " \t "]))
+        out.push(name)
+        out.push(rng.pick(["=", " = ", "= ", " ="]))
+        let value = rng.pick(values)
+        if value.contains("&quot;") || rng.chance(70) {
+            out.push("\"")
+            out.push(value)
+            out.push("\"")
+        } else {
+            out.push("'")
+            out.push(value.replace("it's", "it&apos;s"))
+            out.push("'")
+        }
+    }
+    out
+}
+
+priv fn gen_xml_node(mut rng: Rng, depth: u64) -> str {
+    let tags = ["item", "row", "a", "b-c", "ns:thing", "x1", "deep"]
+    let roll = rng.below(100)
+    if depth > 0 && roll < 55 {
+        let tag = rng.pick(tags)
+        let out = "<"
+        out.push(tag)
+        out.push(gen_xml_attrs(mut rng, rng.below(3), true))
+        if rng.chance(25) {
+            out.push(rng.pick(["/>", " />", "\n/>"]))
+            return out
+        }
+        out.push(">")
+        let kids = rng.below(4)
+        for _k in 0..kids {
+            out.push(gen_xml_node(mut rng, depth - 1))
+        }
+        out.push("</")
+        out.push(tag)
+        out.push(rng.pick([">", " >", "\n>"]))
+        out
+    } else if roll < 70 {
+        rng.pick([
+            "text", "a &amp; b", "&lt;notatag&gt;", "  spaced  ",
+            "line1\nline2", "üñïçødé", "&#233;", "", "\n\t",
+            "5 &gt; 3", "it's fine", "say \"hi\"",
+        ])
+    } else if roll < 80 {
+        let out = "<!-- "
+        out.push(rng.pick(["note", "a > b", "x = 1", "", "multi\nline"]))
+        out.push(" -->")
+        out
+    } else if roll < 88 {
+        let out = "<![CDATA["
+        out.push(rng.pick(["raw <xml> & stuff", "a]]b", "", "x > y"]))
+        out.push("]]>")
+        out
+    } else if roll < 95 {
+        let out = rng.pick(["<?go ", "<?target "])
+        out.push(rng.pick(["now", "a=b", ""]))
+        out.push("?>")
+        out
+    } else {
+        rng.pick(["\n", "\n\t", " ", "\r\n"])
+    }
+}
+
+priv fn gen_xml_doc(mut rng: Rng) -> (str, str, str) {
+    // (prefix, root, suffix); root always carries
+    // id="root0" and keepA/keepB marker children so
+    // edits have something exact to preserve.
+    let prefix = ""
+    if rng.chance(40) {
+        prefix.push(rng.pick([
+            "<?xml version=\"1.0\"?>\n",
+            "<?xml version='1.0' encoding='UTF-8'?>\r\n",
+            "<?xml version=\"1.1\" standalone=\"yes\"?>",
+        ]))
+    }
+    if rng.chance(30) {
+        prefix.push(rng.pick(["<!-- before -->\n", "<?pi data?>\n"]))
+    }
+    if rng.chance(10) {
+        prefix.push("<!DOCTYPE root>\n")
+    }
+    let root = "<root id=\"root0\""
+    root.push(gen_xml_attrs(mut rng, rng.below(3), false))
+    root.push(">")
+    root.push(rng.pick(["\n\t", "", "\r\n"]))
+    root.push("<keepA a=\"1\">textA</keepA>")
+    let kids = rng.below(5)
+    for _k in 0..kids {
+        root.push(gen_xml_node(mut rng, 3))
+    }
+    root.push("<keepB/>")
+    root.push(rng.pick(["\n", "", "\r\n"]))
+    root.push("</root>")
+    let suffix = rng.pick(["", "\n", "<!-- tail -->", "\r\n"])
+    (prefix, root, suffix)
+}
+
+
+priv fn root_of(
+    doc: modforge_parse.xml.trivia.TriviaDoc,
+) -> modforge_parse.xml.trivia.TriviaElement {
+    match doc.root() {
+        .Some(root) => root,
+        .None => {
+            assert false
+            let fallback: Option<modforge_parse.xml.trivia.TriviaElement> =
+                try modforge_parse.xml.trivia.TriviaElement.new("missing")
+            match fallback {
+                .Some(el) => el,
+                .None => root_of(doc),
+            }
+        },
+    }
+}
+
+test "property xml trivia unedited byte exact" {
+    let rng = Rng.new(0x9911)
+    for _case in 0..1000 {
+        let (prefix, root, suffix) = gen_xml_doc(mut rng)
+        let text = prefix
+        text.push(root)
+        text.push(suffix)
+        let doc = modforge_parse.xml.trivia.TriviaDoc.parse_str(text)?
+        assert doc.render() == text
+        assert doc.render_bytes() == bytes_of(text)
+        let by_bytes = modforge_parse.xml.trivia.TriviaDoc.parse_bytes(
+            bytes_of(text),
+        )?
+        assert by_bytes.render_bytes() == bytes_of(text)
+    }
+}
+
+test "property xml trivia attr edit patches only value" {
+    let rng = Rng.new(0xA77E)
+    for _case in 0..500 {
+        let (prefix, root, suffix) = gen_xml_doc(mut rng)
+        let text = prefix.clone()
+        text.push(root)
+        text.push(suffix)
+        let doc = modforge_parse.xml.trivia.TriviaDoc.parse_str(text)?
+        let root_el = root_of(doc)
+        let new_value = rng.pick([
+            "root1", "a & b", "<x>", "say \"hi\"", "it's", "üñï", "",
+        ])
+        root_el.set_attr("id", new_value)?
+        assert doc.set_root(move root_el)
+        let rendered = doc.render()
+        assert rendered.starts_with(prefix)
+        assert rendered.ends_with(suffix)
+        assert rendered.contains("<keepA a=\"1\">textA</keepA>")
+        assert rendered.contains("<keepB/>")
+        let reparsed = modforge_parse.xml.trivia.TriviaDoc.parse_str(
+            rendered,
+        )?
+        let new_root = root_of(reparsed)
+        assert new_root.attr("id") == .Some(new_value.clone())
+    }
+}
+
+test "property xml trivia insert delete keeps siblings" {
+    let rng = Rng.new(0x1A5E27)
+    for _case in 0..500 {
+        let (prefix, root, suffix) = gen_xml_doc(mut rng)
+        let text = prefix
+        text.push(root)
+        text.push(suffix)
+        // Insert a fresh element at a random child index.
+        let doc = modforge_parse.xml.trivia.TriviaDoc.parse_str(text)?
+        let root_el = root_of(doc)
+        let before = root_el.element_children().len()
+        let at = rng.below(root_el.children().len() + 1)
+        root_el.insert_child(
+            at,
+            modforge_parse.xml.trivia.trivia_node_element("inserted")?,
+        )?
+        assert doc.set_root(move root_el)
+        let rendered = doc.render()
+        assert rendered.contains("<keepA a=\"1\">textA</keepA>")
+        assert rendered.contains("<keepB/>")
+        let reparsed = modforge_parse.xml.trivia.TriviaDoc.parse_str(
+            rendered,
+        )?
+        let new_root = root_of(reparsed)
+        assert new_root.element_children().len() == before + 1
+        // Delete a random child node; markers survive
+        // unless the deleted node was a marker itself,
+        // so only delete strictly between them.
+        let doc2 = modforge_parse.xml.trivia.TriviaDoc.parse_str(text)?
+        let root2 = root_of(doc2)
+        let count = root2.children().len()
+        if count > 4 {
+            let victim = 2 + rng.below(count - 4)
+            let _ = root2.remove_child(victim)?
+            assert doc2.set_root(move root2)
+            let rendered2 = doc2.render()
+            assert rendered2.contains("<keepA a=\"1\">textA</keepA>")
+            assert rendered2.contains("<keepB/>")
+            let _ = modforge_parse.xml.trivia.TriviaDoc.parse_str(
+                rendered2,
+            )?
+        }
+    }
+}
+
+// ── json trivia ───────────────────────────────────────
+
+priv fn gen_json_value(mut rng: Rng, depth: u64, mut counter: u64) -> str {
+    let roll = rng.below(100)
+    if depth > 0 && roll < 35 {
+        let out = "{"
+        let members = rng.below(4)
+        for i in 0..members {
+            if i > 0 {
+                out.push(",")
+            }
+            out.push(rng.pick([" ", "\n  ", ""]))
+            counter += 1
+            out.push("\"k${counter}\"")
+            out.push(rng.pick([": ", ":", " : "]))
+            out.push(gen_json_value(mut rng, depth - 1, mut counter))
+        }
+        if members > 0 && rng.chance(25) {
+            out.push(",")
+        }
+        out.push(rng.pick(["}", " }", "\n}"]))
+        out
+    } else if depth > 0 && roll < 55 {
+        let out = "["
+        let items = rng.below(4)
+        for i in 0..items {
+            if i > 0 {
+                out.push(", ")
+            }
+            out.push(gen_json_value(mut rng, depth - 1, mut counter))
+        }
+        if items > 0 && rng.chance(25) {
+            out.push(",")
+        }
+        out.push("]")
+        out
+    } else {
+        rng.pick([
+            "0", "1", "-1", "1.50e2", "3.14159", "1e-9", "123456789",
+            "\"hello\"", "\"üñï\"", "\"a\\nb\"", "\"\\u00e9\"",
+            "\"quote \\\"x\\\"\"", "true", "false", "null", "\"\"",
+        ])
+    }
+}
+
+priv fn gen_json_doc(mut rng: Rng) -> str {
+    // Top-level object with a sentinel member whose
+    // spelling edited renders must preserve.
+    let counter: u64 = 0
+    let text = rng.pick(["", " ", "\n"])
+    text.push("{\"keep\" : 1.50e2")
+    let members = rng.below(4)
+    for _i in 0..members {
+        text.push(",")
+        text.push(rng.pick([" ", "\n  "]))
+        counter += 1
+        text.push("\"k${counter}\"")
+        text.push(rng.pick([": ", ":"]))
+        text.push(gen_json_value(mut rng, 3, mut counter))
+    }
+    if rng.chance(25) {
+        text.push(",")
+    }
+    text.push(rng.pick(["}", " }", "\n}"]))
+    text.push(rng.pick(["", "\n"]))
+    text
+}
+
+priv fn json_model(text: str) -> std.json.Value {
+    match modforge_parse.json_trivia.parse_json_lenient_str(text) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            std.json.Value.Null
+        },
+    }
+}
+
+test "property json trivia unedited byte exact" {
+    let rng = Rng.new(0x1509)
+    for _case in 0..1000 {
+        let text = gen_json_doc(mut rng)
+        let trivia = match modforge_parse.json_trivia.JsonTrivia.parse_str(
+            text,
+            json_model(text),
+        ) {
+            .Some(t) => t,
+            .None => {
+                assert false
+                continue
+            },
+        }
+        match trivia.render(json_model(text)) {
+            .Some((rendered, bytes)) => {
+                assert rendered == text
+                assert bytes == bytes_of(text)
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "property json trivia edited diff sync verifies" {
+    let rng = Rng.new(0xED17)
+    for _case in 0..500 {
+        let text = gen_json_doc(mut rng)
+        let trivia = match modforge_parse.json_trivia.JsonTrivia.parse_str(
+            text,
+            json_model(text),
+        ) {
+            .Some(t) => t,
+            .None => {
+                assert false
+                continue
+            },
+        }
+        // Mutated model: add one member, or change the
+        // last generated member's value, keeping "keep"
+        // and its spelling untouched either way.
+        let edited = json_model(text)
+        match edited {
+            .Object { keys, values } => {
+                let keys = keys.clone()
+                let values = values.clone()
+                if _case % 2 == 0 || keys.len() < 2 {
+                    keys.push("added_${_case}")
+                    values.push(json_model("[1, 2]"))
+                } else {
+                    values[values.len() - 1] = json_model("\"changed\"")
+                }
+                edited = std.json.Value.Object { keys, values }
+            },
+            _ => assert false,
+        }
+        match trivia.render(edited) {
+            .Some((rendered, _bytes)) => {
+                assert rendered.contains("\"keep\" : 1.50e2")
+                assert modforge_parse.json_trivia.value_eq(
+                    json_model(rendered),
+                    edited,
+                )
+            },
+            .None => assert false,
+        }
+    }
+}
+
+// ── pak ───────────────────────────────────────────────
+
+priv fn gen_pak_entries(mut rng: Rng) -> Vec<(str, Vec<u8>)> {
+    let dirs = [
+        "Libs/Tables", "libs/tables", "Data", "Scripts/Mods",
+        "Libs/UI/Textures/Icons", "deep/nested/dir", "",
+    ]
+    let exts = ["xml", "txt", "ogg", "bk2", "mp3", "dds", "lua", "bin"]
+    let entries: Vec<(str, Vec<u8>)> = []
+    let count = 1 + rng.below(12)
+    for i in 0..count {
+        let dir = rng.pick(dirs)
+        let name = if dir.is_empty() {
+            "file${i}.${rng.pick(exts)}"
+        } else {
+            "${dir}/file${i}_${rng.pick(["a", "B", "üñï", "x y"])}.${rng.pick(exts)}"
+        }
+        let size = rng.pick(["0", "1", "17", "300", "5000"])
+        let len: u64 = match size {
+            "0" => 0,
+            "1" => 1,
+            "17" => 17,
+            "300" => 300,
+            _ => 5000,
+        }
+        let data: Vec<u8> = []
+        let repetitive = rng.chance(50)
+        for j in 0..len {
+            if repetitive {
+                data.push((j % 7).to_u8())
+            } else {
+                data.push(rng.below(256).to_u8())
+            }
+        }
+        entries.push((name, data))
+    }
+    entries
+}
+
+test "property pak write read verify deterministic" {
+    let rng = Rng.new(0x9A4)
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        for case in 0..200 {
+            let entries = gen_pak_entries(mut rng)
+            let a = "/prop-pak/a${case}.pak"
+            let b = "/prop-pak/b${case}.pak"
+            modforge_parse.pak.write_pak(a, entries)?
+            modforge_parse.pak.verify_pak(a, entries)?
+            // Shuffled input, same bytes.
+            let shuffled: Vec<(str, Vec<u8>)> = []
+            for i in 0..entries.len() {
+                shuffled.push(entries[entries.len() - 1 - i].clone())
+            }
+            modforge_parse.pak.write_pak(b, shuffled)?
+            assert std.sys.Fs.read(a)? == std.sys.Fs.read(b)?
+            // Read back: canonical names, exact data.
+            let read = modforge_parse.pak.read_entries(a)?
+            assert read.len() == entries.len()
+            for entry in read {
+                let found = false
+                for (name, data) in entries {
+                    if modforge_parse.paths.canonical_inner_path(name)
+                        == entry.name
+                    {
+                        assert entry.data == data
+                        found = true
+                    }
+                }
+                assert found
+            }
+            let index = modforge_parse.pak.entry_index(a)?
+            assert index.len() == entries.len()
+            for (name, size) in index {
+                let found = false
+                for (orig, data) in entries {
+                    if modforge_parse.paths.canonical_inner_path(orig)
+                        == name
+                    {
+                        assert size == data.len()
+                        found = true
+                    }
+                }
+                assert found
+            }
+        }
+    }
+}

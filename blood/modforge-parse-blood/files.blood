@@ -1,0 +1,1163 @@
+/// Files page core: index every file in a source (game Data,
+/// a mod folder, a folder, or a single pak/file) by name + size
+/// without decompressing, read one on demand, and clone/extract
+/// it preserving its inner path. Also the generic XML document
+/// the Files editor edits (any well-formed XML; registry roots
+/// additionally report novel shapes). Ported from
+/// `crates/modforge-parse/src/files.rs` in ModForge (Rust).
+///
+/// Blood notes:
+/// - Paths are `str` (the `pak` port's convention), where Rust
+///   used `PathBuf`/`Arc<PathBuf>`; non-UTF-8 loose/pak paths
+///   do not survive, same as the pak port. `source`/`held` are
+///   owned values where Rust shared `Arc`s — same contents,
+///   cloned per row instead of shared.
+/// - `collect_file_index` runs pak indexing sequentially where
+///   Rust fanned out over cores (`parallel_slots`, largest
+///   first). Output order and skipped counting are identical;
+///   only wall time on base-game-scale roots differs.
+/// - Split-set member classification is
+///   `tex::set::part_kind` (`tex_set.blood`, the real
+///   home); `split_dds_base`/`is_texture_file` stay here,
+///   matching Rust's `files::` home for them.
+/// - Forgiving-loader-only XML shapes (`--` in a comment,
+///   `]]>` in text) do not parse here at all: the `xml`
+///   port's scanner is strict where Rust's quick-xml loader
+///   was forgiving (documented xml-slice difference, same
+///   as the adb/formats ports). Rust returned a document
+///   with canonical serialize + lossy warnings for those.
+/// - `GenericXml` carries a real `TypedTrivia` backing
+///   (`xml_trivia.blood`), like the formats/adb/material
+///   ports: unedited saves are byte-identical and edited
+///   saves patch only the edits into the original bytes.
+namespace modforge_parse.files
+
+/// Coarse file kind by extension, computed once at index
+/// time. The label spellings are the stable external form:
+/// the Files detail pane shows them and the type filter
+/// matches them case-insensitively (`xml`, `Audio`,
+/// `Texture/Image`, `Binary table`, …), so a filter typed
+/// against an older build keeps matching. Inventory
+/// (2026-12-31): these labels are the only file-kind
+/// spellings crossing core/GUI/CLI boundaries — no kind
+/// string is persisted (`userconfig.json` autoload toggles
+/// are per-kind bools, the type-filter text is session-only),
+/// and the neighbouring classifications are already enums
+/// (`inventory::ContentKind`, `BrowserKind`, scan kinds).
+/// `label`/`from_label` are the serde-compat pair if a kind
+/// ever does get saved: save the label, read it back here.
+@derive(Copy, Eq, Show)
+pub enum FileKind {
+    Xml,
+    Lua,
+    Json,
+    Text,
+    TextureImage,
+    Audio,
+    Video,
+    ScaleformMovie,
+    Mesh,
+    Animation,
+    BinaryTable,
+    Archive,
+    Binary,
+}
+
+/// Every kind, in label-table order. (Rust:
+/// `FileKind::ALL`; Blood has no associated consts, so the
+/// table is a namespace const.)
+pub const FILE_KIND_ALL: [FileKind; 13] = [
+    .Xml,
+    .Lua,
+    .Json,
+    .Text,
+    .TextureImage,
+    .Audio,
+    .Video,
+    .ScaleformMovie,
+    .Mesh,
+    .Animation,
+    .BinaryTable,
+    .Archive,
+    .Binary,
+]
+
+/// Stable display/filter label (exact historical spelling).
+pub fn FileKind.label(kind: FileKind) -> str {
+    match kind {
+        .Xml => "XML",
+        .Lua => "Lua",
+        .Json => "JSON",
+        .Text => "Text",
+        .TextureImage => "Texture/Image",
+        .Audio => "Audio",
+        .Video => "Video",
+        .ScaleformMovie => "Scaleform movie",
+        .Mesh => "Mesh",
+        .Animation => "Animation",
+        .BinaryTable => "Binary table",
+        .Archive => "Archive",
+        .Binary => "Binary",
+    }
+}
+
+/// Read a saved/typed label back, case-insensitively —
+/// exactly the spellings the type filter has always
+/// accepted as a kind alternative. `.None` = not a kind
+/// label (the filter then treats it as an extension).
+pub fn FileKind.from_label(label: str) -> Option<FileKind> {
+    for kind in FILE_KIND_ALL {
+        if std.text.eq_ignore_ascii_case(kind.label(), label) {
+            return .Some(kind)
+        }
+    }
+    .None
+}
+
+/// One indexed file: a pak entry or a loose file. Per-row
+/// allocations are kept to `inner` (+ loose path) in Rust,
+/// where the pak path and source label are shared `Arc`s
+/// per pak; here they are owned `str`s (see header).
+/// Kind is a `FileKind` computed once, and there is no
+/// lowercased search haystack copy — matching is
+/// alloc-free case-insensitive contains over
+/// `inner`/`source`.
+@derive(Eq, Show)
+pub struct IndexedFile {
+    /// Pak the entry lives in; `.None` for loose files.
+    pub pak: Option<str> = .None,
+    /// Display source: pak path relative to the indexed root
+    /// (or its file name), `"loose"` for loose files.
+    pub source: str = "",
+    /// Inner path (`Libs/Tables/rpg/perk.xml`), `/`-separated.
+    /// Loose files under a mod/game `Data/` are relative to
+    /// `Data/`, so clone targets line up with pak entries.
+    pub inner: str = "",
+    /// Uncompressed size in bytes.
+    pub size: u64 = 0,
+    /// Loose path on disk; `.None` for pak entries.
+    pub loose: Option<str> = .None,
+    /// Held bytes when the source is a full-loaded mod
+    /// whose folder is gone (loose hold / carried pak
+    /// entry): read fallback only, disk wins when present.
+    pub held: Option<Vec<u8>> = .None,
+    kind: FileKind = .Binary,
+    /// Byte offset of the extension inside `inner`
+    /// (`inner.len()` when none), computed once at index
+    /// time: recomputing it per type-filter keystroke over
+    /// ~1M rows (rsplit + `.dds.` scan) was the slow search.
+    ext_start: u64 = 0,
+    /// Split-DDS part (`x.dds.1`): extension reports `dds.*`.
+    dds_part: bool = false,
+}
+
+/// Build from a kind collector's parts (Materials/ADB/
+/// Audio/Scripts entries), so the kind detail's raw
+/// section renders the same file its list selected.
+pub fn IndexedFile.from_parts(
+    pak: Option<str>,
+    source: str,
+    inner: str,
+    size: u64,
+    loose: Option<str>,
+) -> IndexedFile {
+    indexed_file_new(pak, source, inner, size, loose)
+}
+
+/// Build a held row (folder deleted after full load).
+pub fn IndexedFile.from_held(
+    source: str,
+    inner: str,
+    held: Vec<u8>,
+) -> IndexedFile {
+    let file = indexed_file_new(.None, source, inner, held.len(), .None)
+    file.held = .Some(held.clone())
+    file
+}
+
+priv fn indexed_file_new(
+    pak: Option<str>,
+    source: str,
+    inner: str,
+    size: u64,
+    loose: Option<str>,
+) -> IndexedFile {
+    let (ext_start, dds_part) = extension_span(inner)
+    IndexedFile {
+        pak: pak.clone(),
+        source: source.clone(),
+        inner: inner.clone(),
+        size,
+        loose: loose.clone(),
+        held: .None,
+        kind: kind_of(inner),
+        ext_start,
+        dds_part,
+    }
+}
+
+/// `Data/Tables.pak:Libs/Tables/perk.xml` or the loose path.
+pub fn IndexedFile.location(file: IndexedFile) -> str {
+    match file.loose {
+        .Some(path) => path.clone(),
+        .None => "${file.source}:${file.inner}",
+    }
+}
+
+/// Whether `location` equals `file.location()`, without
+/// building it: detail/texture pending checks run per
+/// frame against a stored location string.
+pub fn IndexedFile.location_eq(file: IndexedFile, location: str) -> bool {
+    match file.loose {
+        .Some(path) => path == location,
+        .None => location.len() == file.source.len() + 1 + file.inner.len() &&
+            location.starts_with(file.source) &&
+            location.byte(file.source.len()) == ':' &&
+            location.ends_with(file.inner),
+    }
+}
+
+/// Same file as `other`, without building location
+/// strings: loose paths compare directly, pak entries by
+/// source + inner path.
+pub fn IndexedFile.same_location(a: IndexedFile, b: IndexedFile) -> bool {
+    match (a.loose, b.loose) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => a.source == b.source && a.inner == b.inner,
+        _ => false,
+    }
+}
+
+/// Extension without the dot, as written ("" when none).
+/// Split-DDS parts (`x.dds.1`) report `dds.*`.
+pub fn IndexedFile.extension(file: IndexedFile) -> str {
+    if file.dds_part {
+        return "dds.*"
+    }
+    file.inner[file.ext_start..].clone()
+}
+
+/// Coarse kind for the detail pane / type filter,
+/// precomputed at index time.
+pub fn IndexedFile.kind(file: IndexedFile) -> FileKind {
+    file.kind
+}
+
+/// Extension suggests XML content worth structured editing.
+pub fn IndexedFile.is_xml_like(file: IndexedFile) -> bool {
+    file.kind == .Xml
+}
+
+/// Path filter match: case-insensitive substring over the
+/// inner path or the source label, no allocations.
+pub fn IndexedFile.matches_path(file: IndexedFile, needle: str) -> bool {
+    needle.is_empty() ||
+        modforge_parse.util.contains_ignore_case(file.inner, needle) ||
+        modforge_parse.util.contains_ignore_case(file.source, needle)
+}
+
+/// Parsed type filter: comma-separated extension/kind
+/// alternatives, normalized once. Parsing per row (split +
+/// trim + extension recompute) over ~1M rows made every
+/// type-field keystroke scan at text-search prices without
+/// text search's parallelism or subset caching; parse once,
+/// match many, scan in parallel like the path search.
+@derive(Eq, Show)
+pub struct TypeFilter {
+    /// `(kind the alternative names, lowercased alternative)`:
+    /// an alternative matches by kind label or by extension,
+    /// and some spellings are both (`xml`, `lua`), so both
+    /// checks survive — precomputed once, not per row.
+    alts: Vec<(Option<FileKind>, str)> = [],
+}
+
+pub fn TypeFilter.parse(needle: str) -> TypeFilter {
+    let alts: Vec<(Option<FileKind>, str)> = []
+    for part in needle.split(",") {
+        let alt = std.text.ascii_lower_str(part.trim())
+        if !alt.is_empty() {
+            alts.push((FileKind.from_label(alt), alt.clone()))
+        }
+    }
+    TypeFilter { alts }
+}
+
+/// No alternatives: matches everything, like empty text.
+pub fn TypeFilter.is_empty(filter: TypeFilter) -> bool {
+    filter.alts.is_empty()
+}
+
+/// Extension or kind match, case-insensitive; any
+/// alternative matching is enough (`lua,ent`, `dds,dds.*`
+/// for split textures), and an all-blank needle matches
+/// everything like the empty one.
+pub fn TypeFilter.matches(filter: TypeFilter, file: IndexedFile) -> bool {
+    if filter.alts.is_empty() {
+        return true
+    }
+    for (kind, alt) in filter.alts {
+        if kind == .Some(file.kind) ||
+            std.text.eq_ignore_ascii_case(file.extension(), alt) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn extension_of(inner: str) -> str {
+    let (start, dds_part) = extension_span(inner)
+    if dds_part {
+        return "dds.*"
+    }
+    inner[start..].clone()
+}
+
+/// (extension byte offset in `inner`, is split-DDS part).
+priv fn extension_span(inner: str) -> (u64, bool) {
+    let bytes: [u8] = inner
+    let file_start = match rfind_byte(bytes, '/') {
+        .Some(i) => i + 1,
+        .None => 0,
+    }
+    // A real split part only (`x.dds.1`/`.a`/`.12a`): the old
+    // ".dds." substring test also claimed `x.dds.bak` and
+    // `x.dds.1.png` as textures in the type filter/kind.
+    if split_dds_base(inner) is .Some(base) && base.len() < inner.len() {
+        return (inner.len(), true)
+    }
+    // Last '.' in the file name, not at its start (a
+    // dotfile has no extension).
+    let dot = rfind_byte(bytes[file_start..], '.')
+    match dot {
+        .Some(i) if i > 0 => (file_start + i + 1, false),
+        _ => (inner.len(), false),
+    }
+}
+
+priv fn rfind_byte(bytes: [u8], want: u8) -> Option<u64> {
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        if bytes[i] == want {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn kind_of(inner: str) -> FileKind {
+    // Lowercase the short extension and match once, instead
+    // of scanning option lists with case-insensitive
+    // compares per row (~1M rows at load). Rust used a
+    // 16-byte stack buffer and fell back to Binary for
+    // longer extensions; same bound here.
+    let ext = extension_of(inner)
+    if ext.len() > 16 {
+        return .Binary
+    }
+    match std.text.ascii_lower_str(ext) {
+        "xml" | "ent" | "mtl" | "adb" | "manifest" | "ui" | "bspace" |
+        "comb" | "chrparams" | "cdf" | "animevents" | "xsd" => .Xml,
+        "lua" => .Lua,
+        "json" => .Json,
+        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => .Text,
+        "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" |
+        "tiff" => .TextureImage,
+        "ogg" | "wav" | "mp3" | "fsb" | "bank" => .Audio,
+        "bk2" | "mp4" | "webm" | "usm" => .Video,
+        "gfx" => .ScaleformMovie,
+        "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => .Mesh,
+        "anm" | "caf" | "dba" => .Animation,
+        "tbl" => .BinaryTable,
+        "pak" | "zip" | "rar" | "7z" => .Archive,
+        _ => .Binary,
+    }
+}
+
+// ── Indexing ──────────────────────────────────────────────────────────────
+
+/// `metadata().len()`, 0 when unreadable (Rust `map_or(0, …)`).
+priv fn file_len(path: str) -> u64 needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> =
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match stat {
+        .Some(s) => s.len,
+        .None => 0,
+    }
+}
+
+/// Last path component, `""` when none (Rust
+/// `file_name()` + `os_string`). Trailing separators are
+/// ignored, as `Path::file_name` does.
+priv fn file_name_of(path: str) -> str {
+    let trimmed = trim_trailing_separators(path)
+    let bytes: [u8] = trimmed
+    let start = match rfind_byte(bytes, '/') {
+        .Some(i) => i + 1,
+        .None => match rfind_byte(bytes, '\\') {
+            .Some(i) => i + 1,
+            .None => 0,
+        },
+    }
+    trimmed[start..].clone()
+}
+
+priv fn trim_trailing_separators(path: str) -> str {
+    let end = path.len()
+    while end > 1 &&
+        (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    path[..end].clone()
+}
+
+/// Parent path, `.None` when there is no separator
+/// (Rust `Path::parent`).
+priv fn parent_of(path: str) -> Option<str> {
+    let trimmed = trim_trailing_separators(path)
+    let bytes: [u8] = trimmed
+    let slash = rfind_byte(bytes, '/')
+    let backslash = rfind_byte(bytes, '\\')
+    let at = match (slash, backslash) {
+        (.Some(a), .Some(b)) => if a > b { a } else { b },
+        (.Some(a), .None) => a,
+        (.None, .Some(b)) => b,
+        (.None, .None) => return .None,
+    }
+    if at == 0 {
+        .Some(trimmed[..1].clone())
+    } else {
+        .Some(trimmed[..at].clone())
+    }
+}
+
+/// Index `root`: a single pak/file, or a directory tree (game
+/// `Data/`, a mod folder, any folder). Pak entries are indexed
+/// from the central directory only — nothing is decompressed.
+/// Returns the index (loose files first, then paks by source,
+/// entries sorted by inner path within each pak) and how many
+/// paks were unreadable. Sorting per pak instead of one
+/// global sort over ~1M rows (with two lowercased key strings
+/// allocated per row) was seconds of the load. (Rust indexes
+/// paks in parallel, largest first; this port is sequential
+/// — same output, see header.)
+pub fn collect_file_index(
+    root: str,
+) -> (Vec<IndexedFile>, u64) needs { std.sys.Fs } {
+    if !modforge_parse.util.path_exists(root) {
+        // A typo'd path is one skipped source, not an empty index.
+        return ([], 1)
+    }
+    if modforge_parse.util.is_file_follow(root) {
+        if modforge_parse.util.ends_with_ignore_case(root, ".pak") ||
+            modforge_parse.util.ends_with_ignore_case(root, ".zip") {
+            let source = file_name_of(root)
+            return index_pak(root, source)
+        }
+        return (
+            [indexed_file_new(
+                .None,
+                "loose",
+                file_name_of(root),
+                file_len(root),
+                .Some(root.clone()),
+            )],
+            0,
+        )
+    }
+    // Mod/game root (has Data/): loose files under Data/ are
+    // inner-relative to Data/; other loose files (mod.manifest…)
+    // keep their root-relative path. Case-variant Data folders
+    // all count (a mod shipping `data/` on Linux had its loose
+    // files indexed as `data/…`, so clones landed in
+    // `Data/data/…`).
+    let root_name = file_name_of(root)
+    let data_dirs: Vec<str> = []
+    if !std.text.eq_ignore_ascii_case(root_name, "Data") {
+        for dir in modforge_parse.paths.child_dirs_ci(
+            std.path.OsPath.from_str(root),
+            "Data",
+        ) {
+            data_dirs.push(dir.to_str_lossy())
+        }
+    }
+    let files: Vec<str> = []
+    modforge_parse.pak.collect_files(root, mut files)
+    files.sort()
+    let out: Vec<IndexedFile> = []
+    let paks: Vec<(str, str)> = []
+    for path in files {
+        let rel = modforge_parse.util.rel_slash(path, root) ??
+            modforge_parse.util.slash_path(path)
+        if modforge_parse.util.ends_with_ignore_case(rel, ".pak") {
+            paks.push((path.clone(), rel.clone()))
+        } else {
+            let inner = rel.clone()
+            for dir in data_dirs {
+                if modforge_parse.util.rel_slash(path, dir) is .Some(stripped) {
+                    inner = modforge_parse.util.slash_path(stripped)
+                    break
+                }
+            }
+            out.push(indexed_file_new(
+                .None,
+                "loose",
+                inner,
+                file_len(path),
+                .Some(path.clone()),
+            ))
+        }
+    }
+    // `files` was sorted, so paks are already in source order.
+    let skipped: u64 = 0
+    for (pak, source) in paks {
+        let (entries, pak_skipped) = index_pak(pak, source)
+        for entry in entries {
+            out.push(entry.clone())
+        }
+        skipped += pak_skipped
+    }
+    (out, skipped)
+}
+
+priv fn index_pak(
+    pak: str,
+    source: str,
+) -> (Vec<IndexedFile>, u64) needs { std.sys.Fs } {
+    let indexed: Option<Vec<(str, u64)>> =
+        try modforge_parse.pak.entry_index(pak)
+    match indexed {
+        .Some(entries) => {
+            let out: Vec<IndexedFile> = []
+            for (inner, size) in entries {
+                out.push(indexed_file_new(
+                    // Owned per row (Rust shared one Arc).
+                    .Some(pak.clone()),
+                    source,
+                    inner,
+                    size,
+                    .None,
+                ))
+            }
+            // Alloc-free case-insensitive sort: central-directory
+            // order is usually sorted already, so this is
+            // near-linear in practice.
+            out.sort_by { (a: IndexedFile, b: IndexedFile) -> Ordering =>
+                modforge_parse.util.cmp_ignore_ascii_case(a.inner, b.inner)
+            }
+            (out, 0)
+        },
+        .None => ([], 1),
+    }
+}
+
+/// Map a pak-port failure onto the core error vocabulary
+/// (Rust `pak` returned `error::Error` directly).
+priv fn pak_to_error(move e: modforge_parse.pak.PakError) -> modforge_parse.error.Error {
+    match e {
+        .Io { error } => .Io { error },
+        .Msg { message } => .Msg { message: message.clone() },
+        .Zip { message } => .Zip { message: message.clone() },
+        .UnsafePath { name } => .UnsafePath { name: name.clone() },
+        .LimitExceeded { detail } => .LimitExceeded { detail: detail.clone() },
+        .Cancelled { detail } => .Cancelled { detail: detail.clone() },
+        .DiskSpace { what, needed, free, path } => .DiskSpace {
+            what: what.clone(),
+            needed,
+            free,
+            path: std.path.OsPath.from_str(path),
+        },
+    }
+}
+
+priv fn held_applies(file: IndexedFile) -> bool needs { std.sys.Fs } {
+    file.held is .Some(_) &&
+        (file.loose is .None || !modforge_parse.util.is_file_follow(file.loose ?? "")) &&
+        (file.pak is .None || !modforge_parse.util.is_file_follow(file.pak ?? ""))
+}
+
+/// Read one indexed file's bytes (loose read, or the single
+/// pak entry). Oversized/missing entries are an error, never
+/// a silent empty file.
+pub fn read_indexed(
+    file: IndexedFile,
+) -> Vec<u8> needs { std.sys.Fs } fails { modforge_parse.error.Error } {
+    if held_applies(file) {
+        return (file.held ?? []).clone()
+    }
+    if file.loose is .None && file.pak is .None {
+        fail modforge_parse.error.Error.msg("no source for ${file.inner}")
+    }
+    let data = modforge_parse.pak.read_collected_bytes(
+        file.loose,
+        file.pak,
+        file.inner,
+    ) catch { e => fail pak_to_error(e) }
+    data ?? fail modforge_parse.error.Error.msg(
+        "${file.inner} not readable in ${file.source} (missing or over the size cap)",
+    )
+}
+
+/// First `limit` bytes of one indexed file (hex preview
+/// paging without reading the whole file).
+pub fn read_indexed_prefix(
+    file: IndexedFile,
+    limit: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { modforge_parse.error.Error } {
+    if held_applies(file) {
+        let held = file.held ?? []
+        let take = if limit < held.len() { limit } else { held.len() }
+        return held[..take].to_vec()
+    }
+    if file.loose is .Some(path) {
+        let fd = std.sys.Fs.open(path, .Read) catch {
+            e => fail modforge_parse.error.Error.Io { error: e }
+        }
+        defer std.sys.Fs.close_quiet(move fd)
+        let buf = std.bytes.Bytes.with_capacity(limit)
+        let offset: u64 = 0
+        while offset < limit {
+            let read = std.sys.Fs.read_at(
+                fd,
+                offset,
+                limit - offset,
+                mut buf,
+            ) catch { e => fail modforge_parse.error.Error.Io { error: e } }
+            if read == 0 {
+                break
+            }
+            offset += read
+        }
+        return buf.into_vec()
+    }
+    let pak = file.pak ?? fail modforge_parse.error.Error.msg(
+        "no source for ${file.inner}",
+    )
+    let data = modforge_parse.pak.read_entry_prefix(pak, file.inner, limit) catch {
+        e => fail pak_to_error(e)
+    }
+    data ?? fail modforge_parse.error.Error.msg(
+        "${file.inner} not readable in ${file.source} (missing or over the size cap)",
+    )
+}
+
+// ── Split-DDS sets ────────────────────────────────────────────────────────
+
+/// Base inner path of a split-DDS set member: `x.dds`,
+/// `x.dds.1`, `x.dds.a`, `x.dds.12a` all map to `x.dds`
+/// (original casing kept). `.None` for non-DDS files.
+/// The one home for split-DDS membership —
+/// extension/kind classification, merge units and the GUI
+/// editor jump all derive from it. (Rust:
+/// `split_dds_base_ref`, borrowed; Blood returns an owned
+/// clone of the slice.)
+pub fn split_dds_base(inner: str) -> Option<str> {
+    if modforge_parse.util.ends_with_ignore_case(inner, ".dds") {
+        return .Some(inner.clone())
+    }
+    // Parse the part suffix from the end (`.a`, `.12`, `.12a`):
+    // O(suffix), not a scan of the whole path, and ASCII-only
+    // slicing cannot mis-slice a length-changing lowercase.
+    let bytes: [u8] = inner
+    let end = bytes.len()
+    let alpha = end > 0 && (bytes[end - 1] == 'a' || bytes[end - 1] == 'A')
+    if alpha {
+        end -= 1
+    }
+    let digits_end = end
+    while end > 0 && bytes[end - 1] >= '0' && bytes[end - 1] <= '9' {
+        end -= 1
+    }
+    if digits_end == end && !alpha {
+        return .None
+    }
+    if end < 5 || !std.bytes.eq_ignore_ascii_case(bytes, end - 5, end, ".dds.") {
+        return .None
+    }
+    .Some(inner[..end - 1].clone())
+}
+
+/// Whether `inner` is a split-DDS set member (main or part).
+pub fn is_split_dds_member(inner: str) -> bool {
+    split_dds_base(inner) is .Some(_)
+}
+
+/// Textures-kind file: split-DDS member or a raster
+/// texture (.tif/.tiff — material sources ship as TIFF).
+pub fn is_texture_file(inner: str) -> bool {
+    is_split_dds_member(inner) ||
+        modforge_parse.util.ends_with_ignore_case(inner, ".tif") ||
+        modforge_parse.util.ends_with_ignore_case(inner, ".tiff")
+}
+
+/// Files a clone/extract of `selected` must carry: a split
+/// DDS is one texture, so cloning any part clones the whole
+/// set from the same source (same pak, or same loose folder);
+/// anything else clones alone. Main `.dds` first.
+pub fn clone_set(
+    entries: Vec<IndexedFile>,
+    selected: IndexedFile,
+) -> Vec<IndexedFile> {
+    let base = split_dds_base(selected.inner) ?? return [selected.clone()]
+    let set: Vec<IndexedFile> = []
+    for entry in entries {
+        if same_clone_source(entry, selected) &&
+            split_dds_base(entry.inner) is .Some(entry_base) &&
+            std.text.eq_ignore_ascii_case(entry_base, base) {
+            set.push(entry.clone())
+        }
+    }
+    if set.is_empty() {
+        return [selected.clone()]
+    }
+    set.sort_by { (a: IndexedFile, b: IndexedFile) -> Ordering =>
+        if a.inner.len() < b.inner.len() {
+            .Less
+        } else if a.inner.len() > b.inner.len() {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    set
+}
+
+priv fn same_clone_source(a: IndexedFile, b: IndexedFile) -> bool {
+    match (a.pak, b.pak) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => loose_parent(a) == loose_parent(b),
+        _ => false,
+    }
+}
+
+priv fn loose_parent(file: IndexedFile) -> Option<str> {
+    match file.loose {
+        .Some(path) => parent_of(path),
+        .None => .None,
+    }
+}
+
+/// One Textures-list row: a whole split set (or a lone
+/// raster texture) collapsed from its member rows.
+@derive(Copy, Eq, Show)
+pub struct TextureSetRow {
+    /// Index into the entry list of the representative
+    /// member (main `.dds` preferred, then alpha main,
+    /// then the smallest part): selecting the row opens
+    /// this entry, whose detail carries the whole set.
+    pub representative: u64 = 0,
+    /// Summed size of the members present in the input.
+    pub total_size: u64 = 0,
+    /// Members present in the input.
+    pub parts: u64 = 0,
+}
+
+/// Grouping key for a texture row/set: same-source rule
+/// (same pak, or same loose folder) plus the set base,
+/// case-insensitively, so the same inner path in two paks
+/// stays two rows. Non-DDS rows key by source + inner.
+priv fn texture_group_key(entry: IndexedFile) -> (str, (u64, u64)) {
+    match modforge_parse.tex.set.part_kind(entry.inner) {
+        .Some((base, kind)) => {
+            let loose_dir = loose_parent(entry) ?? ""
+            let origin = match (entry.pak, entry.loose) {
+                (.Some(pak), _) => "pak:${pak}",
+                (.None, .Some(_)) => "loose:${loose_dir}",
+                (.None, .None) => "source:${entry.source}",
+            }
+            ("${origin}\u{0}${std.text.ascii_lower_str(base)}", kind.rank())
+        },
+        .None => (
+            "file:${entry.source}\u{0}${std.text.ascii_lower_str(entry.inner)}",
+            (5, 0),
+        ),
+    }
+}
+
+/// Collapse filtered index rows to one row per split-DDS
+/// set, preserving first-occurrence order. Grouping matches
+/// `clone_set`'s same-source rule (same pak, or same
+/// loose folder) plus the set base, case-insensitively, so
+/// the same inner path in two paks stays two rows. Raster
+/// textures and non-DDS rows are their own row. Runs once
+/// per filter change (the GUI caches it); a search that
+/// matches only one part still yields its set's row, with
+/// that part as representative when no main matched.
+pub fn texture_set_rows(
+    entries: Vec<IndexedFile>,
+    indices: Vec<u64>,
+) -> Vec<TextureSetRow> {
+    let rows: Vec<TextureSetRow> = []
+    let ranks: Vec<(u64, u64)> = []
+    let by_key = std.Map.new<str, u64>()
+    // Index order groups a set's members adjacently (sorted
+    // inners per source), so the previous row is the common
+    // case: no key allocation or hash for it. Measured in
+    // Rust 2026-12-30, synthetic 64k rows / 16k sets:
+    // 27.9 ms hash-only -> 15.6 ms with this fast path.
+    let prev_entry: Option<u64> = .None
+    let prev_row: u64 = 0
+    for idx in indices {
+        let entry = entries[idx]
+        if prev_entry is .Some(prev_idx) &&
+            same_texture_set(entries[prev_idx], entry) {
+            let rank: (u64, u64) = match modforge_parse.tex.set.part_kind(entry.inner) {
+                .Some((_, kind)) => kind.rank(),
+                .None => (5, 0),
+            }
+            rows[prev_row].total_size += entry.size
+            rows[prev_row].parts += 1
+            if rank_less(rank, ranks[prev_row]) {
+                ranks[prev_row] = rank
+                rows[prev_row].representative = idx
+            }
+            prev_entry = .Some(idx)
+            continue
+        }
+        let (key, rank) = texture_group_key(entry)
+        match by_key.get_cloned(key) {
+            .Some(row) => {
+                rows[row].total_size += entry.size
+                rows[row].parts += 1
+                if rank_less(rank, ranks[row]) {
+                    ranks[row] = rank
+                    rows[row].representative = idx
+                }
+                prev_entry = .Some(idx)
+                prev_row = row
+            },
+            .None => {
+                by_key.insert(key.clone(), rows.len())
+                rows.push(TextureSetRow {
+                    representative: idx,
+                    total_size: entry.size,
+                    parts: 1,
+                })
+                ranks.push(rank)
+                prev_entry = .Some(idx)
+                prev_row = rows.len() - 1
+            },
+        }
+    }
+    rows
+}
+
+priv fn rank_less(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+/// Stem of a texture inner path for cross-source matching:
+/// `tex/x.dds.1`/`tex/x.tif` -> `tex/x`.
+priv fn texture_stem(inner: str) -> str {
+    if modforge_parse.tex.set.part_kind(inner) is .Some((base, _)) {
+        return base[..base.len() - 4].clone()
+    }
+    for ext in [".tiff", ".tif"] {
+        if modforge_parse.util.ends_with_ignore_case(inner, ext) {
+            return inner[..inner.len() - ext.len()].clone()
+        }
+    }
+    inner.clone()
+}
+
+/// Find the texture set for `base_inner` (`tex/x.dds`) in
+/// another source's index (compare vanilla vs mod): same
+/// stem case-insensitively, loose main preferred over pak
+/// mains (a loose override is what the game loads), then
+/// the last pak main (lexicographic pak order, last wins),
+/// then alpha-only/raster. Empty when absent — never a
+/// same-stem texture from another folder.
+pub fn find_texture_set(
+    entries: Vec<IndexedFile>,
+    base_inner: str,
+) -> Vec<IndexedFile> {
+    let stem = texture_stem(base_inner)
+    let best_rank: Option<u64> = .None
+    let best_index: u64 = 0
+    for index in 0..entries.len() {
+        let entry = entries[index]
+        if !is_texture_file(entry.inner) ||
+            !std.text.eq_ignore_ascii_case(texture_stem(entry.inner), stem) {
+            continue
+        }
+        let rank = match modforge_parse.tex.set.part_kind(entry.inner) {
+            .Some((_, .Main)) if entry.loose is .Some(_) => 0,
+            .Some((_, .Main)) => 1,
+            .Some((_, .AlphaMain)) => 2,
+            .Some(_) => 3,
+            .None => 4,
+        }
+        // Lower rank wins; within a rank the later entry
+        // wins (pak load order).
+        if best_rank is .None || rank <= (best_rank ?? 0) {
+            best_rank = .Some(rank)
+            best_index = index
+        }
+    }
+    if best_rank is .Some(_) {
+        clone_set(entries, entries[best_index])
+    } else {
+        []
+    }
+}
+
+/// Group filtered index rows into whole texture sets, one
+/// pass: members of a set (same source + base, as
+/// `texture_set_rows`) stay together in first-occurrence
+/// order, raster textures are singletons. Bulk export
+/// groups once instead of `clone_set`-scanning the index
+/// per set. Members absent from `indices` are absent from
+/// the set (a search that filtered parts out yields a
+/// partial set, which export then reports, never pads).
+pub fn texture_sets(
+    entries: Vec<IndexedFile>,
+    indices: Vec<u64>,
+) -> Vec<Vec<IndexedFile>> {
+    let sets: Vec<Vec<IndexedFile>> = []
+    let by_key = std.Map.new<str, u64>()
+    for idx in indices {
+        let entry = entries[idx]
+        let (key, _) = texture_group_key(entry)
+        match by_key.get_cloned(key) {
+            .Some(row) => sets[row].push(entry.clone()),
+            .None => {
+                by_key.insert(key.clone(), sets.len())
+                sets.push([entry.clone()])
+            },
+        }
+    }
+    sets
+}
+
+/// Whether two indexed files are members of the same
+/// split-DDS set (same source, same base) — the row
+/// highlight mapping when selection landed on a part.
+pub fn same_texture_set(a: IndexedFile, b: IndexedFile) -> bool {
+    let (base_a, base_b) = match (modforge_parse.tex.set.part_kind(a.inner), modforge_parse.tex.set.part_kind(b.inner)) {
+        (.Some((x, _)), .Some((y, _))) => (x, y),
+        _ => return a.same_location(b),
+    }
+    if !std.text.eq_ignore_ascii_case(base_a, base_b) {
+        return false
+    }
+    same_clone_source(a, b)
+}
+
+// ── Clone/extract writes ──────────────────────────────────────────────────
+
+/// Write `bytes` to `base/<inner>` preserving the inner path
+/// (known KCD2 segments in canonical casing), creating
+/// directories. Returns `false` without writing when the
+/// target exists and `overwrite` is false (the GUI confirms,
+/// then retries with `overwrite`).
+pub fn write_preserving(
+    base: str,
+    inner: str,
+    bytes: [u8],
+    overwrite: bool,
+) -> bool needs { std.sys.Fs } fails { modforge_parse.error.Error } {
+    modforge_parse.pak.write_file_under(
+        base,
+        modforge_parse.paths.canonical_inner_path(inner),
+        bytes,
+        overwrite,
+    ) catch { e => fail pak_to_error(e) }
+}
+
+/// Write a set (split-DDS clone/extract) preserving inner
+/// paths: every target is preflighted before the first write,
+/// so a member blocked by a folder/file/symlink fails the set
+/// with nothing written. `false` = a target exists and
+/// `overwrite` is false (nothing written; GUI confirms first).
+pub fn write_preserving_set(
+    base: str,
+    files: Vec<(str, Vec<u8>)>,
+    overwrite: bool,
+) -> bool needs { std.sys.Fs } fails { modforge_parse.error.Error } {
+    for (inner, _) in files {
+        let target = modforge_parse.pak.check_write_under(
+            base,
+            modforge_parse.paths.canonical_inner_path(inner),
+        ) catch { e => fail pak_to_error(e) }
+        if !overwrite && modforge_parse.util.path_exists(target) {
+            return false
+        }
+    }
+    for (inner, bytes) in files {
+        let _ = write_preserving(base, inner, bytes, overwrite)?
+    }
+    true
+}
+
+// ── Generic XML document ──────────────────────────────────────────────────
+
+/// Generic XML document for the Files editor: any
+/// well-formed XML, verbatim attributes, unknown elements
+/// preserved.
+///
+/// Round-trip stage 2 (Rust): when the trivia tree accepts
+/// the document (and its projection matches the semantic
+/// model), an edited save patches only the form/text edits
+/// into the original bytes — comments, mixed text,
+/// interleaved unknowns, layout, declaration encoding,
+/// BOM, CRLF and UTF-16 all survive in position, and
+/// `lossy` is empty. Shapes only the forgiving loader
+/// accepts (invalid `--` in a comment, `]]>` in text, …)
+/// fall back to the canonical serializer with the full
+/// lossy-shape warnings, exactly as before.
+pub struct GenericXml {
+    pub has_declaration: bool = false,
+    pub root: modforge_parse.xml.XmlNode = modforge_parse.xml.XmlNode {},
+    /// Lossy shapes an edited save drops/moves, as warning
+    /// strings; empty when the backing carries the
+    /// document (see `preserves_trivia`).
+    pub lossy: Vec<str> = [],
+    backing: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Semantic equality: same declaration presence and same
+/// projection. Original layout/trivia is not identity —
+/// an edited document equals its reparse.
+impl std.Eq for GenericXml {
+    fn eq(a: Self, b: Self) -> bool {
+        a.has_declaration == b.has_declaration && a.root == b.root
+    }
+}
+
+pub fn GenericXml.parse(bytes: [u8]) -> Option<GenericXml> {
+    let text = modforge_parse.xml.decode_bytes(bytes) ?? return .None
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    let doc = generic_from_parts(text, root, .None)
+    doc.backing = modforge_parse.xml.trivia.TypedTrivia.parse_bytes(bytes, doc.root.clone())
+    if doc.backing is .Some(_) {
+        doc.lossy = []
+    } else {
+        // Warnings from the original bytes, so
+        // BOM/UTF-16/CRLF count even though the decoded
+        // text no longer shows them.
+        doc.lossy = modforge_parse.xml.lossy_warnings(bytes)
+    }
+    .Some(doc)
+}
+
+pub fn GenericXml.parse_str(text: str) -> Option<GenericXml> {
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    let doc = generic_from_parts(text, root, .None)
+    doc.backing = modforge_parse.xml.trivia.TypedTrivia.parse_str(text, doc.root.clone())
+    if doc.backing is .Some(_) {
+        doc.lossy = []
+    }
+    .Some(doc)
+}
+
+/// Text-editor parse: detailed errors (line/column)
+/// instead of the loader's bare `.None`.
+pub fn GenericXml.parse_str_detailed(
+    text: str,
+) -> GenericXml fails { modforge_parse.xml.XmlParseError } {
+    let (root, shapes) = modforge_parse.xml.parse_str_detailed_lossy(text)?
+    let doc = generic_from_parts(text, root, .Some(shapes))
+    doc.backing = modforge_parse.xml.trivia.TypedTrivia.parse_str(text, doc.root.clone())
+    if doc.backing is .Some(_) {
+        doc.lossy = []
+    }
+    doc
+}
+
+priv fn generic_from_parts(
+    text: str,
+    root: modforge_parse.xml.XmlNode,
+    shapes: Option<Vec<modforge_parse.xml.LossyShape>>,
+) -> GenericXml {
+    // Lossy warnings assuming no backing; the parse entry
+    // points clear them when a backing attaches (the
+    // backing carries the document only when its
+    // projection accounts for it, so anything else keeps
+    // the old serializer + warnings, no silent behaviour
+    // change for forgiving-loader shapes).
+    let lossy: Vec<str> = []
+    match shapes {
+        .Some(found) => {
+            for shape in found {
+                if !(shape is .Bom | .Crlf) {
+                    lossy.push(shape.describe())
+                }
+            }
+        },
+        .None => {
+            let bytes: [u8] = text
+            for warning in modforge_parse.xml.lossy_warnings(bytes) {
+                lossy.push(warning.clone())
+            }
+        },
+    }
+    GenericXml {
+        has_declaration: modforge_parse.xml.has_declaration(text),
+        root: modforge_parse.xml.clean_node_owned(move root.clone()),
+        lossy,
+        backing: .None,
+    }
+}
+
+/// Whether an edited save preserves the original
+/// document's trivia (comments/layout/encoding) instead
+/// of reserializing canonically.
+pub fn GenericXml.preserves_trivia(doc: GenericXml) -> bool {
+    doc.backing is .Some(_)
+}
+
+pub fn GenericXml.serialize(doc: GenericXml) -> str {
+    match generic_trivia_render(doc) {
+        .Some((text, _)) => text,
+        .None => modforge_parse.formats.serialize_root(doc.root, doc.has_declaration),
+    }
+}
+
+/// Bytes an edited save/clone writes: the backing render
+/// in the original encoding/BOM, or the canonical
+/// serializer's UTF-8 on fallback.
+pub fn GenericXml.serialize_bytes(doc: GenericXml) -> Vec<u8> {
+    match generic_trivia_render(doc) {
+        .Some((_, bytes)) => bytes,
+        .None => {
+            let text = doc.serialize()
+            let bytes: [u8] = text
+            bytes.to_vec()
+        },
+    }
+}
+
+/// Novel shapes vs the known-shape registry; empty for
+/// registry-conforming roots, a note for unknown roots
+/// (still editable — the registry is findings, not a gate).
+pub fn GenericXml.novel_shapes(doc: GenericXml) -> Vec<str> {
+    match modforge_parse.formats.GameXml.from_root(
+        doc.root,
+        doc.has_declaration,
+    ) {
+        .Some(game) => game.novel_shapes(),
+        .None => ["root <${doc.root.tag}> not in the known-shape registry"],
+    }
+}
+
+/// Render through the trivia backing when present and
+/// the declaration flag still matches the source,
+/// verified by reparsing and comparing projections;
+/// `.None` = canonical fallback. Renders through a
+/// clone so `serialize` stays borrowed like Rust's
+/// `&self` (the render cache does not persist across
+/// calls; results are identical).
+priv fn generic_trivia_render(
+    doc: GenericXml,
+) -> Option<(str, Vec<u8>)> {
+    let trivia = doc.backing.clone() ?? return .None
+    if doc.has_declaration != trivia.doc().has_declaration() {
+        return .None
+    }
+    trivia.render(doc.root, { text, current =>
+        match modforge_parse.xml.parse_str(text) {
+            .Some(node) => modforge_parse.xml.clean_node(node) == current,
+            .None => false,
+        }
+    })
+}

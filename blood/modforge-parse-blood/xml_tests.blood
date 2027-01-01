@@ -1,0 +1,324 @@
+/// Parity tests for the Blood port of `xml.rs`.
+/// The cases mirror `crates/modforge-parse/src/xml/tests.rs`
+/// in ModForge, plus coverage for the helpers that file
+/// leaves to callers (fragment, clean, render_tab, …).
+namespace modforge_parse.xml
+
+priv fn must(move node: Option<XmlNode>) -> XmlNode {
+    node ?? XmlNode { tag: "<none>" }
+}
+
+priv fn detailed_err(text: str) -> XmlParseError {
+    let _ = parse_str_detailed(text) catch { e => return e }
+    XmlParseError { message: "<parsed>", line: 0, column: 0 }
+}
+
+priv fn fragment_err(text: str) -> XmlParseError {
+    let _ = parse_fragment(text) catch { e => return e }
+    XmlParseError { message: "<parsed>", line: 0, column: 0 }
+}
+
+priv fn typed_err() -> XmlParseError {
+    let _ = parse_typed_detailed("<other/>", "root", {
+        node => if node.tag == "root" { .Some(node.tag.clone()) } else { .None }
+    }) catch { e => return e }
+    XmlParseError { message: "<parsed>", line: 0, column: 0 }
+}
+
+priv fn has_shape(shapes: Vec<LossyShape>, want: LossyShape) -> bool {
+    for shape in shapes {
+        if shape == want {
+            return true
+        }
+    }
+    false
+}
+
+test "parse and render" {
+    let doc = must(move parse_str(
+        "<?xml version=\"1.0\"?><!DOCTYPE storm SYSTEM \"storm.dtd\"><a x=\"1&amp;2\"><b>hi &lt;there&gt;</b><c/></a>",
+    ))
+    assert doc.attr("x") == .Some("1&2")
+    assert doc.children[0].tag == "b"
+    assert doc.children[0].text == "hi <there>"
+    let out = doc.render(0)
+    assert out.contains("<c />")
+    assert parse_str("<a><b></a>") is .None
+    assert parse_str("not xml") is .None
+    // Second root is never dropped silently.
+    assert parse_str("<a/><b/>") is .None
+    assert parse_str("<a></a><b></b>") is .None
+}
+
+test "lossy shapes detects what reserialize drops" {
+    // Clean canonical document: nothing lossy.
+    let clean: [u8] = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<a x=\"1\">\n\t<b>hi</b>\n</a>\n"
+    assert lossy_shapes(clean).is_empty()
+    // Comment-like text inside CDATA/attributes is not a
+    // comment (event-based, no substring false positives),
+    // but the CDATA itself is a shape.
+    let cdata_doc: [u8] = "<a x=\"<!--\"><![CDATA[<!-- not a comment -->]]></a>"
+    let cdata_shapes = lossy_shapes(cdata_doc)
+    assert cdata_shapes.len() == 1 && has_shape(cdata_shapes, .CDataSections(1))
+    let doc = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!DOCTYPE a>\r\n<!-- c --><?pi x?>\r\n<a x=\"1\tx\">lead<b/>tail &nbsp; &#65;</a>"
+    let doc_bytes: [u8] = doc
+    let shapes = lossy_shapes(doc_bytes)
+    for expected in [
+        LossyShape.Crlf,
+        .Comments(1),
+        .ProcessingInstructions(1),
+        .Doctype,
+        .MixedText(1),
+        .AttributeWhitespace(1),
+        .EntityReferences(2),
+        .DeclarationEncoding("utf-8"),
+    ] {
+        assert has_shape(shapes, expected)
+    }
+    // BOM + UTF-16.
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16("<a/>") {
+        bytes.push((unit % 256).to_u8())
+        bytes.push((unit / 256).to_u8())
+    }
+    assert lossy_shapes(bytes) == [.Bom, .Utf16]
+    // Whitespace-trimmed text and outside-root text.
+    let junk: [u8] = "junk<a> hi </a>"
+    let junk_shapes = lossy_shapes(junk)
+    assert has_shape(junk_shapes, .OutsideRootText)
+    assert has_shape(junk_shapes, .TextWhitespace(1))
+}
+
+test "fused lossy parse matches standalone scan" {
+    // Corpus warning counts pinned: the fused pass must
+    // report exactly what the standalone scan reports,
+    // shape for shape, on every document both accept.
+    let docs = [
+        "<a/>",
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<a x=\"1\">\n\t<b>hi</b>\n</a>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!DOCTYPE a>\r\n<!-- c --><?pi x?>\r\n<a x=\"1\tx\">lead<b/>tail &nbsp; &#65;</a>",
+        "<a x=\"<!--\"><![CDATA[<!-- not a comment -->]]></a>",
+        "<a> hi </a>",
+        "<a><b/>mid<c/>tail</a>",
+        "<a>&lt;&gt;&amp;&quot;&apos;&nbsp;&unknown;&#x41;</a>",
+        "<a x=\"a\nb\" y=\"&#65;\"/>",
+        "<!-- before --><a/><!-- after -->",
+        "<?pi?><a><?pi inner?></a>",
+        "<a><![CDATA[x]]><b/><![CDATA[y]]></a>",
+        "\u{feff}<a/>",
+        "<a>\r\n<b/>\r\n</a>",
+        "<a>one<b>two</b>three<c>four</c>five</a>",
+    ]
+    for doc in docs {
+        let (root, shapes) = parse_str_detailed_lossy(doc)?
+        let doc_bytes: [u8] = doc
+        assert shapes == lossy_shapes(doc_bytes)
+        assert root == parse_str_detailed(doc)?
+    }
+}
+
+test "bom utf16" {
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16("<a/>") {
+        bytes.push((unit % 256).to_u8())
+        bytes.push((unit / 256).to_u8())
+    }
+    assert must(move parse(bytes)).tag == "a"
+    // UTF-16BE and UTF-8 BOM spellings of the same doc.
+    let be: Vec<u8> = [0xFE, 0xFF]
+    for unit in std.utf16.utf8_to_utf16("<a x=\"1\"/>") {
+        be.push((unit / 256).to_u8())
+        be.push((unit % 256).to_u8())
+    }
+    assert must(move parse(be)).attr("x") == .Some("1")
+    let utf8_bom: [u8] = "\u{feff}<a/>"
+    assert must(move parse(utf8_bom)).tag == "a"
+    assert decode_bytes(be) == .Some("<a x=\"1\"/>")
+    // Invalid UTF-8 and lone surrogates do not decode.
+    assert decode_bytes([0xFF, 0x41]) is .None
+    assert decode_bytes([0xFF, 0xFE, 0x00, 0xD8]) is .None
+}
+
+priv fn material(name: str, move children: Vec<XmlNode>) -> XmlNode {
+    let node = XmlNode.new("Material")
+    node.set_attr("Name", name)
+    node.set_attr("TextureId", "121")
+    node.set_attr("Specular", "#8E8E8E")
+    node.set_attr("GrimeDiffuse", "#332F2F")
+    node.set_attr("GrimeGloss", "0.65")
+    node.set_attr("ScratchTextureId", "14")
+    node.set_attr("ScratchSaturation", "0")
+    node.set_attr("ScratchBrightness", "1.03")
+    node.children = children
+    node
+}
+
+test "summary is bounded for huge nested materials" {
+    // ClothingMaterial-shaped: one Material with many nested
+    // Materials, each with their own nested markings.
+    let children: Vec<XmlNode> = []
+    for i in 0..27 {
+        let markings: Vec<XmlNode> = []
+        for j in 0..4 {
+            markings.push(material("coat_${i}_marking_${j}", move []))
+        }
+        children.push(material("coat_${i}", move markings))
+    }
+    let root = material("Fur_short", move children)
+    assert root.descendant_count() == 27 + 27 * 4
+    assert root.descendant_count_capped(10) == 11
+    let summary = root.summary()
+    assert std.text.char_count(summary) <= 261
+    assert summary.starts_with("Fur_short (TextureId=121")
+    assert summary.contains("+1 attrs")
+    assert summary.contains("27 children")
+    assert summary.contains("135 descendants")
+    assert summary.contains("coat_0, coat_1, coat_2, …")
+    assert !summary.contains("coat_26")
+    assert !summary.contains("marking")
+}
+
+test "summary keeps small nodes readable" {
+    let leaf = XmlNode.new("PresetItem")
+    leaf.set_attr("Name", "longswordTraining")
+    leaf.set_attr("Amount", "1")
+    assert leaf.summary() == "longswordTraining (Amount=1)"
+
+    let parent = XmlNode.new("Material")
+    parent.set_attr("Name", "Fur_dog_black")
+    parent.children = [leaf]
+    assert parent.summary() == "Fur_dog_black [longswordTraining (Amount=1)]"
+}
+
+test "parse_str_detailed reports line column and reason" {
+    // Valid document parses identically to the forgiving path.
+    let doc = parse_str_detailed("<a x=\"1\">\n  <b>hi</b>\n</a>")?
+    assert doc == must(move parse_str("<a x=\"1\">\n  <b>hi</b>\n</a>"))
+
+    let err = detailed_err("")
+    assert err.message.contains("empty document")
+    assert err.line == 1 && err.column == 1
+
+    let err = detailed_err("<a>\n<b>\n</a>")
+    assert err.message.contains("</b>")
+    assert err.line == 3
+
+    let err = detailed_err("<a>\n  <b>")
+    assert err.message.contains("unclosed element <b>")
+    assert err.line == 2
+
+    let err = detailed_err("<a/><b/>")
+    assert err.message.contains("second root element <b>")
+
+    let err = detailed_err("<a/> trailing")
+    assert err.message.contains("outside the root")
+    // The forgiving loader keeps tolerating trailing junk.
+    assert parse_str("<a/> trailing") is .Some(_)
+
+    let err = detailed_err("<a x=\"1\" x=\"2\"/>")
+    assert err.message.contains("duplicate attribute `x`")
+
+    let err = detailed_err("</a>")
+    assert !err.message.is_empty()
+
+    // Depth cap is an error, not a panic/stack overflow.
+    let deep = std.text.repeat("<a>", 300)
+    let err = detailed_err(deep)
+    assert err.message.contains("256")
+    assert parse_str(deep) is .None
+}
+
+test "entities and attribute normalization" {
+    // Unknown entities stay literal in text; nbsp is a
+    // plain space; character references decode.
+    let doc = must(move parse_str("<a>&unknown; &nbsp; &#65; &#x42; &amp;lt;</a>"))
+    assert doc.text == "&unknown;   A B &lt;"
+    // Character references to non-XML-1.0 characters
+    // stay literal, like quick-xml's resolve_char_ref:
+    // NUL, C0 controls, surrogates, FFFE/FFFF. Tab/LF/CR
+    // and the range edges still decode.
+    let doc = must(move parse_str(
+        "<a>&#0; &#1; &#xFFFE; &#xFFFF; &#xD800; &#9;&#10;&#13;&#xD7FF;&#xE000;&#xFFFD;</a>",
+    ))
+    assert doc.text
+        == "&#0; &#1; &#xFFFE; &#xFFFF; &#xD800; \t\n\r\u{d7ff}\u{e000}\u{fffd}"
+    // In an attribute the same reference is an error
+    // (normalization refuses), not a literal.
+    assert parse_str("<a x=\"&#0;\"/>") is .None
+    // Attribute whitespace normalizes to spaces, character
+    // references keep their character.
+    let doc = must(move parse_str("<a x=\"a\tb\nc&#9;d\"/>"))
+    assert doc.attr("x") == .Some("a b c\td")
+    // Attribute order is document order; set_attr keeps
+    // the slot of an existing name.
+    let doc = must(move parse_str("<a b=\"2\" a=\"1\"/>"))
+    assert doc.attrs == [("b", "2"), ("a", "1")]
+    doc.set_attr("b", "3")
+    doc.set_attr("c", "4")
+    assert doc.attrs == [("b", "3"), ("a", "1"), ("c", "4")]
+    // CDATA is literal text.
+    let doc = must(move parse_str("<a><![CDATA[<b>&amp;]]></a>"))
+    assert doc.text == "<b>&amp;"
+    // CRLF in text normalizes to LF.
+    let doc = must(move parse_str("<a>one\r\ntwo\rthree</a>"))
+    assert doc.text == "one\ntwo\nthree"
+}
+
+test "fragment clean and declaration helpers" {
+    let rows = parse_fragment("<row id=\"1\"/><row id=\"2\"/>")?
+    assert rows.len() == 2
+    assert rows[1].attr("id") == .Some("2")
+    let err = fragment_err("junk<row/>")
+    assert err.message.contains("outside any element")
+    let empty = fragment_err("  ")
+    assert empty.message.contains("no elements")
+
+    let doc = must(move parse_str("<a>  <b> hi </b>  </a>"))
+    let cleaned = clean_node(doc)
+    assert cleaned.text == ""
+    assert cleaned.children[0].text == "hi"
+    assert clean_node_owned(move doc) == cleaned
+
+    assert has_declaration("<?xml version=\"1.0\"?><a/>")
+    assert has_declaration("\u{feff}  <?xml version=\"1.0\"?><a/>")
+    assert !has_declaration("<a/>")
+    assert root_text_warning(cleaned) is .None
+    let warned = must(move parse_str("<a>text<b/></a>"))
+    assert root_text_warning(warned) is .Some(_)
+    // BOM/CRLF are not editor warnings; comments are.
+    assert text_edit_warnings("\u{feff}<a>\r\n<b/>\r\n</a>").is_empty()
+    assert text_edit_warnings("<!-- c --><a/>").len() == 1
+}
+
+test "find deep and tab render" {
+    let doc = must(move parse_str("<a><b><c id=\"1\"/></b><c id=\"2\"/></a>"))
+    assert must(move doc.find_deep("c")).attr("id") == .Some("1")
+    let found: Vec<XmlNode> = []
+    doc.find_all_deep("c", mut found)
+    assert found.len() == 2
+    assert doc.find_deep("missing") is .None
+
+    let out = ""
+    render_node_tab(doc, 0, mut out, true)
+    assert out.contains("\t<b>")
+    assert out.contains("<c id=\"1\" />")
+    // Escaping covers quotes and whitespace references.
+    let leaf = XmlNode.new("a")
+    leaf.set_attr("x", "1\"2\t3")
+    leaf.text = "a<b>&\"c\""
+    assert leaf.render(0) == "<a x=\"1&quot;2&#9;3\">a&lt;b&gt;&amp;&quot;c&quot;</a>"
+    // Underscore attrs are internal in the 2-space render.
+    leaf.set_attr("_tmp", "hidden")
+    assert !leaf.render(0).contains("_tmp")
+}
+
+test "typed detailed names the wrong root" {
+    let (tag, warnings) = parse_typed_detailed("<root><!-- c --></root>", "root", {
+        node => .Some(node.tag.clone())
+    })?
+    assert tag == "root"
+    assert warnings.len() == 1
+    let err = typed_err()
+    assert err.message.contains("expected root element <root>, found <other>")
+}
+

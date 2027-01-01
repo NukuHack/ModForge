@@ -1,0 +1,1793 @@
+/// Minimal ordered XML DOM: attribute order preserved, external
+/// entities never resolved, BOM sniffing like the Java loaders
+/// (UTF-8/16LE/16BE). Ported from
+/// `crates/modforge-parse/src/xml.rs` in ModForge (Rust), which
+/// sits on quick-xml; this port sits on Blood's `pkg/xml` token
+/// scanner and rebuilds the same tree/lossy-shape semantics on
+/// top. The trivia tree (`xml/trivia.rs`) is `xml_trivia.blood`
+/// (namespace `modforge_parse.xml.trivia`).
+///
+/// Known scanner-driven differences from quick-xml: `pkg/xml`
+/// validates XML 1.0 names/chars, `--` in comments, `]]>` in
+/// text and reserved `xml` PI targets, so some documents the
+/// forgiving Rust loader accepted are rejected here; error
+/// message text for scanner faults is ours, not quick-xml's.
+namespace modforge_parse.xml
+
+@derive(Eq, Show)
+pub struct XmlNode {
+    pub tag: str = "",
+    pub attrs: Vec<(str, str)> = [],
+    pub children: Vec<XmlNode> = [],
+    pub text: str = "",
+}
+
+priv const LEAD_ATTRS: [str; 5] = ["StringName", "Name", "Id", "id", "name"]
+
+pub fn XmlNode.new(tag: str) -> XmlNode {
+    XmlNode { tag: tag.clone() }
+}
+
+pub fn XmlNode.attr(n: XmlNode, name: str) -> Option<str> {
+    attr_in(n.attrs, name)
+}
+
+pub fn XmlNode.set_attr(mut n: XmlNode, name: str, value: str) {
+    set_attr_in(mut n.attrs, name, value)
+}
+
+pub fn XmlNode.find_deep(n: XmlNode, tag: str) -> Option<XmlNode> {
+    if n.tag == tag {
+        return .Some(n.clone())
+    }
+    for child in n.children {
+        if child.find_deep(tag) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+pub fn XmlNode.find_all_deep(n: XmlNode, tag: str, mut out: Vec<XmlNode>) {
+    if n.tag == tag {
+        out.push(n.clone())
+    }
+    for child in n.children {
+        child.find_all_deep(tag, mut out)
+    }
+}
+
+pub fn XmlNode.descendant_count(n: XmlNode) -> u64 {
+    let total = 0
+    for child in n.children {
+        total += 1 + child.descendant_count()
+    }
+    total
+}
+
+/// Descendant count, stopping once it exceeds `cap` (the
+/// result is then `cap + 1`): "is this tree big?" checks on
+/// huge ClothingMaterial nodes must not walk the whole tree.
+pub fn XmlNode.descendant_count_capped(n: XmlNode, cap: u64) -> u64 {
+    let count: u64 = 0
+    let stack: Vec<XmlNode> = []
+    for child in n.children {
+        stack.push(child.clone())
+    }
+    loop {
+        if stack.is_empty() {
+            break
+        }
+        let node = stack.pop() ?? XmlNode {}
+        count += 1
+        if count > cap {
+            return count
+        }
+        for child in node.children {
+            stack.push(child.clone())
+        }
+    }
+    count
+}
+
+priv fn XmlNode.lead_name(n: XmlNode) -> str {
+    for (name, value) in n.attrs {
+        for lead in LEAD_ATTRS {
+            if name == lead {
+                return value.clone()
+            }
+        }
+    }
+    n.tag.clone()
+}
+
+/// Human-readable, bounded one-line summary of a parsed child
+/// element, e.g. `soldier_bergov_5_02`,
+/// `armor_cuman_combat_level_2 (CombatLevel=0.5)` or
+/// `Fur_short (TextureId=121, …) · 27 children · 312 descendants`.
+///
+/// The `Name`/`Id` attribute is the referenced thing itself, so it
+/// leads bare; other scalar attributes follow as `key=value`.
+/// Small nested nodes are summarised recursively. Large trees
+/// (ClothingMaterial `Material` nodes can contain hundreds of
+/// nested materials) are deliberately *not* expanded: a preview
+/// that inlines the whole tree is unreadable and expensive to
+/// rebuild every frame. The full tree remains available in the
+/// editor / XML copy.
+pub fn XmlNode.summary(n: XmlNode) -> str {
+    let out = ""
+    n.summary_into(mut out)
+    out
+}
+
+/// `summary` appended to `out`: detail panes rebuild
+/// one summary per visible node per frame, so the whole
+/// summary (attrs, text, child summaries) is written into a
+/// single buffer instead of a Vec of part Strings.
+priv fn XmlNode.summary_into(n: XmlNode, mut out: str) {
+    let max_attrs: u64 = 6
+    let max_value_chars: u64 = 48
+    let max_text_chars: u64 = 80
+    let max_summary_chars: u64 = 260
+    let start = out.len()
+    // Attr parts are written after the lead, so collect
+    // which attrs show first (indices only, no Strings).
+    let lead: Option<str> = .None
+    let shown: Vec<u64> = []
+    let hidden_attrs: u64 = 0
+    for i in 0..n.attrs.len() {
+        let (name, value) = n.attrs[i]
+        if name.starts_with("_") {
+            continue
+        }
+        let is_lead = false
+        for candidate in LEAD_ATTRS {
+            if name == candidate {
+                is_lead = true
+            }
+        }
+        if lead is .None && is_lead {
+            lead = .Some(value.clone())
+        } else if shown.len() < max_attrs {
+            shown.push(i)
+        } else {
+            hidden_attrs += 1
+        }
+    }
+    out.push(lead ?? n.tag)
+    if !shown.is_empty() || hidden_attrs > 0 {
+        out.push(" (")
+        for pos in 0..shown.len() {
+            if pos > 0 {
+                out.push(", ")
+            }
+            let (name, value) = n.attrs[shown[pos]]
+            out.push(name)
+            out.push("=")
+            truncate_into(mut out, value, max_value_chars)
+        }
+        if hidden_attrs > 0 {
+            if !shown.is_empty() {
+                out.push(", ")
+            }
+            out.push("+${hidden_attrs} attrs")
+        }
+        out.push(")")
+    }
+    let text = n.text.trim()
+    if !text.is_empty() {
+        out.push(": ")
+        truncate_into(mut out, text, max_text_chars)
+    }
+    if !n.children.is_empty() {
+        let descendants = n.descendant_count()
+        if descendants <= 3 {
+            for child in n.children {
+                out.push(" [")
+                child.summary_into(mut out)
+                out.push("]")
+            }
+        } else {
+            let noun = if n.children.len() == 1 { "child" } else { "children" }
+            out.push(" · ${n.children.len()} ${noun} · ${descendants} descendants: ")
+            let take = if n.children.len() < 3 { n.children.len() } else { 3 }
+            for i in 0..take {
+                if i > 0 {
+                    out.push(", ")
+                }
+                truncate_into(mut out, n.children[i].lead_name(), 40)
+            }
+            if n.children.len() > 3 {
+                out.push(", …")
+            }
+        }
+    }
+    // Bound this node's segment (a child summary embedded
+    // in a parent is bounded the same way).
+    let segment = out[start..]
+    if char_byte_index(segment, max_summary_chars) is .Some(idx) {
+        out = out[..start + idx].clone()
+        out.push("…")
+    }
+}
+
+/// Byte index of the `n`th char (0-based count `n` chars in),
+/// or `.None` when the text has at most `n` chars.
+priv fn char_byte_index(text: str, n: u64) -> Option<u64> {
+    let seen = 0
+    let bytes: [u8] = text
+    let i = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        if seen == n {
+            return .Some(i)
+        }
+        // UTF-8 leading byte determines the char width;
+        // `text` is a valid `str`, so this never overruns.
+        let b = bytes[i]
+        let width = if b < 0x80 {
+            1
+        } else if b < 0xE0 {
+            2
+        } else if b < 0xF0 {
+            3
+        } else {
+            4
+        }
+        i += width
+        seen += 1
+    }
+    // At most `n` chars: Rust's `char_indices().nth(n)`
+    // is `None`, so there is no truncation point.
+    .None
+}
+
+priv fn truncate_into(mut out: str, text: str, max: u64) {
+    match char_byte_index(text, max) {
+        .Some(idx) => {
+            out.push(text[..idx])
+            out.push("…")
+        },
+        .None => out.push(text),
+    }
+}
+
+/// Indented rendering, 2 spaces, leaf `<tag attrs />`.
+/// Attribute values and text are escaped (Java's `XmlNode` did not escape
+/// attributes; that produced broken XML, fixed here).
+pub fn XmlNode.render(n: XmlNode, depth: u64) -> str {
+    let out = std.text.with_capacity(render_estimate(n))
+    let writer = XmlWriter.space(out)
+    writer.node(n, depth)
+    writer.out
+}
+
+pub fn decode_bytes(bytes: [u8]) -> Option<str> {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        let rest: Option<str> = try std.text.from_utf8_slice(bytes[3..])
+        return rest
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        return utf16_decode(bytes[2..], true)
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        return utf16_decode(bytes[2..], false)
+    }
+    let whole: Option<str> = try std.text.from_utf8_slice(bytes)
+    whole
+}
+
+priv fn utf16_decode(rest: [u8], little_endian: bool) -> Option<str> {
+    // A trailing odd byte is dropped, matching the Rust
+    // `as_chunks::<2>` behaviour.
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    loop {
+        if i + 2 > rest.len() {
+            break
+        }
+        let unit = if little_endian {
+            rest[i].to_u16() + rest[i + 1].to_u16() * 256
+        } else {
+            rest[i].to_u16() * 256 + rest[i + 1].to_u16()
+        }
+        units.push(unit)
+        i += 2
+    }
+    let decoded: Option<str> = try std.utf16.utf16_to_utf8_strict(units)
+    decoded
+}
+
+/// Parse one document; `.None` on malformed input (callers skip the file,
+/// exactly like the Java loaders). DOCTYPE is tolerated but never fetched;
+/// entity declarations are not expanded beyond the five XML entities and
+/// numeric character references.
+pub fn parse(bytes: [u8]) -> Option<XmlNode> {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        let text: Option<str> = try std.text.from_utf8_slice(bytes[3..])
+        return match text {
+            .Some(t) => parse_str(t),
+            .None => .None,
+        }
+    }
+    if bytes.len() >= 2
+        && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF))
+    {
+        return match decode_bytes(bytes) {
+            .Some(t) => parse_str(t),
+            .None => .None,
+        }
+    }
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    match text {
+        .Some(t) => parse_str(t),
+        .None => .None,
+    }
+}
+
+pub fn parse_str(text: str) -> Option<XmlNode> {
+    let collector = LossyCollector {}
+    let root: Option<XmlNode> = try parse_impl(text, false, false, mut collector)
+    root
+}
+
+/// A parse failure with a human message and 1-based
+/// line/column, for text editors that must show *where*
+/// the XML broke instead of a bare "does not parse".
+@derive(Eq, Show)
+pub struct XmlParseError {
+    pub message: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+pub fn XmlParseError.describe(e: XmlParseError) -> str {
+    "line ${e.line}, column ${e.column}: ${e.message}"
+}
+
+/// Error pointing at the root element's start tag.
+pub fn XmlParseError.at_root(text: str, message: str) -> XmlParseError {
+    let at: Option<u64> = try text.find("<")
+    parse_error(text, at ?? 0, message)
+}
+
+/// Warnings a text editor shows live for shapes the typed
+/// model drops/moves on the way back to form (comments,
+/// PIs, mixed text, …). BOM/CRLF are excluded: the editor
+/// buffer is LF text, pasting CRLF is not a loss to warn
+/// about per keystroke.
+pub fn text_edit_warnings(text: str) -> Vec<str> {
+    let bytes: [u8] = text
+    let out: Vec<str> = []
+    for shape in lossy_shapes(bytes) {
+        if !(shape is .Bom | .Crlf) {
+            out.push(shape.describe())
+        }
+    }
+    out
+}
+
+/// Warning when the root carries direct text the row/file
+/// model has no slot for (it would vanish on switch back).
+pub fn root_text_warning(root: XmlNode) -> Option<str> {
+    if root.text.trim().is_empty() {
+        .None
+    } else {
+        .Some(
+            "text directly inside <${root.tag}> is not part of the model and will be dropped",
+        )
+    }
+}
+
+/// Text-editor parse shared by the typed documents: detailed
+/// errors, wrong root named (`expected`), lossy shapes and root
+/// text as warnings. `from_root` declines (`.None`) a wrong root.
+pub fn parse_typed_detailed<T>(
+    text: str,
+    expected: str,
+    from_root: (XmlNode) -> Option<T>,
+) -> (T, Vec<str>) fails { XmlParseError } {
+    let (root, shapes) = parse_str_detailed_lossy(text)?
+    let root_tag = root.tag
+    let root_warning = root_text_warning(root)
+    let value = from_root(root) ?? fail XmlParseError.at_root(
+        text,
+        "expected root element <${expected}>, found <${root_tag}>",
+    )
+    let warnings = editor_warnings(shapes)
+    if root_warning is .Some(w) {
+        warnings.push(w)
+    }
+    (value, warnings)
+}
+
+/// `parse_typed_detailed` for a typed model that
+/// consumes the DOM (`from_root_owned`): in Blood the
+/// closure receives the root by move either way, so this
+/// is the same parse with the owned spelling kept for
+/// parity with the Rust API.
+pub fn parse_typed_detailed_owned<T>(
+    text: str,
+    expected: str,
+    from_root_owned: (move XmlNode) -> Option<T>,
+) -> (T, Vec<str>) fails { XmlParseError } {
+    let (root, shapes) = parse_str_detailed_lossy(text)?
+    let root_tag = root.tag.clone()
+    let root_warning = root_text_warning(root)
+    let value = from_root_owned(move root) ?? fail XmlParseError.at_root(
+        text,
+        "expected root element <${expected}>, found <${root_tag}>",
+    )
+    let warnings = editor_warnings(shapes)
+    if root_warning is .Some(w) {
+        warnings.push(w)
+    }
+    (value, warnings)
+}
+
+priv fn editor_warnings(shapes: Vec<LossyShape>) -> Vec<str> {
+    let out: Vec<str> = []
+    for shape in shapes {
+        if !(shape is .Bom | .Crlf) {
+            out.push(shape.describe())
+        }
+    }
+    out
+}
+
+priv fn line_col(text: str, byte_pos: u64) -> (u64, u64) {
+    let end = if byte_pos < text.len() { byte_pos } else { text.len() }
+    loop {
+        if end == 0 || std.text.is_char_boundary(text, end) {
+            break
+        }
+        end -= 1
+    }
+    let before = text[..end]
+    let line = std.text.count(before, "\n") + 1
+    let last_newline: Option<u64> = try before.rfind("\n")
+    let column = match last_newline {
+        .Some(at) => std.text.char_count(before[at + 1..]) + 1,
+        .None => std.text.char_count(before) + 1,
+    }
+    (line, column)
+}
+
+priv fn parse_error(text: str, byte_pos: u64, message: str) -> XmlParseError {
+    let (line, column) = line_col(text, byte_pos)
+    XmlParseError { message: message.clone(), line, column }
+}
+
+/// Strict variant of `parse_str` for hand-edited text:
+/// same tree, but failures carry line/column and shapes
+/// the forgiving loader tolerates (text outside the root,
+/// a second root, mismatched close tags) are errors —
+/// in an editor those are the user's typo, not data to
+/// silently drop.
+pub fn parse_str_detailed(text: str) -> XmlNode fails { XmlParseError } {
+    let collector = LossyCollector {}
+    parse_impl(text, true, false, mut collector)?
+}
+
+/// `parse_str_detailed` plus the document's lossy
+/// shapes, collected in the same event pass: the text
+/// editors reparse per keystroke, and a second
+/// `lossy_shapes` pass over the whole document was a
+/// quarter of that cost. On success the shapes equal
+/// `lossy_shapes(text bytes)` exactly (pinned by
+/// test); on failure there are no shapes to warn about.
+pub fn parse_str_detailed_lossy(
+    text: str,
+) -> (XmlNode, Vec<LossyShape>) fails { XmlParseError } {
+    let collector = LossyCollector {}
+    let root = parse_impl(text, true, true, mut collector)?
+    let prefix: Vec<LossyShape> = []
+    if text.starts_with("\u{feff}") {
+        prefix.push(.Bom)
+    }
+    if text.contains("\r\n") {
+        prefix.push(.Crlf)
+    }
+    (root, collector.finish(prefix))
+}
+
+/// Parse an XML fragment: a sequence of sibling elements
+/// with no single root (two table rows pasted into the
+/// merge editor). A lone element parses as a one-element
+/// fragment too. Bare text between elements is an error
+/// naming itself, never silently dropped.
+pub fn parse_fragment(text: str) -> Vec<XmlNode> fails { XmlParseError } {
+    let open = "<modforge-fragment>"
+    let wrapped = "${open}${text}</modforge-fragment>"
+    let root = parse_str_detailed(wrapped) catch {
+        e => {
+            let adjusted = e
+            if adjusted.line == 1 {
+                let col = if adjusted.column > open.len() {
+                    adjusted.column - open.len()
+                } else {
+                    1
+                }
+                adjusted.column = if col < 1 { 1 } else { col }
+            }
+            fail adjusted
+        }
+    }
+    if !root.text.trim().is_empty() {
+        fail XmlParseError.at_root(
+            text,
+            "text ${debug_str(root.text.trim())} outside any element: expected sibling elements only",
+        )
+    }
+    if root.children.is_empty() {
+        fail XmlParseError.at_root(
+            text,
+            "no elements: expected at least one row element",
+        )
+    }
+    root.children
+}
+
+/// Rust `{:?}` spelling of a string, for the fragment
+/// error message that quotes the stray text.
+priv fn debug_str(text: str) -> str {
+    let out = "\""
+    let bytes: [u8] = text
+    let i = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        if b == '"' {
+            out.push("\\\"")
+            i += 1
+        } else if b == '\\' {
+            out.push("\\\\")
+            i += 1
+        } else if b == '\n' {
+            out.push("\\n")
+            i += 1
+        } else if b == '\r' {
+            out.push("\\r")
+            i += 1
+        } else if b == '\t' {
+            out.push("\\t")
+            i += 1
+        } else {
+            // Copy one whole UTF-8 char.
+            let width = if b < 0x80 {
+                1
+            } else if b < 0xE0 {
+                2
+            } else if b < 0xF0 {
+                3
+            } else {
+                4
+            }
+            out.push(text[i..i + width])
+            i += width
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// One shape of the original document that a parse ->
+/// serialize round-trip drops or moves. Stage 1 of perfect
+/// round-trip: editors surface these before/at save instead
+/// of losing them silently; preserving them in the model is
+/// the later stage.
+@derive(Eq, Show)
+pub enum LossyShape {
+    Comments(u64),
+    ProcessingInstructions(u64),
+    Doctype,
+    CDataSections(u64),
+    /// Non-whitespace text after a child element: the model
+    /// keeps one text slot per element, so it moves before
+    /// the children (count = elements affected).
+    MixedText(u64),
+    /// Text whose leading/trailing whitespace is trimmed.
+    TextWhitespace(u64),
+    /// Text outside the root element, dropped entirely.
+    OutsideRootText,
+    /// Attribute values with tab/newline, normalized to
+    /// spaces by XML attribute normalization.
+    AttributeWhitespace(u64),
+    /// `&nbsp;`, character references and unknown entities,
+    /// normalized to the character / kept literal.
+    EntityReferences(u64),
+    /// Declaration encoding other than the `us-ascii` the
+    /// serializers write.
+    DeclarationEncoding(str),
+    Bom,
+    Utf16,
+    Crlf,
+}
+
+pub fn LossyShape.describe(shape: LossyShape) -> str {
+    match shape {
+        .Comments(n) => "${n} XML comment(s) dropped",
+        .ProcessingInstructions(n) => "${n} processing instruction(s) dropped",
+        .Doctype => "DOCTYPE dropped",
+        .CDataSections(n) => "${n} CDATA section(s) rewritten as escaped text",
+        .MixedText(n) => "text beside child elements in ${n} element(s) moves before them",
+        .TextWhitespace(n) => "leading/trailing text whitespace trimmed in ${n} place(s)",
+        .OutsideRootText => "text outside the root element dropped",
+        .AttributeWhitespace(n) => {
+            "tab/newline in ${n} attribute value(s) normalized to spaces"
+        },
+        .EntityReferences(n) => "${n} entity/character reference(s) normalized",
+        .DeclarationEncoding(enc) => {
+            "declaration encoding ${debug_str(enc)} rewritten as \"us-ascii\""
+        },
+        .Bom => "byte-order mark dropped",
+        .Utf16 => "UTF-16 rewritten as UTF-8",
+        .Crlf => "CRLF line endings rewritten as LF",
+    }
+}
+
+/// Lossy-shape counters fed event by event: one home for
+/// the standalone scan (`lossy_shapes`) and the fused
+/// parse pass (`parse_str_detailed_lossy`), so the two
+/// can never disagree about a shape.
+priv struct LossyCollector {
+    comments: u64 = 0,
+    pis: u64 = 0,
+    doctype: bool = false,
+    cdata: u64 = 0,
+    mixed: u64 = 0,
+    text_ws: u64 = 0,
+    attr_ws: u64 = 0,
+    entities: u64 = 0,
+    outside_root: bool = false,
+    declaration_encoding: Option<str> = .None,
+    // Per open element: child count + whether mixed text
+    // was already counted for it.
+    stack: Vec<(u64, bool)> = [],
+}
+
+priv fn LossyCollector.start(mut c: LossyCollector, raw_attrs: Vec<(str, str)>) {
+    c.count_attr_shapes(raw_attrs)
+    if !c.stack.is_empty() {
+        let top = c.stack[c.stack.len() - 1]
+        c.stack[c.stack.len() - 1] = (top.0 + 1, top.1)
+    }
+    c.stack.push((0, false))
+}
+
+priv fn LossyCollector.empty(mut c: LossyCollector, raw_attrs: Vec<(str, str)>) {
+    c.count_attr_shapes(raw_attrs)
+    if !c.stack.is_empty() {
+        let top = c.stack[c.stack.len() - 1]
+        c.stack[c.stack.len() - 1] = (top.0 + 1, top.1)
+    }
+}
+
+priv fn LossyCollector.end(mut c: LossyCollector) {
+    if !c.stack.is_empty() {
+        let _ = c.stack.pop() ?? (0, false)
+    }
+}
+
+priv fn LossyCollector.text(mut c: LossyCollector, content: str) {
+    if content.trim().is_empty() {
+        return
+    }
+    if content != content.trim() {
+        c.text_ws += 1
+    }
+    if c.stack.is_empty() {
+        c.outside_root = true
+    } else {
+        let top = c.stack[c.stack.len() - 1]
+        if top.0 > 0 && !top.1 {
+            c.stack[c.stack.len() - 1] = (top.0, true)
+            c.mixed += 1
+        }
+    }
+}
+
+priv fn LossyCollector.cdata(mut c: LossyCollector, content: str) {
+    c.cdata += 1
+    c.text(content)
+}
+
+priv fn LossyCollector.general_ref(mut c: LossyCollector, name: str) {
+    if !(name == "lt" || name == "gt" || name == "amp" || name == "quot" || name == "apos") {
+        c.entities += 1
+    }
+    if c.stack.is_empty() {
+        c.outside_root = true
+    } else {
+        let top = c.stack[c.stack.len() - 1]
+        if top.0 > 0 && !top.1 {
+            c.stack[c.stack.len() - 1] = (top.0, true)
+            c.mixed += 1
+        }
+    }
+}
+
+priv fn LossyCollector.decl(mut c: LossyCollector, encoding: Option<str>) {
+    if encoding is .Some(enc) {
+        if !std.text.eq_ignore_ascii_case(enc, "us-ascii") {
+            c.declaration_encoding = .Some(enc.clone())
+        }
+    }
+}
+
+priv fn LossyCollector.count_attr_shapes(
+    mut c: LossyCollector,
+    raw_attrs: Vec<(str, str)>,
+) {
+    // Duplicate attributes fail the parse outright, so they
+    // are not a lossy shape.
+    for (_, value) in raw_attrs {
+        if value.contains("\t") || value.contains("\n") || value.contains("\r") {
+            c.attr_ws += 1
+        }
+        if value.contains("&#") || value.contains("&nbsp;") {
+            c.entities += 1
+        }
+    }
+}
+
+priv fn LossyCollector.finish(c: LossyCollector, prefix: Vec<LossyShape>) -> Vec<LossyShape> {
+    let out = prefix.clone()
+    if c.comments > 0 {
+        out.push(.Comments(c.comments))
+    }
+    if c.pis > 0 {
+        out.push(.ProcessingInstructions(c.pis))
+    }
+    if c.doctype {
+        out.push(.Doctype)
+    }
+    if c.cdata > 0 {
+        out.push(.CDataSections(c.cdata))
+    }
+    if c.mixed > 0 {
+        out.push(.MixedText(c.mixed))
+    }
+    if c.text_ws > 0 {
+        out.push(.TextWhitespace(c.text_ws))
+    }
+    if c.outside_root {
+        out.push(.OutsideRootText)
+    }
+    if c.attr_ws > 0 {
+        out.push(.AttributeWhitespace(c.attr_ws))
+    }
+    if c.entities > 0 {
+        out.push(.EntityReferences(c.entities))
+    }
+    if c.declaration_encoding is .Some(enc) {
+        out.push(.DeclarationEncoding(enc.clone()))
+    }
+    out
+}
+
+/// Detect every `LossyShape` in a document, in a stable
+/// order. Event-based, so comment-like text
+/// inside CDATA or attribute values never false-positives.
+/// Empty for a document the serializers reproduce
+/// semantically intact (layout/indentation still normalize).
+pub fn lossy_shapes(bytes: [u8]) -> Vec<LossyShape> {
+    let out: Vec<LossyShape> = []
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        out.push(.Bom)
+    }
+    if bytes.len() >= 2
+        && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF))
+    {
+        out.push(.Bom)
+        out.push(.Utf16)
+    }
+    let text = decode_bytes(bytes) ?? return out
+    if text.contains("\r\n") {
+        out.push(.Crlf)
+    }
+    let collector = LossyCollector {}
+    let (scanner, _) = make_scanner(text)
+    loop {
+        let event = next_event(mut scanner) catch { ScanError { .. } => break }
+        match event {
+            .Start { raw_attrs, .. } => collector.start(raw_attrs),
+            .Empty { raw_attrs, .. } => collector.empty(raw_attrs),
+            .End { .. } => collector.end(),
+            .Text { raw, .. } => {
+                for segment in split_refs(raw) {
+                    match segment {
+                        .Plain(content) => collector.text(content),
+                        .Ref(name) => collector.general_ref(name),
+                    }
+                }
+            },
+            .CData { content, .. } => collector.cdata(content),
+            .Comment { .. } => collector.comments += 1,
+            .Pi { .. } => collector.pis += 1,
+            .Doctype { .. } => collector.doctype = true,
+            .Decl { encoding, .. } => collector.decl(encoding),
+            .Eof => break,
+        }
+    }
+    collector.finish(out)
+}
+
+/// `lossy_shapes` as editor warning strings.
+pub fn lossy_warnings(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for shape in lossy_shapes(bytes) {
+        out.push(shape.describe())
+    }
+    out
+}
+
+/// Unknown subtrees keep structure/attrs/text; whitespace-only
+/// text is indentation, dropping it makes round-trip an identity.
+pub fn clean_node(node: XmlNode) -> XmlNode {
+    let children: Vec<XmlNode> = []
+    for child in node.children {
+        children.push(clean_node(child))
+    }
+    XmlNode {
+        tag: node.tag.clone(),
+        attrs: node.attrs.clone(),
+        children,
+        text: node.text.trim().clone(),
+    }
+}
+
+/// `clean_node` consuming the tree: unknown subtrees
+/// move into the typed model instead of cloning.
+pub fn clean_node_owned(move node: XmlNode) -> XmlNode {
+    let children: Vec<XmlNode> = []
+    for child in node.children {
+        children.push(clean_node_owned(move child.clone()))
+    }
+    XmlNode {
+        tag: node.tag.clone(),
+        attrs: node.attrs.clone(),
+        children,
+        text: node.text.trim().clone(),
+    }
+}
+
+/// Whether the text carries an `<?xml …?>` declaration
+/// (BOM/leading whitespace tolerated): typed serializers
+/// re-emit the declaration iff the source had one.
+pub fn has_declaration(text: str) -> bool {
+    let stripped = text.strip_prefix("\u{feff}") ?? text
+    stripped.trim_start().starts_with("<?xml")
+}
+
+/// Rough rendered size of a node tree, for reserving the
+/// serialize buffer once instead of regrowing it (escape
+/// expansion and indentation make this an estimate, not
+/// exact; saturating so a huge tree cannot overflow).
+pub fn render_estimate(node: XmlNode) -> u64 {
+    let size = modforge_parse.util.saturating_add(
+        modforge_parse.util.saturating_add(32, modforge_parse.util.saturating_add(node.tag.len(), node.tag.len())),
+        node.text.len(),
+    )
+    for (name, value) in node.attrs {
+        size = modforge_parse.util.saturating_add(size, modforge_parse.util.saturating_add(name.len() + value.len(), 4))
+    }
+    for child in node.children {
+        size = modforge_parse.util.saturating_add(size, render_estimate(child))
+    }
+    size
+}
+
+/// Rough rendered size of an attribute list.
+pub fn attrs_estimate(attrs: Vec<(str, str)>) -> u64 {
+    let size: u64 = 0
+    for (name, value) in attrs {
+        size = modforge_parse.util.saturating_add(size, modforge_parse.util.saturating_add(name.len() + value.len(), 4))
+    }
+    size
+}
+
+pub fn attr_in(attrs: Vec<(str, str)>, name: str) -> Option<str> {
+    for (n, v) in attrs {
+        if n == name {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+pub fn set_attr_in(mut attrs: Vec<(str, str)>, name: str, value: str) {
+    for i in 0..attrs.len() {
+        if attrs[i].0 == name {
+            attrs[i] = (name.clone(), value.clone())
+            return
+        }
+    }
+    attrs.push((name.clone(), value.clone()))
+}
+
+/// One attribute as scanned: raw value for lossy-shape
+/// counting, normalized value (or the decode error) for
+/// the DOM, checked in document order by `node_from`.
+priv struct AttrEvent {
+    name: str,
+    raw: str,
+    value: Option<str>,
+    error: Option<str>,
+}
+
+/// Owned scanner event: the quick-xml `Event` shape the
+/// Rust code consumed, rebuilt from `pkg/xml` tokens.
+/// `at` is the byte offset just past the token, matching
+/// quick-xml's `buffer_position` error anchor.
+priv enum Event {
+    Start { tag: str, attrs: Vec<AttrEvent>, raw_attrs: Vec<(str, str)>, at: u64 },
+    Empty { tag: str, attrs: Vec<AttrEvent>, raw_attrs: Vec<(str, str)>, at: u64 },
+    End { tag: str, at: u64 },
+    Text { raw: str, at: u64 },
+    CData { content: str, at: u64 },
+    Comment { at: u64 },
+    Pi { at: u64 },
+    Doctype { at: u64 },
+    Decl { encoding: Option<str>, at: u64 },
+    Eof,
+}
+
+priv struct ScanError {
+    at: u64,
+    message: str,
+}
+
+priv fn make_scanner(text: str) -> (xml.Scanner, Vec<u64>) {
+    // A leading BOM is skipped before scanning (quick-xml
+    // does not surface it as text); callers that report
+    // positions add the BOM width back via `bom_width`.
+    let body = text.strip_prefix("\u{feff}") ?? text
+    let (prepared, replacements) = escape_attr_lt(body)
+    let options = xml.Options {
+        max_token_bytes: 1_073_741_824,
+        max_attributes: 1_000_000,
+        max_buffer_bytes: 0,
+        // Duplicates are checked by `node_from` so the
+        // error names the attribute like the Rust code.
+        reject_duplicate_attrs: false,
+    }
+    let scanner = xml.Scanner.with_options(options)
+    let bytes: [u8] = prepared
+    scanner.push(bytes)
+    scanner.finish()
+    (scanner, replacements)
+}
+
+/// Map a byte offset in the prepared text back to the
+/// original: each escaped `<` grew by 3 bytes (`&lt;`).
+priv fn unmap_position(pos: u64, replacements: Vec<u64>) -> u64 {
+    let shift: u64 = 0
+    for at in replacements {
+        if at < pos {
+            shift += 3
+        }
+    }
+    if pos > shift { pos - shift } else { 0 }
+}
+
+/// quick-xml tolerates a raw `<` inside a quoted
+/// attribute value (`x="<!--"`); the `pkg/xml` scanner
+/// rejects it as XML 1.0 requires. Escape those `<` to
+/// `&lt;` before scanning so the forgiving loader keeps
+/// accepting them: the normalized value is identical,
+/// and `unmap_position` restores error offsets. Returns
+/// the prepared text and the output offset of each
+/// escape. Comments, CDATA, PIs and declarations are
+/// copied verbatim; only quoted values inside a tag are
+/// touched.
+priv fn escape_attr_lt(text: str) -> (str, Vec<u64>) {
+    let out = ""
+    let replacements: Vec<u64> = []
+    let bytes: [u8] = text
+    let i = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        if starts_with_at(text, i, "<!--") {
+            i = copy_until(text, i, "-->", mut out)
+        } else if starts_with_at(text, i, "<![CDATA[") {
+            i = copy_until(text, i, "]]>", mut out)
+        } else if starts_with_at(text, i, "<?") {
+            i = copy_until(text, i, "?>", mut out)
+        } else if starts_with_at(text, i, "<!") {
+            i = copy_declaration(text, i, mut out)
+        } else if bytes[i] == '<'
+            && i + 1 < bytes.len()
+            && (is_name_start(bytes[i + 1]) || bytes[i + 1] == '/')
+        {
+            i = copy_tag(text, i, mut out, mut replacements)
+        } else {
+            let width = utf8_width(bytes[i])
+            out.push(text[i..i + width])
+            i += width
+        }
+    }
+    (out, replacements)
+}
+
+priv fn starts_with_at(text: str, at: u64, prefix: str) -> bool {
+    at <= text.len() && text[at..].starts_with(prefix)
+}
+
+/// Copy from `at` through the next `terminator`
+/// (inclusive), or to the end when there is none.
+priv fn copy_until(text: str, at: u64, terminator: str, mut out: str) -> u64 {
+    let found: Option<u64> = try text[at..].find(terminator)
+    let end = match found {
+        .Some(rel) => at + rel + terminator.len(),
+        .None => text.len(),
+    }
+    out.push(text[at..end])
+    end
+}
+
+/// Copy a `<!…>` declaration, honouring quoted strings
+/// and the internal-subset brackets.
+priv fn copy_declaration(text: str, at: u64, mut out: str) -> u64 {
+    let bytes: [u8] = text
+    let i = at
+    let depth: u64 = 0
+    let quote: u8 = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        let width = utf8_width(b)
+        out.push(text[i..i + width])
+        i += width
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '[' {
+            depth += 1
+        } else if b == ']' {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if b == '>' && depth == 0 {
+            break
+        }
+    }
+    i
+}
+
+/// Copy one tag, escaping `<` inside quoted values.
+priv fn copy_tag(
+    text: str,
+    at: u64,
+    mut out: str,
+    mut replacements: Vec<u64>,
+) -> u64 {
+    let bytes: [u8] = text
+    let i = at
+    let quote: u8 = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        if quote != 0 && b == '<' {
+            replacements.push(out.len())
+            out.push("&lt;")
+            i += 1
+            continue
+        }
+        let width = utf8_width(b)
+        out.push(text[i..i + width])
+        i += width
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            break
+        }
+    }
+    i
+}
+
+priv fn bom_width(text: str) -> u64 {
+    if text.starts_with("\u{feff}") { 3 } else { 0 }
+}
+
+priv fn next_event(mut scanner: xml.Scanner) -> Event fails { ScanError } {
+    let step = scanner.next() catch {
+        e => fail scan_error(e),
+    }
+    match step {
+        .Eof | .NeedMore => .Eof,
+        .Token { token } => {
+            let buf = scanner.buffer()
+            let at = token.end
+            match token.kind {
+                .StartTag => {
+                    let (attrs, raw_attrs) = scan_attrs(token, buf)
+                    .Start {
+                        tag: bytes_to_str(token.qualified(buf)),
+                        attrs,
+                        raw_attrs,
+                        at,
+                    }
+                },
+                .EmptyTag => {
+                    let (attrs, raw_attrs) = scan_attrs(token, buf)
+                    .Empty {
+                        tag: bytes_to_str(token.qualified(buf)),
+                        attrs,
+                        raw_attrs,
+                        at,
+                    }
+                },
+                .EndTag => .End { tag: bytes_to_str(token.qualified(buf)), at },
+                .Text => .Text { raw: bytes_to_str(token.content(buf)), at },
+                .Cdata => .CData { content: bytes_to_str(token.content(buf)), at },
+                .Comment => .Comment { at },
+                .Pi => {
+                    let target = bytes_to_str(token.qualified(buf))
+                    if target == "xml" {
+                        .Decl {
+                            encoding: decl_encoding(bytes_to_str(token.content(buf))),
+                            at,
+                        }
+                    } else {
+                        .Pi { at }
+                    }
+                },
+                .Declaration => {
+                    let keyword = bytes_to_str(token.qualified(buf))
+                    if std.text.eq_ignore_ascii_case(keyword, "DOCTYPE") {
+                        .Doctype { at }
+                    } else {
+                        fail ScanError {
+                            at: token.start,
+                            message: "unsupported declaration <!${keyword}>",
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+priv fn scan_error(e: xml.Error) -> ScanError {
+    match e {
+        .Malformed { at, fault } => ScanError {
+            at,
+            message: "malformed XML (${fault})",
+        },
+        .Truncated { at } => ScanError {
+            at,
+            message: "unexpected end of XML",
+        },
+        .TooLarge { at, cap } => ScanError {
+            at,
+            message: "XML token larger than ${cap} bytes",
+        },
+        .TooManyAttributes { at, cap } => ScanError {
+            at,
+            message: "more than ${cap} attributes on one element",
+        },
+        .WrongState { at } => ScanError {
+            at,
+            message: "malformed XML",
+        },
+    }
+}
+
+priv fn bytes_to_str(bytes: [u8]) -> str {
+    // The scanner validates UTF-8 in every token it
+    // returns, so lossy conversion never actually loses.
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn scan_attrs(
+    token: xml.Token,
+    buf: [u8],
+) -> (Vec<AttrEvent>, Vec<(str, str)>) {
+    let attrs: Vec<AttrEvent> = []
+    let raw_attrs: Vec<(str, str)> = []
+    let iter = token.attrs(buf)
+    loop {
+        let attr = iter.next(buf) ?? break
+        let name = bytes_to_str(attr.qualified(buf))
+        let raw = bytes_to_str(attr.raw_value(buf))
+        raw_attrs.push((name.clone(), raw.clone()))
+        match normalize_attr_value(raw) {
+            .Some(value) => attrs.push(AttrEvent {
+                name,
+                raw,
+                value: .Some(value),
+                error: .None,
+            }),
+            .None => attrs.push(AttrEvent {
+                name,
+                raw,
+                value: .None,
+                error: .Some("unrecognized entity or character reference"),
+            }),
+        }
+    }
+    (attrs, raw_attrs)
+}
+
+/// The `encoding` pseudo-attribute of an `<?xml …?>`
+/// declaration body, when present and quoted.
+priv fn decl_encoding(body: str) -> Option<str> {
+    let at: Option<u64> = try body.find("encoding")
+    let start = (at ?? return .None) + 8
+    let rest = body[start..].trim_start()
+    if !rest.starts_with("=") {
+        return .None
+    }
+    let rest = rest[1..].trim_start()
+    if rest.is_empty() {
+        return .None
+    }
+    let quote = rest[0..1]
+    if quote != "\"" && quote != "'" {
+        return .None
+    }
+    let tail = rest[1..]
+    let end: Option<u64> = try tail.find(quote)
+    match end {
+        .Some(i) => .Some(tail[..i].clone()),
+        .None => .None,
+    }
+}
+
+/// XML attribute-value normalization (quick-xml
+/// `normalized_value`, XML 1.0): literal tab/newline/CR
+/// become spaces (CRLF one space), the five predefined
+/// entities and character references decode, anything
+/// else (`&nbsp;`, unknown names, bad references) is an
+/// error, reported as `.None`.
+priv fn normalize_attr_value(raw: str) -> Option<str> {
+    let out = ""
+    let bytes: [u8] = raw
+    let i = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        if b == '\t' || b == '\n' {
+            out.push(" ")
+            i += 1
+        } else if b == '\r' {
+            out.push(" ")
+            i += 1
+            if i < bytes.len() && bytes[i] == '\n' {
+                i += 1
+            }
+        } else if b == '&' {
+            let (name, width) = scan_ref(raw, i) ?? return .None
+            let decoded = resolve_ref(name) ?? return .None
+            out.push(decoded)
+            i += width
+        } else {
+            let width = utf8_width(b)
+            out.push(raw[i..i + width])
+            i += width
+        }
+    }
+    .Some(out)
+}
+
+priv fn utf8_width(b: u8) -> u64 {
+    if b < 0x80 {
+        1
+    } else if b < 0xE0 {
+        2
+    } else if b < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Scan a reference at `raw[at] == '&'`: returns the name
+/// between `&` and `;` (`lt`, `#65`, `#x41`, …) and the
+/// whole reference width, or `.None` when the `&` does
+/// not start a well-formed reference.
+priv fn scan_ref(raw: str, at: u64) -> Option<(str, u64)> {
+    let bytes: [u8] = raw
+    let i = at + 1
+    if i >= bytes.len() {
+        return .None
+    }
+    if bytes[i] == '#' {
+        i += 1
+        if i < bytes.len() && (bytes[i] == 'x' || bytes[i] == 'X') {
+            i += 1
+            let digits = i
+            loop {
+                if i >= bytes.len() || !is_hex_digit(bytes[i]) {
+                    break
+                }
+                i += 1
+            }
+            if i == digits {
+                return .None
+            }
+        } else {
+            let digits = i
+            loop {
+                if i >= bytes.len() || bytes[i] < '0' || bytes[i] > '9' {
+                    break
+                }
+                i += 1
+            }
+            if i == digits {
+                return .None
+            }
+        }
+    } else {
+        if !is_name_start(bytes[i]) {
+            return .None
+        }
+        loop {
+            if i >= bytes.len() || !is_name_char(bytes[i]) {
+                break
+            }
+            i += 1
+        }
+    }
+    if i >= bytes.len() || bytes[i] != ';' {
+        return .None
+    }
+    .Some((raw[at + 1..i].clone(), i - at + 1))
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_name_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80
+}
+
+priv fn is_name_char(b: u8) -> bool {
+    is_name_start(b) || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == ':'
+}
+
+/// Resolve a reference name the way the Rust text path
+/// does: five XML entities, `nbsp` as a plain space
+/// (ModForge's forgiving reading), character references
+/// to their scalar. `.None` for unknown names and
+/// character references that are not XML 1.0 characters
+/// (out of range, surrogates, NUL and other C0 controls
+/// except tab/LF/CR, `FFFE`/`FFFF` — quick-xml's
+/// `resolve_char_ref` refuses those); the text path
+/// then keeps `&name;` literal.
+priv fn resolve_ref(name: str) -> Option<str> {
+    match name {
+        "lt" => .Some("<"),
+        "gt" => .Some(">"),
+        "amp" => .Some("&"),
+        "quot" => .Some("\""),
+        "apos" => .Some("'"),
+        "nbsp" => .Some(" "),
+        _ => {
+            if !name.starts_with("#") {
+                return .None
+            }
+            let digits = name[1..]
+            let digit_bytes: [u8] = digits
+            let value: u64 = 0
+            if digits.starts_with("x") || digits.starts_with("X") {
+                for i in 1..digits.len() {
+                    let b = digit_bytes[i]
+                    let digit = if b >= '0' && b <= '9' {
+                        (b - '0').to_u64()
+                    } else if b >= 'a' && b <= 'f' {
+                        (b - 'a' + 10).to_u64()
+                    } else {
+                        (b - 'A' + 10).to_u64()
+                    }
+                    value = value * 16 + digit
+                    if value > 0x10FFFF {
+                        return .None
+                    }
+                }
+            } else {
+                for i in 0..digits.len() {
+                    value = value * 10 + (digit_bytes[i] - '0').to_u64()
+                    if value > 0x10FFFF {
+                        return .None
+                    }
+                }
+            }
+            // XML 1.0 Char production, as in the trivia
+            // tree's `is_xml_char`.
+            let xml_char = value == 0x9 || value == 0xA || value == 0xD
+                || (value >= 0x20 && value <= 0xD7FF)
+                || (value >= 0xE000 && value <= 0xFFFD)
+                || (value >= 0x10000 && value <= 0x10FFFF)
+            if !xml_char {
+                return .None
+            }
+            let out = ""
+            std.text.push_scalar(mut out, value.to_u32())
+            .Some(out)
+        },
+    }
+}
+
+priv enum TextSeg {
+    Plain(str),
+    Ref(str),
+}
+
+/// Split raw text into plain runs and general references,
+/// mirroring quick-xml's `Text`/`GeneralRef` event split.
+/// Plain runs get XML line-ending normalization
+/// (CRLF/CR -> LF), as `xml_content` does. A `&` that
+/// starts no well-formed reference stays plain text.
+priv fn split_refs(raw: str) -> Vec<TextSeg> {
+    let out: Vec<TextSeg> = []
+    let bytes: [u8] = raw
+    let plain = ""
+    let i = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        if b == '&' {
+            if scan_ref(raw, i) is .Some((name, width)) {
+                if !plain.is_empty() {
+                    out.push(.Plain(plain.clone()))
+                    plain = ""
+                }
+                out.push(.Ref(name))
+                i += width
+                continue
+            }
+            plain.push("&")
+            i += 1
+        } else if b == '\r' {
+            plain.push("\n")
+            i += 1
+            if i < bytes.len() && bytes[i] == '\n' {
+                i += 1
+            }
+        } else {
+            let width = utf8_width(b)
+            plain.push(raw[i..i + width])
+            i += width
+        }
+    }
+    if !plain.is_empty() {
+        out.push(.Plain(plain))
+    }
+    out
+}
+
+priv fn parse_impl(
+    text: str,
+    strict: bool,
+    collect: bool,
+    mut collector: LossyCollector,
+) -> XmlNode fails { XmlParseError } {
+    let (scanner, replacements) = make_scanner(text)
+    let base = bom_width(text)
+    let stack: Vec<XmlNode> = []
+    let root: Option<XmlNode> = .None
+    loop {
+        let event = next_event(mut scanner) catch {
+            e => fail parse_error(text, base + unmap_position(e.at, replacements), e.message),
+        }
+        match event {
+            .Start { tag, attrs, raw_attrs, at } => {
+                if collect {
+                    collector.start(raw_attrs)
+                }
+                if stack.is_empty() && root is .Some(_) {
+                    fail parse_error(
+                        text,
+                        base + unmap_position(at, replacements),
+                        "second root element <${tag}>: expected exactly one root",
+                    )
+                }
+                if stack.len() > 256 {
+                    fail parse_error(
+                        text,
+                        base + unmap_position(at, replacements),
+                        "element nesting deeper than 256 levels",
+                    )
+                }
+                let node = node_from(tag, attrs) catch {
+                    e => fail parse_error(text, base + unmap_position(at, replacements), e.message),
+                }
+                stack.push(node)
+            },
+            .Empty { tag, attrs, raw_attrs, at } => {
+                if collect {
+                    collector.empty(raw_attrs)
+                }
+                if stack.is_empty() && root is .Some(_) {
+                    fail parse_error(
+                        text,
+                        base + unmap_position(at, replacements),
+                        "second root element <${tag}>: expected exactly one root",
+                    )
+                }
+                let node = node_from(tag, attrs) catch {
+                    e => fail parse_error(text, base + unmap_position(at, replacements), e.message),
+                }
+                attach(mut stack, mut root, move node)
+            },
+            .End { tag, at } => {
+                if collect {
+                    collector.end()
+                }
+                let node = stack.pop() ?? fail parse_error(
+                    text,
+                    base + unmap_position(at, replacements),
+                    "closing tag </${tag}> with no open element",
+                )
+                if strict && node.tag != tag {
+                    fail parse_error(
+                        text,
+                        base + unmap_position(at, replacements),
+                        "mismatched closing tag </${tag}>: expected </${node.tag}>",
+                    )
+                }
+                attach(mut stack, mut root, move node)
+            },
+            .Text { raw, at } => {
+                for segment in split_refs(raw) {
+                    match segment {
+                        .Plain(content) => {
+                            if collect {
+                                collector.text(content)
+                            }
+                            if !stack.is_empty() {
+                                stack[stack.len() - 1].text.push(content)
+                            } else if strict && !content.trim().is_empty() {
+                                fail parse_error(
+                                    text,
+                                    base + unmap_position(at, replacements),
+                                    "text outside the root element",
+                                )
+                            }
+                        },
+                        .Ref(name) => {
+                            if collect {
+                                collector.general_ref(name)
+                            }
+                            if !stack.is_empty() {
+                                let resolved = resolve_ref(name) ?? "&${name};"
+                                stack[stack.len() - 1].text.push(resolved)
+                            } else if strict {
+                                fail parse_error(
+                                    text,
+                                    base + unmap_position(at, replacements),
+                                    "text outside the root element",
+                                )
+                            }
+                        },
+                    }
+                }
+            },
+            .CData { content, at } => {
+                if collect {
+                    collector.cdata(content)
+                }
+                if !stack.is_empty() {
+                    stack[stack.len() - 1].text.push(content)
+                } else if strict && !content.trim().is_empty() {
+                    fail parse_error(text, base + unmap_position(at, replacements), "text outside the root element")
+                }
+            },
+            .Comment { .. } => {
+                if collect {
+                    collector.comments += 1
+                }
+            },
+            .Pi { .. } => {
+                if collect {
+                    collector.pis += 1
+                }
+            },
+            .Doctype { .. } => {
+                if collect {
+                    collector.doctype = true
+                }
+            },
+            .Decl { encoding, .. } => {
+                if collect {
+                    collector.decl(encoding)
+                }
+            },
+            .Eof => break,
+        }
+    }
+    if !stack.is_empty() {
+        let open = stack[stack.len() - 1]
+        fail parse_error(
+            text,
+            text.len(),
+            "unclosed element <${open.tag}>: missing </${open.tag}>",
+        )
+    }
+    root ?? fail parse_error(text, 0, "empty document: expected one root element")
+}
+
+priv fn attach(mut stack: Vec<XmlNode>, mut root: Option<XmlNode>, move node: XmlNode) {
+    if !stack.is_empty() {
+        stack[stack.len() - 1].children.push(node)
+    } else if root is .None {
+        root = .Some(node)
+    }
+}
+
+priv struct NodeError {
+    message: str,
+}
+
+priv fn node_from(tag: str, attrs: Vec<AttrEvent>) -> XmlNode fails { NodeError } {
+    let node = XmlNode.new(tag)
+    for attr in attrs {
+        for (existing, _) in node.attrs {
+            if existing == attr.name {
+                fail NodeError { message: "duplicate attribute `${attr.name}` on <${tag}>" }
+            }
+        }
+        let value = attr.value ?? fail NodeError { message: "bad value for attribute `${attr.name}`: ${attr.error ?? "unrecognized entity"}" }
+        node.attrs.push((attr.name.clone(), value.clone()))
+    }
+    node
+}
+
+/// Tab-indented rendering matching the vanilla files, shared by
+/// the `.mtl`/`.adb` typed serializers and the generic formats
+/// (`mixed_text` keeps text beside children; formats' historical
+/// renderer drops it, preserved here per caller).
+pub fn render_node_tab(node: XmlNode, depth: u64, mut out: str, mixed_text: bool) {
+    let writer = XmlWriter.tab(out, mixed_text)
+    writer.node(node, depth)
+    out = writer.out
+}
+
+/// Streaming XML renderer shared by the tab (`.mtl`/`.adb`/
+/// formats) and 2-space (STORM/item) layouts, and by the
+/// typed serializers, which render their structs directly
+/// through `element` instead of deep-cloning a whole
+/// `XmlNode` tree first. The Rust writer borrows the
+/// output string; here it owns it and callers read
+/// `writer.out` back.
+pub struct XmlWriter {
+    pub out: str = "",
+    indent: str = "  ",
+    mixed_text: bool = true,
+    skip_underscore_attrs: bool = true,
+}
+
+pub fn XmlWriter.tab(out: str, mixed_text: bool) -> XmlWriter {
+    XmlWriter {
+        out: out.clone(),
+        indent: "\t",
+        mixed_text,
+        skip_underscore_attrs: false,
+    }
+}
+
+pub fn XmlWriter.space(out: str) -> XmlWriter {
+    XmlWriter {
+        out: out.clone(),
+        indent: "  ",
+        // The 2-space renderer always kept text beside
+        // children and hid `_`-prefixed internal attrs.
+        mixed_text: true,
+        skip_underscore_attrs: true,
+    }
+}
+
+pub fn XmlWriter.newline(mut w: XmlWriter) {
+    w.out.push("\n")
+}
+
+pub fn XmlWriter.node(mut w: XmlWriter, node: XmlNode, depth: u64) {
+    w.element(
+        depth,
+        node.tag,
+        node.attrs,
+        node.text,
+        !node.children.is_empty(),
+        { mut w =>
+            for child in node.children {
+                w.node(child, depth + 1)
+                w.newline()
+            }
+        },
+    )
+}
+
+pub fn XmlWriter.nodes(mut w: XmlWriter, nodes: Vec<XmlNode>, depth: u64) {
+    for node in nodes {
+        w.node(node, depth)
+        w.newline()
+    }
+}
+
+/// One element: children rendered by the closure at
+/// `depth + 1` (each followed by `newline`, as `nodes`
+/// does). Leaf (`has_children == false`, blank text)
+/// self-closes.
+pub fn XmlWriter.element(
+    mut w: XmlWriter,
+    depth: u64,
+    tag: str,
+    attrs: Vec<(str, str)>,
+    text: str,
+    has_children: bool,
+    children: (mut XmlWriter) -> (),
+) {
+    for _ in 0..depth {
+        w.out.push(w.indent)
+    }
+    w.out.push("<")
+    w.out.push(tag)
+    for (name, value) in attrs {
+        if w.skip_underscore_attrs && name.starts_with("_") {
+            continue
+        }
+        w.out.push(" ")
+        w.out.push(name)
+        w.out.push("=\"")
+        escape_xml_into(mut w.out, value)
+        w.out.push("\"")
+    }
+    let trimmed = text.trim()
+    if !has_children && trimmed.is_empty() {
+        w.out.push(" />")
+        return
+    }
+    w.out.push(">")
+    if has_children {
+        w.out.push("\n")
+        if w.mixed_text && !trimmed.is_empty() {
+            for _ in 0..depth + 1 {
+                w.out.push(w.indent)
+            }
+            escape_xml_into(mut w.out, trimmed)
+            w.out.push("\n")
+        }
+        children(mut w)
+        for _ in 0..depth {
+            w.out.push(w.indent)
+        }
+    } else {
+        escape_xml_into(mut w.out, trimmed)
+    }
+    w.out.push("</")
+    w.out.push(tag)
+    w.out.push(">")
+}
+
+/// Append `s` XML-escaped to `out`: the one
+/// implementation is `util::escape_xml_into` (the five
+/// entities plus tab/newline/CR as character references,
+/// which attribute normalization cannot flatten); this
+/// is the xml-namespace name Rust callers use.
+pub fn escape_xml_into(mut out: str, s: str) {
+    modforge_parse.util.escape_xml_into(mut out, s)
+}

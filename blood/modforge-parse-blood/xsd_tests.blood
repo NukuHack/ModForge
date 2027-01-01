@@ -1,0 +1,392 @@
+/// Parity tests for the Blood port of `xsd.rs`. The
+/// first five tests mirror
+/// `crates/modforge-parse/src/xsd/tests.rs` in ModForge
+/// (synthetic schema: no game schemas in repo); the rest
+/// pin facet/type/discovery semantics the Rust tests
+/// leave implicit.
+namespace modforge_parse.xsd
+
+priv const SCHEMA: str = r#"<?xml version="1.0"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Quality">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="low"/><xs:enumeration value="high"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Code">
+    <xs:restriction base="xs:string"><xs:pattern value="[A-Z]+"/></xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="WidgetType">
+    <xs:attribute name="Id" type="xs:NCName" use="required"/>
+    <xs:attribute name="Count" type="xs:int"/>
+    <xs:attribute name="Ratio" type="xs:float"/>
+    <xs:attribute name="Enabled" type="xs:boolean"/>
+    <xs:attribute name="Quality" type="Quality"/>
+    <xs:attribute name="Level" type="xs:int">
+      <xs:simpleType><xs:restriction base="xs:int">
+        <xs:minInclusive value="1"/><xs:maxInclusive value="10"/>
+      </xs:restriction></xs:simpleType>
+    </xs:attribute>
+  </xs:complexType>
+  <xs:element name="database">
+    <xs:complexType><xs:sequence>
+      <xs:element name="Widgets"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Widget" type="WidgetType"/>
+</xs:schema>"#
+
+priv fn must_node(node: Option<modforge_parse.xml.XmlNode>) -> modforge_parse.xml.XmlNode {
+    match node {
+        .Some(n) => n.clone(),
+        .None => {
+            assert false
+            modforge_parse.xml.XmlNode {}
+        },
+    }
+}
+
+priv fn must_schema(
+    parsed: Result<XsdSchema, modforge_parse.error.Error>,
+) -> XsdSchema {
+    match parsed {
+        .Ok(schema) => schema.clone(),
+        .Err(_) => {
+            assert false
+            XsdSchema {}
+        },
+    }
+}
+
+priv fn issues(xml: str) -> Vec<XsdIssue> {
+    let schema = must_schema(try parse_xsd(std.bytes.of_str(SCHEMA), "widget.xsd"))
+    let root = must_node(modforge_parse.xml.parse(std.bytes.of_str(xml)))
+    validate_xml(schema, root)
+}
+
+priv fn kinds_of(found: Vec<XsdIssue>) -> Vec<str> {
+    let kinds: Vec<str> = []
+    for issue in found {
+        kinds.push(issue.kind.name())
+    }
+    kinds
+}
+
+priv fn has_kind(found: Vec<XsdIssue>, kind: str) -> bool {
+    for name in kinds_of(found) {
+        if name == kind {
+            return true
+        }
+    }
+    false
+}
+
+test "valid rows pass and bad rows are named" {
+    assert issues(
+        r#"<database><Widgets><Widget Id="a" Count="3" Ratio="0.5" Enabled="true" Quality="low" Level="5"/></Widgets></database>"#,
+    ).is_empty()
+    let bad = issues(
+        "<database><Widgets>\n          <Widget Count=\"three\" Enabled=\"yes\" Quality=\"mid\" Level=\"99\" Extra=\"1\"/>\n          <Widget Id=\"9bad\" Count=\"-2\"/>\n        </Widgets></database>",
+    )
+    assert has_kind(bad, "missing-required-attribute")
+    assert has_kind(bad, "unknown-attribute")
+    // Count, Enabled, Quality, Level, Id = five bad values.
+    let bad_values: u64 = 0
+    for issue in bad {
+        if issue.kind == .BadValue {
+            bad_values += 1
+        }
+        assert issue.location.contains("Widget")
+    }
+    assert bad_values == 5
+    let named_level = false
+    for issue in bad {
+        if issue.detail.contains("\"Level\" must be <= 10") {
+            named_level = true
+        }
+    }
+    assert named_level
+}
+
+test "declared schema and pattern honesty" {
+    let schema = parse_xsd(std.bytes.of_str(SCHEMA), "widget.xsd")?
+    assert schema.unverifiable_patterns == ["Code"]
+    let root = must_node(modforge_parse.xml.parse(
+        std.bytes.of_str(
+            r#"<database xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="Libs/Tables/Widget.xsd"/>"#,
+        ),
+    ))
+    assert declared_schema_name(root) == .Some("Widget.xsd")
+    let refused: Result<XsdSchema, modforge_parse.error.Error> =
+        try parse_xsd(std.bytes.of_str("not xml"), "x.xsd")
+    assert refused is .Err(_)
+}
+
+test "discovery finds loose schemas" {
+    provide { std.sys.Host } {
+    let dir = modforge_parse.util.temp_dir("xsd-discover")?
+    std.sys.Fs.make_dir_all("${dir}/Data/Libs/Tables/item")?
+    std.sys.Fs.write(
+        "${dir}/Data/Libs/Tables/item/item.xsd",
+        std.bytes.of_str(SCHEMA),
+    )?
+    std.sys.Fs.write("${dir}/Data/readme.txt", std.bytes.of_str("x"))?
+    assert discover_schemas(dir) == ["Data/Libs/Tables/item/item.xsd"]
+    let schema = read_schema(dir, "Data/Libs/Tables/item/item.xsd")?
+    assert schema.element("Widget") is .Some(_)
+    let _removed: Option<()> = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+test "form rows fields problems and unknown preserved" {
+    let schema = parse_xsd(
+        std.bytes.of_str(
+            r#"<?xml version="1.0"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:simpleType name="Quality">
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="low"/><xs:enumeration value="high"/>
+            </xs:restriction>
+          </xs:simpleType>
+          <xs:element name="Widget">
+            <xs:complexType>
+              <xs:attribute name="Id" type="xs:string" use="required"/>
+              <xs:attribute name="Count" type="xs:int" default="1">
+                <xs:simpleType><xs:restriction base="xs:int">
+                  <xs:minInclusive value="0"/><xs:maxInclusive value="10"/>
+                </xs:restriction></xs:simpleType>
+              </xs:attribute>
+              <xs:attribute name="Quality" type="Quality"/>
+              <xs:attribute name="Enabled" type="xs:boolean"/>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>"#,
+        ),
+        "widget.xsd",
+    )?
+    let root = must_node(modforge_parse.xml.parse(
+        std.bytes.of_str(
+            r#"<database><!-- keep me --><Group><Widget Id="w1" Count="99" Quality="mid" Custom="keep"/></Group></database>"#,
+        ),
+    ))
+    let (rows, total) = form_rows(schema, root, 10)
+    assert total == 1
+    let row = rows[0]
+    assert row.path == [0, 0]
+    assert row.unknown_attrs == [("Custom", "keep")]
+    assert field_of(row, "Count").attr.field_kind() == .Integer
+    assert field_of(row, "Count").attr.default == .Some("1")
+    assert match field_of(row, "Count").problem {
+        .Some(p) => p.contains("<= 10"),
+        .None => false,
+    }
+    assert field_of(row, "Quality").attr.field_kind() == .Enum
+    assert field_of(row, "Quality").problem is .Some(_)
+    assert field_of(row, "Enabled").attr.field_kind() == .Boolean
+    assert field_of(row, "Enabled").problem is .None
+    // Edit exactly one attribute; unknown + order survive.
+    assert apply_form_edit(mut root, row.path, "Count", .Some("3"))
+    assert apply_form_edit(mut root, row.path, "Enabled", .Some("true"))
+    let (rows, _total) = form_rows(schema, root, 10)
+    for field in rows[0].fields {
+        assert field.problem is .None || field.attr.name == "Quality"
+    }
+    assert rows[0].unknown_attrs.len() == 1
+    let widget = root.children[0].children[0]
+    assert widget.attr("Custom") == .Some("keep")
+    assert widget.attrs[0].0 == "Id"
+    // Removal + stale path.
+    assert apply_form_edit(mut root, row.path, "Enabled", .None)
+    assert !apply_form_edit(mut root, [9, 9], "Count", .Some("1"))
+    // Cap names the total.
+    let (capped, total) = form_rows(schema, root, 0)
+    assert capped.is_empty() && total == 1
+}
+
+priv fn field_of(row: XsdFormRow, name: str) -> XsdFormField {
+    for field in row.fields {
+        if field.attr.name == name {
+            return field.clone()
+        }
+    }
+    assert false
+    XsdFormField { attr: XsdAttr {}, value: .None, problem: .None }
+}
+
+test "schema for document declared then stem" {
+    let available: Vec<str> = [
+        "Data/Tables.pak:Libs/Tables/item.xsd",
+        "Data/preset.xsd",
+    ]
+    let declared = must_node(modforge_parse.xml.parse(
+        std.bytes.of_str(
+            r#"<database xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="InventoryPreset.xsd"/>"#,
+        ),
+    ))
+    // Declared but not discovered: stem fallback only.
+    assert schema_for_document(declared, "Libs/preset.xml", available)
+        == .Some("Data/preset.xsd")
+    let plain = must_node(modforge_parse.xml.parse(std.bytes.of_str("<database/>")))
+    assert schema_for_document(plain, "Libs/Tables/item.xml", available)
+        == .Some("Data/Tables.pak:Libs/Tables/item.xsd")
+    assert schema_for_document(plain, "Libs/other.xml", available) is .None
+}
+
+// --- Beyond the Rust tests: facet and type semantics ---
+
+priv fn one_attr_schema(attr_decl: str) -> XsdSchema {
+    must_schema(try parse_xsd(
+        std.bytes.of_str(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"Row\"><xs:complexType>${attr_decl}</xs:complexType></xs:element></xs:schema>",
+        ),
+        "one.xsd",
+    ))
+}
+
+priv fn row_problem(attr_decl: str, row: str) -> Option<str> {
+    let schema = one_attr_schema(attr_decl)
+    let root = must_node(modforge_parse.xml.parse(std.bytes.of_str(row)))
+    let found = validate_xml(schema, root)
+    if found.is_empty() {
+        .None
+    } else {
+        .Some(found[0].detail.clone())
+    }
+}
+
+test "fixed length and exclusive bounds" {
+    let fixed = "<xs:attribute name=\"V\" type=\"xs:string\" fixed=\"on\"/>"
+    assert row_problem(fixed, "<Row V=\"on\"/>") is .None
+    assert row_problem(fixed, "<Row V=\"off\"/>")
+        == .Some("attribute \"V\" is fixed to \"on\", got \"off\"")
+    let sized = "<xs:attribute name=\"V\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:minLength value=\"2\"/><xs:maxLength value=\"3\"/></xs:restriction></xs:simpleType></xs:attribute>"
+    assert row_problem(sized, "<Row V=\"a\"/>")
+        == .Some("attribute \"V\" must be at least 2 character(s), got \"a\"")
+    assert row_problem(sized, "<Row V=\"abcd\"/>")
+        == .Some("attribute \"V\" must be at most 3 character(s), got \"abcd\"")
+    // Length counts characters, not bytes.
+    assert row_problem(sized, "<Row V=\"čč\"/>") is .None
+    let exact = "<xs:attribute name=\"V\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:length value=\"2\"/></xs:restriction></xs:simpleType></xs:attribute>"
+    assert row_problem(exact, "<Row V=\"abc\"/>") is .Some(_)
+    let open = "<xs:attribute name=\"V\"><xs:simpleType><xs:restriction base=\"xs:int\"><xs:minExclusive value=\"0\"/><xs:maxExclusive value=\"5\"/></xs:restriction></xs:simpleType></xs:attribute>"
+    assert row_problem(open, "<Row V=\"0\"/>")
+        == .Some("attribute \"V\" must be > 0, got \"0\"")
+    assert row_problem(open, "<Row V=\"5\"/>")
+        == .Some("attribute \"V\" must be < 5, got \"5\"")
+    assert row_problem(open, "<Row V=\"3\"/>") is .None
+}
+
+test "numeric type rules mirror the Rust engine" {
+    let unsigned = "<xs:attribute name=\"V\" type=\"xs:unsignedInt\"/>"
+    assert row_problem(unsigned, "<Row V=\"-1\"/>")
+        == .Some("attribute \"V\" must be a non-negative whole number, got \"-1\"")
+    let positive = "<xs:attribute name=\"V\" type=\"xs:positiveInteger\"/>"
+    assert row_problem(positive, "<Row V=\"0\"/>")
+        == .Some("attribute \"V\" must be a positive whole number, got \"0\"")
+    // No byte/short range check in the Rust engine.
+    let byte = "<xs:attribute name=\"V\" type=\"xs:byte\"/>"
+    assert row_problem(byte, "<Row V=\"300\"/>") is .None
+    // Integer values are trimmed before parsing.
+    let int = "<xs:attribute name=\"V\" type=\"xs:int\"/>"
+    assert row_problem(int, "<Row V=\" 7 \"/>") is .None
+    assert row_problem(int, "<Row V=\"7.0\"/>") is .Some(_)
+    let decimal = "<xs:attribute name=\"V\" type=\"xs:double\"/>"
+    assert row_problem(decimal, "<Row V=\"INF\"/>") is .None
+    assert row_problem(decimal, "<Row V=\"-INF\"/>") is .None
+    assert row_problem(decimal, "<Row V=\"NaN\"/>") is .None
+    // Rust parses `inf` but only the XSD spellings pass.
+    assert row_problem(decimal, "<Row V=\"inf\"/>")
+        == .Some("attribute \"V\" must be a finite number, got \"inf\"")
+    assert row_problem(decimal, "<Row V=\"1e3\"/>") is .None
+    // Unknown types are accepted as strings; patterns
+    // are never checked against values.
+    let unknown = "<xs:attribute name=\"V\" type=\"xs:dateTime\"/>"
+    assert row_problem(unknown, "<Row V=\"whenever\"/>") is .None
+    let patterned = "<xs:attribute name=\"V\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:pattern value=\"[A-Z]+\"/></xs:restriction></xs:simpleType></xs:attribute>"
+    assert row_problem(patterned, "<Row V=\"lower\"/>") is .None
+    // Empty NCName passes (only non-empty is checked).
+    let ncname = "<xs:attribute name=\"V\" type=\"xs:NCName\"/>"
+    assert row_problem(ncname, "<Row V=\"\"/>") is .None
+    assert row_problem(ncname, "<Row V=\"a-b.c_d\"/>") is .None
+    assert row_problem(ncname, "<Row V=\"a:b\"/>") is .Some(_)
+}
+
+test "unknown element, issue order and display" {
+    let found = issues(
+        "<database><Widgets/><Gadget/></database>",
+    )
+    assert found.len() == 1
+    assert found[0].kind == .UnknownElement
+    assert found[0].display()
+        == "unknown-element <database>: child <Gadget> is not declared under <database> (allowed: Widgets)"
+    // Schema-attr issues precede unknown-attr issues,
+    // which precede child recursion (document order).
+    let ordered = issues(
+        "<database><Widgets><Widget Extra=\"1\"/></Widgets></database>",
+    )
+    assert kinds_of(ordered)
+        == ["missing-required-attribute", "unknown-attribute"]
+}
+
+test "first element wins and iteration is sorted" {
+    let schema = parse_xsd(
+        std.bytes.of_str(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:simpleType name=\"Zed\"><xs:restriction base=\"xs:string\"><xs:pattern value=\"z\"/></xs:restriction></xs:simpleType><xs:simpleType name=\"Alpha\"><xs:restriction base=\"xs:string\"><xs:pattern value=\"a\"/></xs:restriction></xs:simpleType><xs:element name=\"B\"><xs:complexType><xs:attribute name=\"First\"/></xs:complexType></xs:element><xs:element name=\"A\"/><xs:element name=\"B\"><xs:complexType><xs:attribute name=\"Second\"/></xs:complexType></xs:element></xs:schema>",
+        ),
+        "dup.xsd",
+    )?
+    assert schema.unverifiable_patterns == ["Alpha", "Zed"]
+    let names: Vec<str> = []
+    for (name, _element) in schema.elements.entries() {
+        names.push(name.clone())
+    }
+    assert names == ["A", "B"]
+    let b = match schema.element("B") {
+        .Some(element) => element.clone(),
+        .None => {
+            assert false
+            XsdElement {}
+        },
+    }
+    assert b.attrs.len() == 1 && b.attrs[0].name == "First"
+    // A schema with no elements parses empty, not error.
+    let empty = parse_xsd(
+        std.bytes.of_str("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>"),
+        "empty.xsd",
+    )?
+    assert empty.elements.is_empty()
+}
+
+test "discovery and reading through a pak" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+    let dir = modforge_parse.util.temp_dir("xsd-pak")?
+    std.sys.Fs.make_dir_all("${dir}/Data")?
+    let entries: Vec<(str, Vec<u8>)> = [
+        ("Libs/Tables/widget.xsd", std.bytes.of_str(SCHEMA)),
+        ("Libs/Tables/readme.txt", std.bytes.of_str("x")),
+    ]
+    modforge_parse.pak.write_pak("${dir}/Data/Tables.pak", entries)?
+    assert discover_schemas(dir)
+        == ["Data/Tables.pak:Libs/Tables/widget.xsd"]
+    let schema = read_schema(dir, "Data/Tables.pak:Libs/Tables/widget.xsd")?
+    assert schema.element("Widget") is .Some(_)
+    let missing: Result<XsdSchema, modforge_parse.error.Error> =
+        try read_schema(dir, "Data/Tables.pak:Libs/nope.xsd")
+    assert match missing {
+        .Err(e) => e.display().contains("not found in Data/Tables.pak"),
+        .Ok(_) => false,
+    }
+    let _removed: Option<()> = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+test "declared schema name spellings" {
+    let backslash = must_node(modforge_parse.xml.parse(
+        std.bytes.of_str(
+            r#"<database xsi:noNamespaceSchemaLocation="Libs\Tables\Widget.xsd"/>"#,
+        ),
+    ))
+    assert declared_schema_name(backslash) == .Some("Widget.xsd")
+    let none = must_node(modforge_parse.xml.parse(std.bytes.of_str("<database/>")))
+    assert declared_schema_name(none) is .None
+}

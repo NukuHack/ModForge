@@ -1,0 +1,120 @@
+/// Parity tests for the Blood port of `lua_api.rs`.
+/// The first two tests mirror
+/// `crates/modforge-parse/src/lua_api/tests.rs` in ModForge;
+/// the third pins spot entries from the generated table.
+namespace modforge_parse.lua_api
+
+priv fn has_function(functions: Vec<ApiFunction>, name: str) -> bool {
+    for f in functions {
+        if f.name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_function(
+    functions: Vec<ApiFunction>,
+    name: str,
+) -> Option<ApiFunction> {
+    for f in functions {
+        if f.name == name {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+test "table is sorted and searchable" {
+    for i in 1..API_FUNCTIONS.len() {
+        let prev = API_FUNCTIONS[i - 1]
+        let next = API_FUNCTIONS[i]
+        assert prev.table < next.table
+            || (prev.table == next.table && prev.name < next.name)
+    }
+    assert api_tables().contains("System")
+    assert has_function(table_functions("System"), "LogAlways")
+    assert table_functions("Nope").is_empty()
+    assert table_functions("System")[0].takes_args()
+    assert function_name_count("LogAlways") >= 1
+    assert function_name_count("NoSuchFunction") == 0
+}
+
+test "script bind coverage and signatures" {
+    // script_bind_2025_01_14 + lua_dump_state + vanilla call
+    // sites, up from 436 functions / 56 tables (vanilla
+    // only). Exact counts pin the generated table;
+    // regeneration updates them deliberately.
+    assert API_FUNCTIONS.len() == 2313
+    assert api_tables().len() == 86
+    let confirmed: u64 = 0
+    for f in API_FUNCTIONS {
+        if f.confirmed {
+            confirmed += 1
+        }
+    }
+    assert confirmed == 1304
+    // Tables vanilla never calls are present now.
+    assert api_tables().contains("QuestSystem")
+    assert has_function(table_functions("QuestSystem"), "ActivateQuest")
+    // Documented parameter names replace inferred hints, and
+    // the vanilla colon form survives for object methods.
+    let add_buff = find_function(table_functions("Soul"), "AddBuff")
+    assert add_buff is .Some(_)
+    if add_buff is .Some(f) {
+        assert f.signature == "soul:AddBuff(buff_id[, perk_id])"
+        assert f.confirmed
+    }
+    // Dump-only global, confirmed by the state dump alone.
+    let quit = find_function(table_functions("System"), "Quit")
+    assert quit is .Some(_)
+    if quit is .Some(f) {
+        assert f.confirmed && !f.takes_args()
+    }
+}
+
+test "spot entries and lookup edges" {
+    // First and last rows of the generated table, verbatim.
+    assert API_FUNCTIONS[0] == ApiFunction {
+        table: "AI",
+        name: "AbortAction",
+        signature: "AI.AbortAction(userId[, actionId])",
+        summary: "",
+        confirmed: true,
+        uses: 0,
+    }
+    let last = API_FUNCTIONS[API_FUNCTIONS.len() - 1]
+    assert last.table == "XGenAIModule"
+    assert last.name == "_SetDataVariable"
+    assert last.uses == 1
+    // Table list ends and per-table run lengths.
+    let tables = api_tables()
+    assert tables[0] == "AI"
+    assert tables[tables.len() - 1] == "XGenAIModule"
+    assert table_functions("AI").len() == 309
+    assert table_functions("System").len() == 134
+    assert table_functions("Soul").len() == 92
+    // Before-first, between-tables and after-last lookups
+    // are empty, and exact name counts are exact.
+    assert table_functions("").is_empty()
+    assert table_functions("Systemm").is_empty()
+    assert table_functions("ZZZ").is_empty()
+    assert function_name_count("LogAlways") == 1
+    assert function_name_count("") == 0
+    // The only manual summaries survive, and the heaviest
+    // vanilla call-site count is pinned.
+    let load = find_function(table_functions("Script"), "LoadScript")
+    assert load is .Some(_)
+    if load is .Some(f) {
+        assert f.summary == "Loads and executes another Lua script file."
+    }
+    let reload = find_function(table_functions("Script"), "ReloadScript")
+    assert reload is .Some(_)
+    if reload is .Some(f) {
+        assert f.uses == 113
+    }
+    // Standard-library tables, in order.
+    assert STDLIB_TABLES.len() == 8
+    assert STDLIB_TABLES[0] == "coroutine"
+    assert STDLIB_TABLES[7] == "table"
+}

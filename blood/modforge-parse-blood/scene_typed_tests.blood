@@ -1,0 +1,256 @@
+/// Parity tests for the Blood ports of `formats/scene.rs`
+/// and `formats/typed.rs`, mirroring the scene/typed
+/// cases in `crates/modforge-parse/src/formats/tests.rs`.
+namespace modforge_parse.formats
+
+priv fn parse_root(text: str) -> modforge_parse.xml.XmlNode {
+    modforge_parse.xml.parse_str(text) ?? modforge_parse.xml.XmlNode {}
+}
+
+test "scene summary prefab rows refs and warnings" {
+    let root = parse_root(
+        "<Prefab Id=\"p1\" Future=\"kept\"><Objects>\n          <Object Name=\"rock\" Type=\"Brush\" Pos=\"1,2,3\" Rotate=\"0,0,0,1\" Scale=\"2\" Custom=\"x\">\n            <Brush File=\"Objects/rock.cgf\" Material=\"Objects/rock.mtl\"/>\n            <Properties Texture=\"Objects/rock_dif.dds\"/>\n          </Object>\n          <Object Name=\"spawner\" Type=\"Entity\" EntityClass=\"AnimalSpawner\" Pos=\"here\"/>\n        </Objects><Tags><Tag Name=\"t\"/></Tags><Mystery><Thing/></Mystery></Prefab>",
+    )
+    let summary = scene.scene_summary(root, 10) ?? scene.SceneSummary {}
+    assert summary.kind == .Prefab
+    assert summary.title == "Prefab Id=p1"
+    assert summary.total_rows == 2
+    assert summary.counts == [("objects", 2), ("tags", 1)]
+    // Root whitelist only: Future stays raw-tree territory.
+    assert summary.root_fields.len() == 1
+    let rock = summary.rows[0]
+    assert rock.path == [0, 0]
+    assert rock.label == "rock"
+    let saw_pos = false
+    let saw_custom = false
+    for field in rock.fields {
+        if field.attr == "Pos" && field.numeric {
+            saw_pos = true
+        }
+        if field.attr == "Custom" {
+            saw_custom = true
+        }
+    }
+    assert saw_pos && !saw_custom
+    let kinds: Vec<(scene.SceneRefKind, str)> = []
+    for reference in rock.refs {
+        kinds.push((reference.kind, reference.value.clone()))
+    }
+    assert kinds == [
+        (.Model, "Objects/rock.cgf"),
+        (.Material, "Objects/rock.mtl"),
+        (.Texture, "Objects/rock_dif.dds"),
+    ]
+    assert summary.warnings ==
+        ["object spawner: Pos=\"here\" is not a numeric vector"]
+    // Limit bounds rows, not counts/warnings.
+    let limited = scene.scene_summary(root, 1) ?? scene.SceneSummary {}
+    assert limited.rows.len() == 1
+    assert limited.total_rows == 2
+    assert limited.warnings == summary.warnings
+    // In-place edit through the row path; unknown shapes
+    // ride along.
+    let edited = root.clone()
+    let resolved = scene.scene_row_mut(mut edited, rock.path) { mut node =>
+        node.set_attr("Pos", "4,5,6")
+    }
+    assert resolved
+    assert edited.children[0].children[0].attr("Pos") == .Some("4,5,6")
+    assert edited.attr("Future") == .Some("kept")
+    assert !scene.scene_row_mut(mut edited, [9, 9]) { mut node =>
+        node.set_attr("Pos", "0")
+    }
+}
+
+test "scene summary cdf model attachments and duplicates" {
+    let root = parse_root(
+        "<CharacterDefinition>\n          <Model File=\"Objects/Characters/henry.chr\"/>\n          <AttachmentList>\n            <Attachment Type=\"CA_SKIN\" AName=\"body\" Binding=\"Objects/Characters/body.skin\" Material=\"body_mat\"/>\n            <Attachment Type=\"CA_BONE\" AName=\"body\" Binding=\"Objects/hat.cgf\"/>\n            <Attachment Type=\"CA_FACE\" AName=\"face\"/>\n          </AttachmentList>\n          <Modifiers><Element/></Modifiers>\n        </CharacterDefinition>",
+    )
+    let summary = scene.scene_summary(root, 10) ?? scene.SceneSummary {}
+    assert summary.kind == .CharacterDefinition
+    assert summary.total_rows == 4
+    assert summary.counts == [("attachments", 3), ("modifiers", 1)]
+    assert summary.rows[0].label == "Model"
+    assert summary.rows[0].path == [0]
+    assert summary.rows[0].refs[0].kind == .Model
+    let body = summary.rows[1]
+    assert body.path == [1, 0]
+    assert body.detail == "CA_SKIN"
+    let bare_material = false
+    for reference in body.refs {
+        if reference.kind == .Material && reference.value == "body_mat" {
+            bare_material = true
+        }
+    }
+    assert bare_material
+    assert summary.warnings == ["duplicate attachment AName \"body\""]
+
+    let bare = parse_root("<CharacterDefinition/>")
+    let bare_summary = scene.scene_summary(bare, 10) ?? scene.SceneSummary {}
+    assert bare_summary.warnings ==
+        ["character definition has no <Model>"]
+    let empty = parse_root("<Prefab Id=\"x\"/>")
+    let empty_summary = scene.scene_summary(empty, 10) ??
+        scene.SceneSummary {}
+    assert empty_summary.warnings == ["prefab has no objects"]
+    assert scene.scene_summary(parse_root("<Nope/>"), 10) is .None
+}
+
+test "valid transform shapes" {
+    for ok in ["1", "1,2,3", "0 0 0 1", "-1.5,2e3,.5", " 1 , 2 "] {
+        assert scene.valid_transform(ok)
+    }
+    for bad in ["", "here", "1,2,3,4,5", "1,,x", "NaN", "inf", "1;2"] {
+        assert !scene.valid_transform(bad)
+    }
+}
+
+test "typed summary behavior trees rows and warnings" {
+    let root = parse_root(
+        "<BehaviorTrees Future=\"kept\">\n          <BehaviorTree name=\"guard\" Custom=\"x\"><Root><Node/></Root><Variables><Var name=\"a\"/></Variables></BehaviorTree>\n          <BehaviorTree name=\"guard\"><Parameters><Param/></Parameters></BehaviorTree>\n          <BehaviorTree><Root/></BehaviorTree>\n          <Mystery/>\n        </BehaviorTrees>",
+    )
+    let summary = typed.typed_summary(root, 10) ?? typed.TypedSummary {}
+    assert summary.kind == .BehaviorTrees
+    assert summary.total_rows == 3
+    assert summary.counts[0] == ("trees", 3)
+    assert summary.rows[0].label == "guard"
+    assert summary.rows[0].path == [0]
+    let saw_name = false
+    let saw_custom = false
+    for field in summary.rows[0].fields {
+        if field.attr == "name" {
+            saw_name = true
+        }
+        if field.attr == "Custom" {
+            saw_custom = true
+        }
+    }
+    assert saw_name && !saw_custom
+    let saw_duplicate = false
+    let saw_no_root = false
+    let saw_no_name = false
+    for warning in summary.warnings {
+        if warning.contains("duplicate") {
+            saw_duplicate = true
+        }
+        if warning.contains("no <Root>") {
+            saw_no_root = true
+        }
+        if warning.contains("no name/id") {
+            saw_no_name = true
+        }
+    }
+    assert saw_duplicate && saw_no_root && saw_no_name
+    let limited = typed.typed_summary(root, 1) ?? typed.TypedSummary {}
+    assert limited.rows.len() == 1
+    assert limited.total_rows == 3
+}
+
+test "typed summary level objects transforms refs and ids" {
+    let root = parse_root(
+        "<Objects>\n          <Entity Name=\"spawner\" Id=\"e1\" EntityClass=\"AnimalSpawner\" Pos=\"1,2,3\"/>\n          <Entity Name=\"broken\" Id=\"e1\" Pos=\"here\"/>\n          <Object Name=\"rock\" Type=\"Brush\" Pos=\"0,0,0\"><Brush File=\"Objects/rock.cgf\" Material=\"Objects/rock.mtl\"/></Object>\n        </Objects>",
+    )
+    let summary = typed.typed_summary(root, 10) ?? typed.TypedSummary {}
+    assert summary.kind == .LevelObjects
+    assert summary.total_rows == 3
+    assert summary.counts == [("entities", 2), ("objects", 1)]
+    let saw_dup_id = false
+    let saw_vector = false
+    let saw_class = false
+    for warning in summary.warnings {
+        if warning.contains("duplicate object Id") {
+            saw_dup_id = true
+        }
+        if warning.contains("not a numeric vector") {
+            saw_vector = true
+        }
+        if warning.contains("no EntityClass") {
+            saw_class = true
+        }
+    }
+    assert saw_dup_id && saw_vector && saw_class
+    let rock = summary.rows[2]
+    let saw_model = false
+    for reference in rock.refs {
+        if reference.kind == .Model {
+            saw_model = true
+        }
+    }
+    assert saw_model
+    let saw_pos = false
+    for field in rock.fields {
+        if field.attr == "Pos" && field.numeric {
+            saw_pos = true
+        }
+    }
+    assert saw_pos
+    // Edit through the row path; unknowns untouched.
+    let edited = root.clone()
+    assert scene.scene_row_mut(mut edited, rock.path) { mut node =>
+        node.set_attr("Pos", "4,5,6")
+    }
+    assert edited.children[2].attr("Pos") == .Some("4,5,6")
+}
+
+test "typed summary database sections and companions" {
+    let root = parse_root(
+        "<database name=\"items\"><InventoryPresets version=\"1\"><Preset id=\"a\"/><Preset id=\"b\"/></InventoryPresets><ItemClasses/><InventoryPresets/></database>",
+    )
+    let summary = typed.typed_summary(root, 10) ?? typed.TypedSummary {}
+    assert summary.kind == .DatabaseTable
+    assert summary.title == "database items"
+    assert summary.counts == [("sections", 3), ("rows", 2)]
+    assert summary.rows[0].detail == "2 row(s)"
+    let saw_version = false
+    for field in summary.rows[0].fields {
+        if field.attr == "version" {
+            saw_version = true
+        }
+    }
+    assert saw_version
+    let saw_duplicate = false
+    let saw_empty = false
+    for warning in summary.warnings {
+        if warning.contains("duplicate database section") {
+            saw_duplicate = true
+        }
+        if warning.contains("is empty") {
+            saw_empty = true
+        }
+    }
+    assert saw_duplicate && saw_empty
+
+    let companion_root = parse_root(
+        "<ControllerDef><FragmentDefs><Idle/><Idle/><Walk/></FragmentDefs><Tags><Tag name=\"t1\" file=\"Animations/t.xml\"/></Tags></ControllerDef>",
+    )
+    let companion = typed.typed_summary(companion_root, 10) ??
+        typed.TypedSummary {}
+    assert companion.kind == .MannequinCompanion
+    assert companion.total_rows == 4
+    assert companion.rows[0].label == "Idle"
+    assert companion.rows[0].detail == "FragmentDefs"
+    assert companion.rows[3].path == [1, 0]
+    let saw_companion_duplicate = false
+    for warning in companion.warnings {
+        if warning.contains("duplicate") {
+            saw_companion_duplicate = true
+        }
+    }
+    assert saw_companion_duplicate
+    let saw_ref = false
+    for reference in companion.rows[3].refs {
+        if reference.value == "Animations/t.xml" {
+            saw_ref = true
+        }
+    }
+    assert saw_ref
+
+    // Leaf-children root rows directly; unknown roots
+    // stay generic.
+    let leaf_root = parse_root("<FragmentDefs><Idle/><Walk/></FragmentDefs>")
+    let leaf = typed.typed_summary(leaf_root, 10) ?? typed.TypedSummary {}
+    assert leaf.total_rows == 2
+    assert leaf.rows[1].label == "Walk"
+    assert typed.typed_summary(parse_root("<Database/>"), 10) is .None
+    assert typed.typed_summary(parse_root("<Prefab/>"), 10) is .None
+}

@@ -1,0 +1,263 @@
+/// Parity tests for the Blood port of `entities.rs`.
+/// The cases mirror `crates/modforge-parse/src/entities/
+/// tests.rs` in ModForge; the folder/pak collection test
+/// runs `collect_entities` over a MemFs mod folder, and
+/// the Lua-template
+/// test pins the exact template text instead of calling
+/// the separately-ported `lua::syntax_problems`.
+namespace modforge_parse.entities
+
+test "parse and render roundtrip" {
+    let text = "<Entity\r\n\tName=\"AISpawner\"\r\n\tScript=\"Scripts/Entities/AI/AISpawner.lua\"\r\n\tInvisible=\"1\"\r\n\tNoEntityTableInGame=\"1\"\r\n/>"
+    let def = EntityDef.parse(text, "Entities/AISpawner.ent", .None, .None) ??
+        EntityDef.new()
+    assert def.name == "AISpawner"
+    assert def.script == .Some("Scripts/Entities/AI/AISpawner.lua")
+    assert def.invisible
+    assert def.extra_attrs == [("NoEntityTableInGame", "1")]
+    let again = EntityDef.parse(
+        def.render(),
+        def.inner,
+        .None,
+        .None,
+    ) ?? EntityDef.new()
+    assert again == def
+    // Unedited render is the original byte-for-byte.
+    assert def.render() == text
+
+    // No Script attribute is valid vanilla (areas/volumes).
+    let area = EntityDef.parse(
+        "<Entity Name=\"AreaBox\" Invisible=\"1\" />",
+        "Entities/AreaBox.ent",
+        .None,
+        .None,
+    ) ?? EntityDef.new()
+    assert area.script == .None
+
+    assert EntityDef.parse("<NotEntity Name=\"x\"/>", "x.ent", .None, .None) ==
+        .None
+    assert EntityDef.parse(
+        "<Entity Script=\"a.lua\"/>",
+        "x.ent",
+        .None,
+        .None,
+    ) == .None
+    assert EntityDef.parse("not xml", "x.ent", .None, .None) == .None
+}
+
+test "unedited render is byte exact, edited render patches in place" {
+    // CRLF, no trailing newline, comment, child element,
+    // Invisible="true": all survive unedited AND edited
+    // renders — only the changed attribute is patched.
+    let text = "<!-- helper -->\r\n<Entity Name=\"Area\" Invisible=\"true\">\r\n\t<Child X=\"1\"/>\r\n</Entity>"
+    let def = EntityDef.parse(text, "Entities/Area.ent", .None, .None) ??
+        EntityDef.new()
+    assert def.is_unedited()
+    assert def.preserves_trivia()
+    assert def.lossy_warnings().is_empty()
+    assert def.render() == text
+    def.invisible = false
+    assert !def.is_unedited()
+    assert def.render() ==
+        "<!-- helper -->\r\n<Entity Name=\"Area\">\r\n\t<Child X=\"1\"/>\r\n</Entity>"
+    // Renaming touches only the Name value spelling.
+    def.invisible = true
+    def.name = "Area2"
+    assert def.render() == text.replace("Name=\"Area\"", "Name=\"Area2\"")
+    // Adding a script appends the attribute; children and
+    // the Invisible="true" spelling survive.
+    def.name = "Area"
+    def.script = .Some("Scripts/Entities/Area.lua")
+    let rendered = def.render()
+    assert rendered.contains("Script=\"Scripts/Entities/Area.lua\"")
+    assert rendered.contains("Invisible=\"true\"")
+    assert rendered.contains("<Child")
+    // Reverting every edit restores byte-exactness.
+    def.script = .None
+    assert def.render() == text
+}
+
+test "edited render falls back canonical with warnings" {
+    // Mismatched close tag: the forgiving loader parses
+    // it, the trivia tree refuses — edited render is
+    // canonical and lossy names the drops.
+    let text = "<!-- helper -->\n<Entity Name=\"Area\" Invisible=\"1\">\n<Child/>\n</Ent>\n"
+    let def = EntityDef.parse(text, "Entities/Area.ent", .None, .None) ??
+        EntityDef.new()
+    assert !def.preserves_trivia()
+    assert def.render() == text
+    let lossy = std.text.join(def.lossy_warnings(), "; ")
+    assert lossy.contains("comment")
+    assert lossy.contains("child elements")
+    def.invisible = false
+    let rendered = def.render()
+    assert rendered.starts_with("<Entity\n")
+    assert !rendered.contains("Child")
+    // Rust's invalid-comment shape (`<!-- a -- b -->`)
+    // parses forgivingly there and only loses the
+    // backing; Blood's scanner rejects `--` in comments
+    // outright (xml slice difference), so it does not
+    // parse here at all.
+    assert EntityDef.parse(
+        "<!-- a -- b -->\n<Entity Name=\"Area\"/>\n",
+        "Entities/Area.ent",
+        .None,
+        .None,
+    ) == .None
+}
+
+test "made up names and paths are accepted" {
+    assert entity_name_valid("MyBrandNewThing")
+    assert entity_name_valid("my thing-2")
+    assert !entity_name_valid("")
+    assert !entity_name_valid("a/b")
+    assert !entity_name_valid("..")
+
+    assert normalize_script_path("Scripts\\Entities\\MyThing.lua") ==
+        .Some("Scripts/Entities/MyThing.lua")
+    assert normalize_script_path("Data/Scripts/Entities/MyThing") ==
+        .Some("Scripts/Entities/MyThing.lua")
+    assert normalize_script_path("./totally/made/up.lua") ==
+        .Some("totally/made/up.lua")
+    assert normalize_script_path("") == .None
+    // Multi-byte chars straddling the Data/ check.
+    assert normalize_script_path("ééé/Scripts/X.lua") ==
+        .Some("ééé/Scripts/X.lua")
+    assert normalize_script_path("../outside.lua") == .None
+    assert normalize_script_path("Scripts/../../outside.lua") == .None
+    assert default_script_path("MyThing") ==
+        "Scripts/Entities/MyThing.lua"
+}
+
+test "collect loose and pak entities" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/mod"
+        std.sys.Fs.make_dir_all("${dir}/Data/Entities")?
+        std.sys.write_text(
+            "${dir}/Data/Entities/MyThing.ent",
+            "<Entity Name=\"MyThing\" Script=\"Scripts/Entities/MyThing.lua\" />",
+        )?
+        std.sys.write_text("${dir}/Data/Entities/Broken.ent", "not xml")?
+        // Raw zip write: `pak.write_pak` refuses the
+        // case-variant duplicate entry a foreign tool
+        // could ship (same reason as the Rust fixture).
+        let archive = zip.Archive.new()
+        for (name, body) in [
+            ("Entities/MyThing.ent", "<Entity Name=\"PakCopy\" />"),
+            (
+                "Entities/Other.ent",
+                "<Entity Name=\"Other\" Script=\"Scripts/Entities/Other.lua\" />",
+            ),
+            ("Scripts/Entities/Other.lua", "-- lua"),
+            // Case-variant duplicate of Other: deduped,
+            // not collected a second time.
+            ("entities/other.ent", "<Entity Name=\"OtherCopy\" />"),
+        ] {
+            let bytes: [u8] = body
+            archive.put(name, bytes, .Stored)?
+        }
+        std.sys.Fs.write(
+            "${dir}/Data/my_mod.pak",
+            zip.Archive.to_bytes(archive),
+        )?
+        let entities = collect_entities(dir)
+        assert entities.len() == 2
+        let mine = entities[0]
+        assert mine.name == "MyThing"
+        assert mine.loose is .Some(_)
+        let other = entities[1]
+        assert other.name == "Other"
+        assert other.pak is .Some(_)
+        // A folder with no Data/ collects nothing.
+        assert collect_entities("/nowhere").is_empty()
+    }
+}
+
+test "template is valid lua shape" {
+    let tpl = entity_script_template("MyThing")
+    assert tpl.contains("MyThing =")
+    assert tpl.contains("function MyThing:OnInit()")
+    // Exact vanilla shape (Rust checks this parses as Lua
+    // via the separately-ported lua module).
+    assert tpl ==
+        "-- MyThing entity class. Properties show up in the editor;\n-- the .ent file (Entities/MyThing.ent) points here.\n\nMyThing =\n{\n    Properties =\n    {\n        bEnabled = true,\n        object_Model = \"\",\n    },\n\n    Client = {},\n    Server = {},\n}\n\nfunction MyThing:OnInit()\n    self:OnReset()\nend\n\nfunction MyThing:OnReset()\nend\n\nfunction MyThing:OnPropertyChange()\n    self:OnReset()\nend\n"
+    // Weird names still produce an identifier class name.
+    let weird = entity_script_template("2 weird-name")
+    assert weird.contains("_2_weird_name =")
+    assert weird.contains("function _2_weird_name:OnInit()")
+}
+
+test "canonical render for a new ent" {
+    let def = EntityDef {
+        inner: "Entities/New.ent",
+        name: "New",
+        script: .Some("Scripts/Entities/New.lua"),
+        invisible: true,
+        extra_attrs: [("BBoxSelection", "1")],
+    }
+    assert !def.is_unedited()
+    assert !def.preserves_trivia()
+    assert def.lossy_warnings().is_empty()
+    assert def.render() ==
+        "<Entity\n\tName=\"New\"\n\tScript=\"Scripts/Entities/New.lua\"\n\tInvisible=\"1\"\n\tBBoxSelection=\"1\"\n/>\n"
+}
+
+test "extra attribute edits patch in place" {
+    let text = "<Entity Name=\"A\" Keep=\"1\" Drop=\"2\" />"
+    let def = EntityDef.parse(text, "Entities/A.ent", .None, .None) ??
+        EntityDef.new()
+    def.extra_attrs = [("Keep", "9"), ("Added", "3")]
+    // Changed value rewrites in place, removed attr drops
+    // with its prefix, new attr appends before the tail.
+    assert def.render() ==
+        "<Entity Name=\"A\" Keep=\"9\" Added=\"3\" />"
+}
+
+test "untouched spellings survive an edit elsewhere" {
+    // Backslash Script spelling and single quotes: the
+    // semantic script is normalised, but renaming must
+    // not rewrite the untouched Script attribute.
+    let text = "<Entity Name='A' Script=\"Scripts\\Entities\\A.lua\"/>"
+    let def = EntityDef.parse(text, "Entities/A.ent", .None, .None) ??
+        EntityDef.new()
+    assert def.script == .Some("Scripts/Entities/A.lua")
+    def.name = "B"
+    assert def.render() ==
+        "<Entity Name='B' Script=\"Scripts\\Entities\\A.lua\"/>"
+}
+
+test "forgiving loader shapes" {
+    // Entities in attribute values decode; duplicate
+    // attributes and a second root refuse; a mismatched
+    // close parses forgivingly but loses the backing.
+    let def = EntityDef.parse(
+        "<Entity Name=\"A &amp; B\" Note=\"x&#9;y\"/>",
+        "Entities/A.ent",
+        .None,
+        .None,
+    ) ?? EntityDef.new()
+    assert def.name == "A & B"
+    assert def.extra_attrs == [("Note", "x\ty")]
+    assert EntityDef.parse(
+        "<Entity Name=\"A\" Name=\"B\"/>",
+        "x.ent",
+        .None,
+        .None,
+    ) == .None
+    assert EntityDef.parse(
+        "<Entity Name=\"A\"/><Entity Name=\"B\"/>",
+        "x.ent",
+        .None,
+        .None,
+    ) == .None
+    let mismatched = EntityDef.parse(
+        "<Entity Name=\"A\"></Ent>",
+        "x.ent",
+        .None,
+        .None,
+    ) ?? EntityDef.new()
+    assert mismatched.name == "A"
+    assert !mismatched.preserves_trivia()
+    assert mismatched.render() == "<Entity Name=\"A\"></Ent>"
+}
+

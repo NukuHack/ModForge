@@ -1,0 +1,946 @@
+/// Plain DDS <-> RGBA8 helpers, ported from
+/// `crates/modforge-parse/src/tex/codec.rs` in ModForge
+/// (Rust).
+///
+/// Decode is real now: `decode_dds`, `decode_dds_obj`,
+/// `decode_dds_mip_obj` and `decode_dds_mips_obj` parse
+/// the header via `tex.set`, slice the mip payload, and
+/// decode through `tex.bc` (BC1–BC7; BC6H via
+/// `decode_hdr` + `tonemap_f32`, as Rust's f32 fallback
+/// did). Uncompressed RGBA8/R8 and 32-bit masked
+/// layouts decode directly. Formats `tex.set` cannot
+/// name (typeless/float/16-bit DXGI, ASTC, …) keep a
+/// typed refusal naming the format summary, where Rust
+/// decoded some of them through rusty_dds' wider
+/// matrix. Cubemap/array/volume: layer 0 / face 0 /
+/// first slice only (Rust stacked volume slices).
+///
+/// Encode is real too: `encode_dds`/`encode_dds_srgb`
+/// write the DX10 container rusty_dds wrote (148-byte
+/// header, UNORM DXGI id, straight alpha) around
+/// `tex.bc_encode` block data (BC1/BC3/BC4/BC5; BC7
+/// passes through to the encoder and refuses by name
+/// until it lands there), with box-filtered mip
+/// generation matching rusty_dds' downsample exactly.
+/// Rgba8 payloads are the (downsampled) pixels
+/// verbatim. Encoder byte choices differ from
+/// rusty_dds; header shape, mip sizes and decoded
+/// pixels are the contract.
+///
+/// Also ported: `Target`, `Rgba`, `ChannelView`,
+/// `dds_info` (format spelling is `tex.set`'s label —
+/// `BC6H UF16` where `rusty_dds` Debug spelled
+/// `BC6H_UF16`), `tonemap_f32`, and `decode_raster`
+/// via `pkg/image` (float TIFFs: `pkg/image` decodes
+/// TIFF to RGBA8 itself, so the Rust float-tonemap
+/// branch has no separate existence here; HDR float
+/// values clamp in the decoder instead of
+/// Reinhard-tonemapping).
+namespace modforge_parse.tex.codec
+
+/// Largest DDS payload we are willing to load (guards
+/// against hostile headers).
+pub const MAX_DDS_BYTES: u64 = 1 << 30
+
+/// Decoded RGBA8 image. Same shape as
+/// `modforge_parse.image.Rgba` (the seam copy); this is
+/// the real home.
+@derive(Eq, Show)
+pub struct Rgba {
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub pixels: Vec<u8> = [],
+}
+
+/// Typed refusal for targets with no encoder yet
+/// (BC7, until `tex.bc_encode` grows one). The payload
+/// names what was attempted so summaries and logs stay
+/// as specific as the Rust errors were. Identical to
+/// `modforge_parse.image.DdsUnavailable`; when the
+/// slices merge, `image` should use this one.
+@derive(Copy, Eq, Show)
+pub enum DdsUnavailable {
+    Decode,
+    Encode { target: Target, srgb: bool },
+}
+
+pub fn DdsUnavailable.message(e: DdsUnavailable) -> str {
+    match e {
+        .Decode =>
+            "DDS decoding is not available in the Blood port (no encoder for it yet)",
+        .Encode { target, .. } =>
+            "DDS encoding to ${modforge_parse.image.FormatProfile.target_label(target.to_image())} is not available in the Blood port (no encoder for it yet)",
+    }
+}
+
+/// DDS encode target. Identical to
+/// `modforge_parse.image.Target` (the seam copy); this
+/// is the real home.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Bc1,
+    Bc3,
+    Bc5,
+    Bc7,
+    Rgba8,
+    Bc4,
+}
+
+/// Bridge to the seam copy in `image.blood` until the
+/// slices merge and one `Target` remains.
+pub fn Target.to_image(target: Target) -> modforge_parse.image.Target {
+    match target {
+        .Bc1 => .Bc1,
+        .Bc3 => .Bc3,
+        .Bc5 => .Bc5,
+        .Bc7 => .Bc7,
+        .Rgba8 => .Rgba8,
+        .Bc4 => .Bc4,
+    }
+}
+
+/// Bridge from the seam copy in `image.blood`.
+pub fn Target.from_image(
+    target: modforge_parse.image.Target,
+) -> Target {
+    match target {
+        .Bc1 => .Bc1,
+        .Bc3 => .Bc3,
+        .Bc5 => .Bc5,
+        .Bc7 => .Bc7,
+        .Rgba8 => .Rgba8,
+        .Bc4 => .Bc4,
+    }
+}
+
+/// Decode mip 0 (layer 0, face 0) of any supported DDS
+/// to RGBA8.
+pub fn decode_dds(bytes: [u8]) -> Rgba
+    fails { modforge_parse.tex.TexError }
+{
+    // Zero-copy view in Rust; cap preserved here.
+    if bytes.len() > MAX_DDS_BYTES + 148 {
+        fail modforge_parse.tex.TexError.msg("DDS payload too large")
+    }
+    let info = modforge_parse.tex.set.parse_header(
+        bytes,
+        bytes.len(),
+        false,
+    ) ?? fail modforge_parse.tex.TexError.Dds {
+        message: "invalid DDS header",
+    }
+    let hl = info.header_len
+    if bytes.len() < hl {
+        fail modforge_parse.tex.TexError.Dds {
+            message: "invalid DDS header",
+        }
+    }
+    decode_dds_obj(modforge_parse.tex.Dds {
+        header_bytes: bytes[..hl].to_vec(),
+        data: bytes[hl..].to_vec(),
+    })?
+}
+
+pub fn decode_dds_obj(dds: modforge_parse.tex.Dds) -> Rgba
+    fails { modforge_parse.tex.TexError }
+{
+    decode_dds_mip_obj(dds, 0)?
+}
+
+/// Decode mip 0 of a BC5 DDS to RGBA f32, exactly as
+/// rusty_dds' `decode_rgba_f32` did: UNORM channels are
+/// the palette rationals over 255 (so `[0, 1]`), SNORM
+/// channels the rationals over 127 (so `[-1, 1]`, the
+/// -128 code clamped to -127), blue 0, alpha 1. This is
+/// the normal-map export path (`tex.convert` feeds it
+/// to `normal_to_float_rgba`); the presented RGBA8
+/// bytes would quantize the palette, so it is not
+/// derived from `decode_dds_obj`. Other formats keep
+/// the unsupported-format refusal.
+pub fn decode_dds_bc5_f32_obj(
+    dds: modforge_parse.tex.Dds,
+) -> Vec<f32> fails { modforge_parse.tex.TexError } {
+    let info = dds.header() ?? fail modforge_parse.tex.TexError.Dds {
+        message: "invalid DDS header",
+    }
+    if info.width == 0 || info.height == 0 {
+        fail modforge_parse.tex.TexError.msg(
+            "DDS error: zero image dimension (${dds_info(dds)})",
+        )
+    }
+    let format = info.format ?? fail unsupported(dds)
+    let signed = match format.label {
+        "BC5 UNORM" => false,
+        "BC5 SNORM" => true,
+        _ => fail unsupported(dds),
+    }
+    let size = info.mip_size(0) ?? fail unsupported(dds)
+    if size > dds.data.len() {
+        fail modforge_parse.tex.TexError.msg(
+            "DDS error: truncated mip 0 payload: ${dds.data.len()} bytes, need ${size} (${dds_info(dds)})",
+        )
+    }
+    let payload = dds.data[..size]
+    let w = info.width.to_u64()
+    let h = info.height.to_u64()
+    let out: Vec<f32> = Vec.filled(w * h * 4, 0.0)
+    let blocks_x = (w + 3) / 4
+    let blocks_y = (h + 3) / 4
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let at = (by * blocks_x + bx) * 16
+            let block = payload[at..at + 16]
+            let pr = bc5_palette_f32(block[0], block[1], signed)
+            let pg = bc5_palette_f32(block[8], block[9], signed)
+            let ir = bc5_indices(block)
+            let ig = bc5_indices(block[8..16])
+            for i in 0..16 {
+                let x = bx * 4 + i % 4
+                let y = by * 4 + i / 4
+                if x < w && y < h {
+                    let dst = (y * w + x) * 4
+                    out[dst] = pr[(ir >> (3 * i)) & 7]
+                    out[dst + 1] = pg[(ig >> (3 * i)) & 7]
+                    out[dst + 3] = 1.0
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One BC4/BC5 channel palette in f32: the exact
+/// rationals rusty_dds' table form equals (its test
+/// pins table == divide), extremes included.
+priv fn bc5_palette_f32(a0: u8, a1: u8, signed: bool) -> Vec<f32> {
+    let e0 = bc5_endpoint(a0, signed)
+    let e1 = bc5_endpoint(a1, signed)
+    let scale: f32 = if signed { 127.0 } else { 255.0 }
+    if e0 > e1 {
+        [
+            bc5_lerp(e0, e1, 7, 0, 7.0, scale),
+            bc5_lerp(e0, e1, 0, 7, 7.0, scale),
+            bc5_lerp(e0, e1, 6, 1, 7.0, scale),
+            bc5_lerp(e0, e1, 5, 2, 7.0, scale),
+            bc5_lerp(e0, e1, 4, 3, 7.0, scale),
+            bc5_lerp(e0, e1, 3, 4, 7.0, scale),
+            bc5_lerp(e0, e1, 2, 5, 7.0, scale),
+            bc5_lerp(e0, e1, 1, 6, 7.0, scale),
+        ]
+    } else {
+        [
+            bc5_lerp(e0, e1, 5, 0, 5.0, scale),
+            bc5_lerp(e0, e1, 0, 5, 5.0, scale),
+            bc5_lerp(e0, e1, 4, 1, 5.0, scale),
+            bc5_lerp(e0, e1, 3, 2, 5.0, scale),
+            bc5_lerp(e0, e1, 2, 3, 5.0, scale),
+            bc5_lerp(e0, e1, 1, 4, 5.0, scale),
+            if signed { -1.0 } else { 0.0 },
+            1.0,
+        ]
+    }
+}
+
+priv fn bc5_endpoint(a: u8, signed: bool) -> i64 {
+    if signed {
+        let v = if a >= 128 { a.to_i64() - 256 } else { a.to_i64() }
+        if v < -127 { -127 } else { v }
+    } else {
+        a.to_i64()
+    }
+}
+
+priv fn bc5_lerp(
+    e0: i64,
+    e1: i64,
+    w0: i64,
+    w1: i64,
+    n: f32,
+    scale: f32,
+) -> f32 {
+    (w0 * e0 + w1 * e1).to_f32() / (n * scale)
+}
+
+/// The 48 index bits of one BC4/BC5 channel block
+/// (bytes 2..8, little-endian, 3 bits per texel).
+priv fn bc5_indices(block: [u8]) -> u64 {
+    let bits: u64 = 0
+    for i in 0..6 {
+        bits = bits | block[2 + i].to_u64() << (8 * i)
+    }
+    bits
+}
+
+/// Decode one mip level (layer 0, face 0) to RGBA8 —
+/// the preview's mip selector; mip 0 is
+/// `decode_dds_obj`. BC6H goes through f32 + tonemap
+/// (Rust's fallback for formats with no RGBA8 path);
+/// BC4 grey / SNORM remap presentation lives in
+/// `tex.bc` itself.
+pub fn decode_dds_mip_obj(
+    dds: modforge_parse.tex.Dds,
+    mip: u32,
+) -> Rgba fails { modforge_parse.tex.TexError } {
+    let info = dds.header() ?? fail modforge_parse.tex.TexError.Dds {
+        message: "invalid DDS header",
+    }
+    if info.width == 0 || info.height == 0 {
+        fail modforge_parse.tex.TexError.msg(
+            "DDS error: zero image dimension (${dds_info(dds)})",
+        )
+    }
+    let mips = dds.mip_count()
+    if mip >= mips {
+        fail modforge_parse.tex.TexError.msg(
+            "DDS error: mip ${mip} out of range (${dds_info(dds)})",
+        )
+    }
+    // Mip payload offset: sum of the larger mips.
+    let offset: u64 = 0
+    for i in 0..mip {
+        offset += info.mip_size(i) ?? fail unsupported(dds)
+    }
+    let size = info.mip_size(mip) ?? fail unsupported(dds)
+    if offset + size > dds.data.len() {
+        fail modforge_parse.tex.TexError.msg(
+            "DDS error: truncated mip ${mip} payload: ${dds.data.len()} bytes, need ${offset + size} (${dds_info(dds)})",
+        )
+    }
+    let payload = dds.data[offset..offset + size]
+    let width = modforge_parse.tex.set.mip_dim(info.width, mip)
+    let height = modforge_parse.tex.set.mip_dim(info.height, mip)
+    let format = info.format ?? fail unsupported(dds)
+    match bc_format(format.label) {
+        .Some(bc) if bc.is_hdr() => {
+            let decoded: Result<
+                Vec<f32>,
+                modforge_parse.tex.bc.BcError,
+            > = try modforge_parse.tex.bc.decode_hdr(
+                bc,
+                payload,
+                width,
+                height,
+            )
+            match decoded {
+                .Ok(floats) => tonemap_f32(width, height, floats),
+                .Err(e) => fail modforge_parse.tex.TexError.Dds {
+                    message: e.message(),
+                },
+            }
+        },
+        .Some(bc) => {
+            let decoded: Result<
+                Vec<u8>,
+                modforge_parse.tex.bc.BcError,
+            > = try modforge_parse.tex.bc.decode(
+                bc,
+                payload,
+                width,
+                height,
+            )
+            match decoded {
+                .Ok(pixels) => Rgba { width, height, pixels },
+                .Err(e) => fail modforge_parse.tex.TexError.Dds {
+                    message: e.message(),
+                },
+            }
+        },
+        .None => decode_uncompressed(dds, format.label, payload, width, height)?,
+    }
+}
+
+/// Rust's unknown-format shape: the rusty_dds error
+/// plus the format summary.
+priv fn unsupported(
+    dds: modforge_parse.tex.Dds,
+) -> modforge_parse.tex.TexError {
+    modforge_parse.tex.TexError.msg(
+        "DDS error: unsupported format (${dds_info(dds)})",
+    )
+}
+
+/// `tex.set` label -> BC decoder format. sRGB twins
+/// decode to the same bytes (tagging is sampling-side).
+priv fn bc_format(
+    label: str,
+) -> Option<modforge_parse.tex.bc.Format> {
+    match label {
+        "BC1 UNORM" => .Some(.Bc1),
+        "BC1 sRGB" => .Some(.Bc1),
+        "BC1 (DXT1)" => .Some(.Bc1),
+        "BC2 UNORM" => .Some(.Bc2),
+        "BC2 sRGB" => .Some(.Bc2),
+        "BC2 (DXT3)" => .Some(.Bc2),
+        "BC3 UNORM" => .Some(.Bc3),
+        "BC3 sRGB" => .Some(.Bc3),
+        "BC3 (DXT5)" => .Some(.Bc3),
+        "BC4 UNORM" => .Some(.Bc4Unorm),
+        "BC4 SNORM" => .Some(.Bc4Snorm),
+        "BC5 UNORM" => .Some(.Bc5Unorm),
+        "BC5 SNORM" => .Some(.Bc5Snorm),
+        "BC6H UF16" => .Some(.Bc6hUf16),
+        "BC6H SF16" => .Some(.Bc6hSf16),
+        "BC7 UNORM" => .Some(.Bc7),
+        "BC7 sRGB" => .Some(.Bc7),
+        _ => .None,
+    }
+}
+
+/// Uncompressed layouts `tex.set` names: RGBA8 (DXGI
+/// 28/29), R8 (61, presented grey), and legacy 32-bit
+/// masked RGB (masks read from the header; X8 padding
+/// forced opaque, as rusty_dds did). Anything else is
+/// the unsupported-format refusal.
+priv fn decode_uncompressed(
+    dds: modforge_parse.tex.Dds,
+    label: str,
+    payload: [u8],
+    width: u32,
+    height: u32,
+) -> Rgba fails { modforge_parse.tex.TexError } {
+    let count = width.to_u64() * height.to_u64()
+    if label == "RGBA8 UNORM" || label == "RGBA8 sRGB" {
+        return Rgba {
+            width,
+            height,
+            pixels: payload[..count * 4].to_vec(),
+        }
+    }
+    if label == "R8 UNORM" {
+        let pixels: Vec<u8> = []
+        for i in 0..count {
+            let v = payload[i]
+            pixels.push(v)
+            pixels.push(v)
+            pixels.push(v)
+            pixels.push(255)
+        }
+        return Rgba { width, height, pixels }
+    }
+    if label == "uncompressed 32-bit" {
+        // Channel masks at header offsets 92/96/100/104.
+        let masks = [
+            header_u32(dds.header_bytes, 92),
+            header_u32(dds.header_bytes, 96),
+            header_u32(dds.header_bytes, 100),
+            header_u32(dds.header_bytes, 104),
+        ]
+        // Byte-aligned 8-bit channels only (the layouts
+        // DDS writers actually emit: RGBA/BGRA/XRGB…).
+        let shifts: Vec<u64> = []
+        for mask in masks {
+            shifts.push(match mask {
+                0x000000ff => 0,
+                0x0000ff00 => 8,
+                0x00ff0000 => 16,
+                0xff000000 => 24,
+                0 => 32,
+                _ => fail unsupported(dds),
+            })
+        }
+        let pixels: Vec<u8> = []
+        for i in 0..count {
+            let word = payload[i * 4].to_u32()
+                | payload[i * 4 + 1].to_u32() << 8
+                | payload[i * 4 + 2].to_u32() << 16
+                | payload[i * 4 + 3].to_u32() << 24
+            for c in 0..4 {
+                if shifts[c] == 32 {
+                    pixels.push(255)
+                } else {
+                    pixels.push(
+                        ((word >> shifts[c].to_u32()) & 0xff).to_u8(),
+                    )
+                }
+            }
+        }
+        return Rgba { width, height, pixels }
+    }
+    fail unsupported(dds)
+}
+
+/// Human format summary for preview notes/errors:
+/// `BC6H UF16 · 256×256 · 9 mip(s) · 6 layer(s)/face(s)`.
+pub fn dds_info(dds: modforge_parse.tex.Dds) -> str {
+    let info = dds.header()
+    let format = match info {
+        .Some(i) => match i.format {
+            .Some(f) => f.label.clone(),
+            .None => "unknown format",
+        },
+        .None => "unknown format",
+    }
+    let out = "${format} · ${dds.width()}×${dds.height()} · ${dds.mip_count()} mip(s)"
+    // Layer/face count and depth live in the DX10
+    // extension (array_size at 140) and the header depth
+    // field (24); read them the way `rusty_dds` did.
+    let layers = dx10_array_size(dds.header_bytes)
+    if layers > 1 {
+        out.push(" · ${layers} layer(s)/face(s)")
+    }
+    let depth = header_u32(dds.header_bytes, 24)
+    if depth > 1 {
+        out.push(" · depth ${depth}")
+    }
+    out
+}
+
+priv fn header_u32(bytes: [u8], off: u64) -> u32 {
+    if bytes.len() < off + 4 {
+        0
+    } else {
+        bytes[off].to_u32()
+            | bytes[off + 1].to_u32() << 8
+            | bytes[off + 2].to_u32() << 16
+            | bytes[off + 3].to_u32() << 24
+    }
+}
+
+priv fn dx10_array_size(header_bytes: [u8]) -> u32 {
+    if header_bytes.len() >= 148
+        && header_bytes[84..88].eq(b"DX10")
+    {
+        header_u32(header_bytes, 140)
+    } else {
+        1
+    }
+}
+
+/// Float pixels to preview RGBA8: HDR values (>1, env
+/// probes) get Reinhard + gamma so they don't clip to
+/// white; LDR float/16-bit values clamp directly.
+pub fn tonemap_f32(width: u32, height: u32, floats: [f32]) -> Rgba {
+    let hdr = false
+    for v in floats {
+        if v > 1.0 {
+            hdr = true
+        }
+    }
+    let pixels: Vec<u8> = []
+    let i: u64 = 0
+    while i + 4 <= floats.len() {
+        for c in 0..4 {
+            pixels.push(tonemap_channel(floats[i + c], hdr))
+        }
+        i += 4
+    }
+    Rgba { width, height, pixels }
+}
+
+priv fn tonemap_channel(v_in: f32, hdr: bool) -> u8 {
+    let v = if std.f32.is_finite(v_in) {
+        std.f32.max(v_in, 0.0)
+    } else {
+        0.0
+    }
+    let v = if hdr {
+        std.f32.pow(v / (1.0 + v), 1.0 / 2.2)
+    } else {
+        std.f32.min(v, 1.0)
+    }
+    std.f32.round(v * 255.0).to_u8()
+}
+
+/// Decode a raster texture (.tif/.tiff/.png/…) to RGBA8
+/// for the Textures preview, via `pkg/image`.
+/// Footerless TGA (which the decoder cannot sniff) is
+/// retried explicitly, as in `image.decode_raster`.
+pub fn decode_raster(bytes: [u8]) -> Rgba
+    fails { modforge_parse.tex.TexError }
+{
+    let decoded: Result<modforge_parse.image.Rgba, image.Error> = try decode_raster_pkg(bytes)
+    match decoded {
+        .Ok(rgba) => {
+            if rgba.width.to_u64() * rgba.height.to_u64()
+                > 256 * 1024 * 1024
+            {
+                fail modforge_parse.tex.TexError.msg(
+                    "image ${rgba.width}×${rgba.height} too large to preview",
+                )
+            }
+            Rgba {
+                width: rgba.width,
+                height: rgba.height,
+                pixels: move rgba.pixels,
+            }
+        },
+        .Err(e) => fail modforge_parse.tex.TexError.msg(
+            "cannot decode image: ${e}",
+        ),
+    }
+}
+
+priv fn decode_raster_pkg(bytes: [u8]) -> modforge_parse.image.Rgba
+    fails { image.Error }
+{
+    let (rgba, _format) = modforge_parse.image.decode_raster(bytes)?
+    rgba
+}
+
+/// Encode tightly packed RGBA8 into a DDS file (with a
+/// full mip chain when `mips`). The container is the
+/// DX10 shape rusty_dds wrote for every target (never
+/// legacy FourCC): 148-byte header, UNORM DXGI id,
+/// straight alpha, `DDSD_LINEARSIZE` + mip-0 payload
+/// size for BC targets, `DDSD_PITCH` + row pitch for
+/// Rgba8, mip count field always written (the
+/// MIPMAPCOUNT flag/caps only when the chain has more
+/// than one level). Mips are box-filtered from the
+/// previous level's RGBA, as rusty_dds did — never
+/// from decoded BC. BC7 passes through to
+/// `tex.bc_encode` and refuses by name until an
+/// encoder lands there.
+pub fn encode_dds(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    target: Target,
+    mips: bool,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    validate_encode(rgba, width, height)?
+    let levels = if mips { full_mip_levels(width, height) } else { 1 }
+    let out = dds_header(width, height, target, levels)
+    let cur: Vec<u8> = rgba.to_vec()
+    let w = width
+    let h = height
+    for level in 0..levels {
+        out.push_bytes(encode_level(cur, w, h, target)?)
+        if level + 1 < levels {
+            cur = downsample_rgba8(cur, w, h)
+            w = if w / 2 < 1 { 1 } else { w / 2 }
+            h = if h / 2 < 1 { 1 } else { h / 2 }
+        }
+    }
+    out
+}
+
+/// Like `encode_dds`, but tags colour formats as sRGB
+/// (game diffuse / emissive / icon textures are
+/// sRGB-tagged; UNORM renders washed out). BC4/BC5
+/// stay UNORM, as in Rust.
+pub fn encode_dds_srgb(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    target: Target,
+    mips: bool,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    patch_srgb_tag(encode_dds(rgba, width, height, target, mips)?)
+}
+
+/// Levels in a full chain down to 1x1: Rust's
+/// `32 - width.max(height).leading_zeros()`.
+priv fn full_mip_levels(width: u32, height: u32) -> u32 {
+    let max_dim = if width > height { width } else { height }
+    let levels: u32 = 0
+    let dim = max_dim
+    while dim != 0 {
+        levels += 1
+        dim >>= 1
+    }
+    levels
+}
+
+/// DXGI format id rusty_dds wrote per target (UNORM;
+/// the sRGB twin is +1 for colour formats).
+priv fn target_dxgi(target: Target) -> u32 {
+    match target {
+        .Bc1 => 71,
+        .Bc3 => 77,
+        .Bc5 => 83,
+        .Bc7 => 98,
+        .Rgba8 => 28,
+        .Bc4 => 80,
+    }
+}
+
+/// The `tex.bc` format a target encodes through;
+/// `.None` is the uncompressed Rgba8 payload.
+priv fn target_bc(
+    target: Target,
+) -> Option<modforge_parse.tex.bc.Format> {
+    match target {
+        .Bc1 => .Some(.Bc1),
+        .Bc3 => .Some(.Bc3),
+        .Bc5 => .Some(.Bc5Unorm),
+        .Bc7 => .Some(.Bc7),
+        .Rgba8 => .None,
+        .Bc4 => .Some(.Bc4Unorm),
+    }
+}
+
+/// One mip level's payload bytes.
+priv fn encode_level(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    target: Target,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    let format = target_bc(target) ?? return rgba.to_vec()
+    let encoded: Result<
+        Vec<u8>,
+        modforge_parse.tex.bc_encode.EncodeError,
+    > = try modforge_parse.tex.bc_encode.encode(
+        format,
+        rgba,
+        width,
+        height,
+    )
+    match encoded {
+        .Ok(bytes) => bytes.clone(),
+        .Err(.Unsupported { .. }) => fail modforge_parse.tex.TexError.Dds {
+            message: DdsUnavailable.Encode {
+                target,
+                srgb: false,
+            }.message(),
+        },
+        .Err(e) => fail modforge_parse.tex.TexError.Dds {
+            message: e.message(),
+        },
+    }
+}
+
+/// The 148-byte DX10 header, byte for byte the shape
+/// rusty_dds' `Header::new_dxgi` + `Header10::new`
+/// wrote for a flat 2D texture.
+priv fn dds_header(
+    width: u32,
+    height: u32,
+    target: Target,
+    levels: u32,
+) -> Vec<u8> {
+    let bytes: Vec<u8> = std.Vec.filled(148, 0)
+    bytes[0] = 'D'
+    bytes[1] = 'D'
+    bytes[2] = 'S'
+    bytes[3] = ' '
+    put_u32(mut bytes, 4, 124)
+    // CAPS | HEIGHT | WIDTH | PIXELFORMAT, plus
+    // LINEARSIZE (BC) or PITCH (Rgba8), plus
+    // MIPMAPCOUNT when the chain has >1 level.
+    let flags: u32 = 0x1007
+    let pitch_or_linear: u64 = match target_bc(target) {
+        .Some(format) => {
+            flags |= 0x8_0000
+            ((width.to_u64() + 3) / 4)
+                * ((height.to_u64() + 3) / 4)
+                * format.block_bytes()
+        },
+        .None => {
+            flags |= 0x8
+            width.to_u64() * 4
+        },
+    }
+    if levels > 1 {
+        flags |= 0x2_0000
+    }
+    put_u32(mut bytes, 8, flags)
+    put_u32(mut bytes, 12, height)
+    put_u32(mut bytes, 16, width)
+    put_u32(mut bytes, 20, pitch_or_linear.to_u32())
+    // Depth 0, mip count always written (rusty_dds
+    // wrote Some(levels) even for a single level),
+    // reserved1 zero.
+    put_u32(mut bytes, 28, levels)
+    // Pixel format: size 32, FOURCC "DX10" (plus RGB +
+    // 32-bit count for the uncompressed target, as
+    // rusty_dds' DxgiFormat conversion set), masks zero.
+    put_u32(mut bytes, 76, 32)
+    if target == .Rgba8 {
+        put_u32(mut bytes, 80, 0x44)
+        put_u32(mut bytes, 88, 32)
+    } else {
+        put_u32(mut bytes, 80, 0x4)
+    }
+    bytes[84] = 'D'
+    bytes[85] = 'X'
+    bytes[86] = '1'
+    bytes[87] = '0'
+    // Caps: TEXTURE, plus COMPLEX | MIPMAP with a chain.
+    put_u32(
+        mut bytes,
+        108,
+        if levels > 1 { 0x40_1008 } else { 0x1000 },
+    )
+    // DX10 extension: format, Texture2D, no misc flag,
+    // one array layer, straight alpha.
+    put_u32(mut bytes, 128, target_dxgi(target))
+    put_u32(mut bytes, 132, 3)
+    put_u32(mut bytes, 140, 1)
+    put_u32(mut bytes, 144, 1)
+    bytes
+}
+
+priv fn put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// Box-filter downsample to `(w/2).max(1) x
+/// (h/2).max(1)`, rusty_dds' arithmetic exactly: each
+/// output pixel averages the 2x2 quad at `(2x, 2y)`
+/// with taps clamped to the edge — a clamped axis
+/// contributes one tap, not a duplicated one — rounded
+/// `(sum + n/2) / n` per channel, alpha included.
+priv fn downsample_rgba8(
+    src: [u8],
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let sw = width.to_u64()
+    let sh = height.to_u64()
+    let dw = if sw / 2 < 1 { 1 } else { sw / 2 }
+    let dh = if sh / 2 < 1 { 1 } else { sh / 2 }
+    let out: Vec<u8> = std.Vec.filled(dw * dh * 4, 0)
+    for y in 0..dh {
+        let y0 = if y * 2 > sh - 1 { sh - 1 } else { y * 2 }
+        let y1 = if y0 + 1 > sh - 1 { sh - 1 } else { y0 + 1 }
+        for x in 0..dw {
+            let x0 = if x * 2 > sw - 1 { sw - 1 } else { x * 2 }
+            let x1 = if x0 + 1 > sw - 1 { sw - 1 } else { x0 + 1 }
+            let acc: Vec<u64> = [0, 0, 0, 0]
+            let n: u64 = 0
+            let yy = y0
+            while yy <= y1 {
+                let xx = x0
+                while xx <= x1 {
+                    let i = (yy * sw + xx) * 4
+                    for c in 0..4 {
+                        acc[c] += src[i + c].to_u64()
+                    }
+                    n += 1
+                    xx += 1
+                }
+                yy += 1
+            }
+            let o = (y * dw + x) * 4
+            for c in 0..4 {
+                out[o + c] = ((acc[c] + n / 2) / n).to_u8()
+            }
+        }
+    }
+    out
+}
+
+priv fn validate_encode(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+) -> () fails { modforge_parse.tex.TexError } {
+    if width == 0 || height == 0 {
+        fail modforge_parse.tex.TexError.msg("image has zero size")
+    }
+    if rgba.len() != width.to_u64() * height.to_u64() * 4 {
+        fail modforge_parse.tex.TexError.msg(
+            "pixel buffer is ${rgba.len()} bytes, expected ${width}x${height}x4",
+        )
+    }
+}
+
+/// The sRGB retag from Rust `encode_dds_srgb`: DX10
+/// header, fourCC at 84,
+/// dxgiFormat (u32 LE) at 128; the sRGB twin of each
+/// colour format is exactly UNorm + 1 (R8G8B8A8 28->29,
+/// BC1 71->72, BC2 74->75, BC3 77->78, BC7 98->99), so
+/// patch in place instead of re-parsing.
+pub fn patch_srgb_tag(move bytes_in: Vec<u8>) -> Vec<u8> {
+    let bytes = bytes_in
+    if bytes.len() >= 148 && bytes[84..88].eq(b"DX10") {
+        let fmt = header_u32(bytes, 128)
+        if fmt == 28 || fmt == 71 || fmt == 74 || fmt == 77 || fmt == 98 {
+            let tagged = fmt + 1
+            bytes[128] = (tagged & 0xff).to_u8()
+            bytes[129] = ((tagged >> 8) & 0xff).to_u8()
+            bytes[130] = ((tagged >> 16) & 0xff).to_u8()
+            bytes[131] = ((tagged >> 24) & 0xff).to_u8()
+        }
+    }
+    bytes
+}
+
+/// Every mip level decoded, largest first (preview mip
+/// selector). A level that fails to decode stops the
+/// list there instead of failing the whole preview: the
+/// levels above it are still honest pixels; a mip-0
+/// failure propagates, as in Rust.
+pub fn decode_dds_mips_obj(
+    dds: modforge_parse.tex.Dds,
+) -> Vec<Rgba> fails { modforge_parse.tex.TexError } {
+    let count = dds.mip_count()
+    let out: Vec<Rgba> = []
+    for mip in 0..count {
+        let decoded: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds_mip_obj(dds, mip)
+        match decoded {
+            .Ok(rgba) => out.push(move rgba),
+            .Err(e) => {
+                if mip == 0 {
+                    fail e
+                }
+                break
+            },
+        }
+    }
+    out
+}
+
+/// Preview channel isolation. `Rgba` is the texture
+/// as-is (alpha over the checkerboard); single channels
+/// render opaque so their values read exactly (`A` as
+/// grey).
+@derive(Copy, Eq, Show)
+pub enum ChannelView {
+    Rgba,
+    R,
+    G,
+    B,
+    A,
+}
+
+/// Rust's `Default` impl.
+pub fn ChannelView.default() -> ChannelView {
+    .Rgba
+}
+
+pub fn ChannelView.all() -> [ChannelView; 5] {
+    [.Rgba, .R, .G, .B, .A]
+}
+
+pub fn ChannelView.label(view: ChannelView) -> str {
+    match view {
+        .Rgba => "RGBA",
+        .R => "R",
+        .G => "G",
+        .B => "B",
+        .A => "A",
+    }
+}
+
+/// Transform RGBA8 pixels for display. (Rust borrowed
+/// for `Rgba` — no copy on the common path; Blood
+/// returns a clone, the caller-visible bytes are the
+/// same.)
+pub fn ChannelView.apply(view: ChannelView, pixels: [u8]) -> Vec<u8> {
+    let channel: u64 = match view {
+        .Rgba => return pixels.to_vec(),
+        .R => 0,
+        .G => 1,
+        .B => 2,
+        .A => 3,
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 4 <= pixels.len() {
+        let v = pixels[i + channel]
+        if channel == 3 {
+            out.push_bytes([v, v, v, 255])
+        } else {
+            let rgb: Vec<u8> = [0, 0, 0, 255]
+            rgb[channel] = v
+            out.push_bytes(rgb)
+        }
+        i += 4
+    }
+    out
+}

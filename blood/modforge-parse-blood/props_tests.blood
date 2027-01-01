@@ -1,0 +1,241 @@
+/// Parity tests for the Blood port of `props.rs`,
+/// mirroring `crates/modforge-parse/src/props/tests.rs`
+/// in ModForge, including
+/// `replace_file_recovers_stale_aside` on `MemFs`.
+/// `store_at` takes the timestamp Rust's `store` reads
+/// from the clock; `store` itself is tested under
+/// `Clock.Fixed`.
+namespace modforge_parse.props
+
+priv fn must_parse(text: str) -> Properties {
+    let parsed = Properties.parse(text)
+    assert parsed.is_some()
+    parsed ?? Properties {}
+}
+
+test "java round trip" {
+    let p = Properties {}
+    p.set("Savefile 1", "mod_one\nmod two")
+    p.set("whitelist", "[Local] A\n[Workshop] B")
+    p.set("lookupWorkshopNames", "true")
+    let text = p.store_at("test", "2027-01-01 00:00:00")
+    assert text.contains("Savefile\\ 1=mod_one\\nmod two")
+    assert must_parse(text) == p
+}
+
+test "version written and tolerated" {
+    // Written first, lifted out of the map on read.
+    let p = Properties {}
+    p.set("enabled", "true")
+    let text = p.store_at("test", "2027-01-01 00:00:00")
+    assert text.contains("\nversion=1\n")
+    let back = must_parse(text)
+    assert back == p
+    assert back.version == 1
+    assert back.get("version").is_none()
+    // Old file without version: reads fine, version 0, and
+    // the next save stamps version=1.
+    let old = must_parse("enabled=false\n")
+    assert old.version == 0
+    assert old.get("enabled") == .Some("false")
+    assert old.store_at("t", "2027-01-01 00:00:00").contains("version=1")
+    // Newer version: best-effort read, keys kept.
+    let newer = must_parse("version=99\nenabled=true\nfutureKey=x\n")
+    assert newer.version == 99
+    assert newer.get("enabled") == .Some("true")
+    assert newer.get("futureKey") == .Some("x")
+    // Garbage version counts as missing, not corrupt.
+    assert must_parse("version=abc\na=1\n").version == 0
+}
+
+test "java reading" {
+    let p = must_parse("#c\n! also\na=1\nb: 2\nc 3\nd\\ e = x\\u0041\\\n  y\nbad")
+    assert p.get("a") == .Some("1")
+    assert p.get("b") == .Some("2")
+    assert p.get("c") == .Some("3")
+    assert p.get("d e") == .Some("xAy")
+    assert p.get("bad") == .Some("")
+    assert Properties.parse("a=\\u12zz").is_none()
+}
+
+test "aside names" {
+    assert is_aside_name(
+        "config.properties",
+        "config.properties.modforge-bak-0123456789ab.tmp",
+    )
+    assert !is_aside_name("config.properties", "config.bak.tmp")
+    assert !is_aside_name(
+        "config.properties",
+        "config.properties.modforge-bak-0123456789a.tmp",
+    )
+    assert !is_aside_name(
+        "config.properties",
+        "config.properties.modforge-bak-0123456789az.tmp",
+    )
+    assert !is_aside_name(
+        "other.properties",
+        "config.properties.modforge-bak-0123456789ab.tmp",
+    )
+}
+
+test "escapes and surrogates beyond the rust suite" {
+    // Surrogate pair decodes; lone surrogates refuse.
+    let p = must_parse("emoji=\\uD83D\\uDE00\n")
+    assert p.get("emoji") == .Some("\u{1f600}")
+    assert Properties.parse("a=\\uDE00").is_none()
+    assert Properties.parse("a=\\uD83D").is_none()
+    assert Properties.parse("a=\\uD83Dx").is_none()
+    assert Properties.parse("a=\\u12").is_none()
+    // Even trailing backslashes are not a continuation.
+    let q = must_parse("a=1\\\\\nb=2\n")
+    assert q.get("a") == .Some("1\\")
+    assert q.get("b") == .Some("2")
+    // Version: leading + and surrounding space parse,
+    // past u32::MAX counts as missing.
+    assert must_parse("version= +7 \n").version == 7
+    assert must_parse("version=4294967296\n").version == 0
+    // Key escaping covers = : # ! and spaces; a leading
+    // space in a value is escaped, later ones are not.
+    let r = Properties {}
+    r.set("a=b:c#d!e f", " lead  trail ")
+    let text = r.store_at("", "2027-01-01 00:00:00")
+    assert text.contains("a\\=b\\:c\\#d\\!e\\ f=\\ lead  trail ")
+    assert must_parse(text) == r
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+test "replace_file recovers stale aside" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let dir = "/replace"
+        std.sys.Fs.make_dir_all(dir)?
+        let target = "${dir}/config.properties"
+        let aside = "${dir}/config.properties.modforge-bak-0123456789ab.tmp"
+        let tmp = "${dir}/new.tmp"
+        // Crash window: old file moved aside, new never
+        // landed, target missing. Next replace restores
+        // the aside first, then overwrites it with the
+        // new content.
+        write_text(aside, "old")?
+        write_text(tmp, "new")?
+        replace_file(tmp, target)?
+        assert read_text(target)? == "new"
+        assert !exists(aside)
+        // Stale aside next to a live target is removed,
+        // target kept until the new file replaces it.
+        write_text(aside, "stale")?
+        write_text(tmp, "newer")?
+        replace_file(tmp, target)?
+        assert read_text(target)? == "newer"
+        assert !exists(aside)
+        // A legacy fixed-name aside beside a live target
+        // may be the user's own backup: never deleted.
+        let legacy = "${dir}/config.bak.tmp"
+        write_text(legacy, "mine")?
+        write_text(tmp, "newest")?
+        replace_file(tmp, target)?
+        assert read_text(legacy)? == "mine"
+        assert read_text(target)? == "newest"
+    }
+}
+
+test "recover stale asides legacy and planted entries" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let dir = "/recover"
+        std.sys.Fs.make_dir_all(dir)?
+        let target = "${dir}/config.properties"
+        let legacy = "${dir}/config.bak.tmp"
+        // Target missing: the legacy aside is the last
+        // good file and is restored.
+        write_text(legacy, "legacy")?
+        recover_stale_asides(target)
+        assert read_text(target)? == "legacy"
+        assert !exists(legacy)
+        // A planted symlink aside is never restored;
+        // with no regular aside, the target stays
+        // missing and the link is left alone.
+        std.sys.Fs.remove(target)?
+        let link = "${dir}/config.properties.modforge-bak-0123456789ab.tmp"
+        write_text("${dir}/secret", "secret")?
+        std.sys.Fs.symlink("${dir}/secret", link)?
+        recover_stale_asides(target)
+        assert !exists(target)
+        assert exists(link)
+        // A regular aside beside the planted link wins
+        // restoration; the link is then removed as a
+        // stale duplicate (the link itself, not its
+        // target).
+        let aside = "${dir}/config.properties.modforge-bak-abcdef012345.tmp"
+        write_text(aside, "good")?
+        recover_stale_asides(target)
+        assert read_text(target)? == "good"
+        assert !exists(aside)
+        assert !exists(link)
+        assert read_text("${dir}/secret")? == "secret"
+    }
+}
+
+test "replace_file refuses a folder target" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/folder-target/config.properties")?
+        write_text("/folder-target/new.tmp", "new")?
+        let result: Option<()> = try replace_file(
+            "/folder-target/new.tmp",
+            "/folder-target/config.properties",
+        )
+        assert result.is_none()
+        // The folder and the temp file both survive.
+        let stat = std.sys.Fs.lstat("/folder-target/config.properties")?
+        assert stat.kind == .Dir
+        assert read_text("/folder-target/new.tmp")? == "new"
+    }
+}
+
+test "load save and store clock line" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Random.Fixed } {
+        // Missing file -> default (version = current).
+        let missing = Properties.load("/cfg/none.properties")
+        assert missing == Properties {}
+        // Corrupt file -> default too.
+        std.sys.Fs.make_dir_all("/cfg")?
+        write_text("/cfg/bad.properties", "a=\\u12zz")?
+        assert Properties.load("/cfg/bad.properties") == Properties {}
+        // Save creates parents, stamps version + the
+        // fixed-clock line, and loads back equal.
+        let p = Properties {}
+        p.set("enabled", "true")
+        assert p.store("test").contains("#1970-01-01 00:00:00\n")
+        p.save("/cfg/deep/loadouts.properties", "test")?
+        let text = read_text("/cfg/deep/loadouts.properties")?
+        assert text.starts_with("#test\n#1970-01-01 00:00:00\nversion=1\n")
+        assert Properties.load("/cfg/deep/loadouts.properties") == p
+        // Newer version: read best-effort, warning logged
+        // beside the file.
+        write_text(
+            "/cfg/future.properties",
+            "version=99\nenabled=true\nfutureKey=x\n",
+        )?
+        let newer = Properties.load("/cfg/future.properties")
+        assert newer.version == 99
+        assert newer.get("enabled") == .Some("true")
+        let log = read_text("/cfg/modforge.log")?
+        assert log.contains(
+            "/cfg/future.properties has properties version 99 (this ModForge understands 1); reading it best-effort",
+        )
+        // A bare file name has no parent directory to log
+        // into: read still works, no log invented.
+        write_text("bare.properties", "version=99\na=1\n")?
+        assert Properties.load("bare.properties").version == 99
+        assert !exists("modforge.log")
+    }
+}

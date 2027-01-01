@@ -1,0 +1,233 @@
+/// Kingdom Come split-DDS loader, ported from
+/// `crates/modforge-parse/src/tex/kcd.rs` in ModForge
+/// (Rust).
+///
+/// On disk a texture `foo.dds` is stored as:
+///
+/// * `foo.dds` - full header plus the *smallest* mips
+/// * `foo.dds.1..N` - header-less larger mips, `.1`
+///   being the next-larger one
+/// * `foo.dds.a` - optional alpha/gloss texture, same
+///   scheme, header **without** the `DDS ` magic
+/// * `foo.dds.1a..` - its larger mips
+///
+/// The complete payload is therefore
+/// `[.N, ..., .2, .1, main]`.
+///
+/// Assembly needs no codec — it is header validation
+/// plus payload concatenation — so this module ports
+/// in full. The one `rusty_dds` touch in Rust was
+/// verifying the last mip is fully present via a
+/// surface query; here that is `tex.set` mip-size math
+/// over the declared chain, which refuses the same
+/// truncated payloads (and, for unknown-format or
+/// non-plain-chain headers `rusty_dds` could size, says
+/// so by name instead of guessing).
+namespace modforge_parse.tex.kcd
+
+pub const MAX_SPLIT: u32 = 63
+
+@derive(Eq, Show)
+pub struct KcdTexture {
+    pub color: modforge_parse.tex.Dds,
+    pub alpha: Option<modforge_parse.tex.Dds> = .None,
+    /// Every `.N` colour file that was consumed.
+    pub color_mips: Vec<str> = [],
+    /// Every `.Na` alpha file that was consumed.
+    pub alpha_mips: Vec<str> = [],
+    pub alpha_base: Option<str> = .None,
+}
+
+pub fn suffixed(base: str, suffix: str) -> str {
+    "${base}${suffix}"
+}
+
+/// Length of magic + header (+ DX10 extension) of a DDS
+/// image that *has* its magic.
+pub fn header_len(buf: [u8]) -> u64
+    fails { modforge_parse.tex.TexError }
+{
+    if buf.len() < 128 || !buf[..4].eq(b"DDS ") {
+        fail modforge_parse.tex.TexError.msg(
+            "not a DDS file (bad magic or truncated header)",
+        )
+    }
+    if buf[84..88].eq(b"DX10") {
+        if buf.len() < 148 {
+            fail modforge_parse.tex.TexError.msg(
+                "truncated DX10 DDS header",
+            )
+        }
+        148
+    } else {
+        128
+    }
+}
+
+priv fn collect_mips(
+    base: str,
+    alpha: bool,
+) -> (Vec<Vec<u8>>, Vec<str>)
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let chunks: Vec<Vec<u8>> = []
+    let paths: Vec<str> = []
+    for i in 1..=MAX_SPLIT {
+        let p = suffixed(base, ".${i}${a_suffix(alpha)}")
+        if !modforge_parse.tex.is_file(p) {
+            break
+        }
+        chunks.push(read_file(p)?)
+        paths.push(p)
+    }
+    chunks.reverse() // .N first
+    (chunks, paths)
+}
+
+priv fn a_suffix(alpha: bool) -> str {
+    if alpha { "a" } else { "" }
+}
+
+pub fn read_file(path: str) -> Vec<u8>
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let result: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    match result {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail modforge_parse.tex.TexError.Io { error: e },
+    }
+}
+
+priv fn assemble(
+    file: Vec<u8>,
+    trimmed_magic: bool,
+    chunks: [Vec<u8>],
+    what: str,
+) -> modforge_parse.tex.Dds fails { modforge_parse.tex.TexError } {
+    let main: Vec<u8> = if trimmed_magic {
+        let v: Vec<u8> = []
+        v.push_bytes(b"DDS ")
+        v.push_bytes(file)
+        v
+    } else {
+        file
+    }
+    let hl = header_len(main)?
+    let tail = main[hl..]
+    let payload_len = tail.len()
+    for chunk in chunks {
+        payload_len += chunk.len()
+    }
+    if payload_len > modforge_parse.tex.codec.MAX_DDS_BYTES {
+        fail modforge_parse.tex.TexError.msg(
+            "${what}: texture larger than ${modforge_parse.tex.codec.MAX_DDS_BYTES >> 20} MiB",
+        )
+    }
+    // Header facts via this port's parser; payload
+    // assembled once, directly into the owned Dds.
+    let info = modforge_parse.tex.set.parse_header(
+        main,
+        main.len(),
+        false,
+    ) ?? fail modforge_parse.tex.TexError.msg(
+        "${what}: failed to load all necessary MIP levels (invalid DDS header)",
+    )
+    let data: Vec<u8> = []
+    for chunk in chunks {
+        data.push_bytes(chunk)
+    }
+    data.push_bytes(tail)
+    // The reader tolerates short payloads; verify the
+    // *last* mip is fully present. Plain chains check
+    // by exact mip-size sum; anything else cannot be
+    // sized without the codec's surface table.
+    verify_payload(info, data.len(), what)?
+    modforge_parse.tex.Dds {
+        header_bytes: main[..hl].to_vec(),
+        data,
+    }
+}
+
+priv fn verify_payload(
+    info: modforge_parse.tex.set.HeaderInfo,
+    payload_len: u64,
+    what: str,
+) -> () fails { modforge_parse.tex.TexError } {
+    if !info.plain_chain {
+        fail modforge_parse.tex.TexError.msg(
+            "${what}: failed to load all necessary MIP levels (cubemap/array/volume or pitch-padded layout cannot be verified without the DDS codec)",
+        )
+    }
+    let mips = info.mips ?? 1
+    let mips = if mips < 1 { 1 } else { mips }
+    let want: u64 = 0
+    for m in 0..mips {
+        let size = info.mip_size(m) ?? fail modforge_parse.tex.TexError.msg(
+                "${what}: failed to load all necessary MIP levels (unknown pixel format)",
+            )
+        want += size
+        if want > payload_len {
+            fail modforge_parse.tex.TexError.msg(
+                "${what}: failed to load all necessary MIP levels (payload is ${payload_len} bytes, chain needs ${want}+)",
+            )
+        }
+    }
+}
+
+/// Assemble one split texture from in-memory parts (the
+/// Browser Textures preview reads them out of a pak,
+/// where `load`'s sibling-file walk cannot go): `main`
+/// is the `.dds` (or the magic-trimmed `.dds.a` with
+/// `trimmed_magic`), `chunks` the larger-mip payloads
+/// largest first (`.N` .. `.1` order, as
+/// `collect_mips` returns them).
+pub fn assemble_parts(
+    main: Vec<u8>,
+    trimmed_magic: bool,
+    chunks: [Vec<u8>],
+) -> modforge_parse.tex.Dds fails { modforge_parse.tex.TexError } {
+    assemble(
+        main,
+        trimmed_magic,
+        chunks,
+        if trimmed_magic {
+            "alpha texture"
+        } else {
+            "colour texture"
+        },
+    )?
+}
+
+pub fn load(base: str) -> KcdTexture
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let main = read_file(base)?
+    let (chunks, color_mips) = collect_mips(base, false)?
+    let color = assemble(main, false, chunks, "colour texture")?
+
+    let alpha_path = suffixed(base, ".a")
+    let alpha: Option<modforge_parse.tex.Dds> = .None
+    let alpha_mips: Vec<str> = []
+    let alpha_base: Option<str> = .None
+    if modforge_parse.tex.is_file(alpha_path) {
+        let (alpha_chunks, paths) = collect_mips(base, true)?
+        alpha = .Some(assemble(
+            read_file(alpha_path)?,
+            true,
+            alpha_chunks,
+            "alpha texture",
+        )?)
+        alpha_mips = paths
+        alpha_base = .Some(alpha_path)
+    }
+    KcdTexture {
+        color,
+        alpha,
+        color_mips,
+        alpha_mips,
+        alpha_base,
+    }
+}

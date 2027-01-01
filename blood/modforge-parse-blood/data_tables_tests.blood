@@ -1,0 +1,130 @@
+/// Parity tests for the Blood port of `data_tables`.
+/// `typed_tables_consistent` mirrors
+/// `crates/modforge-parse/src/data_tables/tests.rs` in
+/// ModForge assertion for assertion; the rest pin the
+/// lookup/display logic that Rust tests elsewhere.
+namespace modforge_parse.data_tables
+
+test "typed_tables_consistent" {
+    assert ENTRIES.len() == 186
+    // Registry keys are global lookups: class and xml tag unique.
+    let classes: Vec<str> = []
+    let tags: Vec<str> = []
+    for entry in ENTRIES {
+        assert !classes.contains(entry.class)
+        classes.push(entry.class.clone())
+        assert !tags.contains(entry.xml_obj_name)
+        tags.push(entry.xml_obj_name.clone())
+    }
+    // Generated Tables.pak coverage spot checks.
+    for class in ["Skill", "Soul", "ShopData", "AlchemyRecipe", "Role"] {
+        let found = false
+        for entry in ENTRIES {
+            if entry.class == class {
+                found = true
+            }
+        }
+        assert found
+    }
+    let perk_ok = false
+    let storm_ok = false
+    for entry in ENTRIES {
+        if entry.class == "Perk" && entry.id_key == "perk_id" {
+            perk_ok = true
+        }
+        if entry.class == "Storm" && entry.show_in_display {
+            storm_ok = true
+        }
+    }
+    assert perk_ok
+    assert storm_ok
+    for i in 0..BUFF_OP_ALL.len() {
+        let op = BUFF_OP_ALL[i]
+        assert op.info().op == op
+        assert op.info().value == i.to_i64()
+        assert BuffOp.from_char(op.as_char()) == .Some(op)
+    }
+    assert BuffOp.Percent.info().name == "MultiplyCurrent"
+    assert VALUE_ENUMS.len() == 35
+    let value_count = 0u64
+    for value_enum in VALUE_ENUMS {
+        value_count += value_enum.values.len()
+    }
+    assert value_count == 385
+    assert BUFF_PARAMS.len() == 378
+    assert FIELD_INFO.len() == 56
+    assert LANGUAGES.len() == 19
+    let strenght_ok = false
+    for param in BUFF_PARAMS {
+        if param.key == "strenght" {
+            strenght_ok = true
+        }
+    }
+    assert strenght_ok
+}
+
+test "table spot checks" {
+    // Order and values are the game's, gaps included.
+    assert LANGUAGES[0].constant == "NOT_VALID"
+    assert LANGUAGES[4].constant == "ENGLISH" && LANGUAGES[4].iso_code == "en"
+    assert LANGUAGES[18].constant == "VIETNAMESE"
+    assert MATH_OPERATIONS[4].constant == "DIVIDE"
+    assert MATH_OPERATIONS[4].symbol == '%'
+    assert BUFF_PARAMS[0].key == "strength"
+    assert BUFF_PARAMS[1].key == "strenght"
+    assert VALUE_ENUMS[0].name == "AmmoClass"
+    assert VALUE_ENUMS[0].values[0].name == "ARROW"
+    assert VALUE_ENUMS[0].values[0].value == 1
+    let price_ok = false
+    for field in FIELD_INFO {
+        if field.attribute == "Price" {
+            price_ok = field.scale == 10.0 && field.unit == .Some("gr")
+        }
+    }
+    assert price_ok
+}
+
+test "buff op lookup" {
+    assert BuffOp.from_char('+') == .Some(.Add)
+    assert BuffOp.from_char('!') == .Some(.Not)
+    assert BuffOp.from_char('?') == .None
+    assert BuffOp.Add.as_char() == '+'
+    assert BuffOp.Percent.info().constant == "DIVIDE"
+}
+
+test "item entry lookup and identity" {
+    let perk = ItemEntry.by_class("Perk")
+    assert perk is .Some(entry) && entry.id_key == "perk_id"
+    assert ItemEntry.by_class("NoSuchClass") == .None
+    let by_tag = ItemEntry.by_xml_obj_name("perk")
+    assert by_tag is .Some(entry) && entry.class == "Perk"
+    assert ItemEntry.by_xml_obj_name("no_such_tag") == .None
+    assert ItemEntry.all().len() == 186
+
+    let storm = ItemEntry.by_class("Storm")
+    assert storm is .Some(entry) && entry.is_storm() && entry.is_file_handler()
+    let melee = ItemEntry.by_class("MeleeWeapon")
+    assert melee is .Some(entry) && !entry.is_storm() && !entry.is_file_handler()
+    assert melee is .Some(entry) && entry.version() == "8"
+
+    let companion = ItemEntry.by_class("PerkCompanion")
+    assert companion is .Some(entry)
+        && entry.id_keys() == ["perk_id", "forward_perk_id"]
+    assert companion is .Some(entry)
+        && entry.id_of { key =>
+            if key == "perk_id" { .Some("aaa") } else { .Some("bbb") }
+        } == "aaa+bbb"
+    // Missing attribute reads as empty, as in Rust.
+    assert companion is .Some(entry)
+        && entry.id_of { _key => .None } == "+"
+}
+
+test "display name spacing" {
+    assert display_name("NPCTool") == "NPC Tool"
+    assert display_name("MeleeWeaponClass") == "Melee Weapon Class"
+    assert display_name("Perk") == "Perk"
+    assert display_name("Soul") == "Soul"
+    assert display_name("") == ""
+    let entry = ItemEntry.by_class("MeleeWeapon")
+    assert entry is .Some(e) && e.display_name() == "Melee Weapon"
+}

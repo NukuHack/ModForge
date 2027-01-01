@@ -1,0 +1,15 @@
+Package {
+    name: "modforge_parse"
+    version: "0.1.0"
+    toolchain: "0.0.30"
+    caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Process]
+    test_caps: [.Fs, .Env, .Clock, .Random, .Scheduler, .Process]
+    deps: [
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "zip", source: .Blood, caps: [] }
+        Dep { name: "tar", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+        Dep { name: "xz", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["mf_*", "@indirect", "statvfs"] }
+}

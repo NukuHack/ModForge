@@ -1,0 +1,1671 @@
+/// String/number helpers (legacy formatting quirks kept where
+/// noted), ported from `crates/modforge-parse/src/util.rs` in
+/// ModForge (Rust).
+///
+/// Classification of the Rust original:
+/// - pure: path spelling, case folding, XML escape/normalize,
+///   number formatting/parsing, FNV-1a, civil-date math,
+///   `ShapeSet`, sorted-table lookup;
+/// - filesystem (`needs { std.sys.Fs }`): `same_path`,
+///   `hash_file`, `write_atomic`, `write_xml`, `dir_usage`;
+/// - host services: `today`/`timestamp`/`datetime_string`
+///   (`std.sys.Clock`), `new_uuid`/`random_string`/
+///   `random_letters`/`temp_dir` (`std.sys.Random`);
+/// - FFI: `available_space` (libc `statvfs`, see bottom);
+/// - threading (`parallel_slots`, `join_worker`) lives in
+///   `util_parallel.blood`.
+///
+/// Paths are `str` here where Rust used `Path`/`PathBuf`:
+/// non-UTF-8 paths cannot be spelled, matching the rest of
+/// the Blood port. `Cow<str>` returns become plain `str`
+/// (the borrowed case clones; semantics unchanged).
+namespace modforge_parse.util
+
+// Fast-hash collections for short-key hot pools (interning,
+// dedup, relation ids) were type aliases in Rust
+// (`FastMap`/`FastSet`/`FastIndexMap`/`FastIndexSet` over
+// FxHash, because SipHash's DoS resistance buys nothing
+// for local game data). Blood has no generic type
+// aliases, and its `Map`/`Set` are already unseeded fast
+// hashes, so call sites spell the Blood types directly:
+// `FastMap` -> `Map`, `FastSet` -> `Set`,
+// `FastIndexMap` -> `std.OrderedMap`, and `FastIndexSet`
+// -> `std.OrderedMap<T, ()>` (Blood's `Set` keeps
+// insertion order only until a removal).
+
+/// Same file by spelling or by canonical path (symlinks,
+/// `.`/`..`, case-variant folders on case-insensitive
+/// filesystems). Exact spelling short-circuits: no syscall.
+/// One home — export and tex each had a copy, and the tex
+/// copy canonicalized even for identical spellings.
+///
+/// Blood's `Fs.resolve` folds missing trailing components
+/// where Rust's `canonicalize` fails, so existence is
+/// checked first, and a dangling symlink (which Rust
+/// cannot canonicalize) never counts as the same file.
+pub fn same_path(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b {
+        return true
+    }
+    let a_stat: Option<std.sys.Stat> = try std.sys.Fs.stat(a)
+    let b_stat: Option<std.sys.Stat> = try std.sys.Fs.stat(b)
+    if a_stat is .None || b_stat is .None {
+        return false
+    }
+    let a_resolved: Option<str> = try std.sys.Fs.resolve(a)
+    let b_resolved: Option<str> = try std.sys.Fs.resolve(b)
+    if a_resolved is .None || b_resolved is .None {
+        return false
+    }
+    if a_resolved != b_resolved {
+        return false
+    }
+    // Both resolved to the same spelling; a dangling link
+    // resolves to a target that does not exist.
+    let target: Option<std.sys.Stat> = try std.sys.Fs.stat(a_resolved ?? "")
+    target is .Some(_)
+}
+
+/// Path as a slash-separated string (inner/pak-relative
+/// form on every OS). The one home for the
+/// `to_string_lossy().replace('\\', "/")` idiom that was
+/// open-coded at dozens of call sites.
+pub fn slash_path(path: str) -> str {
+    path.replace("\\", "/")
+}
+
+/// Join a path component with `/` (the str-path spelling
+/// every module here uses; `PathBuf::push` in Rust).
+/// An empty base yields `name` alone, a trailing slash on
+/// the base is not doubled. The one home for the copies
+/// that lived in pak/archive/inventory/xsd.
+pub fn join_path(base: str, name: str) -> str {
+    if base.is_empty() {
+        name.clone()
+    } else if base.ends_with("/") {
+        "${base}${name}"
+    } else {
+        "${base}/${name}"
+    }
+}
+
+/// Rust `str::trim`: Unicode Pattern_White_Space, which
+/// Blood's ASCII-only `trim` does not strip (U+0085,
+/// U+2003, … survive it; U+00A0 is *not* in the pattern
+/// set and survives both). The one home for the copies
+/// that lived in localization/language/catalog (cfg
+/// keeps its own `trim_ws` — see its header).
+pub fn trim_rust(s: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in s.chars() {
+        chars.push(c)
+    }
+    let start: u64 = 0
+    while start < chars.len() && is_pattern_whitespace(chars[start]) {
+        start += 1
+    }
+    let end = chars.len()
+    while end > start && is_pattern_whitespace(chars[end - 1]) {
+        end -= 1
+    }
+    if start == 0 && end == chars.len() {
+        return s.clone()
+    }
+    let out = std.text.Builder.new()
+    for i in start..end {
+        out.push_char(chars[i])
+    }
+    out.finish()
+}
+
+/// Unicode Pattern_White_Space, the set Rust `str::trim`
+/// strips (see `trim_rust`).
+pub fn is_pattern_whitespace(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code == 0x9 || code == 0xa || code == 0xb || code == 0xc || code == 0xd
+        || code == 0x20 || code == 0x85 || code == 0x1680
+        || (code >= 0x2000 && code <= 0x200a)
+        || code == 0x2028 || code == 0x2029 || code == 0x202f
+        || code == 0x205f || code == 0x3000
+}
+
+/// `path` relative to `root`, slash-separated; `None` when
+/// `path` is not under `root`. Component-wise like Rust's
+/// `strip_prefix`: `a/bc` is not under `a/b`, and `path`
+/// equal to `root` gives the empty string.
+pub fn rel_slash(path: str, root: str) -> Option<str> {
+    let p = slash_path(path)
+    let r = slash_path(root)
+    // Rust: an empty or `.` root strips to the path itself.
+    if r.is_empty() || r == "." {
+        return .Some(p)
+    }
+    let r = trim_trailing_slashes(r)
+    if p == r {
+        return .Some("")
+    }
+    let prefix = if r == "/" { "/" } else { "${r}/" }
+    if p.starts_with(prefix) {
+        .Some(p[prefix.len()..].clone())
+    } else {
+        .None
+    }
+}
+
+/// Strip trailing `/`s, keeping a lone root `/`.
+pub fn trim_trailing_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 1 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    s[..end]
+}
+
+/// Unicode White_Space property (Rust
+/// `char::is_whitespace`), including U+00A0 — unlike
+/// Pattern_White_Space above, which excludes it. The
+/// trivia trees' text-emptiness checks use this set.
+pub fn is_unicode_whitespace(scalar: u64) -> bool {
+    scalar == 0x09 || scalar == 0x0A || scalar == 0x0B || scalar == 0x0C
+        || scalar == 0x0D || scalar == 0x20 || scalar == 0x85
+        || scalar == 0xA0 || scalar == 0x1680
+        || (scalar >= 0x2000 && scalar <= 0x200A)
+        || scalar == 0x2028 || scalar == 0x2029 || scalar == 0x202F
+        || scalar == 0x205F || scalar == 0x3000
+}
+
+/// `a + b` clamped to `u64::MAX` (size estimates and
+/// extraction guards must not wrap).
+pub fn saturating_add(a: u64, b: u64) -> u64 {
+    if b > std.u64.MAX - a { std.u64.MAX } else { a + b }
+}
+
+/// Whether `path` exists (follows symlinks; a dangling
+/// link does not count).
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether `path` is a regular file, following symlinks.
+pub fn is_file_follow(path: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> =
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat is .Some(s) && s.kind == .File
+}
+
+/// Whether `path` is a directory, following symlinks.
+pub fn is_dir_follow(path: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> =
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat is .Some(s) && s.kind == .Dir
+}
+
+/// UTF-16 code units of `text`, surrogate pairs included.
+pub fn utf16_units(text: str) -> Vec<u64> {
+    let units: Vec<u64> = []
+    let bytes: [u8] = text
+    let i = 0
+    while i < bytes.len() {
+        let (scalar, width) = decode_utf8_scalar(bytes, i)
+        if scalar < 0x10000 {
+            units.push(scalar)
+        } else {
+            let v = scalar - 0x10000
+            units.push(0xD800 + v / 0x400)
+            units.push(0xDC00 + v % 0x400)
+        }
+        i += width
+    }
+    units
+}
+
+/// Decode UTF-16 units; odd byte count and unpaired
+/// surrogates refuse, like Rust's `String::from_utf16`.
+pub fn decode_utf16(bytes: [u8], little_endian: bool) -> Option<str> {
+    if bytes.len() % 2 != 0 {
+        return .None
+    }
+    let out = ""
+    let i = 0
+    while i < bytes.len() {
+        let unit = utf16_unit(bytes, i, little_endian)
+        i += 2
+        if unit >= 0xD800 && unit < 0xDC00 {
+            if i >= bytes.len() {
+                return .None
+            }
+            let low = utf16_unit(bytes, i, little_endian)
+            if low < 0xDC00 || low >= 0xE000 {
+                return .None
+            }
+            i += 2
+            let scalar = 0x10000 + (unit - 0xD800) * 0x400 + (low - 0xDC00)
+            out.push(std.text.from_scalar(scalar.to_u32()))
+        } else if unit >= 0xDC00 && unit < 0xE000 {
+            return .None
+        } else {
+            out.push(std.text.from_scalar(unit.to_u32()))
+        }
+    }
+    .Some(out)
+}
+
+priv fn utf16_unit(bytes: [u8], i: u64, little_endian: bool) -> u64 {
+    if little_endian {
+        bytes[i].to_u64() + bytes[i + 1].to_u64() * 256
+    } else {
+        bytes[i].to_u64() * 256 + bytes[i + 1].to_u64()
+    }
+}
+
+/// Decode one UTF-8 scalar at byte `i` in `bytes`, which
+/// must be valid UTF-8 (it comes from a `str`). Returns
+/// the scalar and its byte width.
+pub fn decode_utf8_scalar(bytes: [u8], i: u64) -> (u64, u64) {
+    let b0 = bytes[i].to_u64()
+    if b0 < 0x80 {
+        (b0, 1)
+    } else if b0 < 0xE0 {
+        ((b0 % 0x20) * 0x40 + bytes[i + 1].to_u64() % 0x40, 2)
+    } else if b0 < 0xF0 {
+        (
+            (b0 % 0x10) * 0x1000 + (bytes[i + 1].to_u64() % 0x40) * 0x40
+                + bytes[i + 2].to_u64() % 0x40,
+            3,
+        )
+    } else {
+        (
+            (b0 % 0x08) * 0x40000 + (bytes[i + 1].to_u64() % 0x40) * 0x1000
+                + (bytes[i + 2].to_u64() % 0x40) * 0x40
+                + bytes[i + 3].to_u64() % 0x40,
+            4,
+        )
+    }
+}
+
+/// Linear membership in a string list (unsorted or
+/// too small to bother sorting).
+pub fn contains_str(list: [str], want: str) -> bool {
+    for item in list {
+        if item == want {
+            return true
+        }
+    }
+    false
+}
+
+/// Membership in a sorted known-shape table (the `KNOWN_*`
+/// registries are kept sorted; module tests assert it).
+/// Linear `contains` over e.g. the 306-entry public-params
+/// table ran per attribute per material at collect time.
+pub fn sorted_contains(sorted: [str], value: str) -> bool {
+    // Small tables: linear scan beats binary-search branch
+    // mispredicts (measured on the 13-entry prefab table);
+    // large ones (306 public params) need the search.
+    if sorted.len() <= 16 {
+        for entry in sorted {
+            if entry == value {
+                return true
+            }
+        }
+        return false
+    }
+    let lo = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.text.cmp(sorted[mid], value) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return true,
+        }
+    }
+    false
+}
+
+/// Dedup-before-format set for `novel_shapes()` reports.
+/// A shape is a static template (`"unknown element <{}> in
+/// Object"`) plus names; repeats are recognised against a
+/// small seen-cache so the ten-thousandth repeat of an
+/// unknown element costs a few string compares instead of
+/// a format allocation into a sorted set. Only a first
+/// occurrence is formatted. When distinct shapes overflow
+/// the cache, later shapes format-and-insert directly
+/// (the old behaviour) — output is the same sorted,
+/// deduplicated `Vec<str>` either way.
+///
+/// Rust keyed the cache on template pointer identity +
+/// borrowed names; Blood compares template text and owns
+/// the cached names. Same text from another literal is a
+/// hit here where Rust missed — the formatted output is
+/// identical either way.
+pub struct ShapeSet {
+    seen: Vec<(str, [str; 3], bool)> = [],
+    out: Set<str> = Set.new<str>(),
+}
+
+/// Distinct shapes kept in the seen-cache; real reports
+/// have a handful, and overflow degrades gracefully.
+priv const SHAPE_SET_CACHE: u64 = 64
+
+pub fn ShapeSet.new() -> ShapeSet {
+    ShapeSet {}
+}
+
+priv fn ShapeSet.add_shape(mut set: ShapeSet, template: str, names: [str; 3], quote_first: bool) {
+    for (t, n, q) in set.seen {
+        if t == template && q == quote_first && n[0] == names[0] && n[1] == names[1]
+            && n[2] == names[2]
+        {
+            return
+        }
+    }
+    if set.seen.len() < SHAPE_SET_CACHE {
+        set.seen.push((template.clone(), [names[0].clone(), names[1].clone(), names[2].clone()], quote_first))
+    }
+    let text = ""
+    let segments = template.split("{}")
+    for i in 0..segments.len() {
+        if i > 0 && i - 1 < 3 {
+            let name = names[i - 1]
+            if quote_first && i == 1 {
+                text.push(debug_quote(name))
+            } else {
+                text.push(name)
+            }
+        }
+        text.push(segments[i])
+    }
+    let _ = set.out.insert(move text)
+}
+
+/// One `{}` in `template`.
+pub fn ShapeSet.add(mut set: ShapeSet, template: str, a: str) {
+    set.add_shape(template, [a.clone(), "", ""], false)
+}
+/// Two `{}` in `template`.
+pub fn ShapeSet.add2(mut set: ShapeSet, template: str, a: str, b: str) {
+    set.add_shape(template, [a.clone(), b.clone(), ""], false)
+}
+/// Three `{}` in `template`.
+pub fn ShapeSet.add3(mut set: ShapeSet, template: str, a: str, b: str, c: str) {
+    set.add_shape(template, [a.clone(), b.clone(), c.clone()], false)
+}
+/// One `{}` in `template`, Debug-quoted — as the old
+/// `format!("Shader {shader:?}")` shapes were.
+pub fn ShapeSet.add_quoted(mut set: ShapeSet, template: str, a: str) {
+    set.add_shape(template, [a.clone(), "", ""], true)
+}
+pub fn ShapeSet.add_const(mut set: ShapeSet, text: str) {
+    set.add_shape(text, ["", "", ""], false)
+}
+/// Rare shapes whose text is not borrowed names (a
+/// joined param list); formatted by the caller.
+pub fn ShapeSet.add_owned(mut set: ShapeSet, move text: str) {
+    let _ = set.out.insert(move text)
+}
+pub fn ShapeSet.finish(move set: ShapeSet) -> Vec<str> {
+    let values: Vec<str> = []
+    for item in set.out.items_view() {
+        values.push(item.clone())
+    }
+    sorted_unique(move values)
+}
+
+/// Rust `{:?}` quoting for a string: double quotes around
+/// the text with `"`/`\`/control characters escaped.
+priv fn debug_quote(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        let cp: u32 = c
+        match cp {
+            34 => out.push("\\\""),
+            92 => out.push("\\\\"),
+            10 => out.push("\\n"),
+            13 => out.push("\\r"),
+            9 => out.push("\\t"),
+            _ => {
+                if cp < 32 || cp == 127 {
+                    out.push("\\u{${std.enc.hex_str_in([cp.to_u8()], .Lower)}}")
+                } else {
+                    out.push_char(c)
+                }
+            }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// FNV-1a 64: one home for the pak fingerprint, entry hashes
+/// and GUI cache keys (was copied in pak.rs and widgets.rs).
+pub fn fnv1a(data: [u8]) -> u64 {
+    std.hash.fnv1a(data)
+}
+
+pub fn fnv1a_update(hash: u64, data: [u8]) -> u64 {
+    std.hash.fnv1a_from(hash, data)
+}
+
+/// Streamed content identity: byte length + FNV-1a hash.
+/// One struct instead of `(len, hash)` / `(hash, size)`
+/// tuples whose opposite orders invited silent swaps.
+@derive(Copy, Eq, std.Hash, Show)
+pub struct Fingerprint {
+    pub len: u64,
+    pub hash: u64,
+}
+
+pub fn Fingerprint.of_bytes(data: [u8]) -> Fingerprint {
+    Fingerprint { len: data.len(), hash: fnv1a(data) }
+}
+
+/// Fingerprint a file streamed in chunks: sources can be
+/// gigabytes and must not be read whole just to compare.
+/// (Rust took any `Read`; Blood's `Fs` has no streaming
+/// reader service, so the file form is the port. Chunking
+/// is by `read_at`, 64 KiB at a time like the original.)
+pub fn hash_file(path: str) -> Fingerprint needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = fnv1a([])
+    let len = 0
+    loop {
+        let into = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, len, 64 * 1024, mut into)?
+        if n == 0 {
+            break
+        }
+        hash = fnv1a_update(hash, into.view_of())
+        len += n
+    }
+    Fingerprint { len, hash }
+}
+
+/// US-ASCII encode like the Java transformer: non-ASCII
+/// becomes numeric entities.
+pub fn to_us_ascii(xml: str) -> str {
+    if std.text.is_ascii(xml) {
+        return xml.clone()
+    }
+    let out = ""
+    for c in xml.chars() {
+        let cp: u32 = c
+        if cp < 128 {
+            out.push_char(c)
+        } else {
+            out.push("&#${cp};")
+        }
+    }
+    out
+}
+
+pub const XML_HEADER: str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>"
+pub const STORM_HEADER: str = "<!DOCTYPE storm SYSTEM \"storm.dtd\">"
+
+/// Case-insensitive substring search without allocating
+/// lowercase copies of both sides (the item filter runs
+/// this over every base-game row). ASCII fast path;
+/// non-ASCII falls back to full Unicode lowercasing.
+pub fn contains_ignore_case(haystack: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    if std.text.is_ascii(haystack) && std.text.is_ascii(needle) {
+        let h: [u8] = haystack
+        let n: [u8] = needle
+        if n.len() > h.len() {
+            return false
+        }
+        // Candidate scan on the first byte (both cases)
+        // instead of comparing every window.
+        let lo = std.text.ascii_lower(n[0])
+        let hi = std.text.ascii_upper(n[0])
+        let last = h.len() - n.len()
+        let i = 0
+        while i <= last {
+            if h[i] == lo || h[i] == hi {
+                if eq_ignore_ascii_bytes(h[i..i + n.len()], n) {
+                    return true
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+    std.text.lower(haystack).contains(std.text.lower(needle))
+}
+
+pub fn eq_ignore_ascii_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Case-insensitive equality without allocating lowercased
+/// copies. ASCII fast path; otherwise Unicode lowercase
+/// comparison. (Rust compared char-by-char lowercasing,
+/// which differs from whole-string lowercasing only for
+/// context-sensitive mappings like final sigma; Blood's
+/// `lower` is whole-string, so `ΣΣ` equals `σς` here
+/// where Rust said no.)
+pub fn eq_ignore_case(a: str, b: str) -> bool {
+    if std.text.is_ascii(a) && std.text.is_ascii(b) {
+        std.text.eq_ignore_ascii_case(a, b)
+    } else {
+        std.text.lower(a) == std.text.lower(b)
+    }
+}
+
+/// ASCII case-insensitive suffix check, for file
+/// extensions: game files are not consistent about `.XML`
+/// vs `.xml`, and lowercasing the whole path just to check
+/// the end allocates.
+pub fn ends_with_ignore_case(text: str, suffix: str) -> bool {
+    // Byte-wise: slicing at len-suffix could cut a
+    // multi-byte char in two (fuzz-found in Rust).
+    let t: [u8] = text
+    let s: [u8] = suffix
+    t.len() >= s.len() && eq_ignore_ascii_bytes(t[t.len() - s.len()..], s)
+}
+
+/// ASCII case-insensitive prefix check, the mirror of
+/// `ends_with_ignore_case`.
+pub fn starts_with_ignore_case(text: str, prefix: str) -> bool {
+    let t: [u8] = text
+    let p: [u8] = prefix
+    t.len() >= p.len() && eq_ignore_ascii_bytes(t[..p.len()], p)
+}
+
+/// `ends_with_ignore_case` for paths: `\` in `text` counts
+/// as `/`, so a pak inner path matches a `/`-separated
+/// suffix without allocating a separator-normalized copy.
+pub fn ends_with_path_suffix_ignore_case(text: str, suffix: str) -> bool {
+    let t: [u8] = text
+    let s: [u8] = suffix
+    if t.len() < s.len() {
+        return false
+    }
+    let start = t.len() - s.len()
+    for i in 0..s.len() {
+        let a = if t[start + i] == '\\' { '/' } else { t[start + i] }
+        if std.text.ascii_lower(a) != std.text.ascii_lower(s[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// `starts_with_ignore_case` for paths: `\` in `text`
+/// counts as `/`, the mirror of
+/// `ends_with_path_suffix_ignore_case`.
+pub fn starts_with_path_prefix_ignore_case(text: str, prefix: str) -> bool {
+    let t: [u8] = text
+    let p: [u8] = prefix
+    if t.len() < p.len() {
+        return false
+    }
+    for i in 0..p.len() {
+        let a = if t[i] == '\\' { '/' } else { t[i] }
+        if std.text.ascii_lower(a) != std.text.ascii_lower(p[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// ASCII case-insensitive ordering without allocating
+/// lowercased copies. Non-ASCII bytes compare as
+/// themselves, matching `to_ascii_lowercase` on both sides.
+pub fn cmp_ignore_ascii_case(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let shared = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..shared {
+        let cx = std.text.ascii_lower(x[i])
+        let cy = std.text.ascii_lower(y[i])
+        if cx < cy {
+            return .Less
+        }
+        if cx > cy {
+            return .Greater
+        }
+    }
+    if x.len() < y.len() {
+        .Less
+    } else if x.len() > y.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// `source:inner`, or just `inner` when source is empty
+/// (loose files): the one home for the collected kinds'
+/// `location()`.
+pub fn source_location(source: str, inner: str) -> str {
+    if source.is_empty() {
+        inner
+    } else {
+        "${source}:${inner}"
+    }
+}
+
+/// Whether `location` equals `source_location` without
+/// building it.
+pub fn source_location_eq(source: str, inner: str, location: str) -> bool {
+    if source.is_empty() {
+        location == inner
+    } else {
+        location.len() == source.len() + 1 + inner.len()
+            && location.starts_with(source)
+            && location.byte(source.len()) == ':'
+            && location[source.len() + 1..] == inner
+    }
+}
+
+/// Lowercased copy. (Rust returned a borrowed `Cow` when
+/// already lowercase; Blood returns an owned `str` either
+/// way, same text.)
+pub fn lowercase_cow(s: str) -> str {
+    std.text.lower(s)
+}
+
+/// ASCII-only `lowercase_cow`: cfg cvar names are ASCII
+/// and compared with `eq_ignore_ascii_case`, so Unicode
+/// folding would change which keys merge.
+pub fn ascii_lowercase_cow(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+/// `file_name()`/`file_stem()` as a string, empty when
+/// absent. (Rust took an `OsStr`; Blood paths are `str`.)
+pub fn os_string(s: Option<str>) -> str {
+    (s ?? "").clone()
+}
+
+/// A region whose bytes are content, not markup: blank
+/// lines inside it are kept and `/>` inside it is text.
+@derive(Copy, Eq)
+priv enum Verbatim {
+    Cdata,
+    Comment,
+}
+
+priv fn Verbatim.open(kind: Verbatim) -> str {
+    match kind {
+        .Cdata => "<![CDATA[",
+        .Comment => "<!--",
+    }
+}
+priv fn Verbatim.close(kind: Verbatim) -> str {
+    match kind {
+        .Cdata => "]]>",
+        .Comment => "-->",
+    }
+}
+
+/// Verbatim state after scanning `text` from `state`:
+/// markers take effect in order, and the other kind's
+/// markers inside a region are content (`<!--` in CDATA
+/// opens nothing). The old contains-checks ended a line
+/// that closed one CDATA and opened another as "not in
+/// CDATA", so the next blank line — content — was dropped.
+priv fn verbatim_after(initial: Option<Verbatim>, text: str) -> Option<Verbatim> {
+    let state = initial
+    let rest = text
+    loop {
+        if state is .Some(kind) {
+            let found: Option<u64> = try rest.find(kind.close())
+            if found is .None {
+                return state
+            }
+            rest = rest[(found ?? 0) + kind.close().len()..]
+            state = .None
+        } else {
+            let cdata_at: Option<u64> = try rest.find(Verbatim.Cdata.open())
+            let comment_at: Option<u64> = try rest.find(Verbatim.Comment.open())
+            let next: Option<(u64, Verbatim)> = match (cdata_at, comment_at) {
+                (.Some(c), .Some(m)) => if c <= m {
+                    .Some((c, Verbatim.Cdata))
+                } else {
+                    .Some((m, Verbatim.Comment))
+                },
+                (.Some(c), .None) => .Some((c, Verbatim.Cdata)),
+                (.None, .Some(m)) => .Some((m, Verbatim.Comment)),
+                (.None, .None) => .None,
+            }
+            if next is .None {
+                return .None
+            }
+            let (i, kind) = next ?? (0, Verbatim.Cdata)
+            rest = rest[i + kind.open().len()..]
+            state = .Some(kind)
+        }
+    }
+}
+
+pub fn remove_blank_lines(inp: str) -> str {
+    let out = ""
+    let verbatim: Option<Verbatim> = .None
+    for line in inp.lines() {
+        // Blank lines inside CDATA/comments are content.
+        let keep = verbatim is .Some(_) || !line.trim().is_empty()
+        verbatim = verbatim_after(verbatim, line)
+        if keep {
+            if !out.is_empty() {
+                out.push("\n")
+            }
+            out.push(line)
+        }
+    }
+    out
+}
+
+pub fn escape_xml(s: str) -> str {
+    let out = ""
+    escape_xml_into(mut out, s)
+    out
+}
+
+/// Append `s` XML-escaped to `out`; no allocation when
+/// nothing needs escaping (the common case in renderers,
+/// which call this per attribute/text node).
+pub fn escape_xml_into(mut out: str, s: str) {
+    let needs = false
+    let bytes: [u8] = s
+    for b in bytes {
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' || b == '\n'
+            || b == '\r' || b == '\t'
+        {
+            needs = true
+        }
+    }
+    if !needs {
+        out.push(s)
+        return
+    }
+    for c in s.chars() {
+        let cp: u32 = c
+        match cp {
+            38 => out.push("&amp;"),
+            60 => out.push("&lt;"),
+            62 => out.push("&gt;"),
+            34 => out.push("&quot;"),
+            39 => out.push("&apos;"),
+            // Literal whitespace in attribute values is
+            // normalized to spaces by XML parsers;
+            // character references are not.
+            10 => out.push("&#10;"),
+            13 => out.push("&#13;"),
+            9 => out.push("&#9;"),
+            _ => out.push_char(c),
+        }
+    }
+}
+
+/// Single-pass reverse of the entities `escape_xml` emits
+/// (plus `&nbsp;`). One scan, one allocation: the
+/// chained-`replace` version made nine passes and up to
+/// nine Strings per call, and decoded text is never
+/// rescanned, so `&amp;lt;` stays the literal `&lt;`.
+/// Unknown entities and bare `&` pass through verbatim.
+pub fn unescape_xml(s: str) -> str {
+    if !s.contains("&") {
+        return s.clone()
+    }
+    let out = ""
+    let rest = s.clone()
+    loop {
+        let found: Option<u64> = try rest.find("&")
+        if found is .None {
+            break
+        }
+        let i = found ?? 0
+        out.push(rest[..i])
+        let tail = rest[i..]
+        let (decoded, len): (str, u64) = if tail.starts_with("&#10;") {
+            ("\n", 5)
+        } else if tail.starts_with("&#13;") {
+            ("\r", 5)
+        } else if tail.starts_with("&#9;") {
+            ("\t", 4)
+        } else if tail.starts_with("&nbsp;") {
+            (" ", 6)
+        } else if tail.starts_with("&apos;") {
+            ("'", 6)
+        } else if tail.starts_with("&quot;") {
+            ("\"", 6)
+        } else if tail.starts_with("&gt;") {
+            (">", 4)
+        } else if tail.starts_with("&lt;") {
+            ("<", 4)
+        } else if tail.starts_with("&amp;") {
+            ("&", 5)
+        } else {
+            ("&", 1)
+        }
+        out.push(decoded)
+        rest = tail[len..].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// Valid XML name (attribute/element): letter or `_`
+/// first, then letters/digits/`-`/`_`/`.`/`:`.
+pub fn is_xml_name(name: str) -> bool {
+    let first = true
+    let any = false
+    for c in name.chars() {
+        any = true
+        if first {
+            if !std.text.is_alphabetic(c) && c != '_' {
+                return false
+            }
+            first = false
+        } else if !std.text.is_alphanumeric(c) && c != '-' && c != '_' && c != '.'
+            && c != ':'
+        {
+            return false
+        }
+    }
+    any
+}
+
+/// Extension after the last dot in the file name (only `/`
+/// directories), `None` when there is none; a leading dot
+/// is not an extension.
+pub fn extension_of(name: str) -> Option<str> {
+    let file = after_last_slash(name)
+    let dot = last_dot(file)
+    if dot is .Some(i) && i > 0 {
+        .Some(file[i + 1..].clone())
+    } else {
+        .None
+    }
+}
+
+/// Filename stem: strips directory (only `/`) and last
+/// extension (a leading dot is not an extension).
+pub fn stem_of(path: str) -> str {
+    let name = after_last_slash(path)
+    let dot = last_dot(name)
+    if dot is .Some(i) && i > 0 {
+        name[..i].clone()
+    } else {
+        name.clone()
+    }
+}
+
+priv fn after_last_slash(path: str) -> str {
+    let found: Option<u64> = try path.rfind("/")
+    if found is .Some(i) {
+        path[i + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+priv fn last_dot(name: str) -> Option<u64> {
+    try name.rfind(".")
+}
+
+/// Which form a table file name takes (was a `base: bool`).
+@derive(Copy, Eq, Show)
+pub enum XmlFileNaming {
+    /// `<stem>.xml` — the base-game form.
+    Base,
+    /// `<stem>__<mod_id>.xml` — a mod's override form.
+    ModSuffixed,
+}
+
+/// `<stem>__<id>.xml`, or `<stem>.xml` for
+/// `XmlFileNaming.Base`. The extension match is
+/// case-insensitive (`item.XML` is the same table file;
+/// the old exact `.xml` strip produced
+/// `item.XML__<mod>.xml`), and only a `__` with a table
+/// and a suffix around it is a patch suffix.
+pub fn mod_xml_file(file_name: str, mod_id: str, naming: XmlFileNaming) -> str {
+    let stem = if ends_with_ignore_case(file_name, ".xml") {
+        file_name[..file_name.len() - 4]
+    } else {
+        file_name
+    }
+    let split: Option<u64> = try stem.rfind("__")
+    let stem = if split is .Some(i) && i > 0 && i + 2 < stem.len() {
+        stem[..i]
+    } else {
+        stem
+    }
+    match naming {
+        .Base => "${stem}.xml",
+        .ModSuffixed => "${stem}__${mod_id}.xml",
+    }
+}
+
+/// Write XML the way the game files look: us-ascii header,
+/// no blank lines, ` />` before self-closing tags. Unlike
+/// the Java version the `"/>` replacement is not applied
+/// inside attribute values, text, CDATA or comments — the
+/// old scan treated CDATA/comment bodies as tag content,
+/// so `<![CDATA[a/>b]]>` saved back as `a />b`, changing
+/// the text.
+pub fn normalize_xml(inp: str) -> str {
+    let body = remove_blank_lines(inp)
+    let out = ""
+    if !body.trim_start().starts_with("<?xml") {
+        out.push(XML_HEADER)
+        out.push("\n")
+    }
+    let in_tag = false
+    let quote: Option<u8> = .None
+    let verbatim: Option<Verbatim> = .None
+    let i = 0
+    while i < body.len() {
+        if verbatim is .Some(kind) {
+            // Copy through the close marker untouched.
+            let rest = body[i..]
+            let found: Option<u64> = try rest.find(kind.close())
+            let end = if found is .Some(at) {
+                at + kind.close().len()
+            } else {
+                rest.len()
+            }
+            out.push(rest[..end])
+            i += end
+            if found is .Some(_) {
+                verbatim = .None
+                in_tag = false
+            }
+            continue
+        }
+        let rest = body[i..]
+        if quote is .None && rest.starts_with("<") {
+            let opened: Option<Verbatim> = if rest.starts_with(Verbatim.Cdata.open()) {
+                .Some(Verbatim.Cdata)
+            } else if rest.starts_with(Verbatim.Comment.open()) {
+                .Some(Verbatim.Comment)
+            } else {
+                .None
+            }
+            if opened is .Some(kind) {
+                out.push(kind.open())
+                i += kind.open().len()
+                verbatim = .Some(kind)
+                continue
+            }
+        }
+        let decoded = std.text.decode_char(body, i)
+        let c = decoded.c
+        let cp: u32 = c
+        let next_cp = if i + decoded.len < body.len() {
+            let next: u32 = std.text.decode_char(body, i + decoded.len).c
+            next
+        } else {
+            0
+        }
+        i += decoded.len
+        if quote is .Some(q) {
+            out.push_char(c)
+            if cp == q.to_u32() {
+                quote = .None
+            }
+        } else if cp == '<' {
+            in_tag = true
+            out.push_char(c)
+        } else if cp == '>' {
+            in_tag = false
+            out.push_char(c)
+        } else if (cp == '"' || cp == '\'') && in_tag {
+            quote = .Some(cp.to_u8())
+            out.push_char(c)
+        } else if cp == '/' && in_tag && next_cp == '>' {
+            if !out.ends_with(" ") {
+                out.push(" ")
+            }
+            out.push("/")
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// Sort + dedup in place, returning the vec for chaining.
+pub fn sorted_unique<T: std.Ord + std.Eq>(move values: Vec<T>) -> Vec<T> {
+    values.sort()
+    let out: Vec<T> = []
+    for value in move values {
+        let duplicate = false
+        if out.len() > 0 {
+            // Compare against the last kept value without
+            // cloning it out of the vec.
+            let last = out[out.len() - 1]
+            duplicate = last == value
+        }
+        if !duplicate {
+            out.push(move value)
+        }
+    }
+    out
+}
+
+pub fn write_xml(inp: str, out_file: str) -> ()
+    needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, FolderInWay }
+{
+    write_atomic(out_file, normalize_xml(inp))?
+}
+
+/// A folder stands where a file must be written; it is
+/// never replaceable by a file. (Rust: `Error::msg` from
+/// `props::replace_file`; the stale-aside recovery half
+/// of that function belongs to the `props` port.)
+@derive(Eq, Show)
+pub struct FolderInWay {
+    pub path: str,
+}
+
+pub fn FolderInWay.message(e: FolderInWay) -> str {
+    "cannot write ${e.path}: a folder is in the way"
+}
+
+/// Write via a temp file in the same directory + rename,
+/// so a crash or disk-full never leaves a truncated
+/// target. The temp name is random and opened
+/// create-new: the old predictable `tmp-<pid>-<counter>`
+/// name could be pre-planted as a symlink and
+/// `File::create` would have followed it. Parent
+/// directories are created. On any failure the temp file
+/// is removed and an existing target keeps its bytes.
+pub fn write_atomic(path: str, bytes: [u8]) -> ()
+    needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, FolderInWay }
+{
+    let parent = parent_of(path)
+    if parent is .Some(dir) && !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    // Open the temp file, retrying name collisions.
+    let attempt: u64 = 0
+    let (tmp, file) = loop {
+        let candidate = with_extension(path, "tmp-${random_string(12)?}")
+        let opened: Result<std.os.Fd, std.sys.IoError> =
+            try std.sys.Fs.open(candidate, .CreateNew)
+        match move opened {
+            .Ok(file) => break (candidate, move file),
+            .Err(e) => {
+                if e.kind == .Exists && attempt < 8 {
+                    attempt += 1
+                    continue
+                }
+                fail e
+            }
+        }
+    }
+    // Any failure from here removes the temp file; an
+    // existing target keeps its bytes.
+    errdefer remove_quiet(tmp)
+    let result: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(file, bytes)?
+        // Rust `sync_all`: data + metadata to stable storage.
+        std.sys.Fs.sync(file, .Stable)?
+    }
+    let closed: Option<()> = try std.sys.Fs.close(move file)
+    let _ = closed
+    if result is .Err(e) {
+        fail e
+    }
+    replace_file(tmp, path)?
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    // Cleanup only; the failure that led here is the one
+    // propagating, so a failed removal changes nothing.
+    let removed: Option<()> = try std.sys.Fs.remove(path)
+    let _ = removed
+}
+
+/// Rename `tmp` over `target`, refusing a folder target.
+/// (Rust home is `props::replace_file`; this is the one
+/// Blood implementation until the props filesystem half
+/// lands, when it should move there and this become a
+/// call. Archive calls this; pak keeps a temp-seed form
+/// because its API rows carry no `Random`.)
+/// When a plain rename fails (Windows cannot always
+/// overwrite), move the old file aside first so a failed
+/// retry does not lose it, restoring it on failure.
+pub fn replace_file(tmp: str, target: str) -> ()
+    needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, FolderInWay }
+{
+    let target_stat: Option<std.sys.Stat> = try std.sys.Fs.stat(target)
+    if target_stat is .Some(meta) && meta.kind == .Dir {
+        fail FolderInWay { path: target.clone() }
+    }
+    let renamed: Result<(), std.sys.IoError> = try std.sys.Fs.rename(tmp, target)
+    if renamed is .Ok(_) {
+        return
+    }
+    let aside = "${target}.modforge-bak-${random_string(12)?}.tmp"
+    let moved_aside: Option<()> = try std.sys.Fs.rename(target, aside)
+    let _ = moved_aside
+    let retry: Result<(), std.sys.IoError> = try std.sys.Fs.rename(tmp, target)
+    match retry {
+        .Ok(_) => remove_quiet(aside),
+        .Err(e) => {
+            // Best-effort restore of the previous file; the
+            // original error is the one the user needs.
+            let restored: Option<()> = try std.sys.Fs.rename(aside, target)
+            let _ = restored
+            fail e
+        }
+    }
+}
+
+/// Parent directory spelling, or `None` for a bare file
+/// name. Rust `Path::parent`: `a/b` -> `a`, `/a` -> `/`,
+/// `a` -> `Some("")`, `/` -> `None`. The empty parent is
+/// spelled `Some("")` here too; callers skip it.
+priv fn parent_of(path: str) -> Option<str> {
+    if path == "/" {
+        return .None
+    }
+    let trimmed = trim_trailing_slashes(path)
+    let found: Option<u64> = try trimmed.rfind("/")
+    if found is .Some(i) {
+        if i == 0 {
+            .Some("/")
+        } else {
+            .Some(trimmed[..i].clone())
+        }
+    } else {
+        .Some("")
+    }
+}
+
+/// Rust `Path::with_extension`: replace the file name's
+/// extension (a leading dot is not an extension), or add
+/// one when there is none.
+priv fn with_extension(path: str, ext: str) -> str {
+    let slash: Option<u64> = try path.rfind("/")
+    let name_start = if slash is .Some(i) { i + 1 } else { 0 }
+    let name = path[name_start..]
+    let dot = last_dot(name)
+    if dot is .Some(i) && i > 0 {
+        "${path[..name_start + i]}.${ext}"
+    } else {
+        "${path}.${ext}"
+    }
+}
+
+/// Java `Double.toString`-ish formatting used for
+/// attribute values: NaN/infinity become `1` (Java
+/// version), integral values lose the `.0`.
+pub fn format_double(d: f64) -> str {
+    if !std.f64.is_finite(d) {
+        return "1"
+    }
+    if d == std.f64.round(d) && std.f64.abs(d) < 9007199254740992.0 {
+        return "${std.f64.round(d).to_i64()}"
+    }
+    expand_exponent("${d}")
+}
+
+/// Buff-param values keep Java's `25.0` style.
+pub fn format_double_java(d: f64) -> str {
+    if !std.f64.is_finite(d) {
+        return "1.0"
+    }
+    if d == std.f64.trunc(d) && std.f64.abs(d) < 1000000000000000.0 {
+        return std.text.fmt_f64_fixed_ties_even(d, 1)
+    }
+    expand_exponent("${d}")
+}
+
+/// Rust's `Display` for `f64` never uses exponent
+/// notation (`1e20` prints in full, `1.5e-7` as
+/// `0.00000015`); Blood's shortest form may. Expand an
+/// exponent spelling to plain decimal, digits unchanged.
+priv fn expand_exponent(s: str) -> str {
+    let e_at: Option<u64> = try s.find("e")
+    let e_at: Option<u64> = if e_at is .Some(_) { e_at } else { try s.find("E") }
+    if e_at is .None {
+        return s.clone()
+    }
+    let at = e_at ?? 0
+    let mantissa = s[..at].clone()
+    let exponent: i64 = std.num.parse_i64(s[at + 1..]) catch {
+        std.Malformed { .. } => return s.clone()
+        std.Overflow { .. } => return s.clone()
+    }
+    let sign = ""
+    let mantissa = if mantissa.starts_with("-") {
+        sign = "-"
+        mantissa[1..].clone()
+    } else if mantissa.starts_with("+") {
+        mantissa[1..].clone()
+    } else {
+        mantissa.clone()
+    }
+    let dot: Option<u64> = try mantissa.find(".")
+    let digits = mantissa.replace(".", "")
+    let int_digits = if dot is .Some(i) { i.to_i64() } else { digits.len().to_i64() }
+    // Position of the decimal point within `digits`.
+    let point = int_digits + exponent
+    let out = sign
+    if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() {
+            out.push("0")
+        }
+        out.push(digits)
+    } else if point >= digits.len().to_i64() {
+        out.push(digits)
+        for _ in 0..(point - digits.len().to_i64()).to_u64() {
+            out.push("0")
+        }
+    } else {
+        out.push(digits[..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..])
+    }
+    // Rust trims a fractional tail of zeros the exponent
+    // form may carry (`1.0e20` is `1000...`, no `.0`).
+    if out.contains(".") {
+        while out.ends_with("0") {
+            out = out[..out.len() - 1].clone()
+        }
+        if out.ends_with(".") {
+            out = out[..out.len() - 1].clone()
+        }
+    }
+    out
+}
+
+/// Parse like Java `Double.parseDouble` where it matters:
+/// accepts `NaN`, `Infinity`, trailing `d`/`f`, hex
+/// floats are rejected here. Exact Rust semantics:
+/// `str::trim` (Unicode Pattern_White_Space, not
+/// Blood's ASCII `trim`), the exact-case `NaN`/
+/// `Infinity` spellings, one trailing `d`/`D`/`f`/`F`
+/// stripped (so bare `inf` becomes `in` and does not
+/// parse, while `infinity` does), underscores refused,
+/// then Rust's `f64` parser (`inf`/`infinity`/`nan` in
+/// any case once the suffix strip leaves them intact,
+/// hex refused).
+pub fn parse_double(s: str) -> Option<f64> {
+    let t = trim_rust(s)
+    match t {
+        "NaN" | "+NaN" | "-NaN" => return .Some(std.f64.NAN),
+        "Infinity" | "+Infinity" => return .Some(std.f64.INFINITY),
+        "-Infinity" => return .Some(std.f64.NEG_INFINITY),
+        _ => {}
+    }
+    let t = strip_double_suffix(t)
+    if t.is_empty() || t.contains("_") {
+        return .None
+    }
+    // Rust's parser also accepts inf/infinity/nan in any
+    // case; hex floats it rejects, so reject them here
+    // even if Blood's parser would take them.
+    let lower = std.text.ascii_lower_str(t)
+    match lower {
+        "inf" | "+inf" | "infinity" | "+infinity" => return .Some(std.f64.INFINITY),
+        "-inf" | "-infinity" => return .Some(std.f64.NEG_INFINITY),
+        "nan" | "+nan" | "-nan" => return .Some(std.f64.NAN),
+        _ => {}
+    }
+    let unsigned = if lower.starts_with("+") || lower.starts_with("-") {
+        lower[1..].clone()
+    } else {
+        lower.clone()
+    }
+    if unsigned.starts_with("0x") {
+        return .None
+    }
+    try std.num.parse_f64(t)
+}
+
+priv fn strip_double_suffix(t: str) -> str {
+    if t.is_empty() {
+        return t.clone()
+    }
+    let last = t.byte(t.len() - 1)
+    if last == 'd' || last == 'D' || last == 'f' || last == 'F' {
+        t[..t.len() - 1].clone()
+    } else {
+        t.clone()
+    }
+}
+
+/// Canonical 36-char hyphenated UUID. Java
+/// `UUID.fromString` also accepts shortened forms; only
+/// the canonical shape counts, so ids stay verbatim.
+pub fn is_uuid(s: str) -> bool {
+    if s.len() != 36 {
+        return false
+    }
+    let bytes: [u8] = s
+    for i in 0..36 {
+        let b = bytes[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' {
+                return false
+            }
+        } else if !std.text.is_ascii_hexdigit(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// Fresh random (v4) UUID, canonical hyphenated form.
+pub fn new_uuid() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.Uuid.v4()?.text()
+}
+
+priv fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    std.sys.Random.bytes(n)?
+}
+
+/// Lowercase hex string of `n` characters (Java:
+/// `1..=999_999`). Rust drew the bytes from v4 UUIDs, so
+/// a few nibbles carried version/variant bits; Blood
+/// draws uniform random bytes — same charset and length,
+/// better distribution.
+pub fn random_string(n: u64) -> str
+    needs { std.sys.Random }
+    fails { std.os.Errno }
+    requires n >= 1 && n <= 999999
+{
+    let bytes = random_bytes((n + 1) / 2)?
+    std.enc.hex_str(bytes)[..n].clone()
+}
+
+pub fn random_letters(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out = ""
+    for b in random_bytes(n)? {
+        out.push_byte('a' + b % 26)
+    }
+    out
+}
+
+/// `yyyy-MM-dd` for today (UTC; only used as a mod's
+/// created-on default).
+priv fn now_civil() -> ((i64, u64, u64), i64, i64) needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let secs = div_euclid(ns, 1000000000)
+    // Rust used `duration_since(UNIX_EPOCH).unwrap_or_default()`:
+    // a pre-1970 clock reads as the epoch, not a negative time.
+    let secs = if secs < 0 { 0 } else { secs }
+    let subsec_millis = if ns < 0 {
+        0
+    } else {
+        (ns % 1000000000) / 1000000
+    }
+    (civil_from_days(div_euclid(secs, 86400)), rem_euclid(secs, 86400), subsec_millis)
+}
+
+pub fn today() -> str needs { std.sys.Clock } {
+    let ((y, m, d), _, _) = now_civil()
+    "${pad_year(y)}-${pad2(m)}-${pad2(d)}"
+}
+
+/// Timestamp precision (was a `millis: bool`).
+@derive(Copy, Eq, Show)
+pub enum TimestampPrecision {
+    Seconds,
+    Millis,
+}
+
+/// `yyyyMMdd-HHmmss` / with millis, UTC, for backup/trash
+/// folder names. Java used local time; the names only
+/// need to sort and be unique.
+pub fn timestamp(precision: TimestampPrecision) -> str needs { std.sys.Clock } {
+    let ((y, mo, d), tod, millis) = now_civil()
+    let base = "${pad_year(y)}${pad2(mo)}${pad2(d)}-${pad2((tod / 3600).to_u64())}${pad2(((tod % 3600) / 60).to_u64())}${pad2((tod % 60).to_u64())}"
+    match precision {
+        .Millis => "${base}-${pad3(millis.to_u64())}",
+        .Seconds => base,
+    }
+}
+
+pub fn civil_from_days(days: i64) -> (i64, u64, u64) {
+    let z = days + 719468
+    let era = div_euclid(z, 146097)
+    let doe = rem_euclid(z, 146097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Human timestamp for reports: `yyyy-MM-dd HH:mm:ss` UTC.
+pub fn datetime_string() -> str needs { std.sys.Clock } {
+    let ((y, mo, d), tod, _) = now_civil()
+    "${pad_year(y)}-${pad2(mo)}-${pad2(d)} ${pad2((tod / 3600).to_u64())}:${pad2(((tod % 3600) / 60).to_u64())}:${pad2((tod % 60).to_u64())}"
+}
+
+priv fn div_euclid(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+priv fn rem_euclid(a: i64, b: i64) -> i64 {
+    a - div_euclid(a, b) * b
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+priv fn pad3(n: u64) -> str {
+    if n < 10 {
+        "00${n}"
+    } else if n < 100 {
+        "0${n}"
+    } else {
+        "${n}"
+    }
+}
+
+/// Rust `{:04}` for a year: zero-padded to four, wider
+/// years in full, negative years with the sign first.
+priv fn pad_year(y: i64) -> str {
+    if y >= 0 && y < 1000 {
+        let digits = "${y}"
+        let out = ""
+        for _ in digits.len()..4 {
+            out.push("0")
+        }
+        out.push(digits)
+        out
+    } else {
+        "${y}"
+    }
+}
+
+/// Total size + file count under `root`, recursively.
+/// Symlinks are counted as files and never followed (a
+/// planted link must not make the walk escape, or loop).
+/// Missing/unreadable entries count as 0, so a
+/// not-yet-created Trash/Backups dir reports `(0, 0)`.
+/// (Blood's `Fs.list` skips non-UTF-8 entry names where
+/// Rust counted them.)
+pub fn dir_usage(root: str) -> (u64, u64) needs { std.sys.Fs } {
+    let bytes = 0
+    let files = 0
+    walk_usage(root, mut bytes, mut files)
+    (bytes, files)
+}
+
+priv fn walk_usage(dir: str, mut bytes: u64, mut files: u64) needs { std.sys.Fs } {
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if entries is .None {
+        return
+    }
+    for entry in entries ?? [] {
+        let path = if dir.ends_with("/") {
+            "${dir}${entry.name}"
+        } else {
+            "${dir}/${entry.name}"
+        }
+        let meta: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if meta is .Some(m) {
+            // `Fs.stat` is lstat: a symlink answers
+            // `.Symlink`, never its target's kind.
+            if m.kind == .Dir {
+                walk_usage(path, mut bytes, mut files)
+            } else {
+                bytes = saturating_add(bytes, m.len)
+                files += 1
+            }
+        }
+    }
+}
+
+
+/// Human-readable byte size for Settings (`512 B`,
+/// `1.5 KiB`, `23.4 MiB`, `1.2 GiB`).
+pub fn human_bytes(bytes: u64) -> str {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    let value = bytes.to_f64()
+    let unit = 0
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0
+        unit += 1
+    }
+    if unit == 0 {
+        "${bytes} B"
+    } else {
+        "${std.text.fmt_f64_fixed_ties_even(value, 1)} ${units[unit]}"
+    }
+}
+
+/// Free bytes on the filesystem holding `path` (nearest
+/// existing ancestor), or `None` when the query fails —
+/// callers treat unknown as "proceed", never as "full".
+///
+/// Blood has no free-space query, so this is one libc
+/// `statvfs` call (Linux layout; the struct is the
+/// glibc/musl x86-64/aarch64 shape). `f_bavail` is the
+/// unprivileged-available block count fs4 reported.
+pub fn available_space(path: str) -> Option<u64> needs { Statvfs } {
+    let dir = path.clone()
+    loop {
+        let free = statvfs_free(dir)
+        if free is .Some(_) {
+            return free
+        }
+        let parent = parent_of(dir)
+        if parent is .None {
+            return .None
+        }
+        let parent = parent ?? ""
+        if parent.is_empty() || parent == dir {
+            // Rust walked `Path::parent` to `None`; the
+            // empty parent of a bare name fails statvfs
+            // there too, so unknown stays unknown.
+            return .None
+        }
+        dir = parent
+    }
+}
+
+priv fn statvfs_free(path: str) -> Option<u64> needs { Statvfs } {
+    provide { std.mem.Arena } {
+        let c_path = std.ffi.CStr.from_str(path) catch {
+            std.Malformed { .. } => return .None
+        }
+        let buf = StatvfsBuf {}
+        let rc = Statvfs.statvfs(c_path, mut buf)
+        if rc != 0 {
+            return .None
+        }
+        // f_frsize is the fundamental block size; fall
+        // back to f_bsize when a filesystem reports 0.
+        let block = if buf.frsize != 0 { buf.frsize } else { buf.bsize }
+        .Some(buf.bavail * block)
+    }
+}
+
+/// glibc `struct statvfs` (Linux): eleven `unsigned long`
+/// fields then six spare `int`s.
+@repr(C)
+priv struct StatvfsBuf {
+    bsize: u64 = 0,
+    frsize: u64 = 0,
+    blocks: u64 = 0,
+    bfree: u64 = 0,
+    bavail: u64 = 0,
+    files: u64 = 0,
+    ffree: u64 = 0,
+    favail: u64 = 0,
+    fsid: u64 = 0,
+    flag: u64 = 0,
+    namemax: u64 = 0,
+    spare: [i32; 6] = [0; 6],
+}
+
+pub extern service Statvfs {
+    fn statvfs(path: std.ffi.CStr, mut buf: StatvfsBuf) -> i32 = "statvfs"
+}
+
+/// The disk-space precheck failed: `needed` bytes do not
+/// fit on the filesystem holding `path` (`free` bytes
+/// available). Rust: `Error::DiskSpace`.
+@derive(Eq, Show)
+pub struct DiskSpace {
+    pub what: str,
+    pub needed: u64,
+    pub free: u64,
+    pub path: str,
+}
+
+pub fn DiskSpace.message(e: DiskSpace) -> str {
+    "Not enough disk space for ${e.what}: needs ${human_bytes(e.needed)}, only ${human_bytes(e.free)} free on ${e.path}"
+}
+
+/// Fail before writing when `needed` bytes plainly do not
+/// fit on the filesystem holding `path`, instead of dying
+/// mid-extraction / mid-export with a half-written tree.
+/// A failed free-space query does not block the operation.
+pub fn ensure_disk_space(path: str, needed: u64, what: str) -> ()
+    needs { Statvfs }
+    fails { DiskSpace }
+{
+    let free = available_space(path)
+    if free is .Some(free_bytes) && free_bytes < needed {
+        fail DiskSpace { what: what.clone(), needed, free: free_bytes, path: path.clone() }
+    }
+}
+
+/// Unique temp dir for one test, created empty. Rust
+/// named it `modforge-{name}-{pid}-{counter}`; Blood has
+/// no mutable global counter, so a random suffix carries
+/// the uniqueness (parallel tests never collide).
+pub fn temp_dir(name: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let dir = "${std.sys.temp_dir()}/modforge-${name}-${random_string(12)?}"
+    let cleared: Option<()> = try std.sys.Fs.remove_tree(dir)
+    let _ = cleared
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}

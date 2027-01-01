@@ -1,0 +1,376 @@
+/// Parity tests for the Blood port of `util.rs`.
+/// Cases mirror `crates/modforge-parse/src/util/tests.rs`
+/// in ModForge, plus coverage for pure helpers the Rust
+/// tests reach only indirectly.
+namespace modforge_parse.util
+
+test "source_location and lowercase_cow" {
+    assert source_location("", "a/b.lua") == "a/b.lua"
+    assert source_location("Data.pak", "a/b.lua") == "Data.pak:a/b.lua"
+    assert source_location_eq("", "a/b.lua", "a/b.lua")
+    assert source_location_eq("Data.pak", "a/b.lua", "Data.pak:a/b.lua")
+    assert !source_location_eq("Data.pak", "a/b.lua", "Data.pak:a/c.lua")
+    assert !source_location_eq("Data.pak", "a/b.lua", "a/b.lua")
+    assert lowercase_cow("already/lower.lua") == "already/lower.lua"
+    assert lowercase_cow("Scripts/A.lua") == "scripts/a.lua"
+    assert lowercase_cow("ČEŠTINA") == "čeština"
+    assert ascii_lowercase_cow("Scripts/A.lua") == "scripts/a.lua"
+    assert ascii_lowercase_cow("ČEŠTINA") == "ČeŠtina"
+}
+
+test "same_path spelling and canonical" {
+    provide { std.sys.Host } {
+        let dir = temp_dir("same-path")?
+        let file = "${dir}/a.txt"
+        std.sys.Fs.write(file, [120])?
+        assert same_path(file, file)
+        // Different spelling, same file.
+        assert same_path("${dir}/./a.txt", file)
+        assert !same_path(file, "${dir}/b.txt")
+        // Nonexistent: only exact spelling counts.
+        assert same_path("${dir}/nope", "${dir}/nope")
+        assert !same_path("${dir}/nope", file)
+        assert !same_path("${dir}/./nope", "${dir}/nope")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "contains_ignore_case cases" {
+    assert contains_ignore_case("LongSword_01", "sword")
+    assert contains_ignore_case("abc", "")
+    assert !contains_ignore_case("abc", "abcd")
+    assert !contains_ignore_case("abc", "d")
+    assert contains_ignore_case("Magyar", "MAGYAR")
+    assert contains_ignore_case("Čeština", "češ")
+    assert eq_ignore_case("Libs/Tables/Item.XML", "libs/tables/item.xml")
+    assert eq_ignore_case("Čeština", "ČEŠTINA")
+    assert !eq_ignore_case("abc", "abd")
+    assert !eq_ignore_case("abc", "abcd")
+    // Path suffix: `\` in the text counts as `/`.
+    assert ends_with_path_suffix_ignore_case("Libs\\Tables\\Item.XML", "tables/item.xml")
+    assert ends_with_path_suffix_ignore_case("a/b.lua", "b.lua")
+    assert !ends_with_path_suffix_ignore_case("a/b.lua", "a\\b.lua")
+    assert !ends_with_path_suffix_ignore_case("a.lua", "longer/a.lua")
+    assert starts_with_ignore_case("Libs/Tables/x.xml", "libs/")
+    assert starts_with_ignore_case("data/x.pak", "DATA/")
+    assert !starts_with_ignore_case("Libs", "libs/")
+    assert !starts_with_ignore_case("xlibs/y", "libs/")
+    // Multi-byte text: byte compare, no char-boundary panic.
+    assert !starts_with_ignore_case("Čeština", "c")
+    assert ends_with_ignore_case("Item.XML", ".xml")
+    assert !ends_with_ignore_case("Item.xml.bak", ".xml")
+}
+
+test "normalize_xml keeps existing declaration and cdata blanks" {
+    let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a><![CDATA[x\n\ny]]></a>"
+    let out = normalize_xml(doc)
+    assert out.split("<?xml").len() == 2
+    assert out.contains("x\n\ny")
+    // `/>` inside CDATA/comments is text, not a self-close.
+    let out = normalize_xml("<a><![CDATA[x/>y]]><!-- c/>d --><b/></a>")
+    assert out.contains("<![CDATA[x/>y]]>")
+    assert out.contains("<!-- c/>d -->")
+    assert out.contains("<b />")
+    // Close-then-open on one line: the blank line after
+    // is still CDATA content.
+    let out = normalize_xml("<a><![CDATA[x]]><![CDATA[\n\ny]]></a>")
+    assert out.contains("<![CDATA[\n\ny]]>")
+    // Comment markers inside CDATA (and vice versa) open
+    // nothing; blank lines in comments are kept too.
+    let out = normalize_xml("<a><![CDATA[<!--\n\n]]></a><!-- x\n\ny -->")
+    assert out.contains("<!--\n\n]]>")
+    assert out.contains("<!-- x\n\ny -->")
+    // Blank lines outside verbatim regions are dropped.
+    assert remove_blank_lines("<a>\n\n  \n<b/>\n</a>") == "<a>\n<b/>\n</a>"
+}
+
+test "write_atomic failure leaves no temp and keeps target" {
+    provide { std.sys.Host } {
+        // Fault injection: destination is a folder, and a
+        // destination whose parent is a file. Both must
+        // error without temp leftovers; an existing target
+        // file must keep its bytes when the write fails
+        // before rename.
+        let dir = temp_dir("write-atomic-fail")?
+        std.sys.Fs.make_dir_all("${dir}/folder")?
+        std.sys.Fs.write("${dir}/folder/keep.txt", b"keep")?
+        let folder_result: Option<()> = try write_atomic("${dir}/folder", b"x")
+        assert folder_result is .None
+        assert std.sys.Fs.read_text("${dir}/folder/keep.txt")? == "keep"
+        assert !(std.sys.Fs.exists("${dir}/folder.bak.tmp")?)
+        std.sys.Fs.write("${dir}/blocker", b"file")?
+        let blocked: Option<()> = try write_atomic("${dir}/blocker/inner.txt", b"x")
+        assert blocked is .None
+        for entry in std.sys.Fs.list(dir)? {
+            assert !entry.name.contains(".tmp-")
+        }
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "write_atomic success replaces and creates parents" {
+    provide { std.sys.Host } {
+        let dir = temp_dir("write-atomic-ok")?
+        write_atomic("${dir}/deep/nested/file.txt", b"hello")?
+        assert std.sys.Fs.read_text("${dir}/deep/nested/file.txt")? == "hello"
+        write_atomic("${dir}/deep/nested/file.txt", b"bye")?
+        assert std.sys.Fs.read_text("${dir}/deep/nested/file.txt")? == "bye"
+        for entry in std.sys.Fs.list("${dir}/deep/nested")? {
+            assert !entry.name.contains(".tmp-")
+            assert !entry.name.contains(".modforge-bak-")
+        }
+        // write_xml normalizes on the way out.
+        write_xml("<a><b/></a>", "${dir}/doc.xml")?
+        let doc = std.sys.Fs.read_text("${dir}/doc.xml")?
+        assert doc.starts_with(XML_HEADER)
+        assert doc.contains("<b />")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "helpers" {
+    assert stem_of("a/b/icon.dds") == "icon"
+    assert stem_of(".hidden") == ".hidden"
+    assert extension_of("a/b/icon.dds") == .Some("dds")
+    assert extension_of(".hidden") == .None
+    assert extension_of("noext") == .None
+    assert mod_xml_file("item__x.xml", "mymod", .ModSuffixed) == "item__mymod.xml"
+    assert mod_xml_file("item.xml", "mymod", .Base) == "item.xml"
+    assert mod_xml_file("item.XML", "mymod", .ModSuffixed) == "item__mymod.xml"
+    assert mod_xml_file("item__x.XML", "mymod", .Base) == "item.xml"
+    assert mod_xml_file("__x.xml", "mymod", .Base) == "__x.xml"
+    assert format_double(30.0) == "30"
+    assert format_double(std.f64.NAN) == "1"
+    assert format_double(std.f64.INFINITY) == "1"
+    assert format_double(-0.0) == "0"
+    assert format_double(25.5) == "25.5"
+    assert format_double_java(25.0) == "25.0"
+    assert format_double_java(std.f64.NAN) == "1.0"
+    assert unescape_xml("&amp;lt;") == "&lt;"
+    assert unescape_xml(
+            "a &amp; b &lt;c&gt; &quot;d&quot; it&apos;s&nbsp;e&#10;f&#13;g&#9;h",
+        )
+        == "a & b <c> \"d\" it's e\nf\rg\th"
+    // Unknown entities, bare &, and partial entities
+    // verbatim; decoded output is never rescanned.
+    assert unescape_xml("&unknown; & &am&amp; &amp") == "&unknown; & &am& &amp"
+    assert unescape_xml("plain Čeština") == "plain Čeština"
+    assert escape_xml("a & <b> \"c\" 'd'\n\t") == "a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos;&#10;&#9;"
+    assert cmp_ignore_ascii_case("Libs/Tables", "libs/tables") == .Equal
+    assert cmp_ignore_ascii_case("b", "A") == .Greater
+    assert cmp_ignore_ascii_case("ab", "a") == .Greater
+    let x = normalize_xml("<a b=\"x/>\"><c/></a>")
+    assert x.contains("b=\"x/>\"")
+    assert x.contains("<c />")
+    assert x.starts_with(XML_HEADER)
+    provide { std.sys.Host } {
+        assert random_string(8)?.len() == 8
+        assert random_letters(16)?.len() == 16
+        let uuid = new_uuid()?
+        assert uuid.len() == 36
+        assert is_uuid(uuid)
+    }
+}
+
+test "disk_space precheck" {
+    provide { std.sys.Host, Statvfs } {
+        let dir = temp_dir("disk-space")?
+        assert available_space(dir) is .Some(_)
+        // Nearest existing ancestor is queried for a
+        // missing path.
+        assert available_space("${dir}/no/such/dir") is .Some(_)
+        ensure_disk_space(dir, 0, "testing")?
+        let result: Result<(), DiskSpace> =
+            try ensure_disk_space(dir, std.u64.MAX / 2, "testing")
+        assert result is .Err(_)
+        if result is .Err(e) {
+            let message = e.message()
+            assert message.contains("Not enough disk space")
+            assert !message.contains("  ")
+        }
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "dir_usage and human_bytes" {
+    provide { std.sys.Host } {
+        let dir = temp_dir("usage")?
+        assert dir_usage("${dir}/missing") == (0, 0)
+        std.sys.Fs.write("${dir}/a.bin", Vec.filled<u8>(100, 0))?
+        std.sys.Fs.make_dir_all("${dir}/sub/deep")?
+        std.sys.Fs.write("${dir}/sub/b.bin", Vec.filled<u8>(23, 0))?
+        std.sys.Fs.write("${dir}/sub/deep/c.bin", [0])?
+        assert dir_usage(dir) == (124, 3)
+        // hash_file streams the same fingerprint.
+        let fp = hash_file("${dir}/a.bin")?
+        assert fp == Fingerprint.of_bytes(Vec.filled<u8>(100, 0))
+        std.sys.Fs.remove_tree(dir)?
+    }
+    assert human_bytes(0) == "0 B"
+    assert human_bytes(512) == "512 B"
+    assert human_bytes(1536) == "1.5 KiB"
+    assert human_bytes(23 * 1024 * 1024) == "23.0 MiB"
+    assert human_bytes(3 * 1024 * 1024 * 1024) == "3.0 GiB"
+}
+
+@derive(Copy, Eq, Show)
+priv struct SlotBoom {
+    slot: u64,
+}
+
+test "join_worker returns the value" {
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let task = fork { 41u64 + 1 }
+            assert join_worker(move task) == 42
+        }
+    }
+}
+
+test "parallel_slots order skip and resume" {
+    provide { std.tasks.PoolTasks } {
+        // Processing order is size order; results are
+        // slot order.
+        let order = [2u64, 0, 3, 1]
+        let out: Result<Vec<Option<u64>>, SlotBoom> = parallel_slots(order, std.u64.MAX, .Skip, { slot =>
+            .Ok(slot * 10)
+        })
+        assert out == .Ok([.Some(0), .Some(10), .Some(20), .Some(30)])
+        // Budget 1 runs inline, same result.
+        let out: Result<Vec<Option<u64>>, SlotBoom> = parallel_slots(order, 1, .Skip, { slot => .Ok(slot * 10) })
+        assert out == .Ok([.Some(0), .Some(10), .Some(20), .Some(30)])
+        // Skip: failed slot is None, others intact.
+        let out: Result<Vec<Option<u64>>, SlotBoom> = parallel_slots(order, std.u64.MAX, .Skip, { slot =>
+            if slot == 1 {
+                .Err(SlotBoom { slot })
+            } else {
+                .Ok(slot)
+            }
+        })
+        assert out == .Ok([.Some(0), .None, .Some(2), .Some(3)])
+        // Resume: the failure propagates as Err.
+        let out: Result<Vec<Option<u64>>, SlotBoom> = parallel_slots([0, 1], std.u64.MAX, .Resume, { slot =>
+            if slot == 1 {
+                .Err(SlotBoom { slot })
+            } else {
+                .Ok(slot)
+            }
+        })
+        assert out == .Err(SlotBoom { slot: 1 })
+        // Empty order, empty result.
+        let empty: Vec<u64> = []
+        let out: Result<Vec<Option<u64>>, SlotBoom> = parallel_slots(empty, std.u64.MAX, .Skip, { slot => .Ok(slot) })
+        assert out == .Ok([])
+    }
+}
+
+test "pure helpers: fnv, paths, tables, shapes" {
+    // FNV-1a known values.
+    assert fnv1a([]) == 0xcbf29ce484222325
+    assert fnv1a(b"a") == 0xaf63dc4c8601ec8c
+    assert fnv1a_update(fnv1a(b"ab"), b"c") == fnv1a(b"abc")
+    assert Fingerprint.of_bytes(b"abc").len == 3
+    // slash/relative paths.
+    assert slash_path("a\\b\\c.lua") == "a/b/c.lua"
+    assert rel_slash("a/b/c.lua", "a/b") == .Some("c.lua")
+    assert rel_slash("a/b", "a/b") == .Some("")
+    assert rel_slash("a/bc", "a/b") == .None
+    assert rel_slash("a\\b\\c.lua", "a/b") == .Some("c.lua")
+    assert rel_slash("/a/b", "/") == .Some("a/b")
+    // Sorted-table membership, both scan paths.
+    assert sorted_contains(["a", "b", "c"], "b")
+    assert !sorted_contains(["a", "b", "c"], "d")
+    let big: Vec<str> = []
+    for i in 0..100 {
+        big.push("k${pad3(i)}")
+    }
+    assert sorted_contains(big, "k042")
+    assert !sorted_contains(big, "k100")
+    // ShapeSet dedups and sorts.
+    let shapes = ShapeSet.new()
+    shapes.add("unknown element <{}> in Object", "foo")
+    shapes.add("unknown element <{}> in Object", "foo")
+    shapes.add("unknown element <{}> in Object", "bar")
+    shapes.add_quoted("Shader {}", "water")
+    shapes.add_const("plain shape")
+    shapes.add_owned("owned shape")
+    assert shapes.finish() == [
+        "Shader \"water\"",
+        "owned shape",
+        "plain shape",
+        "unknown element <bar> in Object",
+        "unknown element <foo> in Object",
+    ]
+    // XML names and us-ascii encoding.
+    assert is_xml_name("item_id")
+    assert is_xml_name("_x:y.z-1")
+    assert !is_xml_name("1item")
+    assert !is_xml_name("")
+    assert !is_xml_name("a b")
+    assert to_us_ascii("plain") == "plain"
+    assert to_us_ascii("Čeština") == "&#268;e&#353;tina"
+    assert os_string(.Some("a.txt")) == "a.txt"
+    assert os_string(.None) == ""
+    let dupes: Vec<u64> = [3, 1, 2, 1, 3]
+    assert sorted_unique(move dupes) == [1u64, 2, 3]
+}
+
+test "numbers: format and parse double" {
+    assert format_double(0.1) == "0.1"
+    assert format_double(100000000000000000000.0) == "100000000000000000000"
+    assert format_double_java(-0.0) == "-0.0"
+    assert format_double_java(0.25) == "0.25"
+    assert parse_double("1.5") == .Some(1.5)
+    assert parse_double(" 2.5d ") == .Some(2.5)
+    assert parse_double("3f") == .Some(3.0)
+    assert parse_double("-Infinity") == .Some(std.f64.NEG_INFINITY)
+    // Rust strips the trailing `f` first, so bare `inf`
+    // does not parse; `infinity` does.
+    assert parse_double("inf") == .None
+    assert parse_double("infinity") == .Some(std.f64.INFINITY)
+    assert parse_double("NaN") is .Some(_)
+    assert parse_double("0x10") == .None
+    assert parse_double("1_000") == .None
+    assert parse_double("") == .None
+    assert parse_double("abc") == .None
+    // Rust `str::trim` is Unicode Pattern_White_Space:
+    // U+2003/U+3000/U+0085 strip, U+00A0 does not.
+    assert parse_double("\u{2003}2.5\u{3000}") == .Some(2.5)
+    assert parse_double("\u{85}2.5d\u{2029}") == .Some(2.5)
+    assert parse_double("\u{a0}2.5") == .None
+    assert parse_double("2.5\u{a0}") == .None
+    // Exact-case specials, then Rust's parser spellings.
+    assert parse_double("+Infinity") == .Some(std.f64.INFINITY)
+    assert parse_double("+NaN") is .Some(_)
+    assert parse_double("-NaN") is .Some(_)
+    assert parse_double("INFINITY") == .Some(std.f64.INFINITY)
+    assert parse_double("nan") is .Some(_)
+    // Suffix strip first: `+inf` -> `+in` refuses,
+    // `inff` -> `inf` parses as Rust's parser does.
+    assert parse_double("+inf") == .None
+    assert parse_double("inff") == .Some(std.f64.INFINITY)
+    assert parse_double(".5") == .Some(0.5)
+    assert parse_double("5.") == .Some(5.0)
+    assert parse_double("+5") == .Some(5.0)
+    assert parse_double("5e") == .None
+    assert parse_double(" 5 d") == .None
+    assert is_uuid("123e4567-e89b-12d3-a456-426614174000")
+    assert !is_uuid("123e4567e89b12d3a456426614174000")
+    assert !is_uuid("123e4567-e89b-12d3-a456-42661417400g")
+    assert !is_uuid("")
+}
+
+test "civil dates" {
+    assert civil_from_days(0) == (1970, 1, 1)
+    assert civil_from_days(10957) == (2000, 1, 1)
+    assert civil_from_days(-719162) == (1, 1, 1)
+    provide { std.sys.Host } {
+        let day = today()
+        assert day.len() == 10
+        assert day.byte(4) == '-'
+        assert day.byte(7) == '-'
+        assert timestamp(.Seconds).len() == 15
+        assert timestamp(.Millis).len() == 19
+        assert datetime_string().len() == 19
+    }
+}

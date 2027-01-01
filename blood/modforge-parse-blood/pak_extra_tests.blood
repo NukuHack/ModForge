@@ -1,0 +1,191 @@
+/// Coverage for ported APIs the Rust `pak` tests only
+/// reach indirectly (read_entry/prefix/hash, each,
+/// index, write-under, collectors), so a broken port of
+/// those cannot hide behind the parity tests.
+namespace modforge_parse.pak
+
+priv struct Row {
+    source_name: str,
+    inner_name: str,
+    loose_path: Option<str>,
+    pak_path: Option<str>,
+    row_size: u64,
+}
+
+impl Collected for Row {
+    fn source(row: Row) -> str {
+        row.source_name.clone()
+    }
+    fn inner(row: Row) -> str {
+        row.inner_name.clone()
+    }
+    fn loose(row: Row) -> Option<str> {
+        row.loose_path.clone()
+    }
+    fn pak(row: Row) -> Option<str> {
+        row.pak_path.clone()
+    }
+    fn size(row: Row) -> u64 {
+        row.row_size
+    }
+}
+
+test "read entry prefix hash index each" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let pak = "/extra/x.pak"
+        write_pak(pak, [
+            ("Libs/Tables/perk.xml", std.bytes.of_str("<perk/>")),
+            ("Sounds/line.ogg", std.bytes.of_str("OggSdata")),
+            ("empty.txt", []),
+        ])?
+        // Exact, case-insensitive, and backslash forms.
+        assert read_entry(pak, "Libs/Tables/perk.xml")?
+            == .Some(std.bytes.of_str("<perk/>"))
+        assert read_entry(pak, "libs/tables/PERK.XML")?
+            == .Some(std.bytes.of_str("<perk/>"))
+        // Backslashes in the *query* do not match, as in
+        // Rust: only entry names are normalized.
+        assert read_entry(pak, "Libs\\Tables\\perk.xml")? is .None
+        assert read_entry(pak, "nope.txt")? is .None
+        assert read_entry(pak, "empty.txt")? == .Some([])
+        assert read_entry_prefix(pak, "Sounds/line.ogg", 4)?
+            == .Some(std.bytes.of_str("OggS"))
+        let fingerprint = hash_entry(pak, "sounds/LINE.ogg")?
+        assert fingerprint is .Some(_)
+        assert (fingerprint ?? modforge_parse.util.Fingerprint { len: 0, hash: 0 }).len == 8
+        assert hash_entry(pak, "nope")? is .None
+        let index = entry_index(pak)?
+        assert index.len() == 3
+        assert index[0].0 == "Libs/Tables/perk.xml"
+        // Streaming each: filtered-out reports None, kept
+        // reports bytes, order is central-directory order.
+        let seen: Vec<(str, bool)> = []
+        read_entries_each(pak, { name => name.ends_with(".xml") }, { name, result =>
+            seen.push((name.clone(), result is .Some(_)))
+        })?
+        assert seen == [
+            ("Libs/Tables/perk.xml", true),
+            ("Sounds/line.ogg", false),
+            ("empty.txt", false),
+        ]
+        assert stored_uncompressed("a/b.OGG")
+        assert stored_uncompressed("a/b.bk2")
+        assert !stored_uncompressed("a/b.xml")
+        // Magic-byte zip-like detection without extension.
+        let raw = read_bytes(pak)?
+        write_bytes("/extra/blob", raw)?
+        assert is_zip_like("/extra/blob")
+        write_text("/extra/plain", "not a zip")?
+        assert !is_zip_like("/extra/plain")
+    }
+}
+
+test "write file under and check" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let base = "/under/mod"
+        std.sys.Fs.make_dir_all(base)?
+        assert check_write_under(base, "Data/x.txt")? == "${base}/Data/x.txt"
+        assert write_file_under(base, "Data/x.txt", b"one", false)?
+        assert read_text("${base}/Data/x.txt")? == "one"
+        // Existing + no overwrite: false, bytes kept.
+        assert !write_file_under(base, "Data/x.txt", b"two", false)?
+        assert read_text("${base}/Data/x.txt")? == "one"
+        assert write_file_under(base, "Data/x.txt", b"two", true)?
+        assert read_text("${base}/Data/x.txt")? == "two"
+        let unsafe_result: Option<bool> =
+            try write_file_under(base, "../evil.txt", b"x", true)
+        assert unsafe_result is .None
+        // Folder in the way is an error, not false.
+        std.sys.Fs.make_dir_all("${base}/Data/folder")?
+        let folder_result: Option<bool> =
+            try write_file_under(base, "Data/folder", b"x", true)
+        assert folder_result is .None
+        // File where a parent folder must be created.
+        let blocked: Option<str> = try check_write_under(base, "Data/x.txt/y.txt")
+        assert blocked is .None
+        assert is_plain_dir(base)
+        assert !is_plain_dir("${base}/Data/x.txt")
+        // move_tree across a rename, then copy+delete path.
+        move_tree("${base}/Data/x.txt", "${base}/Data/y.txt")?
+        assert read_text("${base}/Data/y.txt")? == "two"
+        assert !modforge_parse.util.path_exists("${base}/Data/x.txt")
+    }
+}
+
+test "collect kind and mod files" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let root = "/collect/mod"
+        write_text("${root}/Data/Scripts/a.lua", "-- a")?
+        write_text("${root}/Data/Scripts/b.txt", "b")?
+        write_pak("${root}/Data/scripts.pak", [
+            ("Scripts/a.lua", std.bytes.of_str("-- pak a")),
+            ("Scripts/c.lua", std.bytes.of_str("-- c")),
+        ])?
+        // Loose wins over pak on duplicate inner paths.
+        let rows = collect_mod_files(
+            root,
+            "lua",
+            { inner, _ => .Some(inner.clone()) },
+            { _, wanted => wanted.clone() },
+        )
+        assert rows == ["Scripts/a.lua", "Scripts/c.lua"]
+
+        // collect_kind over the tree: loose .lua rows plus
+        // pak rows via the callback.
+        let (collected, skipped) = collect_kind(
+            root,
+            { name => name.ends_with(".lua") },
+            { path, inner =>
+                .Some(Row {
+                    source_name: "",
+                    inner_name: inner.clone(),
+                    loose_path: .Some(path.clone()),
+                    pak_path: .None,
+                    row_size: 0,
+                })
+            },
+            { pak_path =>
+                let rows: Vec<Row> = []
+                let inner_skipped = collect_parsed_from_pak(
+                    pak_path,
+                    { name => name.ends_with(".lua") },
+                    mut rows,
+                    { pak, source, name, data =>
+                        .Some(Row {
+                            source_name: source.clone(),
+                            inner_name: name.clone(),
+                            loose_path: .None,
+                            pak_path: .Some(pak.clone()),
+                            row_size: data.len(),
+                        })
+                    },
+                )
+                (rows, inner_skipped)
+            },
+        )
+        assert skipped == 0
+        assert collected.len() == 3
+        // Sorted by location: loose first (empty source),
+        // then pak rows.
+        assert collected[0].location() == "Data/Scripts/a.lua"
+        assert collected[1].location() == "scripts.pak:Scripts/a.lua"
+        assert collected[1].location_eq("scripts.pak:Scripts/a.lua")
+        assert collected_read_raw(collected[0])? == std.bytes.of_str("-- a")
+        assert collected_read_raw(collected[2])? == std.bytes.of_str("-- c")
+        let (none, missing_skipped) = collect_kind(
+            "/collect/missing",
+            { name => name.ends_with(".lua") },
+            { path, inner =>
+                .Some(Row {
+                    source_name: "",
+                    inner_name: inner.clone(),
+                    loose_path: .Some(path.clone()),
+                    pak_path: .None,
+                    row_size: 0,
+                })
+            },
+            { _ => ([], 0) },
+        )
+        assert none.is_empty() && missing_skipped == 1
+    }
+}

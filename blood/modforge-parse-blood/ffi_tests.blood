@@ -1,0 +1,206 @@
+/// Tests for the C ABI exports that are callable from
+/// Blood itself (no callback needed). The callback
+/// exports (`mf_parse_mod_order`, `mf_cfg_check`,
+/// `mf_tbl_inspect`, `mf_pak_list`, `mf_dds_info`,
+/// `mf_dds_decode`, `mf_archive_list`) are covered
+/// from the
+/// Rust host proof in `rust-host/`, which is also where
+/// trap-code checking is exercised.
+namespace modforge_parse.ffi
+
+test "mf_classify_mod_id codes" {
+    assert classify_mod_id(b"fast_forward") == 0
+    assert classify_mod_id(b"zfast_forward_r3") == 1
+    assert classify_mod_id(b"2mod") == 2
+    assert classify_mod_id(b"") == 2
+    // Non-UTF8 is Invalid, never a trap.
+    let legacy: Vec<u8> = [0x6d, 0x6f, 0x64, 0xe9]
+    assert classify_mod_id(legacy) == 2
+}
+
+test "mf_cfg_render needed-length and marker rewrite" {
+    let input = b"// header\r\nkey = 1 // note\r\n# tail\r\n"
+    let want = b"; header\r\nkey = 1 ; note\r\n; tail\r\n"
+    // Sizing call: empty buffer, full needed length.
+    let none: Vec<u8> = []
+    assert cfg_render(input, mut none) == want.len().to_i64()
+    assert none.is_empty()
+    // Filling call: exact bytes.
+    let out: Vec<u8> = std.Vec.filled(64, 0)
+    assert cfg_render(input, mut out) == want.len().to_i64()
+    assert out[..want.len()] == want
+    // Short buffer: truncated copy, still full length.
+    let short: Vec<u8> = std.Vec.filled(4, 0)
+    assert cfg_render(input, mut short) == want.len().to_i64()
+    assert short == want[..4]
+    // Valid cfg renders byte-exact.
+    let valid = b"; header\r\nkey = 1 ; note\r\n"
+    let out2: Vec<u8> = std.Vec.filled(64, 0)
+    assert cfg_render(valid, mut out2) == valid.len().to_i64()
+    assert out2[..valid.len()] == valid
+}
+
+test "mf_pak_read_entry rejects non-UTF8 before touching disk" {
+    let legacy: Vec<u8> = [0x70, 0x61, 0x6b, 0xe9]
+    let out: Vec<u8> = []
+    assert pak_read_entry(legacy, b"inner.txt", mut out) == -2
+    assert pak_read_entry(b"whatever.pak", legacy, mut out) == -2
+}
+
+test "dds_split and archive list_entries" {
+    // A real DDS from the port's own encoder: 8x8 BC3
+    // sRGB with a full mip chain.
+    let rgba: Vec<u8> = []
+    for _ in 0..64 {
+        rgba.push_bytes([255, 0, 0, 255])
+    }
+    let dds = modforge_parse.tex.codec.encode_dds_srgb(
+        rgba,
+        8,
+        8,
+        .Bc3,
+        true,
+    )?
+    let split = dds_split(dds)
+    assert split is .Some(_)
+    let info = modforge_parse.tex.set.parse_header(
+        dds,
+        dds.len(),
+        false,
+    )
+    assert info is .Some(_)
+    // Junk and truncated headers refuse.
+    assert dds_split(b"not a dds at all") is .None
+    assert dds_split(dds[..64]) is .None
+
+    // Archive census through the shared
+    // `archive.list_entries` (the mf_archive_list
+    // body), fixtures on MemFs.
+    provide { std.sys.MemFs } {
+        // 7z census from the hand-crafted fixture.
+        std.sys.Fs.write(
+            "/cool.7z",
+            modforge_parse.archive.sevenz_fixtures.lzma1_solid(),
+        )?
+        assert modforge_parse.archive.list_entries("/cool.7z")? == [
+            ("a/hello.txt", 680),
+            ("a/data.bin", 2048),
+        ]
+
+        // Zip census via pkg/zip's own writer.
+        let archive = zip.Archive.new()
+        try { archive.put("cool_mod/mod.manifest", b"<kcd_mod/>", .Stored)? } catch {
+            e => assert false
+        }
+        try { archive.put("cool_mod/Data/x.txt", b"x", .Stored)? } catch {
+            e => assert false
+        }
+        std.sys.Fs.write("/cool.zip", zip.Archive.to_bytes(archive))?
+        assert modforge_parse.archive.list_entries("/cool.zip")? == [
+            ("cool_mod/mod.manifest", 10),
+            ("cool_mod/Data/x.txt", 1),
+        ]
+
+        // Tar and tar.gz census via pkg/tar's writer.
+        let writer = tar.Writer.with_options(tar.Options.raw())
+        let tar_data: Vec<u8> = []
+        try {
+            writer.write_entry(
+                tar.Header.file("cool_mod/hello.txt", 5),
+                b"hello",
+                mut tar_data,
+            )?
+        } catch {
+            e => assert false
+        }
+        try { writer.finish(mut tar_data)? } catch {
+            e => assert false
+        }
+        std.sys.Fs.write("/cool.tar", tar_data)?
+        assert modforge_parse.archive.list_entries("/cool.tar")?
+            == [("cool_mod/hello.txt", 5)]
+        std.sys.Fs.write(
+            "/cool.tar.gz",
+            std.compress.gzip.compress(tar_data),
+        )?
+        assert modforge_parse.archive.list_entries("/cool.tar.gz")?
+            == [("cool_mod/hello.txt", 5)]
+        // Plain gzip lists its single stem-named file.
+        std.sys.Fs.write(
+            "/notes.txt.gz",
+            std.compress.gzip.compress(b"payload"),
+        )?
+        assert modforge_parse.archive.list_entries("/notes.txt.gz")?
+            == [("notes.txt", 7)]
+
+        // Corrupt supported formats are errors, not
+        // empty lists; RAR and unknown magic are the
+        // Unsupported variant (mf_archive_list code 3);
+        // a missing file is Io (code 1).
+        std.sys.Fs.write("/bad.zip", b"PK\x03\x04junk")?
+        let bad_zip: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/bad.zip")
+        assert bad_zip is .Err(_)
+        std.sys.Fs.write("/bad.7z", b"7z\xbc\xaf\x27\x1cjunk")?
+        let bad_7z: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/bad.7z")
+        assert bad_7z is .Err(_)
+        std.sys.Fs.write("/x.rar", b"Rar!junk")?
+        let rar: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/x.rar")
+        assert rar is .Err(e)
+            && e is .Unsupported { .. }
+            && e.display().contains("Cannot read RAR archive")
+        std.sys.Fs.write("/x.bin", b"not an archive")?
+        let unknown: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/x.bin")
+        assert unknown is .Err(e2)
+            && e2 is .Unsupported { .. }
+            && e2.display().contains(
+                "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): x.bin",
+            )
+        let missing: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/nope.zip")
+        assert missing is .Err(e3) && e3 is .Io { .. }
+
+        // AES-256-encrypted 7z header: passwordless
+        // listing (mf_archive_list) refuses naming
+        // AES-256 as a plain archive error (code 1, not
+        // Unsupported); mf_archive_list_password's body
+        // lists it with the password.
+        std.sys.Fs.write(
+            "/enc.7z",
+            modforge_parse.archive.sevenz_fixtures.aes_encoded_header(),
+        )?
+        let enc: Result<
+            Vec<(str, u64)>,
+            modforge_parse.archive.ArchiveError,
+        > = try modforge_parse.archive.list_entries("/enc.7z")
+        assert enc is .Err(e4)
+            && e4.display().contains("AES-256")
+            && !(e4 is .Unsupported { .. })
+        assert modforge_parse.archive.list_entries_with_password(
+            "/enc.7z",
+            "hunter2",
+        )? == [
+            (
+                "cool_mod/mod.manifest",
+                modforge_parse.archive.sevenz_fixtures.expected_manifest().len(),
+            ),
+            (
+                "cool_mod/hello.txt",
+                modforge_parse.archive.sevenz_fixtures.expected_hello().len(),
+            ),
+        ]
+    }
+}

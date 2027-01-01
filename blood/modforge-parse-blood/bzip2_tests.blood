@@ -1,0 +1,128 @@
+/// Tests for `bzip2` against libbz2-produced fixtures
+/// (scripts/make-bzip2-fixtures.py): empty/small/runs/
+/// all-bytes/text/repetitive-1MB/random/multi-block/
+/// multi-stream, plus refusal shapes.
+namespace modforge_parse.archive.bzip2
+
+priv const BIG: u64 = 64 * 1024 * 1024
+
+priv fn fnv1a(data: [u8]) -> u64 {
+    std.hash.fnv1a(data)
+}
+
+priv fn decode_err(data: [u8], max_out: u64) -> str {
+    let result: Result<Vec<u8>, Bzip2Error> = try decode(data, max_out)
+    match result {
+        .Ok(_) => "decoded ok",
+        .Err(e) => e.display(),
+    }
+}
+
+test "empty and small streams" {
+    assert decode(modforge_parse.archive.bzip2_fixtures.empty(), BIG)? == []
+    assert decode(modforge_parse.archive.bzip2_fixtures.small(), BIG)?
+        == modforge_parse.archive.bzip2_fixtures.expected_small()
+    assert decode(modforge_parse.archive.bzip2_fixtures.small_level1(), BIG)?
+        == modforge_parse.archive.bzip2_fixtures.expected_small_level1()
+    assert decode(modforge_parse.archive.bzip2_fixtures.one_byte(), BIG)?
+        == modforge_parse.archive.bzip2_fixtures.expected_one_byte()
+}
+
+test "runs and all byte values" {
+    let runs = decode(modforge_parse.archive.bzip2_fixtures.runs(), BIG)?
+    assert runs.len() == modforge_parse.archive.bzip2_fixtures.RUNS_LEN
+    assert fnv1a(runs) == modforge_parse.archive.bzip2_fixtures.RUNS_FNV
+    let all = decode(modforge_parse.archive.bzip2_fixtures.all_bytes(), BIG)?
+    assert all.len() == modforge_parse.archive.bzip2_fixtures.ALL_BYTES_LEN
+    assert fnv1a(all) == modforge_parse.archive.bzip2_fixtures.ALL_BYTES_FNV
+}
+
+test "text repetitive random and multi block" {
+    let cases: [(Vec<u8>, u64, u64)] = [
+        (modforge_parse.archive.bzip2_fixtures.text(),
+            modforge_parse.archive.bzip2_fixtures.TEXT_LEN,
+            modforge_parse.archive.bzip2_fixtures.TEXT_FNV),
+        (modforge_parse.archive.bzip2_fixtures.repetitive_1mb(),
+            modforge_parse.archive.bzip2_fixtures.REPETITIVE_1MB_LEN,
+            modforge_parse.archive.bzip2_fixtures.REPETITIVE_1MB_FNV),
+        (modforge_parse.archive.bzip2_fixtures.random_16kb(),
+            modforge_parse.archive.bzip2_fixtures.RANDOM_16KB_LEN,
+            modforge_parse.archive.bzip2_fixtures.RANDOM_16KB_FNV),
+        (modforge_parse.archive.bzip2_fixtures.multi_block(),
+            modforge_parse.archive.bzip2_fixtures.MULTI_BLOCK_LEN,
+            modforge_parse.archive.bzip2_fixtures.MULTI_BLOCK_FNV),
+    ]
+    for (data, len, fnv) in cases {
+        let out = decode(data, BIG)?
+        assert out.len() == len
+        assert fnv1a(out) == fnv
+    }
+}
+
+test "multi stream concatenated" {
+    let out = decode(modforge_parse.archive.bzip2_fixtures.multi_stream(), BIG)?
+    assert out.len() == modforge_parse.archive.bzip2_fixtures.MULTI_STREAM_LEN
+    assert fnv1a(out) == modforge_parse.archive.bzip2_fixtures.MULTI_STREAM_FNV
+}
+
+test "output cap is exact" {
+    let data = modforge_parse.archive.bzip2_fixtures.small()
+    let exact = modforge_parse.archive.bzip2_fixtures.SMALL_LEN
+    assert decode(data, exact)?.len() == exact
+    assert decode_err(data, exact - 1).contains("beyond the allowed size")
+    assert decode_err(data, 0).contains("beyond the allowed size")
+    // Empty stream fits a zero cap.
+    assert decode(modforge_parse.archive.bzip2_fixtures.empty(), 0)? == []
+}
+
+test "truncated and garbage refuse cleanly" {
+    assert decode_err([], BIG).contains("truncated")
+    assert decode_err([0x42, 0x5a], BIG).contains("truncated")
+    assert decode_err([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0], BIG)
+        .contains("bad signature")
+    let data = modforge_parse.archive.bzip2_fixtures.text()
+    for cut in [4u64, 10, 20, 100, data.len() - 1] {
+        assert decode_err(data[..cut], BIG).contains("truncated")
+    }
+    // Trailing junk after a complete stream is not ignored.
+    let trailed = modforge_parse.archive.bzip2_fixtures.small()
+    trailed.push(0x00)
+    assert decode_err(trailed, BIG).contains("truncated")
+    let trailed2 = modforge_parse.archive.bzip2_fixtures.small()
+    for byte in [0x42u8, 0x5a, 0x68, 0x39, 0x00, 0x00] {
+        trailed2.push(byte)
+    }
+    assert decode_err(trailed2, BIG) != "decoded ok"
+}
+
+test "crc mismatch refuses" {
+    // Flip a payload byte well inside the compressed data:
+    // either the block CRC or the combined CRC must catch
+    // it (a Huffman-level corruption may also surface as
+    // malformed, which is still a refusal, never wrong
+    // bytes out).
+    let data = modforge_parse.archive.bzip2_fixtures.random_16kb()
+    let at = data.len() / 2
+    data[at] = data[at] ^ 0xff
+    assert decode_err(data, BIG) != "decoded ok"
+    // Flip a bit in the stored combined CRC: the last
+    // bytes of the stream. The text fixture's final byte
+    // is padding + CRC tail; corrupting the byte before
+    // it must be a CRC mismatch specifically.
+    let text = modforge_parse.archive.bzip2_fixtures.text()
+    let last = text.len() - 2
+    text[last] = text[last] ^ 0x01
+    assert decode_err(text, BIG).contains("CRC mismatch")
+}
+
+test "bad block size digit and randomised block refuse" {
+    let data = modforge_parse.archive.bzip2_fixtures.small()
+    data[3] = 0x30
+    assert decode_err(data, BIG).contains("block size digit")
+    // Set the randomised bit: header (4 bytes) + block
+    // magic (48 bits) + block CRC (32 bits) = bit 112,
+    // the top bit of byte 14.
+    let data2 = modforge_parse.archive.bzip2_fixtures.small()
+    data2[14] = data2[14] | 0x80
+    assert decode_err(data2, BIG).contains("randomised")
+}

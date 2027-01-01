@@ -1,0 +1,1226 @@
+/// KCD texture -> TIFF (+ optional raw DDS / separate
+/// gloss map) and the importer in reverse, ported from
+/// `crates/modforge-parse/src/tex/convert.rs` in
+/// ModForge (Rust).
+///
+/// Behaviour follows `KCDTextureExporter` so existing
+/// modding workflows keep working:
+///  * BC5 normal maps: Z is reconstructed and the
+///    result is written as a 32-bit float TIFF (channel
+///    order / 2.2 packing identical to the reference
+///    tool).
+///  * `*_id` textures: stay bit-exact (no float round
+///    trip).
+///  * Everything else: 8-bit RGBA TIFF.
+///  * Alpha companion (`.a`): merged into the alpha
+///    channel, or written to `<stem>_alpha.tif`.
+///
+/// Codec pieces, all real now:
+///  * DDS decode (export direction): `encode_export`
+///    decodes through `tex.codec` — BC5 normals via
+///    the exact f32 palette decode Rust's
+///    `decode_rgba_f32` gave (`decode_dds_bc5_f32_obj`:
+///    UNORM `[0, 1]`, SNORM `[-1, 1]`), everything else
+///    via the RGBA8 decode. Rust encoded every output
+///    before writing any, so a failed export still
+///    writes nothing.
+///  * DDS encode (import direction): `encode_import`
+///    decodes the raster (via `pkg/image`), chooses
+///    the profile, computes warnings, extracts the
+///    alpha/gloss plane, unpacks normals and encodes
+///    through `tex.codec`/`tex.bc_encode`, as Rust.
+///  * Float TIFF: written by `tex.tiff_write`, a
+///    pure-Blood writer byte-identical to the Rust
+///    `tiff` crate output (RGBA32Float, and the
+///    RGBA8/Gray8 arms too — no Predictor tag).
+///  * Float raster *input*: `pkg/image` decodes TIFF
+///    to RGBA8 itself, so exported float normals come
+///    back as 8-bit and take the byte-LUT unpack path
+///    (bit-exact with the float formula, as the Rust
+///    LUT comment notes) instead of the float path.
+///    `Pixels.FloatRgba` and its conversions are ported
+///    and tested regardless.
+///
+/// PNG/TGA encode and all raster decode go through
+/// `pkg/image`, so those encoded bytes differ from
+/// the Rust `image` crate's; decoded pixels are the
+/// contract. TIFF encode is `tex.tiff_write` (above).
+namespace modforge_parse.tex.convert
+
+/// Where converted output goes.
+@derive(Eq, Show)
+pub enum Output {
+    BesideInput,
+    Dir(str),
+    File(str),
+}
+
+/// Rust's `Default` impl.
+pub fn Output.default() -> Output {
+    .BesideInput
+}
+
+/// Image format the exporter writes (and the importer
+/// reads).
+@derive(Copy, Eq, Show)
+pub enum ImageFormat {
+    Tiff,
+    Png,
+    Tga,
+}
+
+/// Rust's `Default` impl.
+pub fn ImageFormat.default() -> ImageFormat {
+    .Tiff
+}
+
+pub fn ImageFormat.extension(format: ImageFormat) -> str {
+    match format {
+        .Tiff => "tif",
+        .Png => "png",
+        .Tga => "tga",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Options {
+    pub save_raw_dds: bool = false,
+    pub separate_gloss: bool = false,
+    pub delete_sources: bool = false,
+    pub output: Output = .BesideInput,
+    pub format: ImageFormat = .Tiff,
+    /// Manual import profile; `.None` detects from the
+    /// destination texture name's suffix.
+    pub profile: Option<modforge_parse.image.FormatProfile> = .None,
+}
+
+/// Rust's `Default` impl.
+pub fn Options.default() -> Options {
+    Options {}
+}
+
+priv fn stem(p: str) -> str {
+    let name = modforge_parse.tex.file_name_of(p) ?? return "texture"
+    modforge_parse.util.stem_of(name)
+}
+
+/// Encode plain RGBA8 as PNG/TGA/TIFF (raster-texture
+/// export; DDS sets go through `encode_export` so
+/// normal float packing and gloss merging survive).
+pub fn encode_raster(
+    rgba: modforge_parse.tex.codec.Rgba,
+    format: ImageFormat,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    encode_rgba8(rgba.width, rgba.height, rgba.pixels, format)?
+}
+
+priv fn encode_rgba8(
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+    format: ImageFormat,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 {
+        fail modforge_parse.tex.TexError.msg(
+            "decoded DDS has inconsistent size",
+        )
+    }
+    if format == .Tiff {
+        return modforge_parse.tex.tiff_write.write_rgba8(w, h, pixels)?
+    }
+    let img = image.Image { w, h, pixels: pixels.clone() }
+    let encoded: Result<Vec<u8>, image.Error> = try {
+        match format {
+            .Tiff => image.tiff_encode(img, .Rgba)?,
+            .Png => image.png_encode(img)?,
+            .Tga => image.tga_encode(img)?,
+        }
+    }
+    match encoded {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail modforge_parse.tex.TexError.msg("${e}"),
+    }
+}
+
+priv fn encode_gray8(
+    w: u32,
+    h: u32,
+    plane: [u8],
+    format: ImageFormat,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    // TIFF is a true 1-channel Gray8, as Rust wrote.
+    // pkg/image encodes RGBA8, so PNG/TGA expand the
+    // grey plane to R=G=B with opaque alpha, which
+    // decodes back to the same grey.
+    if format == .Tiff {
+        return modforge_parse.tex.tiff_write.write_gray8(w, h, plane)?
+    }
+    let pixels: Vec<u8> = []
+    for v in plane {
+        pixels.push_bytes([v, v, v, 255])
+    }
+    encode_rgba8(w, h, pixels, format)?
+}
+
+/// Float normal data as 16-bit PNG (PNG has no float;
+/// 16-bit keeps the packed values precise enough to
+/// import back).
+priv fn encode_png_rgba_f32(
+    w: u32,
+    h: u32,
+    pixels: [f32],
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    let samples: Vec<u16> = []
+    for v in pixels {
+        samples.push(
+            std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 65535.0).to_u16(),
+        )
+    }
+    let img = image.Image16 {
+        width: w,
+        height: h,
+        color: .Rgba,
+        samples,
+    }
+    let encoded: Result<Vec<u8>, image.Error> = try image.png_encode_16(img)
+    match encoded {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail modforge_parse.tex.TexError.msg("${e}"),
+    }
+}
+
+/// Folder outputs land in: the explicit dir, a single
+/// file's parent, or beside the input.
+priv fn output_dir(opts: Options, input: str) -> str {
+    let anchor = match opts.output {
+        .Dir(d) => return d.clone(),
+        .File(f) => f.clone(),
+        .BesideInput => input.clone(),
+    }
+    match modforge_parse.tex.parent_of(anchor) {
+        .Some(parent) if !parent.is_empty() => parent,
+        _ => ".",
+    }
+}
+
+/// Red channel of an alpha/gloss texture as 8-bit,
+/// resampled (nearest) to `w`x`h` if needed. The
+/// resample is ported; the decode feeding it is the
+/// blocked seam.
+pub fn alpha_plane_from_rgba(
+    img: modforge_parse.tex.codec.Rgba,
+    w: u32,
+    h: u32,
+) -> Vec<u8> {
+    if img.width == w && img.height == h {
+        let out: Vec<u8> = []
+        let i: u64 = 0
+        while i + 4 <= img.pixels.len() {
+            out.push(img.pixels[i])
+            i += 4
+        }
+        return out
+    }
+    let out: Vec<u8> = []
+    for y in 0..h {
+        let sy = y.to_u64() * img.height.to_u64() / h.to_u64()
+        for x in 0..w {
+            let sx = x.to_u64() * img.width.to_u64() / w.to_u64()
+            out.push(img.pixels[(sy * img.width.to_u64() + sx) * 4])
+        }
+    }
+    out
+}
+
+priv fn alpha_plane(
+    a: modforge_parse.tex.Dds,
+    w: u32,
+    h: u32,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    let img = modforge_parse.tex.codec.decode_dds_obj(a)?
+    alpha_plane_from_rgba(img, w, h)
+}
+
+/// Port of the reference `ReconstructZ(pack: true)`.
+pub fn normal_to_float_rgba(rgba_f32: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let i: u64 = 0
+    while i + 4 <= rgba_f32.len() {
+        let x = rgba_f32[i]
+        let y = rgba_f32[i + 1]
+        let z = std.f32.sqrt(std.f32.max(1.0 - (x * x + y * y), 0.0))
+        out.push(pack_normal(y))
+        out.push(pack_normal(x))
+        out.push(pack_normal(z))
+        out.push(1.0)
+        i += 4
+    }
+    out
+}
+
+priv fn pack_normal(v: f32) -> f32 {
+    // Rust f32::midpoint(v, 1.0) is (v + 1) / 2 for the
+    // finite in-range values a BC5 decode produces.
+    std.f32.pow((v + 1.0) / 2.0, 2.2)
+}
+
+/// Whether a DDS header names a BC5 normal map (the
+/// distinction `encode_export` needs; Rust asked
+/// `rusty_dds` for the decode content).
+pub fn is_bc5_normal(color: modforge_parse.tex.Dds) -> bool {
+    match color.header() {
+        .Some(info) => match info.format {
+            .Some(format) => format.bc == .Some(5),
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Encode an assembled DDS set as editable image(s):
+/// `("", bytes)` plus `("_alpha", bytes)` when the
+/// gloss companion is separated instead of merged into
+/// alpha. BC5 normals keep the reference float packing
+/// (TIFF float, PNG 16-bit; TGA is 8-bit, so normals
+/// exported as TGA lose precision — TIFF/PNG are the
+/// round-trip forms). Shared by the file converter and
+/// Browser Textures Save-as, so a pak texture exports
+/// exactly like a loose one.
+pub fn encode_export(
+    color: modforge_parse.tex.Dds,
+    alpha: Option<modforge_parse.tex.Dds>,
+    is_id: bool,
+    format: ImageFormat,
+    separate_gloss: bool,
+) -> Vec<(str, Vec<u8>)> fails { modforge_parse.tex.TexError } {
+    let is_normal = is_bc5_normal(color)
+    let w = color.width()
+    let h = color.height()
+    let alpha8: Option<Vec<u8>> = match alpha {
+        .Some(a) => .Some(alpha_plane(a, w, h)?),
+        .None => .None,
+    }
+    let outputs: Vec<(str, Vec<u8>)> = []
+    if alpha8 is .Some(a8) && separate_gloss {
+        outputs.push(("_alpha", encode_gray8(w, h, a8, format)?))
+    }
+    let merge_alpha: Option<Vec<u8>> =
+        if separate_gloss { .None } else { alpha8 }
+    let bytes = if is_normal && !is_id {
+        // Rust: `decode_rgba_f32` + `normal_to_float_rgba`
+        // + gloss merge + float encode, which is exactly
+        // `encode_normal_float` over the f32 decode.
+        let floats =
+            modforge_parse.tex.codec.decode_dds_bc5_f32_obj(color)?
+        match merge_alpha {
+            .Some(a) =>
+                encode_normal_float(w, h, floats, .Some(a), format)?,
+            .None =>
+                encode_normal_float(w, h, floats, .None, format)?,
+        }
+    } else {
+        let img = modforge_parse.tex.codec.decode_dds_obj(color)?
+        let pixels = img.pixels
+        if merge_alpha is .Some(a) {
+            let i: u64 = 0
+            while i + 4 <= pixels.len() && i / 4 < a.len() {
+                pixels[i + 3] = a[i / 4]
+                i += 4
+            }
+        }
+        encode_rgba8(w, h, pixels, format)?
+    }
+    outputs.push(("", move bytes))
+    outputs
+}
+
+/// The float-normal encode half of `encode_export`:
+/// merge gloss into alpha, then TIFF-float
+/// (`tex.tiff_write`), PNG 16-bit, or TGA 8-bit.
+pub fn encode_normal_float(
+    w: u32,
+    h: u32,
+    rgba_f32: [f32],
+    merge_alpha: Option<[u8]>,
+    format: ImageFormat,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    let px = normal_to_float_rgba(rgba_f32)
+    if merge_alpha is .Some(a) {
+        let i: u64 = 0
+        while i + 4 <= px.len() && i / 4 < a.len() {
+            px[i + 3] = a[i / 4].to_f32() / 255.0
+            i += 4
+        }
+    }
+    match format {
+        .Tiff => modforge_parse.tex.tiff_write.write_rgba32_float(w, h, px)?,
+        .Png => encode_png_rgba_f32(w, h, px)?,
+        .Tga => {
+            let px8: Vec<u8> = []
+            for v in px {
+                px8.push(float_to_u8(v))
+            }
+            encode_rgba8(w, h, px8, .Tga)?
+        },
+    }
+}
+
+pub fn convert(input: str, opts: Options) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    let tex = modforge_parse.tex.kcd.load(input)?
+    let name = stem(input)
+    let is_id = modforge_parse.util.ends_with_ignore_case(name, "_id")
+    let dir = output_dir(opts, input)
+    let single_file: Option<str> = match opts.output {
+        .File(f) => .Some(f.clone()),
+        _ => .None,
+    }
+    if single_file is .Some(_) && opts.separate_gloss
+        && tex.alpha is .Some(_)
+    {
+        fail modforge_parse.tex.TexError.msg(
+            "output must be a folder to separate the gloss map",
+        )
+    }
+    // Every output is encoded in memory first and
+    // written only once all of them succeeded: a
+    // decode/encode failure used to leave the raw DDS /
+    // gloss file behind as a partial conversion.
+    let outputs: Vec<(str, Vec<u8>)> = []
+
+    // Raw DDS (assembly only; not codec-blocked).
+    let raw_overwrote_base = false
+    if opts.save_raw_dds {
+        let target = match single_file {
+            .Some(f) => modforge_parse.tex.with_extension(f, "dds"),
+            .None => modforge_parse.tex.join_path(dir, "${name}.dds"),
+        }
+        let bytes = tex.color.to_bytes()
+        raw_overwrote_base =
+            modforge_parse.util.same_path(target, input)
+        outputs.push((target, move bytes))
+    }
+
+    let out_path = match single_file {
+        .Some(f) => f.clone(),
+        .None => modforge_parse.tex.join_path(
+            dir,
+            "${name}.${opts.format.extension()}",
+        ),
+    }
+    if modforge_parse.util.same_path(out_path, input) {
+        fail modforge_parse.tex.TexError.msg(
+            "output file is the input texture; refusing to overwrite it",
+        )
+    }
+    let exported = encode_export(
+        tex.color,
+        tex.alpha,
+        is_id,
+        opts.format,
+        opts.separate_gloss,
+    )?
+    for i in 0..exported.len() {
+        let suffix = exported[i].0.clone()
+        let bytes = exported[i].1.clone()
+        let path = if suffix.is_empty() {
+            out_path.clone()
+        } else {
+            modforge_parse.tex.join_path(
+                dir,
+                "${name}${suffix}.${opts.format.extension()}",
+            )
+        }
+        outputs.push((path, bytes))
+    }
+
+    // All encodes succeeded: write (each atomic, so a
+    // crash can never leave a half-written file).
+    let written: Vec<str> = []
+    for (path, bytes) in outputs {
+        modforge_parse.tex.write_atomic(path, bytes)?
+        written.push(path.clone())
+    }
+
+    // Cleanup only after everything succeeded.
+    if opts.delete_sources {
+        let doomed: Vec<str> = []
+        for p in tex.color_mips {
+            doomed.push(p.clone())
+        }
+        for p in tex.alpha_mips {
+            doomed.push(p.clone())
+        }
+        if tex.alpha_base is .Some(p) {
+            doomed.push(p.clone())
+        }
+        if !raw_overwrote_base {
+            doomed.push(input.clone())
+        }
+        delete_unkept(written, doomed)
+    }
+    written
+}
+
+/// Delete `paths` unless they are among the written
+/// outputs.
+priv fn delete_unkept(written: [str], paths: [str])
+    needs { std.sys.Fs }
+{
+    for p in paths {
+        let kept = false
+        for w in written {
+            if modforge_parse.util.same_path(w, p) {
+                kept = true
+            }
+        }
+        if !kept {
+            // Cleanup of split parts after a successful
+            // merge; a leftover part is overwritten on
+            // next export. Cleanup only.
+            remove_quiet(p)
+        }
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let removed: Option<()> = try std.sys.Fs.remove(path)
+    let _ = removed
+}
+
+priv fn has_ext(path: str, exts: [str]) -> bool {
+    let ext = modforge_parse.util.extension_of(path) ?? return false
+    for want in exts {
+        if std.text.eq_ignore_ascii_case(ext, want) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn collect_matching(
+    dir: str,
+    recursive: bool,
+    keep: (str) -> bool from { keep },
+) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let out: Vec<str> = []
+    collect_walk(dir, recursive, keep, mut out)?
+    out.sort()
+    out
+}
+
+priv fn collect_walk(
+    dir: str,
+    recursive: bool,
+    keep: (str) -> bool from { keep },
+    mut out: Vec<str>,
+) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let listing: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(dir)
+    let entries = match listing {
+        .Ok(entries) => entries,
+        .Err(e) => fail modforge_parse.tex.TexError.Io { error: e },
+    }
+    for entry in entries {
+        let path = modforge_parse.tex.join_path(dir, entry.name)
+        // Never follow symlinked dirs (cycles); a
+        // symlinked file is a real input, not skipped.
+        let meta = modforge_parse.tex.stat_opt(path)
+        let is_symlink = match meta {
+            .Some(m) => m.kind == .Symlink,
+            .None => false,
+        }
+        if is_symlink && modforge_parse.tex.is_dir(path) {
+            continue
+        }
+        if modforge_parse.tex.is_dir(path) {
+            if recursive {
+                collect_walk(path, recursive, keep, mut out)?
+            }
+        } else if keep(path) {
+            out.push(path)
+        }
+    }
+}
+
+/// All `.dds` files of a folder (the split parts
+/// `.dds.1`, `.dds.a`, … do not end in `.dds` and are
+/// skipped).
+pub fn collect_inputs(dir: str, recursive: bool) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    collect_matching(dir, recursive, { p => has_ext(p, ["dds"]) })?
+}
+
+/// Run one conversion over `inputs`; the output folder
+/// mirrors the sub-folder layout. Every file is
+/// attempted; the result lists each file with its
+/// outcome. (Rust ran these in parallel via
+/// `util::parallel_slots`; results were indexed by
+/// slot, so the sequential order here is the same
+/// list — only wall time differs.)
+priv fn batch_with(
+    inputs: [str],
+    input_dir: str,
+    output_dir: Option<str>,
+    opts: Options,
+    recursive: bool,
+    empty_msg: str,
+    importer: bool,
+) -> Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    if inputs.is_empty() {
+        fail modforge_parse.tex.TexError.msg(
+            "${empty_msg} in ${input_dir}${subfolders_suffix(recursive)}",
+        )
+    }
+    let done: Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)> = []
+    for file in inputs {
+        let o = opts
+        o.output = match output_dir {
+            .Some(root) => {
+                let parent = modforge_parse.tex.parent_of(file) ?? ""
+                let rel = modforge_parse.util.rel_slash(parent, input_dir)
+                .Dir(match rel {
+                    .Some(r) if !r.is_empty() =>
+                        modforge_parse.tex.join_path(root, r),
+                    _ => root.clone(),
+                })
+            },
+            .None => .BesideInput,
+        }
+        let result: Result<Vec<str>, modforge_parse.tex.TexError> =
+            if importer {
+                try import(file, o)
+            } else {
+                try convert(file, o)
+            }
+        done.push((file.clone(), move result))
+    }
+    done
+}
+
+/// Converts every texture below `input_dir`.
+pub fn batch(
+    input_dir: str,
+    output_dir: Option<str>,
+    opts: Options,
+    recursive: bool,
+) -> Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    batch_with(
+        collect_inputs(input_dir, recursive)?,
+        input_dir,
+        output_dir,
+        opts,
+        recursive,
+        "No .dds files found",
+        false,
+    )?
+}
+
+// ── Importer: the exporter in reverse ────────────────────────
+// PNG/TGA/TIFF/JPEG -> KCD split DDS set (`x.dds` +
+// `x.dds.1..N` + `x.dds.a`):
+//  * format profile from the file name suffix (`_dif`
+//    BC7 sRGB, `_ddna` BC5, `_id` RGBA8 bit-exact, …),
+//    full mip chain;
+//  * normal maps: the exporter's packed float layout
+//    is unpacked back to BC5 X/Y (Z is dropped; the
+//    game reconstructs it);
+//  * alpha/gloss: a separate `<stem>_alpha.tif/png`
+//    (separate-gloss mode) or a non-opaque alpha
+//    channel becomes the `.a` companion (BC4, header
+//    without magic, split like the colour texture);
+//  * `save_raw_dds` in reverse: write one combined,
+//    unsplit `.dds` instead of the split set;
+//  * stale split parts from a previous, larger texture
+//    are removed so they cannot corrupt the new chain.
+
+/// Remove split parts `.{start}{suffix}`..`.63{suffix}`
+/// left over from a previous, larger texture (stops at
+/// the first gap).
+priv fn remove_stale_parts(base: str, start: u64, suffix: str)
+    needs { std.sys.Fs }
+{
+    for stale in start..=63 {
+        let p = modforge_parse.tex.kcd.suffixed(
+            base,
+            ".${stale}${suffix}",
+        )
+        if !modforge_parse.tex.path_exists(p) {
+            break
+        }
+        // Cleanup only.
+        remove_quiet(p)
+    }
+}
+
+/// Decoded source pixels, kept unconverted until RGBA8
+/// is actually needed (float normals never need it).
+/// One enum instead of the old `img`/`floats` option
+/// pair, whose both/neither states were representable
+/// but meaningless.
+@derive(Eq, Show)
+pub enum Pixels {
+    /// 8/16-bit source, as decoded (RGBA8 here;
+    /// `pkg/image` decodes every raster to RGBA8, where
+    /// Rust's `DynamicImage` kept the source layout
+    /// until conversion).
+    Rgba8(Vec<u8>),
+    /// Float source (exported normals), RGBA f32.
+    FloatRgba(Vec<f32>),
+}
+
+/// `image` crate float -> u8 conversion (NaN maps to
+/// 255).
+pub fn float_to_u8(v: f32) -> u8 {
+    let clamped = if v < 1.0 { std.f32.max(v, 0.0) } else { 1.0 }
+    std.f32.round(clamped * 255.0).to_u8()
+}
+
+/// Convert to RGBA8 now (the lazy step).
+pub fn Pixels.into_rgba8(move pixels: Pixels) -> Vec<u8> {
+    match pixels {
+        .Rgba8(bytes) => move bytes,
+        .FloatRgba(floats) => {
+            let out: Vec<u8> = []
+            for v in floats {
+                out.push(float_to_u8(v))
+            }
+            out
+        },
+    }
+}
+
+@derive(Eq, Show)
+pub struct DecodedImage {
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub pixels: Pixels = .Rgba8([]),
+}
+
+pub fn DecodedImage.into_rgba8(move img: DecodedImage) -> Vec<u8> {
+    img.pixels.into_rgba8()
+}
+
+/// Decode a TIFF/PNG (8/16-bit or float); RGBA8
+/// conversion is lazy. (`pkg/image` decodes to RGBA8
+/// directly, float TIFFs included — see module docs.)
+priv fn decode_image_file(path: str) -> DecodedImage
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let bytes = modforge_parse.tex.kcd.read_file(path)?
+    // TGA has no magic bytes to guess from; the
+    // extension decides.
+    let decoded: Result<modforge_parse.image.Rgba, image.Error> = try {
+        if has_ext(path, ["tga"]) {
+            decode_tga(bytes)?
+        } else {
+            decode_any(bytes)?
+        }
+    }
+    match decoded {
+        .Ok(rgba) => DecodedImage {
+            width: rgba.width,
+            height: rgba.height,
+            pixels: .Rgba8(move rgba.pixels),
+        },
+        .Err(e) => fail modforge_parse.tex.TexError.msg(
+            "cannot read ${path}: ${e}",
+        ),
+    }
+}
+
+priv fn decode_any(bytes: [u8]) -> modforge_parse.image.Rgba
+    fails { image.Error }
+{
+    let (rgba, _format) = modforge_parse.image.decode_raster(bytes)?
+    rgba
+}
+
+priv fn decode_tga(bytes: [u8]) -> modforge_parse.image.Rgba
+    fails { image.Error }
+{
+    let img = image.tga_decode(
+        bytes,
+        image.Caps { max_pixels: image.MAX_RASTER_PIXELS },
+    )?
+    modforge_parse.image.Rgba {
+        width: img.w,
+        height: img.h,
+        pixels: move img.pixels,
+    }
+}
+
+/// Inverse of the exporter's `normal_to_float_rgba`
+/// packing: exported R/G/B = pack(y)/pack(x)/pack(z),
+/// pack(v) = ((v+1)/2)^2.2. Returns RGBA8 with R=x,
+/// G=y in UNORM for BC5 encoding.
+pub fn unpack_normal(
+    w: u32,
+    h: u32,
+    rgba8: [u8],
+    floats: Option<[f32]>,
+) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match floats {
+        .Some(f) => {
+            let i: u64 = 0
+            while i + 4 <= f.len() {
+                let x = unpack_channel(f[i + 1])
+                let y = unpack_channel(f[i])
+                out.push_bytes([
+                    normal_to_byte(x),
+                    normal_to_byte(y),
+                    128,
+                    255,
+                ])
+                i += 4
+            }
+        },
+        .None => {
+            // 256-entry LUT: byte -> unpacked byte,
+            // bit-exact with the float formula.
+            let lut: Vec<u8> = []
+            for i in 0..256 {
+                lut.push(normal_to_byte(unpack_channel(
+                    i.to_f32() / 255.0,
+                )))
+            }
+            let i: u64 = 0
+            while i + 4 <= rgba8.len() {
+                out.push_bytes([
+                    lut[rgba8[i + 1].to_u64()],
+                    lut[rgba8[i].to_u64()],
+                    128,
+                    255,
+                ])
+                i += 4
+            }
+        },
+    }
+    let _ = (w, h)
+    out
+}
+
+priv fn unpack_channel(v: f32) -> f32 {
+    std.f32.clamp(
+        std.f32.pow(std.f32.clamp(v, 0.0, 1.0), 1.0 / 2.2) * 2.0 - 1.0,
+        -1.0,
+        1.0,
+    )
+}
+
+priv fn normal_to_byte(v: f32) -> u8 {
+    std.f32.clamp(
+        std.f32.round((v + 1.0) * 127.5),
+        0.0,
+        255.0,
+    ).to_u8()
+}
+
+/// One image encoded as a KCD texture set, not yet
+/// written: `(suffix, bytes)` parts (`""` main, `.1…N`,
+/// `.a`, `.1a…`) plus the facts a confirm/report needs.
+/// Splitting encode from write lets replace-in-place
+/// name every file before anything on disk changes.
+@derive(Eq, Show)
+pub struct EncodedImport {
+    pub files: Vec<(str, Vec<u8>)> = [],
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub profile: modforge_parse.image.FormatProfile = .Unknown,
+    /// Profile came from `Options.profile`, not suffix
+    /// detection.
+    pub profile_manual: bool = false,
+    /// Encode target actually used (`BC7`, `RGBA8` for
+    /// tiny…).
+    pub target_label: str = "",
+    pub warnings: Vec<str> = [],
+    /// `<stem>_alpha.*` consumed as the gloss companion.
+    pub alpha_source: Option<str> = .None,
+}
+
+/// Encode one PNG/TGA/TIFF/JPEG image as a KCD texture
+/// set. `profile_name` is the destination texture file
+/// name whose suffix selects the profile when
+/// `opts.profile` is `.None` (replace-in-place: the
+/// existing texture's name, not the picked image's).
+/// `save_raw_dds` = one combined `.dds` (+ trimmed
+/// `.a`) instead of the split set; either way a full
+/// mip chain is generated.
+///
+/// Blocked at the DDS encode seam (see module docs):
+/// decode, profile, warnings, alpha extraction and
+/// normal unpack all run first.
+pub fn encode_import(
+    input: str,
+    opts: Options,
+    profile_name: str,
+) -> EncodedImport
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let name = stem(input)
+    let profile = opts.profile
+        ?? modforge_parse.image.FormatProfile.detect(profile_name)
+    let decoded = decode_image_file(input)?
+    let w = decoded.width
+    let h = decoded.height
+    if w == 0 || h == 0 {
+        fail modforge_parse.tex.TexError.msg("image has zero size")
+    }
+    let warnings: Vec<str> = []
+    if !is_power_of_two(w) || !is_power_of_two(h) {
+        warnings.push(
+            "Dimensions ${w}×${h} are not power-of-two; the game may reject this texture.",
+        )
+    }
+    if w < 4 || h < 4 {
+        warnings.push(
+            "Texture is smaller than 4×4; written uncompressed (RGBA8).",
+        )
+    }
+    if w > 8192 || h > 8192 {
+        warnings.push("Texture is very large (${w}×${h}).")
+    }
+
+    // Alpha/gloss companion source.
+    let alpha_plane: Option<Vec<u8>> = .None
+    let alpha_source: Option<str> = .None
+    if opts.separate_gloss {
+        for ext in ["tif", "tiff", "png", "tga"] {
+            let candidate = modforge_parse.tex.with_file_name(
+                input,
+                "${name}_alpha.${ext}",
+            )
+            if modforge_parse.tex.is_file(candidate) {
+                let alpha_img = decode_image_file(candidate)?
+                let aw = alpha_img.width
+                let ah = alpha_img.height
+                let apx = alpha_img.into_rgba8()
+                if aw != w || ah != h {
+                    fail modforge_parse.tex.TexError.msg(
+                        "alpha map is ${aw}x${ah}, colour is ${w}x${h}",
+                    )
+                }
+                alpha_plane = .Some(red_plane(apx))
+                alpha_source = .Some(candidate)
+                break
+            }
+        }
+    }
+    let is_id = profile == .Id
+    // Merged gloss in the alpha channel splits back
+    // out. Float normals read alpha (and unpack) from
+    // the floats directly — RGBA8 is never materialized
+    // for them; every other shape materializes once and
+    // derives both the alpha plane and the encode
+    // pixels from it.
+    let pixels = match decoded.pixels {
+        .FloatRgba(floats) if profile == .Normal => {
+            if alpha_plane is .None && !is_id
+                && floats_have_alpha(floats)
+            {
+                alpha_plane = .Some(float_alpha_plane(floats))
+            }
+            unpack_normal(w, h, [], .Some(floats))
+        },
+        other => {
+            let px = other.into_rgba8()
+            if alpha_plane is .None && !is_id && rgba_has_alpha(px) {
+                alpha_plane = .Some(alpha_plane_of(px))
+            }
+            if profile == .Normal {
+                unpack_normal(w, h, px, .None)
+            } else {
+                if alpha_plane is .Some(_) {
+                    let i: u64 = 0
+                    while i + 4 <= px.len() {
+                        px[i + 3] = 255
+                        i += 4
+                    }
+                }
+                px
+            }
+        },
+    }
+
+    let target = if w < 4 || h < 4 {
+        modforge_parse.tex.codec.Target.Rgba8
+    } else {
+        modforge_parse.tex.codec.Target.from_image(profile.target())
+    }
+    let encoded = if profile.is_srgb() {
+        modforge_parse.tex.codec.encode_dds_srgb(
+            pixels,
+            w,
+            h,
+            target,
+            true,
+        )?
+    } else {
+        modforge_parse.tex.codec.encode_dds(pixels, w, h, target, true)?
+    }
+    // Encode the alpha companion before producing any
+    // part: its failure must not leave a partial set
+    // anywhere.
+    let alpha_dds: Option<Vec<u8>> = match alpha_plane {
+        .Some(plane) => {
+            let rgba: Vec<u8> = []
+            for v in plane {
+                rgba.push_bytes([v, v, v, 255])
+            }
+            let alpha_target = if w < 4 || h < 4 {
+                modforge_parse.tex.codec.Target.Rgba8
+            } else {
+                modforge_parse.tex.codec.Target.Bc4
+            }
+            .Some(modforge_parse.tex.codec.encode_dds(
+                rgba,
+                w,
+                h,
+                alpha_target,
+                true,
+            )?)
+        },
+        .None => .None,
+    }
+
+    let files: Vec<(str, Vec<u8>)> = if opts.save_raw_dds {
+        [("", move encoded)]
+    } else {
+        modforge_parse.tex.set.split_parts(encoded, false)?
+    }
+    if alpha_dds is .Some(alpha_bytes) {
+        if opts.save_raw_dds {
+            let start = if alpha_bytes.len() < 4 {
+                alpha_bytes.len()
+            } else {
+                4
+            }
+            files.push((".a", alpha_bytes[start..].to_vec()))
+        } else {
+            let alpha_parts = modforge_parse.tex.set.split_parts(
+                alpha_bytes,
+                true,
+            )?
+            for i in 0..alpha_parts.len() {
+                files.push((
+                    alpha_parts[i].0.clone(),
+                    alpha_parts[i].1.clone(),
+                ))
+            }
+        }
+    }
+    EncodedImport {
+        files,
+        width: w,
+        height: h,
+        profile,
+        profile_manual: opts.profile is .Some(_),
+        target_label: modforge_parse.image.FormatProfile.target_label(
+            target.to_image(),
+        ),
+        warnings,
+        alpha_source,
+    }
+}
+
+priv fn is_power_of_two(n: u32) -> bool {
+    n != 0 && n & (n - 1) == 0
+}
+
+priv fn red_plane(rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 4 <= rgba.len() {
+        out.push(rgba[i])
+        i += 4
+    }
+    out
+}
+
+priv fn alpha_plane_of(rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 4 <= rgba.len() {
+        out.push(rgba[i + 3])
+        i += 4
+    }
+    out
+}
+
+priv fn rgba_has_alpha(rgba: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 4 <= rgba.len() {
+        if rgba[i + 3] != 255 {
+            return true
+        }
+        i += 4
+    }
+    false
+}
+
+priv fn floats_have_alpha(floats: [f32]) -> bool {
+    let i: u64 = 0
+    while i + 4 <= floats.len() {
+        if float_to_u8(floats[i + 3]) != 255 {
+            return true
+        }
+        i += 4
+    }
+    false
+}
+
+priv fn float_alpha_plane(floats: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 4 <= floats.len() {
+        out.push(float_to_u8(floats[i + 3]))
+        i += 4
+    }
+    out
+}
+
+/// Import one image as a KCD texture. Options mirror
+/// the exporter: `separate_gloss` reads
+/// `<stem>_alpha.*` as the companion, `save_raw_dds`
+/// writes one combined `.dds` instead of the split
+/// set, `delete_sources` removes the input image(s)
+/// after success. Stale split parts from a previous,
+/// larger texture are removed so they cannot corrupt
+/// the new chain. (Refuses inside `encode_import`
+/// until the codec lands; nothing is written.)
+pub fn import(input: str, opts: Options) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    let name = stem(input)
+    let dir = output_dir(opts, input)
+    let base = match opts.output {
+        .File(f) => f.clone(),
+        _ => modforge_parse.tex.join_path(dir, "${name}.dds"),
+    }
+    if modforge_parse.util.same_path(base, input) {
+        fail modforge_parse.tex.TexError.msg(
+            "output file is the input image; refusing to overwrite it",
+        )
+    }
+    // Profile by the destination name when an output
+    // file was named explicitly, else the input stem
+    // (same stem).
+    let profile_name = modforge_parse.tex.file_name_of(base) ?? name
+    let encoded = encode_import(input, opts, profile_name)?
+    make_dir_all(dir)?
+    let written: Vec<str> = []
+    let colour_parts: u64 = 0
+    let alpha_parts: u64 = 0
+    for (suffix, bytes) in encoded.files {
+        if suffix.ends_with("a") {
+            alpha_parts += 1
+        } else {
+            colour_parts += 1
+        }
+        let path = modforge_parse.tex.kcd.suffixed(base, suffix)
+        modforge_parse.tex.write_atomic(path, bytes)?
+        written.push(path.clone())
+    }
+    // Stale parts past the new chain (or a whole stale
+    // alpha companion) would shadow the new texture in
+    // the game.
+    remove_stale_parts(base, max_u64(colour_parts, 1), "")
+    if alpha_parts > 0 {
+        remove_stale_parts(base, alpha_parts, "a")
+    } else {
+        let stale = modforge_parse.tex.kcd.suffixed(base, ".a")
+        if modforge_parse.tex.path_exists(stale) {
+            // Stale split part cleanup; failure only
+            // leaves a file the next import
+            // overwrites/removes again.
+            remove_quiet(stale)
+            remove_stale_parts(base, 1, "a")
+        }
+    }
+    if opts.delete_sources {
+        let doomed: Vec<str> = [input.clone()]
+        if encoded.alpha_source is .Some(p) {
+            doomed.push(p.clone())
+        }
+        delete_unkept(written, doomed)
+    }
+    written
+}
+
+priv fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+priv fn make_dir_all(dir: str) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let result: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(dir)
+    match result {
+        .Ok(_) => {},
+        .Err(e) => fail modforge_parse.tex.TexError.Io { error: e },
+    }
+}
+
+/// All importable images of a folder
+/// (`.tif`/`.tiff`/`.png`/`.tga`/`.jpg`/`.jpeg`, minus
+/// `<stem>_alpha.*` companions, which are consumed by
+/// their colour map).
+pub fn collect_import_inputs(dir: str, recursive: bool) -> Vec<str>
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    collect_matching(dir, recursive, { p =>
+        has_ext(p, ["tif", "tiff", "png", "tga", "jpg", "jpeg"])
+            && !modforge_parse.util.ends_with_ignore_case(
+                stem(p),
+                "_alpha",
+            )
+    })?
+}
+
+/// Import every image below `input_dir`, mirroring the
+/// exporter's batch: output folder mirrors the
+/// sub-folder layout.
+pub fn import_batch(
+    input_dir: str,
+    output_dir: Option<str>,
+    opts: Options,
+    recursive: bool,
+) -> Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    batch_with(
+        collect_import_inputs(input_dir, recursive)?,
+        input_dir,
+        output_dir,
+        opts,
+        recursive,
+        "No .tif/.png/.tga/.jpg files found",
+        true,
+    )?
+}
+
+priv fn subfolders_suffix(recursive: bool) -> str {
+    if recursive { " or its subfolders" } else { "" }
+}

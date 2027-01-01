@@ -1,0 +1,155 @@
+/// Parity tests for `tex.tiff_write`. The FNV-1a
+/// hashes and lengths are of reference files written
+/// by the Rust `tiff` crate 0.9.1
+/// (`TiffEncoder::write_image`, the exact call
+/// ModForge's exporter made) for the same inputs, so
+/// these pin byte-identity, not just validity.
+namespace modforge_parse.tex.tiff_write
+
+priv fn fnv1a(bytes: [u8]) -> u64 {
+    modforge_parse.util.fnv1a(bytes)
+}
+
+priv fn u16_at(bytes: [u8], off: u64) -> u64 {
+    bytes[off].to_u64() | bytes[off + 1].to_u64() << 8
+}
+
+priv fn u32_at(bytes: [u8], off: u64) -> u64 {
+    bytes[off].to_u64()
+        | bytes[off + 1].to_u64() << 8
+        | bytes[off + 2].to_u64() << 16
+        | bytes[off + 3].to_u64() << 24
+}
+
+/// Tag value-or-offset field of the IFD entry for
+/// `tag`, or `.None` when absent.
+priv fn tag_field(bytes: [u8], tag: u64) -> Option<u64> {
+    let ifd = u32_at(bytes, 4)
+    let count = u16_at(bytes, ifd)
+    for i in 0..count {
+        let at = ifd + 2 + i * 12
+        if u16_at(bytes, at) == tag {
+            return .Some(u32_at(bytes, at + 8))
+        }
+    }
+    .None
+}
+
+test "rgba32 float byte identical to rust tiff crate" {
+    // 3x2, values i*0.25 - 1.5 (negatives included).
+    let px: Vec<f32> = []
+    for i in 0..24 {
+        px.push(i.to_f32() * 0.25 - 1.5)
+    }
+    let bytes = write_rgba32_float(3, 2, px)?
+    assert bytes.len() == 298
+    assert fnv1a(bytes) == 2488151901885662624
+    // Header + strip-first layout.
+    assert bytes[..4].eq([73, 73, 42, 0])
+    assert u32_at(bytes, 4) == 136 // IFD offset
+    assert tag_field(bytes, 273) == .Some(8) // StripOffsets
+    assert tag_field(bytes, 279) == .Some(96) // StripByteCounts
+    assert tag_field(bytes, 278) == .Some(20834) // RowsPerStrip
+    // BitsPerSample array of 32s, SampleFormat array
+    // of 3s (IEEE float), both out of line.
+    let bits = tag_field(bytes, 258) ?? 0
+    assert u16_at(bytes, bits) == 32 && u16_at(bytes, bits + 6) == 32
+    let format = tag_field(bytes, 339) ?? 0
+    assert u16_at(bytes, format) == 3 && u16_at(bytes, format + 6) == 3
+    // No Predictor tag (the reason Rust bypassed the
+    // `image` crate encoder).
+    assert tag_field(bytes, 317) == .None
+
+    // 1x1.
+    let one = write_rgba32_float(1, 1, [0.5, -0.25, 2.0, 1.0])?
+    assert one.len() == 218
+    assert fnv1a(one) == 1532209910011869007
+
+    // 255x17 odd size, single strip.
+    let px: Vec<f32> = []
+    for i in 0..255 * 17 * 4 {
+        px.push((i % 97).to_f32() / 97.0)
+    }
+    let odd = write_rgba32_float(255, 17, px)?
+    assert odd.len() == 69562
+    assert fnv1a(odd) == 17470985849487213319
+}
+
+test "rgba32 float multi strip byte identical" {
+    // 10x30000: RowsPerStrip 6250, five strips, the
+    // last one short — StripOffsets/StripByteCounts
+    // become out-of-line arrays.
+    let px: Vec<f32> = []
+    for i in 0..10 * 30000 * 4 {
+        px.push((i % 13).to_f32())
+    }
+    let bytes = write_rgba32_float(10, 30000, px)?
+    assert bytes.len() == 4800242
+    assert fnv1a(bytes) == 16142593778476901056
+    assert tag_field(bytes, 278) == .Some(6250)
+    let offsets = tag_field(bytes, 273) ?? 0
+    assert u32_at(bytes, offsets) == 8
+    assert u32_at(bytes, offsets + 16) == 4000008
+    let counts = tag_field(bytes, 279) ?? 0
+    assert u32_at(bytes, counts) == 1000000
+    assert u32_at(bytes, counts + 16) == 800000
+}
+
+test "rgba8 and gray8 byte identical to rust tiff crate" {
+    let px: Vec<u8> = []
+    for i in 0..24 {
+        px.push((i * 10).to_u8())
+    }
+    let bytes = write_rgba8(3, 2, px)?
+    assert bytes.len() == 226
+    assert fnv1a(bytes) == 15518018656950948584
+    assert tag_field(bytes, 262) == .Some(2) // RGB
+    assert tag_field(bytes, 317) == .None
+
+    let gray = write_gray8(3, 2, [0, 40, 80, 120, 160, 255])?
+    assert gray.len() == 192
+    assert fnv1a(gray) == 8842554066731593575
+    assert tag_field(gray, 262) == .Some(1) // BlackIsZero
+    assert tag_field(gray, 277) == .Some(1) // SamplesPerPixel
+    // Inline SHORTs: BitsPerSample 8, SampleFormat 1.
+    assert tag_field(gray, 258) == .Some(8)
+    assert tag_field(gray, 339) == .Some(1)
+
+    let one = write_gray8(1, 1, [7])?
+    assert one.len() == 187
+    assert fnv1a(one) == 3661005757391975770
+}
+
+test "float values preserved bit exact" {
+    // NaN payload, infinities, -0.0, subnormal, and
+    // values outside 0..1 survive in the strip bytes.
+    let px = [
+        std.f32.from_bits(2143289345), // NaN, payload 1
+        std.f32.INFINITY,
+        -std.f32.INFINITY,
+        -0.0,
+        std.f32.from_bits(1), // smallest subnormal
+        -1234.5,
+        3.4028235e38,
+        1.0,
+    ]
+    let bytes = write_rgba32_float(2, 1, px)?
+    for i in 0..8 {
+        assert u32_at(bytes, 8 + i * 4) == px[i].to_bits().to_u64()
+    }
+}
+
+test "bad shapes refused" {
+    let zero: Result<Vec<u8>, modforge_parse.tex.TexError> =
+        try write_rgba32_float(0, 1, [])
+    assert zero is .Err(_)
+    let short: Result<Vec<u8>, modforge_parse.tex.TexError> =
+        try write_rgba32_float(2, 2, [0.0, 0.0, 0.0, 0.0])
+    assert short is .Err(_)
+    let short8: Result<Vec<u8>, modforge_parse.tex.TexError> =
+        try write_rgba8(2, 2, [0, 0, 0, 0])
+    assert short8 is .Err(_)
+    let short_gray: Result<Vec<u8>, modforge_parse.tex.TexError> =
+        try write_gray8(3, 3, [0, 0, 0])
+    assert short_gray is .Err(_)
+}

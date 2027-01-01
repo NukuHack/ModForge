@@ -1,0 +1,409 @@
+/// CryEngine `.skin` model files: hiding-group patching,
+/// ported from `crates/modforge-parse/src/skin.rs` in
+/// ModForge (Rust).
+///
+/// Port of Kamzik123/KCD2HidingGroupsEditor (MIT): the
+/// vertex-color alpha byte of a skinned mesh encodes 8
+/// hiding groups — which body parts are hidden when the
+/// clothing piece is equipped. A cleared bit means the
+/// group is hidden. Meshes without a vertex-color chunk
+/// get one generated (white RGB, alpha = hiding groups).
+///
+/// Layout (all little-endian): a 16-byte header (magic,
+/// version, chunk count, chunk-table offset), a chunk
+/// table of 16-byte entries (`i16` type, `i16` version,
+/// `i32` id, `i32` size, `i32` offset), then chunk
+/// payloads. The mesh chunk header carries the vertex
+/// count at byte 8 and the colors chunk id at byte 40
+/// (0 = no colors chunk); a colors chunk carries one
+/// RGBA word per vertex from byte 24.
+///
+/// The Rust original reports every failure as a message
+/// string (`Error::Msg`). Here each distinct message is
+/// a `SkinError` variant, and `SkinError.message`
+/// returns the original text verbatim, so callers can
+/// match the kind or show the same words.
+namespace modforge_parse.skin
+
+pub const MAGIC: u32 = 0x6843_7243 // "CrCh"
+pub const VERSION: i32 = 0x746
+priv const CHUNK_MESH: i16 = 0x1000
+priv const CHUNK_COLORS: i16 = 0x1016
+/// Chunk count cap from the Rust original: a header
+/// claiming more is corrupt, not a big file.
+priv const MAX_CHUNKS: i32 = 100_000
+
+@derive(Copy, Eq, Show)
+pub enum SkinError {
+    Truncated,
+    IncorrectFormat,
+    IncorrectVersion,
+    CorruptChunkTable,
+    CorruptChunk,
+    ChunkOutsideFile,
+    DuplicateChunkId,
+    ChunkOverlapsTable,
+    OverlappingChunks,
+    MeshChunkMissing,
+    CorruptVertexCount,
+    ColorsChunkMissing,
+    ColorsChunkTooSmall,
+    CorruptChunkOffset,
+    CorruptChunkId,
+    VertexCountTooLarge,
+}
+
+/// The Rust original's message for each failure, verbatim.
+pub fn SkinError.message(e: SkinError) -> str {
+    match e {
+        .Truncated => "skin file truncated",
+        .IncorrectFormat =>
+            "incorrect file format (not a .skin file)",
+        .IncorrectVersion => "incorrect .skin file version",
+        .CorruptChunkTable => "corrupt .skin chunk table",
+        .CorruptChunk => "corrupt .skin chunk",
+        .ChunkOutsideFile => "skin chunk outside file",
+        .DuplicateChunkId => "corrupt .skin: duplicate chunk id",
+        .ChunkOverlapsTable =>
+            "corrupt .skin: chunk overlaps chunk table",
+        .OverlappingChunks => "corrupt .skin: overlapping chunks",
+        .MeshChunkMissing => "could not find mesh chunk",
+        .CorruptVertexCount => "corrupt mesh vertex count",
+        .ColorsChunkMissing => "colors chunk referenced but missing",
+        .ColorsChunkTooSmall =>
+            "colors chunk smaller than vertex count",
+        .CorruptChunkOffset => "corrupt .skin chunk offset",
+        .CorruptChunkId => "corrupt .skin chunk id",
+        .VertexCountTooLarge => "mesh vertex count too large",
+    }
+}
+
+priv struct Chunk {
+    priv chunk_type: i16,
+    priv version: i16,
+    priv id: i32,
+    priv size: i32,
+    priv offset: i32,
+    priv data: Vec<u8>,
+}
+
+/// A parsed `.skin` file (chunk table + chunk payloads).
+/// The chunk list stays private, as in Rust: callers go
+/// through `hiding_groups`, `patch_hiding_groups` and
+/// `to_bytes`.
+pub struct SkinFile {
+    priv chunks: Vec<Chunk>,
+}
+
+priv fn read_i16(data: [u8], at: u64) -> i16 fails { SkinError } {
+    if at + 2 > data.len() {
+        fail .Truncated
+    }
+    std.bytes.load_i16_le(data, at)
+}
+
+priv fn read_i32(data: [u8], at: u64) -> i32 fails { SkinError } {
+    if at + 4 > data.len() {
+        fail .Truncated
+    }
+    std.bytes.load_i32_le(data, at)
+}
+
+priv fn read_u32(data: [u8], at: u64) -> u32 fails { SkinError } {
+    if at + 4 > data.len() {
+        fail .Truncated
+    }
+    std.bytes.load_u32_le(data, at)
+}
+
+/// Write an `i16` little-endian at `at`, bit-exact for
+/// negative values too (chunk types/versions are read
+/// back verbatim on re-save).
+priv fn put_i16_le(mut out: Vec<u8>, at: u64, value: i16) {
+    out.put_u16_le(at, (value.to_i64() & 0xFFFF).to_u16())
+}
+
+priv fn put_i32_le(mut out: Vec<u8>, at: u64, value: i32) {
+    out.put_u32_le(at, (value.to_i64() & 0xFFFF_FFFF).to_u32())
+}
+
+pub fn SkinFile.parse(data: [u8]) -> SkinFile fails { SkinError } {
+    if read_u32(data, 0)? != MAGIC {
+        fail .IncorrectFormat
+    }
+    if read_i32(data, 4)? != VERSION {
+        fail .IncorrectVersion
+    }
+    let chunk_count = read_i32(data, 8)?
+    let table_offset = read_i32(data, 12)?
+    if chunk_count < 0 || chunk_count > MAX_CHUNKS || table_offset < 0 {
+        fail .CorruptChunkTable
+    }
+    let chunks: Vec<Chunk> = []
+    for i in 0..chunk_count.to_u64() {
+        let at = table_offset.to_u64() + i * 16
+        let chunk = Chunk {
+            chunk_type: read_i16(data, at)?,
+            version: read_i16(data, at + 2)?,
+            id: read_i32(data, at + 4)?,
+            size: read_i32(data, at + 8)?,
+            offset: read_i32(data, at + 12)?,
+            data: [],
+        }
+        if chunk.size < 0 || chunk.offset < 0 {
+            fail .CorruptChunk
+        }
+        let start = chunk.offset.to_u64()
+        let end = start + chunk.size.to_u64()
+        if end > data.len() {
+            fail .ChunkOutsideFile
+        }
+        chunk.data = data[start..end].to_vec()
+        chunks.push(move chunk)
+    }
+    // `to_bytes` rewrites the table at offset 16, so a
+    // payload overlapping the header/table region would
+    // be overwritten by (or overwrite) the table on
+    // re-save; overlapping payloads likewise clobber
+    // each other, and 100k chunks aliasing one payload
+    // would copy it 100k times. Duplicate ids make the
+    // mesh's colors reference ambiguous. All three are
+    // corrupt shapes no real .skin has — reject at parse
+    // instead of silently corrupting on save.
+    let table_end = 16 + chunks.len() * 16
+    let ranges: Vec<(u64, u64)> = []
+    let ids: Set<i32> = Set.new()
+    for chunk in chunks {
+        if !ids.insert(chunk.id) {
+            fail .DuplicateChunkId
+        }
+        let start = chunk.offset.to_u64()
+        let end = start + chunk.size.to_u64()
+        if chunk.size > 0 && start < table_end {
+            fail .ChunkOverlapsTable
+        }
+        ranges.push((start, end))
+    }
+    ranges.sort()
+    for i in 1..ranges.len() {
+        if ranges[i].0 < ranges[i - 1].1 {
+            fail .OverlappingChunks
+        }
+    }
+    let has_mesh = false
+    for chunk in chunks {
+        if chunk.chunk_type == CHUNK_MESH {
+            has_mesh = true
+        }
+    }
+    if !has_mesh {
+        fail .MeshChunkMissing
+    }
+    SkinFile { chunks }
+}
+
+priv fn SkinFile.mesh_index(file: SkinFile) -> u64 {
+    for i in 0..file.chunks.len() {
+        if file.chunks[i].chunk_type == CHUNK_MESH {
+            return i
+        }
+    }
+    0 // parse guarantees a mesh chunk
+}
+
+/// (vertex count, colors chunk id) from the mesh chunk
+/// header; the file's 0 id means "no colors chunk" and
+/// becomes `None`.
+priv fn SkinFile.mesh_info(
+    file: SkinFile,
+) -> (i32, Option<i32>) fails { SkinError } {
+    let mesh = file.chunks[file.mesh_index()].data.view_of()
+    let num_vertices = read_i32(mesh, 8)?
+    let colors_id = read_i32(mesh, 40)?
+    (num_vertices, if colors_id == 0 { .None } else { .Some(colors_id) })
+}
+
+/// Current hiding-group alpha byte, if a colors chunk
+/// exists. Any inconsistency (short mesh header, missing
+/// colors chunk, short colors chunk) reads as `None`,
+/// matching the Rust original.
+pub fn SkinFile.hiding_groups(file: SkinFile) -> Option<u8> {
+    let info: Option<(i32, Option<i32>)> = try file.mesh_info()
+    let colors_id = match info {
+        .Some((_, .Some(id))) => id,
+        _ => return .None,
+    }
+    for chunk in file.chunks {
+        if chunk.id == colors_id && chunk.chunk_type == CHUNK_COLORS {
+            let first: Option<u32> = try read_u32(chunk.data.view_of(), 24)
+            return match first {
+                .Some(word) => .Some((word >> 24).to_u8()),
+                .None => .None,
+            }
+        }
+    }
+    .None
+}
+
+/// Set the vertex-color alpha byte on every vertex (RGB
+/// preserved), generating a colors chunk first when the
+/// mesh has none.
+pub fn SkinFile.patch_hiding_groups(
+    mut file: SkinFile,
+    alpha: u8,
+) fails { SkinError } {
+    let (num_vertices, colors_id) = file.mesh_info()?
+    if num_vertices < 0 {
+        fail .CorruptVertexCount
+    }
+    let colors_id = match colors_id {
+        .Some(id) => id,
+        .None => return file.add_colors_chunk(num_vertices, alpha)?,
+    }
+    let needed = 24 + num_vertices.to_u64() * 4
+    for chunk in mut file.chunks {
+        if chunk.id == colors_id && chunk.chunk_type == CHUNK_COLORS {
+            if chunk.data.len() < needed {
+                fail .ColorsChunkTooSmall
+            }
+            // Alpha is the top byte of each little-endian
+            // RGBA word; RGB bytes stay untouched.
+            for vertex in 0..num_vertices.to_u64() {
+                chunk.data[24 + vertex * 4 + 3] = alpha
+            }
+            return
+        }
+    }
+    fail .ColorsChunkMissing
+}
+
+priv fn SkinFile.add_colors_chunk(
+    mut file: SkinFile,
+    num_vertices: i32,
+    alpha: u8,
+) fails { SkinError } {
+    // New chunk table entry shifts every payload by 16
+    // bytes. Validate/compute before mutating: a failure
+    // below must leave the file exactly as parsed.
+    let new_id = 0
+    let last_end = 0
+    for chunk in file.chunks {
+        if chunk.id > new_id {
+            new_id = chunk.id
+        }
+        // Checked i32 arithmetic, as in Rust: offsets and
+        // sizes are i32 in the file, and a shifted payload
+        // must still fit.
+        let shifted = chunk.offset.to_i64() + 16
+        if shifted > 2_147_483_647 {
+            fail .CorruptChunkOffset
+        }
+        let end = shifted + chunk.size.to_i64()
+        if end > 2_147_483_647 {
+            fail .CorruptChunkOffset
+        }
+        if end > last_end.to_i64() {
+            last_end = end.to_i32()
+        }
+    }
+    if new_id == 2_147_483_647 {
+        fail .CorruptChunkId
+    }
+    new_id += 1
+    // A lying vertex count must not turn into a multi-GB
+    // allocation: the generated chunk's size must fit the
+    // i32 size field before anything is allocated. (Rust
+    // additionally reserves fallibly; Blood has no
+    // fallible reserve, so an in-range-but-huge count can
+    // still exhaust memory where Rust would error.)
+    let data_len = 24 + num_vertices.to_u64() * 4
+    if data_len > 2_147_483_647 {
+        fail .CorruptVertexCount
+    }
+    let data: Vec<u8> = []
+    for value in [0i32, 3, num_vertices, 4, 0, 0] {
+        data.push_u32_le((value.to_i64() & 0xFFFF_FFFF).to_u32())
+    }
+    let rgba = 0x00FF_FFFF | (alpha.to_u32() << 24)
+    for _ in 0..num_vertices.to_u64() {
+        data.push_u32_le(rgba)
+    }
+    for chunk in mut file.chunks {
+        chunk.offset += 16 // checked above
+    }
+    file.chunks.push(Chunk {
+        chunk_type: CHUNK_COLORS,
+        version: 0x800,
+        id: new_id,
+        size: data_len.to_i32(),
+        offset: last_end,
+        data,
+    })
+    let mesh = file.mesh_index()
+    for i in 0..file.chunks.len() {
+        if i == mesh {
+            put_i32_le(mut file.chunks[i].data, 40, new_id)
+        }
+    }
+}
+
+/// Serialize back to `.skin` bytes: header, chunk table
+/// at offset 16, payloads at their recorded offsets,
+/// gaps zero-filled. Payloads keep the offsets parse
+/// recorded (shifted by 16 if a colors chunk was
+/// generated), so a parse→save round trip is byte-stable
+/// for files whose table already sat at offset 16.
+pub fn SkinFile.to_bytes(file: SkinFile) -> Vec<u8> {
+    let end = 16
+    for chunk in file.chunks {
+        let chunk_end = chunk.offset.to_u64() + chunk.size.to_u64()
+        if chunk_end > end {
+            end = chunk_end
+        }
+    }
+    let table_end = 16 + file.chunks.len() * 16
+    let out = Vec.zeroed_u8(if end > table_end { end } else { table_end })
+    out.put_u32_le(0, MAGIC)
+    put_i32_le(mut out, 4, VERSION)
+    // Chunk count is capped at parse (and grows by one),
+    // so it always fits the i32 field.
+    put_i32_le(mut out, 8, file.chunks.len().to_i32())
+    put_i32_le(mut out, 12, 16)
+    for i in 0..file.chunks.len() {
+        let chunk = file.chunks[i]
+        let at = 16 + i * 16
+        put_i16_le(mut out, at, chunk.chunk_type)
+        put_i16_le(mut out, at + 2, chunk.version)
+        put_i32_le(mut out, at + 4, chunk.id)
+        put_i32_le(mut out, at + 8, chunk.size)
+        put_i32_le(mut out, at + 12, chunk.offset)
+        out.copy_from_slice(
+            chunk.offset.to_u64(),
+            chunk.data.view_of(),
+            0,
+            chunk.data.len(),
+        )
+    }
+    out
+}
+
+/// Hiding-group checkboxes to alpha byte: a checked
+/// group is hidden, i.e. its bit is cleared (matches
+/// the original editor).
+pub fn groups_to_alpha(groups: [bool; 8]) -> u8 {
+    let alpha = 0xFF
+    for i in 0..8 {
+        if groups[i] {
+            alpha = alpha ^ (1 << i.to_u8()) // bit starts set; clear it
+        }
+    }
+    alpha
+}
+
+pub fn alpha_to_groups(alpha: u8) -> [bool; 8] {
+    let groups: [bool; 8] = [false; 8]
+    for i in 0..8 {
+        groups[i] = alpha & (1 << i.to_u8()) == 0
+    }
+    groups
+}

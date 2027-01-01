@@ -1,0 +1,373 @@
+/// Format/layout path helpers, ported from
+/// `crates/modforge-parse/src/paths.rs` in ModForge
+/// (Rust): the on-disk and in-pak spellings ModForge
+/// reads and writes (case-insensitive child lookup,
+/// canonical inner-path casing, staging namespace).
+/// App-level locations (config dir, game/mods folders)
+/// stay in core, which re-exports these in Rust.
+///
+/// Paths are `std.path.OsPath`, Blood's lossless byte
+/// path, matching Rust `PathBuf`/`OsStr`: non-UTF-8
+/// names survive round-trips. One gap: Blood's
+/// directory listing (`Fs.list_lossless`) takes a `str`
+/// directory, so a non-UTF-8 *parent* cannot be listed
+/// and the case-insensitive lookups fall back to the
+/// exact spelling there. Non-UTF-8 *children* of a
+/// UTF-8 parent are handled (see `existing_child_ci`).
+namespace modforge_parse.paths
+
+pub fn home_dir() -> std.path.OsPath needs { std.sys.Env } {
+    let var = if std.os.target() == .Windows { "USERPROFILE" } else { "HOME" }
+    match std.sys.Env.var_bytes(var) {
+        .Some(bytes) => std.path.OsPath.from_owned_bytes(move bytes),
+        .None => std.path.OsPath.new(),
+    }
+}
+
+/// Existing child of `parent` named `name`, matched
+/// case-insensitively when the exact name is absent (a
+/// mod shipped with `data/` or `localization/` on a
+/// case-sensitive filesystem must not grow a second
+/// `Data/` beside it). Falls back to `parent/name` when
+/// nothing matches, so not-yet-created paths keep their
+/// canonical spelling. No on-disk rename is ever implied
+/// by this lookup.
+pub fn existing_child_ci(
+    parent: std.path.OsPath,
+    name: str,
+) -> std.path.OsPath needs { std.sys.Fs } {
+    let exact = parent.join_str(name)
+    let exists = std.sys.Fs.exists_os(exact) catch { std.sys.IoError { .. } => false }
+    if exists {
+        return exact
+    }
+    let listing = list_children(parent) ?? return exact
+    let matches: Vec<std.path.OsPath> = []
+    for entry in listing.entries {
+        if std.text.eq_ignore_ascii_case(entry.name, name) {
+            matches.push(parent.join_str(entry.name))
+        }
+    }
+    // Rust compared the lossy spelling, so a non-UTF-8
+    // child can match a `name` containing U+FFFD.
+    for invalid in listing.invalid {
+        if std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(invalid), name) {
+            matches.push(parent.join(invalid))
+        }
+    }
+    matches.sort()
+    if matches.is_empty() { exact } else { matches[0].clone() }
+}
+
+/// Case-variant child folders of `folder` named `name`
+/// (`Data` beside `data` on a case-sensitive
+/// filesystem), canonical spelling first, then by path
+/// — the one home for the copies in mod load, row
+/// anchor and export, whose bool-only sort left the
+/// order of the non-canonical variants to read_dir
+/// order (load order differed by run). Empty when none
+/// exists.
+pub fn child_dirs_ci(
+    folder: std.path.OsPath,
+    name: str,
+) -> Vec<std.path.OsPath> needs { std.sys.Fs } {
+    let dirs: Vec<std.path.OsPath> = []
+    if list_children(folder) is .Some(listing) {
+        for entry in listing.entries {
+            if !std.text.eq_ignore_ascii_case(entry.name, name) {
+                continue
+            }
+            // Rust `Path::is_dir` follows symlinks, so a
+            // link to a folder counts; DirEntry kind alone
+            // would call it a symlink.
+            let child = folder.join_str(entry.name)
+            let is_dir = match entry.kind {
+                .Dir => true,
+                .Symlink => {
+                    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(child)
+                    stat is .Some(s) && s.kind == .Dir
+                }
+                _ => false,
+            }
+            if is_dir {
+                dirs.push(child)
+            }
+        }
+    }
+    // A non-UTF-8 child name can never byte-equal the
+    // UTF-8 `name` under ASCII case folding, so the
+    // listing's `invalid` names need no check here.
+    dirs.sort_by { (a: std.path.OsPath, b: std.path.OsPath) -> Ordering =>
+        let rank_a = !file_name_is(a, name)
+        let rank_b = !file_name_is(b, name)
+        if rank_a != rank_b {
+            if rank_a { .Greater } else { .Less }
+        } else {
+            std.bytes.cmp(a.view_of(), b.view_of())
+        }
+    }
+    dirs
+}
+
+/// Whether any case-variant child folder named `name`
+/// exists: `!child_dirs_ci(..).is_empty()` without
+/// collecting and sorting every match (existence probes
+/// in folder scans ran that per child).
+pub fn has_child_dir_ci(
+    folder: std.path.OsPath,
+    name: str,
+) -> bool needs { std.sys.Fs } {
+    let listing = list_children(folder) ?? return false
+    for entry in listing.entries {
+        if !std.text.eq_ignore_ascii_case(entry.name, name) {
+            continue
+        }
+        match entry.kind {
+            .Dir => return true,
+            .Symlink => {
+                let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(folder.join_str(entry.name))
+                if stat is .Some(s) && s.kind == .Dir {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Directory listing, or `None` when `folder` is not
+/// UTF-8 (Blood lists `str` directories only) or cannot
+/// be read — both are the Rust originals' fallback to
+/// "no matches".
+priv fn list_children(
+    folder: std.path.OsPath,
+) -> Option<std.os.DirListing> needs { std.sys.Fs } {
+    let dir = folder.to_str() catch { std.Malformed { .. } => return .None }
+    let listing: Option<std.os.DirListing> = try std.sys.Fs.list_lossless(dir)
+    listing
+}
+
+priv fn file_name_is(path: std.path.OsPath, name: str) -> bool {
+    let want: [u8] = name
+    match path.file_name() {
+        .Some(found) => found == want,
+        .None => false,
+    }
+}
+
+/// Canonical casing for a pak inner path: known KCD2
+/// directory segments get their vanilla spelling
+/// (`libs/tables` -> `Libs/Tables`,
+/// `libs/ui/textures/icons` -> `Libs/UI/Textures/Icons`),
+/// everything else — unknown directories and the file
+/// name itself — is verbatim. Lookup everywhere stays
+/// case-insensitive; this only decides what ModForge
+/// *writes*.
+pub fn canonical_inner_path(inner: str) -> str {
+    let parts = split_segments(inner)
+    let out = ""
+    let parent = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            out.push("/")
+        }
+        let part = parts[i].clone()
+        // The last segment is the file name: verbatim.
+        if i + 1 == parts.len() {
+            out.push(part)
+        } else {
+            out.push(canonical_segment(parent, part) ?? part)
+        }
+        parent = part
+    }
+    out
+}
+
+/// Segments split on either separator, empty segments
+/// kept (`libs//tables` stays three segments).
+priv fn split_segments(inner: str) -> Vec<str> {
+    let bytes: [u8] = inner
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            parts.push(inner[start..i].clone())
+            start = i + 1
+        }
+    }
+    parts.push(inner[start..].clone())
+    parts
+}
+
+/// (parent segment, segment) -> canonical, both matched
+/// case-insensitively; "" parent = pak root. Context
+/// matters: a bare `tables/` folder is not `Libs/Tables`.
+priv const SEGMENTS: [(str, str, str); 28] = [
+    ("", "libs", "Libs"),
+    ("", "scripts", "Scripts"),
+    ("", "localization", "Localization"),
+    ("", "data", "Data"),
+    ("", "objects", "Objects"),
+    ("", "animations", "Animations"),
+    ("", "sounds", "Sounds"),
+    ("", "music", "Music"),
+    ("", "levels", "Levels"),
+    ("data", "libs", "Libs"),
+    ("data", "scripts", "Scripts"),
+    ("data", "objects", "Objects"),
+    ("data", "animations", "Animations"),
+    ("data", "sounds", "Sounds"),
+    ("data", "music", "Music"),
+    ("data", "localization", "Localization"),
+    ("libs", "tables", "Tables"),
+    ("libs", "ui", "UI"),
+    ("libs", "flownodes", "FlowNodes"),
+    ("libs", "storm", "Storm"),
+    ("ui", "textures", "Textures"),
+    ("textures", "icons", "Icons"),
+    ("scripts", "mods", "Mods"),
+    ("scripts", "entities", "Entities"),
+    ("scripts", "quests", "Quests"),
+    ("animations", "mannequin", "Mannequin"),
+    ("mannequin", "adb", "ADB"),
+    ("localization", "dialog", "Dialog"),
+]
+
+priv fn canonical_segment(parent: str, part: str) -> Option<str> {
+    // Parent identity as the old lowercased-parent
+    // compare saw it. A non-ASCII parent goes through
+    // full Unicode lowercasing (`tur\u{212a}ish` is the
+    // Turkish folder: KELVIN SIGN lowercases to `k`),
+    // exactly as the Rust original.
+    let parent_lower = if is_ascii(parent) { parent } else { std.text.lower(parent) }
+    for (want_parent, lower, canonical) in SEGMENTS {
+        if parent_is(parent_lower, want_parent)
+            && std.text.eq_ignore_ascii_case(part, lower)
+        {
+            return .Some(canonical.clone())
+        }
+    }
+    // A localization folder under any parent
+    // (`Data/localization/…`, nested copies).
+    if std.text.eq_ignore_ascii_case(part, "localization") {
+        return .Some("Localization")
+    }
+    // Localization/<Language>/Dialog and
+    // Localization/<Language>_xml/…: the language
+    // identity canonicalizes (`english_xml` ->
+    // `English_xml`) however it was authored.
+    if parent_is(parent_lower, "localization") {
+        let (stem, suffix) = strip_xml_suffix(part)
+        if language_pak_stem(stem) is .Some(pak_stem) {
+            return .Some("${pak_stem}${suffix}")
+        }
+    }
+    // Dialog directly under a language folder. ASCII
+    // parents borrow the original casing, so the `_xml`
+    // strip is case-insensitive (the old parent was
+    // fully lowercased).
+    if std.text.eq_ignore_ascii_case(part, "dialog") {
+        let (parent_stem, _) = strip_xml_suffix(parent_lower)
+        for language in modforge_parse.language.Language.valid() {
+            if parent_is(parent_lower, language.pak_stem())
+                || parent_is(parent_stem, language.pak_stem())
+            {
+                return .Some("Dialog")
+            }
+        }
+    }
+    .None
+}
+
+/// `want` is always ASCII, so this is the old
+/// `lowercased_parent == want` for ASCII parents and
+/// for already-lowercased non-ASCII ones alike.
+priv fn parent_is(parent_lower: str, want: str) -> bool {
+    std.text.eq_ignore_ascii_case(parent_lower, want)
+}
+
+priv fn is_ascii(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes {
+        if b >= 128 {
+            return false
+        }
+    }
+    true
+}
+
+/// Split a trailing `_xml` (any case) off `part`;
+/// `(part, "")` when there is none. A suffix starting
+/// mid-character is no suffix, as in Rust's `str::get`.
+priv fn strip_xml_suffix(part: str) -> (str, str) {
+    if part.len() >= 4 && part.is_char_boundary(part.len() - 4) {
+        let tail = part[part.len() - 4..]
+        if std.text.eq_ignore_ascii_case(tail, "_xml") {
+            return (part[..part.len() - 4].clone(), "_xml")
+        }
+    }
+    (part.clone(), "")
+}
+
+/// Canonical stem for a vanilla pak (`tables` ->
+/// `Tables`, `ipl_gamedata` -> `IPL_GameData`); `None`
+/// for non-vanilla stems, which keep their own spelling.
+pub fn canonical_pak_stem(stem: str) -> Option<str> {
+    // The loose-files pak is lowercase in the wild and
+    // in every ModForge export so far; keep it.
+    let vanilla: [(str, str); 10] = [
+        ("tables", "Tables"),
+        ("ipl_gamedata", "IPL_GameData"),
+        ("ipl_textures", "IPL_Textures"),
+        ("scripts", "Scripts"),
+        ("animations", "Animations"),
+        ("textures", "Textures"),
+        ("sounds", "Sounds"),
+        ("shaders", "Shaders"),
+        ("music", "Music"),
+        ("data", "data"),
+    ]
+    for (lower, canonical) in vanilla {
+        if std.text.eq_ignore_ascii_case(stem, lower) {
+            return .Some(canonical.clone())
+        }
+    }
+    .None
+}
+
+/// Export staging, Data-relative or pak-inner
+/// namespace: `_stage/<pak-stem>/<inner>`. The one home
+/// for the staging decision — substring/component
+/// copies of it silently dropped shipped files
+/// (`Data/x_stage.pak` from backups,
+/// `Data/Scripts/_stage/*.lua` from
+/// validate/conflicts/export-as/merge) and let
+/// `Data/_STAGE/` leak through case-sensitive copies. A
+/// `_stage` folder anywhere else (nested under
+/// `Scripts/`, under `Localization/`, a Sound Framework
+/// pack) is shipped content, not staging.
+pub fn is_stage_inner(inner: str) -> bool {
+    modforge_parse.util.starts_with_ignore_case(inner, "_stage/")
+}
+
+/// `is_stage_inner` for a mod-relative path
+/// (`Data/_stage/…`).
+pub fn is_stage_rel(rel: str) -> bool {
+    modforge_parse.util.starts_with_ignore_case(rel, "data/") && is_stage_inner(rel[5..])
+}
+
+/// Pak stem for any identity spelling a folder may
+/// carry: constant, English name, display name, pak
+/// stem or ISO code, case-insensitive, with
+/// `_`/`-`/parentheses treated as spaces
+/// (`CHINESE_SIMPLIFIED`, `chinese traditional`,
+/// `Čeština`, `en`). The identity home is
+/// `modforge_parse.language`; this is the paths-local
+/// name for its pak-stem projection.
+priv fn language_pak_stem(name: str) -> Option<str> {
+    match modforge_parse.language.Language.from_any(name) {
+        .Some(language) => .Some(language.pak_stem()),
+        .None => .None,
+    }
+}

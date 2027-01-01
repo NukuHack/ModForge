@@ -1,0 +1,1062 @@
+/// Item validation against the game's own `item.xsd` +
+/// vanilla value ranges (`ItemCatalog`, `ItemValidator`,
+/// `FieldInfo`), ported from
+/// `crates/modforge-parse/src/catalog.rs` in ModForge
+/// (Rust).
+///
+/// Ported: `XsdType`, `NumericKind`, `NumericInfo`,
+/// `AttrSpec`, `VanillaItem`, `ItemCatalog` (schema/item
+/// storage, XSD + table ingestion, numeric inference,
+/// lookups), `field_info`/`FieldInfo`, `Severity`,
+/// `Check`, `Issue`, `validate_item`, `validate_mod`, and
+/// the entry-name classification inside Rust's `load`
+/// (`path_eq`, `is_item_table`).
+///
+/// `ItemCatalog.load(game_dir)` reads `Data/Tables.pak`
+/// via the `pak` port (only `item.xsd` + item tables are
+/// decompressed) and parses via the `xml` port; its pure
+/// core is `ItemCatalog.from_entries` below. Failures
+/// keep Rust's exact text (`Tables.pak not found in …`,
+/// `item.xsd is missing from Tables.pak`, the `Parse`
+/// error for a malformed XSD).
+///
+/// `from_entries` is the pure core of `load`: entries
+/// in, catalog out, parsing via `xml.parse` (the parser
+/// is a parameter so tests can feed fixture documents
+/// without a pak).
+///
+/// Deliberately local adaptations:
+/// - `Check`'s display names were a `const_enum`
+///   `VariantName` derive in Rust; Blood has no user
+///   derives, so `Check.name` is the hand-written table.
+/// - Rust `Option<&ItemCatalog>` in `validate_item`
+///   becomes two functions: `validate_item` (catalog
+///   present) and `validate_item_no_catalog` (the exact
+///   `GameData` error Rust returns for `None`).
+/// - Lookups return clones where Rust returns references
+///   (`item`, `by_name`, `schema`, `spec`): Blood views
+///   cannot escape the borrow, values are identical.
+namespace modforge_parse.catalog
+
+/// The `type` an XSD attribute declares. Only
+/// boolean/NCName change validation; anything else is
+/// `Other` (the name itself is never read), and a spec
+/// extended from vanilla data (not in the XSD) has no
+/// declared type at all — that was an empty-string
+/// sentinel before.
+@derive(Copy, Eq, Show)
+pub enum XsdType {
+    Undeclared,
+    Boolean,
+    NcName,
+    Other,
+}
+
+priv fn xsd_type_parse(raw: Option<str>) -> XsdType {
+    match raw {
+        .None => .Undeclared,
+        .Some(t) => {
+            // Rust `trim_start_matches("xs:")` strips the
+            // prefix repeatedly, not once.
+            let stripped = t
+            while stripped.starts_with("xs:") {
+                stripped = stripped[3..]
+            }
+            match stripped {
+                "boolean" => .Boolean,
+                "NCName" => .NcName,
+                _ => .Other,
+            }
+        }
+    }
+}
+
+/// Whether every vanilla value is a whole number or any
+/// number.
+@derive(Copy, Eq, Show)
+pub enum NumericKind {
+    Int,
+    Float,
+}
+
+/// Inferred from vanilla values: kind and observed range
+/// together — a kind without a range (or vice versa) is
+/// unrepresentable.
+@derive(Copy, Show)
+pub struct NumericInfo {
+    pub kind: NumericKind,
+    pub lo: f64,
+    pub hi: f64,
+}
+
+pub struct AttrSpec {
+    pub name: str = "",
+    pub xsd_type: XsdType = .Undeclared,
+    pub required: bool = false,
+    /// `.Some` when every vanilla value is numeric.
+    pub numeric: Option<NumericInfo> = .None,
+}
+
+pub struct VanillaItem {
+    pub guid: str,
+    pub tag: str,
+    /// `.None` = the row has no (or an empty) `Name`.
+    pub name: Option<str>,
+    pub attrs: std.OrderedMap<str, str>,
+}
+
+pub struct ItemCatalog {
+    schemas: std.OrderedMap<str, Vec<AttrSpec>> =
+        std.OrderedMap.new<str, Vec<AttrSpec>>(),
+    /// tag -> attr name -> index into `schemas[tag]`
+    /// (first spec wins, matching the old linear `find`).
+    /// Per-attr linear spec scans ran for every vanilla
+    /// row at load (extending the schema) and every
+    /// validated attribute.
+    spec_index: std.OrderedMap<str, std.OrderedMap<str, u64>> =
+        std.OrderedMap.new<str, std.OrderedMap<str, u64>>(),
+    by_guid: std.OrderedMap<str, VanillaItem> =
+        std.OrderedMap.new<str, VanillaItem>(),
+    /// lowercased name -> guid
+    by_name: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>(),
+}
+
+pub fn ItemCatalog.new() -> ItemCatalog {
+    ItemCatalog {}
+}
+
+/// Case/slash-insensitive path compare without allocating
+/// a normalized copy of every entry name in the pak
+/// (`\` in `n` counts as `/`).
+pub fn path_eq(n: str, target: str) -> bool {
+    let a: [u8] = n
+    let b: [u8] = target
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if !(a[i] == '\\' && b[i] == '/')
+            && std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i])
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a pak entry name is an item table:
+/// `libs/tables/item/item.xml` or `item__*.xml` under
+/// that folder (case/slash-insensitive).
+pub fn is_item_table(n: str) -> bool {
+    let prefix = "libs/tables/item/"
+    if n.len() <= prefix.len()
+        || !path_eq(n[..prefix.len()], prefix)
+        || !modforge_parse.util.ends_with_ignore_case(n, ".xml")
+    {
+        return false
+    }
+    // File name after the last `/` or `\`.
+    let bytes: [u8] = n
+    let start = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            start = i + 1
+        }
+    }
+    let file = n[start..]
+    let stem = file[..file.len() - 4]
+    if std.text.eq_ignore_ascii_case(stem, "item") {
+        return true
+    }
+    stem.len() >= 6 && std.text.eq_ignore_ascii_case(stem[..6], "item__")
+}
+
+/// The pure core of Rust's `ItemCatalog::load` (see
+/// module docs): `entries` is what
+/// `read_entries_filtered` would return for the whole
+/// pak (filtering is redone here, so passing every entry
+/// is also correct), `parse_xml` is `xml::parse`.
+pub fn ItemCatalog.from_entries(
+    entries: Vec<modforge_parse.pak.PakEntry>,
+    parse_xml: [u8] -> Option<modforge_parse.xml.XmlNode>,
+) -> ItemCatalog fails { modforge_parse.error.Error } {
+    let xsd_entry: Option<modforge_parse.pak.PakEntry> = .None
+    let tables: Vec<modforge_parse.pak.PakEntry> = []
+    for entry in entries {
+        if path_eq(entry.name, "libs/tables/item/item.xsd") {
+            if xsd_entry.is_none() {
+                xsd_entry = .Some(entry.clone())
+            }
+        }
+        if is_item_table(entry.name) {
+            tables.push(entry.clone())
+        }
+    }
+    let xsd = match xsd_entry {
+        .Some(e) => e,
+        .None => fail modforge_parse.error.Error.msg(
+            "item.xsd is missing from Tables.pak",
+        ),
+    }
+    let catalog = ItemCatalog.new()
+    let xsd_root = match parse_xml(xsd.data) {
+        .Some(root) => root,
+        .None => fail modforge_parse.error.Error.Parse {
+            file: "item.xsd",
+            detail: "not readable: malformed XML",
+        },
+    }
+    catalog.parse_xsd(xsd_root)
+    tables.sort_by { (a: modforge_parse.pak.PakEntry, b: modforge_parse.pak.PakEntry) -> Ordering =>
+        a.name.cmp(b.name)
+    }
+    for table in tables {
+        match parse_xml(table.data) {
+            .Some(root) => catalog.parse_table(root),
+            .None => {}
+        }
+    }
+    catalog.infer_numeric()
+    catalog
+}
+
+/// Load the catalog from `<game_dir>/Data/Tables.pak`.
+/// Only the XSD + item tables are decompressed, not all
+/// of Tables.pak.
+pub fn ItemCatalog.load(
+    game_dir: str,
+) -> ItemCatalog needs { std.sys.Fs }
+    fails { modforge_parse.error.Error }
+{
+    let pak_path = join_path(join_path(game_dir, "Data"), "Tables.pak")
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(
+        std.path.OsPath.from_str(pak_path),
+    )
+    if !(stat is .Some(meta) && meta.kind == .File) {
+        fail modforge_parse.error.Error.msg(
+            "Tables.pak not found in ${game_dir}",
+        )
+    }
+    let entries = modforge_parse.pak.read_entries_filtered(
+        pak_path,
+        { name =>
+            path_eq(name, "libs/tables/item/item.xsd")
+                || is_item_table(name)
+        },
+    ) catch { e => fail pak_error_to_error(e) }
+    ItemCatalog.from_entries(entries, { bytes =>
+        modforge_parse.xml.parse(bytes)
+    })?
+}
+
+/// `PakError` into the shared `Error` vocabulary (the
+/// Rust code propagated `crate::pak` failures as
+/// `Error` directly).
+priv fn pak_error_to_error(
+    move e: modforge_parse.pak.PakError,
+) -> modforge_parse.error.Error {
+    match e {
+        .Io { error } =>
+            modforge_parse.error.Error.Io { error: error.clone() },
+        .Msg { message } =>
+            modforge_parse.error.Error.Msg { message: message.clone() },
+        .Zip { message } =>
+            modforge_parse.error.Error.Zip { message: message.clone() },
+        .UnsafePath { name } =>
+            modforge_parse.error.Error.UnsafePath { name: name.clone() },
+        .LimitExceeded { detail } =>
+            modforge_parse.error.Error.LimitExceeded {
+                detail: detail.clone(),
+            },
+        .Cancelled { detail } =>
+            modforge_parse.error.Error.Cancelled {
+                detail: detail.clone(),
+            },
+        .DiskSpace { what, needed, free, path } =>
+            modforge_parse.error.Error.DiskSpace {
+                what: what.clone(),
+                needed: needed,
+                free: free,
+                path: std.path.OsPath.from_str(path),
+            },
+    }
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir.is_empty() {
+        name.clone()
+    } else if dir.ends_with("/") {
+        "${dir}${name}"
+    } else {
+        "${dir}/${name}"
+    }
+}
+
+/// Ingest a parsed `item.xsd` document. In Rust this
+/// takes the raw bytes and parses; here the document
+/// arrives parsed (the malformed-XML
+/// error is raised in `from_entries`, same text).
+pub fn ItemCatalog.parse_xsd(mut catalog: ItemCatalog, root: modforge_parse.xml.XmlNode) {
+    for element in root.children {
+        if !element.tag.ends_with("element") {
+            continue
+        }
+        let name = match element.attr("name") {
+            .Some(n) => n,
+            .None => continue,
+        }
+        if name == "database" || name == "ItemClasses" {
+            continue
+        }
+        let complex: Option<modforge_parse.xml.XmlNode> = .None
+        for child in element.children {
+            if child.tag.ends_with("complexType") {
+                complex = .Some(child.clone())
+                break
+            }
+        }
+        let complex = match complex {
+            .Some(c) => c,
+            .None => continue,
+        }
+        let specs: Vec<AttrSpec> = []
+        for attr in complex.children {
+            if !attr.tag.ends_with("attribute") {
+                continue
+            }
+            let attr_name = match attr.attr("name") {
+                .Some(n) => n,
+                .None => continue,
+            }
+            specs.push(AttrSpec {
+                name: attr_name,
+                xsd_type: xsd_type_parse(attr.attr("type")),
+                required: attr.attr("use") == .Some("required"),
+                numeric: .None,
+            })
+        }
+        if !specs.is_empty() {
+            let index = std.OrderedMap.new<str, u64>()
+            for i in 0..specs.len() {
+                if !index.contains(specs[i].name) {
+                    index.insert(specs[i].name.clone(), i)
+                }
+            }
+            catalog.spec_index.insert(name.clone(), move index)
+            catalog.schemas.insert(name, move specs)
+        }
+    }
+}
+
+/// Ingest one parsed item table document: extend schemas
+/// with attributes vanilla uses but the XSD omits, and
+/// index rows by guid/name (first occurrence wins).
+pub fn ItemCatalog.parse_table(mut catalog: ItemCatalog, root: modforge_parse.xml.XmlNode) {
+    let classes: Option<modforge_parse.xml.XmlNode> = .None
+    for child in root.children {
+        if child.tag == "ItemClasses" {
+            classes = .Some(child.clone())
+            break
+        }
+    }
+    let classes = match classes {
+        .Some(c) => c,
+        .None => return,
+    }
+    for row in classes.children {
+        let id = match row.attr("Id") {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let guid = rust_lowercase(id)
+        let attrs = std.OrderedMap.new<str, str>()
+        for (n, v) in row.attrs {
+            attrs.insert(n.clone(), v.clone())
+        }
+        let name: Option<str> = match row.attr("Name") {
+            .Some(n) if !n.is_empty() => .Some(n),
+            _ => .None,
+        }
+        // Extend schema with attributes vanilla uses but
+        // XSD omits, via the spec index (a linear scan of
+        // the specs per attribute per row was
+        // O(rows x attrs x specs) at catalog load).
+        if !catalog.schemas.contains(row.tag) {
+            catalog.schemas.insert(row.tag.clone(), [])
+            catalog.spec_index.insert(
+                row.tag.clone(),
+                std.OrderedMap.new<str, u64>(),
+            )
+        }
+        let specs = catalog.schemas.get_cloned(row.tag) ?? []
+        let index = catalog.spec_index.get_cloned(row.tag)
+            ?? std.OrderedMap.new<str, u64>()
+        for attr_name in attrs.keys() {
+            if !index.contains(attr_name) {
+                index.insert(attr_name.clone(), specs.len())
+                specs.push(AttrSpec { name: attr_name.clone() })
+            }
+        }
+        catalog.spec_index.insert(row.tag.clone(), move index)
+        catalog.schemas.insert(row.tag.clone(), move specs)
+        match name {
+            .Some(n) => {
+                let key = rust_lowercase(n)
+                if !catalog.by_name.contains(key) {
+                    catalog.by_name.insert(key, guid.clone())
+                }
+            }
+            .None => {}
+        }
+        if !catalog.by_guid.contains(guid) {
+            catalog.by_guid.insert(
+                guid.clone(),
+                VanillaItem {
+                    guid,
+                    tag: row.tag.clone(),
+                    name,
+                    attrs: move attrs,
+                },
+            )
+        }
+    }
+}
+
+/// Infer numeric kind/range per spec from vanilla
+/// values: a spec is numeric when every observed value
+/// parses as a finite double; float when any spelling
+/// carries `.`/`e`/`E`. Boolean specs never infer.
+pub fn ItemCatalog.infer_numeric(mut catalog: ItemCatalog) {
+    // One pass aggregating (lo, hi, is_float,
+    // all_numeric) per (tag, attr); no observed-value
+    // lists are materialized. Min/max/OR over finite
+    // values are order-independent, so no guid sort is
+    // needed for a stable result.
+    let agg = std.OrderedMap.new<
+        str,
+        std.OrderedMap<str, NumericAgg>,
+    >()
+    for item in catalog.by_guid.values() {
+        for (n, v) in item.attrs.entries() {
+            let per_tag = agg.get_cloned(item.tag)
+                ?? std.OrderedMap.new<str, NumericAgg>()
+            let entry = per_tag.get_cloned(n) ?? NumericAgg {
+                lo: std.f64.INFINITY,
+                hi: std.f64.NEG_INFINITY,
+                is_float: false,
+                all_numeric: true,
+            }
+            if entry.all_numeric {
+                match modforge_parse.util.parse_double(v) {
+                    .Some(d) if std.f64.is_finite(d) => {
+                        entry.lo = std.f64.min(entry.lo, d)
+                        entry.hi = std.f64.max(entry.hi, d)
+                        entry.is_float = entry.is_float
+                            || v.contains(".")
+                            || v.contains("e")
+                            || v.contains("E")
+                    }
+                    _ => entry.all_numeric = false,
+                }
+                per_tag.insert(n.clone(), entry)
+                agg.insert(item.tag.clone(), move per_tag)
+            }
+        }
+    }
+    for (tag, specs) in catalog.schemas.entries() {
+        let updated = specs.clone()
+        for i in 0..updated.len() {
+            if updated[i].xsd_type == .Boolean {
+                continue
+            }
+            let found = match agg.get_view(tag) {
+                .Some(per_tag) => per_tag.get_cloned(updated[i].name),
+                .None => Option<NumericAgg>.None,
+            }
+            match found {
+                .Some(a) if a.all_numeric => {
+                    updated[i].numeric = .Some(NumericInfo {
+                        kind: if a.is_float { .Float } else { .Int },
+                        lo: a.lo,
+                        hi: a.hi,
+                    })
+                }
+                _ => {}
+            }
+        }
+        catalog.schemas.insert(tag.clone(), move updated)
+    }
+}
+
+@derive(Copy)
+priv struct NumericAgg {
+    lo: f64,
+    hi: f64,
+    is_float: bool,
+    all_numeric: bool,
+}
+
+/// Vanilla item by GUID (case-insensitive: stored keys
+/// are lowercased, the lookup key is folded the same
+/// way Rust's `lowercase_cow` + `to_lowercase` did).
+pub fn ItemCatalog.item(
+    catalog: ItemCatalog,
+    guid: str,
+) -> Option<VanillaItem> {
+    catalog.by_guid.get_cloned(rust_lowercase(guid))
+}
+
+/// Vanilla item by internal name (case-insensitive).
+pub fn ItemCatalog.by_name(
+    catalog: ItemCatalog,
+    name: str,
+) -> Option<VanillaItem> {
+    match catalog.by_name.get_cloned(rust_lowercase(name)) {
+        .Some(guid) => catalog.by_guid.get_cloned(guid),
+        .None => .None,
+    }
+}
+
+/// Attribute specs for an item tag, in schema order
+/// (XSD order, then vanilla-only extensions in first-seen
+/// order). `.None` = not an item type of this version.
+pub fn ItemCatalog.schema(
+    catalog: ItemCatalog,
+    tag: str,
+) -> Option<Vec<AttrSpec>> {
+    catalog.schemas.get_cloned(tag)
+}
+
+/// One attribute's spec by tag + name, via the index.
+pub fn ItemCatalog.spec(
+    catalog: ItemCatalog,
+    tag: str,
+    attr: str,
+) -> Option<AttrSpec> {
+    let index = match catalog.spec_index.get_view(tag) {
+        .Some(per_tag) => per_tag.get_cloned(attr),
+        .None => Option<u64>.None,
+    }
+    match index {
+        .Some(i) => match catalog.schemas.get_cloned(tag) {
+            .Some(specs) if i < specs.len() => .Some(specs[i].clone()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// Number of vanilla items in the catalog.
+pub fn ItemCatalog.size(catalog: ItemCatalog) -> u64 {
+    catalog.by_guid.len()
+}
+
+// ── FieldInfo ─────────────────────────────────────────────────────────────
+
+pub struct FieldInfo {
+    /// `.None` = no curated label; fall back to the
+    /// attribute name via `FieldInfo.label_or`.
+    pub label: Option<str>,
+    pub group: str,
+    pub help: Option<str>,
+    pub scale: f64,
+    pub unit: Option<str>,
+}
+
+/// Curated editor metadata for an attribute, from the
+/// `FIELD_INFO` data table; unknown attributes get the
+/// `Other` group, scale 1, no label/help/unit. Rust
+/// builds a hash index once (`OnceLock`); the table has
+/// 56 rows with unique attributes, so a linear scan
+/// returns the identical row.
+pub fn field_info(attribute: str) -> FieldInfo {
+    for entry in modforge_parse.data_tables.FIELD_INFO {
+        if entry.attribute == attribute {
+            return FieldInfo {
+                label: .Some(entry.label.clone()),
+                group: entry.group.clone(),
+                help: entry.help.clone(),
+                scale: entry.scale,
+                unit: entry.unit.clone(),
+            }
+        }
+    }
+    FieldInfo {
+        label: .None,
+        group: "Other",
+        help: .None,
+        scale: 1.0,
+        unit: .None,
+    }
+}
+
+pub fn FieldInfo.label_or(info: FieldInfo, attribute: str) -> str {
+    match info.label {
+        .Some(label) => label.clone(),
+        .None => attribute.clone(),
+    }
+}
+
+// ── Validator ─────────────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// Which validation check produced an issue (was a magic
+/// string compared/printed verbatim; the set is closed).
+@derive(Copy, Eq, Show)
+pub enum Check {
+    GameData,
+    ItemType,
+    Guid,
+    Name,
+    Override,
+    Attribute,
+    Required,
+    Value,
+    Balance,
+    Duplicate,
+    Manifest,
+}
+
+/// Display name, hand-written where Rust used the
+/// `const_enum::VariantName` derive (see module docs).
+pub fn Check.name(check: Check) -> str {
+    match check {
+        .GameData => "Game data",
+        .ItemType => "Item type",
+        .Guid => "GUID",
+        .Name => "Name",
+        .Override => "Override",
+        .Attribute => "Attribute",
+        .Required => "Required",
+        .Value => "Value",
+        .Balance => "Balance",
+        .Duplicate => "Duplicate",
+        .Manifest => "Manifest",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Issue {
+    pub severity: Severity,
+    pub check: Check,
+    pub message: str,
+    pub attribute: Option<str>,
+}
+
+priv fn issue_error(
+    check: Check,
+    move message: str,
+    attribute: Option<str>,
+) -> Issue {
+    Issue { severity: .Error, check, message, attribute: attribute.clone() }
+}
+
+priv fn issue_warning(
+    check: Check,
+    move message: str,
+    attribute: Option<str>,
+) -> Issue {
+    Issue { severity: .Warning, check, message, attribute: attribute.clone() }
+}
+
+/// `[Check] message`, byte-identical to Rust's
+/// `Display for Issue`.
+pub fn Issue.display(issue: Issue) -> str {
+    "[${issue.check.name()}] ${issue.message}"
+}
+
+priv fn is_canonical_guid(s: str) -> bool {
+    let parts = s.split("-")
+    let lengths: [u64; 5] = [8, 4, 4, 4, 12]
+    if parts.len() != 5 {
+        return false
+    }
+    for i in 0..5 {
+        let part = parts[i]
+        if part.len() != lengths[i] {
+            return false
+        }
+        let bytes: [u8] = part
+        for b in bytes {
+            if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn is_ncname(s: str) -> bool {
+    let bytes: [u8] = s
+    if bytes.is_empty() {
+        return false
+    }
+    let first = bytes[0]
+    if !(first >= 'a' && first <= 'z')
+        && !(first >= 'A' && first <= 'Z')
+        && first != '_'
+    {
+        return false
+    }
+    for b in bytes {
+        if !(b >= 'a' && b <= 'z')
+            && !(b >= 'A' && b <= 'Z')
+            && !(b >= '0' && b <= '9')
+            && b != '_'
+            && b != '.'
+            && b != '-'
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Rust `fmt_bound`: integral values as integers
+/// (saturating `as i64`, infinities included), anything
+/// else in Rust `f64` Display form (shortest round-trip,
+/// never exponent notation — Blood's own float `Show`
+/// writes `1e-5`, Rust writes `0.00001`, so the exponent
+/// form is expanded back to decimal here).
+priv fn fmt_bound(d: f64) -> str {
+    if std.f64.is_nan(d) {
+        return "NaN"
+    }
+    if d == std.f64.round(d) {
+        return "${d.to_i64()}"
+    }
+    expand_exponent("${d}")
+}
+
+/// `1.23e-7` -> `0.000000123`, `1.5e3` -> `1500`;
+/// strings without an exponent pass through unchanged.
+priv fn expand_exponent(s: str) -> str {
+    let epos: Option<u64> = try s.find("e")
+    let epos = match epos {
+        .Some(i) => i,
+        .None => return s.clone(),
+    }
+    let mantissa = s[..epos]
+    let parsed_exp: Option<i64> = try std.num.parse_i64(s[epos + 1..])
+    let exp = match parsed_exp {
+        .Some(v) => v,
+        .None => return s.clone(),
+    }
+    let negative = mantissa.starts_with("-")
+    let digits = ""
+    let frac_digits: i64 = 0
+    let seen_dot = false
+    let bytes: [u8] = mantissa
+    for b in bytes {
+        if b == '.' {
+            seen_dot = true
+        } else if b >= '0' && b <= '9' {
+            digits.push_byte(b)
+            if seen_dot {
+                frac_digits += 1
+            }
+        }
+    }
+    // Decimal point sits after `point` digits.
+    let point = digits.len().to_i64() - frac_digits + exp
+    let out = if negative { "-" } else { "" }
+    if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() {
+            out.push("0")
+        }
+        out.push(digits)
+    } else if point >= digits.len().to_i64() {
+        out.push(digits)
+        for _ in 0..(point - digits.len().to_i64()).to_u64() {
+            out.push("0")
+        }
+    } else {
+        out.push(digits[..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..])
+    }
+    out
+}
+
+/// The exact issue Rust's `validate_item` returns when
+/// the catalog is `None` (game data unavailable).
+pub fn validate_item_no_catalog() -> Vec<Issue> {
+    [
+        issue_error(
+            .GameData,
+            "Game data is not available. Set the KCD2 install folder in Settings.",
+            .None,
+        ),
+    ]
+}
+
+/// Validate one item row (`tag` + ordered attributes)
+/// against the catalog. Issue order is Rust's: item
+/// type, GUID, name shape, override/name clash, unknown
+/// attributes (attribute order), missing required
+/// (schema order), then per-attribute value checks
+/// (attribute order; `Id`/`Name` skipped there).
+pub fn validate_item(
+    tag: str,
+    attrs: std.OrderedMap<str, str>,
+    catalog: ItemCatalog,
+) -> Vec<Issue> {
+    let schema = match catalog.schema(tag) {
+        .Some(s) => s,
+        .None => return [
+            issue_error(
+                .ItemType,
+                "'${tag}' is not an item type of this game version.",
+                .None,
+            ),
+        ],
+    }
+    let issues: Vec<Issue> = []
+    let guid = attrs.get_cloned("Id") ?? ""
+    let name = attrs.get_cloned("Name") ?? ""
+    if !is_canonical_guid(guid) {
+        issues.push(issue_error(
+            .Guid,
+            "'${guid}' is not a canonical lowercase GUID.",
+            .Some("Id"),
+        ))
+    }
+    if !name.is_empty() && !is_ncname(name) {
+        issues.push(issue_error(
+            .Name,
+            "Internal name '${name}' may only contain letters, digits, '_', '-' and '.'.",
+            .Some("Name"),
+        ))
+    }
+    match catalog.item(guid) {
+        .Some(vanilla) if vanilla.tag != tag => {
+            issues.push(issue_error(
+                .Override,
+                "The original item is a ${vanilla.tag}, not a ${tag}.",
+                .Some("Id"),
+            ))
+        }
+        .None if !name.is_empty() => {
+            match catalog.by_name(name) {
+                .Some(clash) => issues.push(issue_error(
+                    .Name,
+                    "Internal name '${name}' is already used by the vanilla item ${clash.guid}.",
+                    .Some("Name"),
+                )),
+                .None => {}
+            }
+        }
+        _ => {}
+    }
+    for attr in attrs.keys() {
+        if catalog.spec(tag, attr).is_none() {
+            issues.push(issue_error(
+                .Attribute,
+                "'${attr}' is not a valid attribute for ${tag}. The game would refuse to load the item table.",
+                .Some(attr.clone()),
+            ))
+        }
+    }
+    for spec in schema {
+        if spec.required {
+            let value = attrs.get_cloned(spec.name) ?? ""
+            if modforge_parse.util.trim_rust(value).is_empty() {
+                issues.push(issue_error(
+                    .Required,
+                    "Required attribute '${spec.name}' is missing.",
+                    .Some(spec.name.clone()),
+                ))
+            }
+        }
+    }
+    for (attr, value) in attrs.entries() {
+        if attr == "Id" || attr == "Name" {
+            continue
+        }
+        let spec = match catalog.spec(tag, attr) {
+            .Some(s) => s,
+            .None => continue,
+        }
+        let label = field_info(attr).label_or(attr)
+        if spec.xsd_type == .Boolean {
+            if value != "true" && value != "false" {
+                issues.push(issue_error(
+                    .Value,
+                    "${label} must be true or false.",
+                    .Some(attr.clone()),
+                ))
+            }
+            continue
+        }
+        match spec.numeric {
+            .Some(numeric) => match modforge_parse.util.parse_double(value) {
+                .None => issues.push(issue_error(
+                    .Value,
+                    "${label} must be a number, got '${value}'.",
+                    .Some(attr.clone()),
+                )),
+                .Some(d) => {
+                    if numeric.kind == .Int
+                        && std.f64.fract(d) != 0.0
+                    {
+                        issues.push(issue_error(
+                            .Value,
+                            "${label} must be a whole number.",
+                            .Some(attr.clone()),
+                        ))
+                    }
+                    if d > numeric.hi {
+                        issues.push(issue_warning(
+                            .Balance,
+                            "${label} ${fmt_bound(d)} is above the highest vanilla value (${fmt_bound(numeric.hi)}).",
+                            .Some(attr.clone()),
+                        ))
+                    } else if d < numeric.lo {
+                        issues.push(issue_warning(
+                            .Balance,
+                            "${label} ${fmt_bound(d)} is below the lowest vanilla value (${fmt_bound(numeric.lo)}).",
+                            .Some(attr.clone()),
+                        ))
+                    }
+                }
+            },
+            .None => {}
+        }
+        if spec.xsd_type == .NcName
+            && !value.is_empty()
+            && !is_ncname(value)
+        {
+            issues.push(issue_error(
+                .Value,
+                "${label} contains characters the game does not accept: '${value}'.",
+                .Some(attr.clone()),
+            ))
+        }
+    }
+    issues
+}
+
+/// Duplicate GUID/name within a mod. Items are
+/// (tag, attrs); the tag is not consulted, as in Rust.
+/// Every item registers its guid and lowercased name
+/// (empty ones included), later registrations replace
+/// the label earlier duplicates are reported against,
+/// and issue order is item order.
+pub fn validate_mod(
+    items: Vec<(str, std.OrderedMap<str, str>)>,
+) -> Vec<Issue> {
+    let issues: Vec<Issue> = []
+    let guids = std.OrderedMap.new<str, str>()
+    let names = std.OrderedMap.new<str, str>()
+    for (_tag, attrs) in items {
+        let guid = attrs.get_cloned("Id") ?? ""
+        let name = attrs.get_cloned("Name") ?? ""
+        let label = if name.is_empty() { guid.clone() } else { name.clone() }
+        match guids.get_view(guid) {
+            .Some(first) => issues.push(issue_error(
+                .Duplicate,
+                "'${label}' and '${first}' share a GUID.",
+                .Some("Id"),
+            )),
+            .None => {}
+        }
+        guids.insert(guid.clone(), label.clone())
+        let name_lo = rust_lowercase(name)
+        match names.get_view(name_lo) {
+            .Some(first) => issues.push(issue_error(
+                .Duplicate,
+                "'${label}' and '${first}' share an internal name.",
+                .Some("Name"),
+            )),
+            .None => {}
+        }
+        names.insert(name_lo, label)
+    }
+    issues
+}
+
+/// Rust `str::to_lowercase`: full Unicode mapping.
+/// Blood's `std.text.lower` is the simple mapping, so
+/// this spells out the two differences: `İ` (U+0130)
+/// expands to `i` + combining dot above, and a word-final
+/// `Σ` becomes `ς` (context: a cased letter before,
+/// ignoring case-ignorable characters, and no cased
+/// letter after). Case-ignorable is approximated by
+/// combining marks and apostrophes, which covers names
+/// and GUIDs; exotic ignorables are the one place this
+/// can differ from Rust.
+priv fn rust_lowercase(s: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in s.chars() {
+        chars.push(c)
+    }
+    let out = std.text.Builder.new()
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let code: u32 = c
+        if code == 0x130 {
+            out.push_byte('i')
+            out.push_char(0x307)
+        } else if code == 0x3a3 && is_final_sigma(chars, i) {
+            out.push_char(0x3c2)
+        } else {
+            out.push_char(std.text.lower_char(c))
+        }
+    }
+    out.finish()
+}
+
+priv fn is_final_sigma(chars: Vec<std.text.Char>, i: u64) -> bool {
+    let before = i
+    let preceded = false
+    while before > 0 {
+        before -= 1
+        if is_case_ignorable(chars[before]) {
+            continue
+        }
+        preceded = is_cased(chars[before])
+        break
+    }
+    if !preceded {
+        return false
+    }
+    let after = i + 1
+    while after < chars.len() {
+        if is_case_ignorable(chars[after]) {
+            after += 1
+            continue
+        }
+        return !is_cased(chars[after])
+    }
+    true
+}
+
+priv fn is_cased(c: std.text.Char) -> bool {
+    std.text.lower_char(c) != c || std.text.upper_char(c) != c
+}
+
+priv fn is_case_ignorable(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code == 0x27 || code == 0x2019
+        || (code >= 0x300 && code <= 0x36f)
+        || (code >= 0x483 && code <= 0x489)
+        || (code >= 0x591 && code <= 0x5bd)
+        || (code >= 0x610 && code <= 0x61a)
+        || (code >= 0x64b && code <= 0x65f)
+        || (code >= 0x6d6 && code <= 0x6ed)
+        || (code >= 0x711 && code <= 0x74a)
+        || (code >= 0x7a6 && code <= 0x7f3)
+        || (code >= 0x816 && code <= 0x82d)
+        || (code >= 0x859 && code <= 0x902)
+        || (code >= 0x93a && code <= 0x94d)
+        || (code >= 0xfe00 && code <= 0xfe0f)
+        || (code >= 0xfe20 && code <= 0xfe2f)
+}
+
+

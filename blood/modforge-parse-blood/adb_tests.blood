@@ -1,0 +1,432 @@
+/// Parity tests for the Blood port of `adb.rs`. Cases
+/// mirror `crates/modforge-parse/src/adb/tests.rs`,
+/// trivia behaviour included (unedited byte identity,
+/// structural edits patched in place, merge grafts).
+/// `collect_loose_and_pak_adbs` runs on `MemFs` instead of
+/// a temp dir.
+namespace modforge_parse.adb
+
+priv fn parse_number(raw: Option<str>) -> Option<f64> {
+    match raw {
+        .Some(value) => {
+            let parsed: Option<f64> = try std.num.parse_f64(value.trim())
+            parsed
+        },
+        .None => .None,
+    }
+}
+
+priv fn split_tags(raw: Option<str>) -> Vec<str> {
+    match raw {
+        .Some(tags) => {
+            let out: Vec<str> = []
+            for tag in tags.split("+") {
+                if !tag.is_empty() {
+                    out.push(tag.clone())
+                }
+            }
+            out
+        },
+        .None => [],
+    }
+}
+
+test "known_shape_tables_stay_sorted_for_binary_search" {
+    for i in 1..KNOWN_COLLIDER_MODES.len() {
+        assert KNOWN_COLLIDER_MODES[i - 1] < KNOWN_COLLIDER_MODES[i]
+    }
+    for i in 1..KNOWN_PROCEDURALS.len() {
+        assert KNOWN_PROCEDURALS[i - 1].0 < KNOWN_PROCEDURALS[i].0
+    }
+}
+
+// Synthetic document covering every shape in the vanilla
+// examples: groups, optional FragTags, multi-animation
+// layers, empty-type procedurals, params/no-params, blend
+// list with variants, unknown elements/attributes.
+priv const SAMPLE: str = r#"<?xml version="1.0" encoding="us-ascii"?>
+<AnimDB FragDef="Animations/Mannequin/ADB/test_fragmentids.xml" TagDef="Animations/Mannequin/ADB/test_tags.xml" FutureAttr="kept">
+	<FragmentList>
+		<Door>
+			<Fragment BlendOutDuration="0.2" GUID="1240edb0-1bc5-4cd8-9ba1-83b108d2ab3a" Tags="run+Scope_Looking" FragTags="doorTypeRight+left">
+				<AnimLayer>
+					<Blend ExitTime="0" StartTime="0" Duration="0.35" />
+					<Animation name="door_open" />
+					<Blend ExitTime="-1" StartTime="0" Duration="0.2" terminal="1" />
+					<Animation name="door_loop" flags="Loop" />
+				</AnimLayer>
+				<ProcLayer>
+					<Blend ExitTime="1.192093e-07" StartTime="0" Duration="0.3" />
+					<Procedural type="ColliderMode">
+						<ProceduralParams>
+							<ColliderMode value="Interactive" />
+						</ProceduralParams>
+					</Procedural>
+				</ProcLayer>
+				<ProcLayer>
+					<Blend ExitTime="0" StartTime="0" Duration="0" />
+					<Procedural type="" />
+				</ProcLayer>
+				<FutureLayer answer="42"><Nested x="1" /></FutureLayer>
+			</Fragment>
+			<Fragment BlendOutDuration="0" GUID="00007ff8-2db3-1370-0000-000000000000" Tags="">
+				<ProcLayer />
+			</Fragment>
+		</Door>
+		<Idle>
+			<Fragment BlendOutDuration="0.1" GUID="abc" Tags="Scope_LookPose">
+				<AnimLayer><Blend ExitTime="0" StartTime="0" Duration="0" /></AnimLayer>
+			</Fragment>
+		</Idle>
+	</FragmentList>
+	<FragmentBlendList>
+		<Blend from="Door" to="MotionMovement">
+			<Variant from="l_basket" to="walk+l_basket" fromFrag="LeftOut">
+				<Fragment BlendOutDuration="0.2" GUID="def" selectTime="0" startTime="-0.5900002" enterTime="0">
+					<AnimLayer>
+						<Blend ExitTime="-1" StartTime="0" Duration="0.4" terminal="1" />
+					</AnimLayer>
+				</Fragment>
+			</Variant>
+		</Blend>
+	</FragmentBlendList>
+	<FutureSection><Whatever /></FutureSection>
+</AnimDB>
+"#
+
+test "parses_groups_fragments_layers_and_blends" {
+    let db = AnimDb.parse_str(SAMPLE) ?? AnimDb {}
+    assert db.frag_def ==
+        .Some("Animations/Mannequin/ADB/test_fragmentids.xml")
+    assert db.extra_attrs == [("FutureAttr", "kept")]
+    let group_ids: Vec<str> = []
+    for group in db.groups() {
+        group_ids.push(group.id.clone())
+    }
+    assert group_ids == ["Door", "Idle"]
+    assert db.fragment_count() == 4
+    assert db.animation_names() == ["door_open", "door_loop"]
+
+    let door = db.groups()[0]
+    let fragment = door.fragments()[0]
+    assert fragment.guid ==
+        .Some("1240edb0-1bc5-4cd8-9ba1-83b108d2ab3a")
+    assert split_tags(fragment.tags) == ["run", "Scope_Looking"]
+    assert split_tags(fragment.frag_tags) == ["doorTypeRight", "left"]
+    assert parse_number(fragment.blend_out_duration) == .Some(0.2)
+    assert fragment.layers.len() == 4
+    assert fragment.layers[3] is .Unknown(_)
+
+    assert fragment.layers[1] is .Proc(_)
+    if fragment.layers[1] is .Proc(proc_layer) {
+        assert proc_layer.entries[1] is .Procedural(_)
+        if proc_layer.entries[1] is .Procedural(procedural) {
+            assert procedural.kind == "ColliderMode"
+            let found: Option<str> = .None
+            for param in procedural.params {
+                if param.name == "ColliderMode" {
+                    found = param.value.clone()
+                }
+            }
+            assert found == .Some("Interactive")
+        }
+    }
+
+    let blend = db.blends()[0]
+    assert blend.from == "Door" && blend.to == "MotionMovement"
+    let variant = blend.variants[0]
+    assert variant.from_frag == .Some("LeftOut")
+    assert variant.fragments[0].start_time == .Some("-0.5900002")
+}
+
+test "serialize_round_trips_semantically_and_keeps_raw_numbers" {
+    let db = AnimDb.parse_str(SAMPLE) ?? AnimDb {}
+    let text = db.serialize()
+    assert text.starts_with(
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<AnimDB ",
+    )
+    assert text.contains("ExitTime=\"1.192093e-07\"")
+    assert text.contains("startTime=\"-0.5900002\"")
+    assert text.contains("<FutureLayer answer=\"42\">")
+    assert AnimDb.parse_str(text) == .Some(db.clone())
+    // Canonical form (no backing): same semantic round-trip.
+    let canonical = AnimDb.from_root(db.to_node()) ?? AnimDb {}
+    assert !canonical.preserves_trivia()
+    let canonical_text = canonical.serialize()
+    assert canonical_text.starts_with(
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<AnimDB ",
+    )
+    assert canonical_text.contains("\t<FragmentList>")
+    assert AnimDb.parse_str(canonical_text) == .Some(db)
+}
+
+test "novel_shapes_reports_only_what_differs_from_examples" {
+    let db = AnimDb.parse_str(SAMPLE) ?? AnimDb {}
+    assert db.novel_shapes() == [
+        "AnimDB attribute @FutureAttr",
+        "unknown AnimDB section <FutureSection>",
+        "unknown layer <FutureLayer>",
+    ]
+    let novel = AnimDb.parse_str(
+        "<AnimDB><FragmentList><Idle><Fragment><ProcLayer><Procedural type=\"Teleport\"><ProceduralParams><Where value=\"x\" /></ProceduralParams></Procedural></ProcLayer></Fragment></Idle></FragmentList></AnimDB>",
+    ) ?? AnimDb {}
+    let shapes = novel.novel_shapes()
+    for expected in [
+        "AnimDB without FragDef",
+        "AnimDB without TagDef",
+        "group Fragment without Tags",
+        "ProcLayer entry sequence",
+        "procedural type \"Teleport\"",
+    ] {
+        assert shapes.contains(expected)
+    }
+}
+
+test "forgiving_inside_the_skeleton_strict_about_the_root" {
+    // Missing everything optional still parses.
+    let db = AnimDb.parse_str(
+        "<AnimDB><FragmentList><Idle><Fragment><AnimLayer /></Fragment></Idle></FragmentList></AnimDB>",
+    ) ?? AnimDb {}
+    assert db.fragment_count() == 1
+    assert db.frag_def is .None
+    // Wrong root / malformed XML do not.
+    assert AnimDb.parse_str("<NotAnimDb />") is .None
+    assert AnimDb.parse_str("<AnimDB><FragmentList>") is .None
+    assert AnimDb.parse(std.bytes.of_str("not xml")) is .None
+    assert AnimDb.parse([0xff, 0xfe, 0x3c, 0x00]) is .None
+}
+
+test "collect_loose_and_pak_adbs" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/adb-collect"
+        std.sys.Fs.make_dir_all("${dir}/Animations")?
+        std.sys.Fs.write(
+            "${dir}/Animations/loose.adb",
+            std.bytes.of_str(SAMPLE),
+        )?
+        std.sys.Fs.write(
+            "${dir}/Animations/bad.adb",
+            std.bytes.of_str("not xml"),
+        )?
+        modforge_parse.pak.write_pak(
+            "${dir}/Animations.pak",
+            [
+                (
+                    "Animations/Mannequin/ADB/packed.adb",
+                    std.bytes.of_str(SAMPLE),
+                ),
+                ("Animations/readme.txt", std.bytes.of_str("hi")),
+            ],
+        )?
+        let (entries, skipped) = collect_adbs(dir)
+        assert skipped == 1
+        assert entries.len() == 2
+        let packed: Option<CollectedAdb> = .None
+        let loose: Option<CollectedAdb> = .None
+        for entry in entries {
+            if entry.source == "Animations.pak" {
+                packed = .Some(entry.clone())
+            }
+            if entry.loose is .Some(_) {
+                loose = .Some(entry.clone())
+            }
+        }
+        assert packed is .Some(_)
+        if packed is .Some(packed_row) {
+            assert packed_row.inner ==
+                "Animations/Mannequin/ADB/packed.adb"
+            assert packed_row.loose is .None
+            assert packed_row.db.fragment_count() > 0
+            // Raw re-read for unedited clone/save-as.
+            assert modforge_parse.pak.collected_read_raw(packed_row)? ==
+                std.bytes.of_str(SAMPLE)
+        }
+        assert loose is .Some(_)
+        if loose is .Some(loose_row) {
+            assert loose_row.inner == "Animations/loose.adb"
+        }
+        // Single file / single pak roots.
+        let (one, skipped_one) =
+            collect_adbs("${dir}/Animations/loose.adb")
+        assert one.len() == 1 && skipped_one == 0
+        let (one_pak, skipped_pak) = collect_adbs("${dir}/Animations.pak")
+        assert one_pak.len() == 1 && skipped_pak == 0
+    }
+}
+
+test "parse_str_detailed_round_trip_and_errors" {
+    let (db, warnings) = AnimDb.parse_str_detailed(SAMPLE)?
+    assert warnings.is_empty()
+    let (back, _) = AnimDb.parse_str_detailed(db.serialize())?
+    assert db == back
+
+    let wrong: Result<(AnimDb, Vec<str>), modforge_parse.xml.XmlParseError> =
+        try AnimDb.parse_str_detailed("<Material/>")
+    match wrong {
+        .Ok(_) => assert false,
+        .Err(err) => assert err.message.contains(
+            "expected root element <AnimDB>",
+        ),
+    }
+    let unclosed: Result<
+        (AnimDb, Vec<str>),
+        modforge_parse.xml.XmlParseError,
+    > = try AnimDb.parse_str_detailed("<AnimDB>\n<FragmentList>")
+    match unclosed {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.message.contains("unclosed")
+            assert err.line == 2
+        },
+    }
+
+    // Trivia carries comments and root text: no warnings.
+    let (_, comment_warnings) =
+        AnimDb.parse_str_detailed("<!-- c --><AnimDB>loose</AnimDB>")?
+    assert comment_warnings.is_empty()
+    // Rust kept stage-1 warnings for the fallback shape
+    // `<!-- a -- b -->…`; Blood's scanner rejects `--` in
+    // comments outright (xml slice difference), so the
+    // detailed parse is an error here instead.
+    let fallback: Result<
+        (AnimDb, Vec<str>),
+        modforge_parse.xml.XmlParseError,
+    > = try AnimDb.parse_str_detailed("<!-- a -- b --><AnimDB>loose</AnimDB>")
+    assert fallback is .Err(_)
+}
+
+test "from_root_owned_matches_borrowed" {
+    let doc = "<AnimDB FragDef=\"f\" Extra=\"e\"><FragmentList X=\"1\"><GroupA G=\"g\"><Fragment GUID=\"u\" Tags=\"t\"><AnimLayer><Animation name=\"a\"/><Blend ExitTime=\"1\"><Kid> text </Kid></Blend><Odd o=\"1\"> hi </Odd></AnimLayer><ProcLayer><Procedural type=\"p\"><ProceduralParams><Param value=\"v\"/></ProceduralParams><Odd/></Procedural></ProcLayer><Mystery> m </Mystery></Fragment></GroupA></FragmentList><FragmentBlendList><Blend from=\"a\" to=\"b\"><Variant from=\"x\"><Fragment GUID=\"v\"/></Variant><Odd/></Blend></FragmentBlendList><SubADBs><SubADB File=\"s.adb\"><FragmentID Name=\"f1\"/><FragmentID Name=\"f2\" Extra=\"e\"/></SubADB></SubADBs><UnknownSection> u </UnknownSection></AnimDB>"
+    let root = modforge_parse.xml.parse_str(doc) ??
+        modforge_parse.xml.XmlNode {}
+    let borrowed = AnimDb.from_root(root) ?? AnimDb {}
+    let owned = AnimDb.from_root_owned(move root) ?? AnimDb {}
+    assert borrowed.serialize() == owned.serialize()
+    // Parsed = trivia-carried: unedited serialize is the
+    // original bytes; semantics match the canonical model.
+    let parsed = AnimDb.parse_str(doc) ?? AnimDb {}
+    assert parsed.preserves_trivia()
+    assert parsed.serialize() == doc
+    assert parsed == owned
+}
+
+test "fragment_count_in_root_matches_typed" {
+    let doc = "<AnimDB><FragmentList><G><Fragment/><Fragment/><Odd/></G><H><Fragment/></H></FragmentList><FragmentBlendList><Blend><Variant><Fragment/></Variant><Variant><Fragment/><Fragment/></Variant><Odd/></Blend><Odd/></FragmentBlendList><Unknown/></AnimDB>"
+    let root = modforge_parse.xml.parse_str(doc) ??
+        modforge_parse.xml.XmlNode {}
+    let typed = AnimDb.from_root(root) ?? AnimDb {}
+    assert AnimDb.fragment_count_in_root(root) ==
+        .Some(typed.fragment_count())
+    let wrong = modforge_parse.xml.parse_str("<Nope/>") ??
+        modforge_parse.xml.XmlNode {}
+    assert AnimDb.fragment_count_in_root(wrong) is .None
+}
+
+test "trivia_edited_save_preserves_comments_mixed_and_interleaved" {
+    // Known attrs out of canonical order, interleaved
+    // unknown in the blend list, mixed text, a dropped
+    // ProceduralParams attribute, CRLF, foreign encoding.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<AnimDB TagDef='t' FragDef=\"f\">note<FragmentList><Door><!-- door frag --><Fragment GUID=\"g1\" BlendOutDuration=\"0.2\"><ProcLayer><Procedural type=\"ColliderMode\"><ProceduralParams Dropped=\"gone\"><ColliderMode value=\"Interactive\"/></ProceduralParams></Procedural></ProcLayer></Fragment></Door></FragmentList><FragmentBlendList><Odd x=\"1\"/><Blend from=\"Door\" to=\"Idle\"><Variant from=\"\" to=\"\"><Fragment GUID=\"g2\"/></Variant></Blend></FragmentBlendList></AnimDB>\r\n"
+    let db = AnimDb.parse_str(source) ?? AnimDb {}
+    assert db.preserves_trivia()
+    assert db.serialize() == source
+    db.frag_def = .Some("edited")
+    assert db.serialize() ==
+        source.replace("FragDef=\"f\"", "FragDef=\"edited\"")
+    // Deleting the fragment keeps its comment in place;
+    // the dropped wrapper attribute survives other edits
+    // (the exact-replace assert above).
+    let deleted = AnimDb.parse_str(source) ?? AnimDb {}
+    let deleted_section = deleted.sections[0].clone()
+    if deleted_section is .FragmentList(found) {
+        let list = found.clone()
+        list.groups[0].children.clear()
+        deleted.sections[0] = .FragmentList(list)
+    }
+    let text = deleted.serialize()
+    assert text.contains("<!-- door frag -->")
+    assert !text.contains("GUID=\"g1\"")
+    assert AnimDb.parse_str(text) == .Some(deleted)
+}
+
+test "trivia_fallback_shapes_named" {
+    // Rust: `<!-- a -- b -->` parses forgivingly, trivia
+    // refuses it, canonical fallback with lossy warnings.
+    // Blood's scanner rejects `--` in comments, so the
+    // document does not parse here at all (xml slice
+    // difference, documented in adb.blood).
+    let source = "<!-- a -- b --><AnimDB FragDef=\"f\"/>"
+    assert AnimDb.parse_str(source) is .None
+}
+
+test "inherit_trivia_merge_shape" {
+    // Merged model built from scratch, backing inherited
+    // from vanilla: deleted group comment stays, moved
+    // group carries its comment, inserted group canonical.
+    let vanilla = AnimDb.parse_str(
+        "<AnimDB>\n<FragmentList>\n<!-- about A -->\n<A><Fragment GUID=\"a\"/></A>\n<!-- about B -->\n<B><Fragment GUID=\"b\"/></B>\n<!-- about C -->\n<C><Fragment GUID=\"c\"/></C>\n</FragmentList>\n</AnimDB>\n",
+    ) ?? AnimDb {}
+    let merged = vanilla.clone()
+    let merged_section = merged.sections[0].clone()
+    if merged_section is .FragmentList(found) {
+        let list = found.clone()
+        let kept: Vec<FragmentGroup> = []
+        for group in list.groups {
+            if group.id != "B" {
+                kept.push(group.clone())
+            }
+        }
+        kept.reverse()
+        kept.push(FragmentGroup { id: "New" })
+        list.groups = kept
+        merged.sections[0] = .FragmentList(list)
+    }
+    // Simulate merge construction: fresh model, inherited
+    // backing.
+    let fresh = AnimDb { sections: merged.sections.clone() }
+    assert !fresh.preserves_trivia()
+    fresh.inherit_trivia(vanilla)
+    assert fresh.preserves_trivia()
+    let text = fresh.serialize()
+    assert text.contains("<!-- about B -->")
+    assert !text.contains("<B>")
+    let c_comment: Option<u64> = try text.find("about C")
+    let c_group: Option<u64> = try text.find("<C>")
+    let a_comment: Option<u64> = try text.find("about A")
+    assert c_comment is .Some(cc) && c_group is .Some(cg) &&
+        a_comment is .Some(ac) && cc < cg && cg < ac
+    assert text.contains("<New />")
+    assert AnimDb.parse_str(text) == .Some(fresh)
+    // No non-base sources: grafted inheritance carries
+    // nothing, but still inherits the backing.
+    let grafted = AnimDb { sections: merged.sections.clone() }
+    assert grafted.inherit_trivia_grafted(vanilla, []) == 0
+    assert grafted.preserves_trivia()
+}
+
+test "inherit_trivia_grafted_carries_inserted_comments" {
+    // A group inserted from a non-base source carries its
+    // attached comment into the merged render; the count
+    // is the provenance note. Beyond the Rust parse-crate
+    // tests (grafting is exercised there via core merge).
+    let vanilla = AnimDb.parse_str(
+        "<AnimDB>\n<FragmentList>\n<!-- about A -->\n<A><Fragment GUID=\"a\"/></A>\n</FragmentList>\n</AnimDB>\n",
+    ) ?? AnimDb {}
+    let source = AnimDb.parse_str(
+        "<AnimDB>\n<FragmentList>\n<!-- about D -->\n<D><Fragment GUID=\"d\"/></D>\n</FragmentList>\n</AnimDB>\n",
+    ) ?? AnimDb {}
+    let merged = AnimDb.parse_str(
+        "<AnimDB><FragmentList><A><Fragment GUID=\"a\"/></A><D><Fragment GUID=\"d\"/></D><New/></FragmentList></AnimDB>",
+    ) ?? AnimDb {}
+    let grafted = AnimDb { sections: merged.sections.clone() }
+    assert grafted.inherit_trivia_grafted(vanilla, [source]) == 1
+    assert grafted.preserves_trivia()
+    let text = grafted.serialize()
+    assert text.contains("<!-- about A -->")
+    assert text.contains("<!-- about D -->")
+    let d_comment: Option<u64> = try text.find("about D")
+    let d_group: Option<u64> = try text.find("<D>")
+    assert d_comment is .Some(dc) && d_group is .Some(dg) && dc < dg
+    assert text.contains("<New />")
+    assert AnimDb.parse_str(text) == .Some(grafted)
+}

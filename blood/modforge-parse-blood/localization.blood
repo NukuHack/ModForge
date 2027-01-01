@@ -1,0 +1,1042 @@
+/// Localization tables: `<Table><Row><Cell>key</Cell><Cell/><Cell>text</Cell>`
+/// (or the legacy two-cell `key`, `text` rows) for both game
+/// paks and the bundled UI translations. Ported from
+/// `crates/modforge-parse/src/localization.rs` in ModForge
+/// (Rust).
+///
+/// Shape notes vs the Rust original:
+/// - `IndexMap<String, String>` becomes
+///   `std.OrderedMap<str, str>` (insertion order kept,
+///   including across removals); `LangMap`
+///   (`BTreeMap<Language, _>`) is the same OrderedMap keyed
+///   by `Language`, filled in language-value order so
+///   iteration matches the BTreeMap's. Blood has no generic
+///   type aliases, so both are spelled out.
+/// - Iterator parameters become `Vec`s; `&Path` becomes
+///   `std.path.OsPath` (lossless, like `PathBuf`) where the
+///   Rust API took a path, and stays `str` where it took
+///   `&str`. Pak paths are `str` (the pak port is
+///   `str`-pathed too).
+/// - `TypedTrivia` is the real trivia tree
+///   (`xml_trivia.blood`, exact backing) and pak reads go
+///   through the real `pak` port.
+/// - `UiStrings.get_ref` returns an owned `str` where Rust
+///   returned `Cow::Borrowed` (same value, no allocation
+///   saving); `raw` likewise clones the table value.
+/// - Bundled UI tables are generated raw-string constants
+///   (`ui_strings_data.blood`, from
+///   `convert-ui-strings.py`) where Rust used
+///   `include_str!`.
+namespace modforge_parse.localization
+
+
+priv fn tag_is(node: modforge_parse.xml.XmlNode, tag: str) -> bool {
+    std.text.eq_ignore_ascii_case(node.tag, tag)
+}
+
+/// The Cell children of a row, in order.
+priv fn cells_of(row: modforge_parse.xml.XmlNode) -> Vec<modforge_parse.xml.XmlNode> {
+    let cells: Vec<modforge_parse.xml.XmlNode> = []
+    for child in row.children {
+        if tag_is(child, "Cell") {
+            cells.push(child.clone())
+        }
+    }
+    cells
+}
+
+pub fn parse_table(bytes: [u8]) -> std.OrderedMap<str, str> {
+    let out = std.OrderedMap.new<str, str>()
+    let root = modforge_parse.xml.parse(bytes) ?? return out
+    for row in root.children {
+        if !tag_is(row, "Row") {
+            continue
+        }
+        // Key is the first Cell, value the third; legacy
+        // two-cell rows (`key`, `value`) take the second.
+        let cells = cells_of(row)
+        if cells.len() < 2 {
+            continue
+        }
+        let key = modforge_parse.util.trim_rust(cells[0].text)
+        if key.is_empty() {
+            continue
+        }
+        // Empty values are kept: a mod may blank a game
+        // string. A repeated key takes the later value at
+        // the first position (IndexMap insert semantics).
+        let value = if cells.len() >= 3 {
+            cells[2].text.clone()
+        } else {
+            cells[1].text.clone()
+        }
+        out.insert(key, value)
+    }
+    out
+}
+
+/// Load-merge priority of a localization table file name:
+/// `text__<mod>.xml` first, then `<language>_xml__<mod>.xml`,
+/// then any other name. Alloc-free (the patterns are ASCII, so
+/// ASCII-insensitive matching equals the old lowercased check);
+/// shared with the row-anchor containing-file search, which
+/// must agree with the merge or it shows the wrong file.
+pub fn table_file_rank(name: str) -> u8 {
+    // File name after the last `/` or `\`.
+    let bytes: [u8] = name
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            start = i + 1
+        }
+    }
+    let file = name[start..]
+    let file_bytes: [u8] = file
+    if file_bytes.len() >= 6
+        && std.text.eq_ignore_ascii_case(file[..6], "text__") {
+        0
+    } else if modforge_parse.util.contains_ignore_case(file, "_xml__") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Merge localization pak entries into one map, deduped by
+/// key: the same key in several files (a mod shipping both
+/// `text__<mod>.xml` and `english_xml__<mod>.xml`, or a
+/// hand-named `text_fastforward.xml` beside them) counts
+/// once. Priority is the items-style `text__<mod>.xml`
+/// first, then `<language>_xml__<mod>.xml`, then any other
+/// name; first file wins per key, later duplicates are
+/// ignored instead of silently overwriting by sort order.
+pub fn merge_table_entries(
+    entries: Vec<(str, Vec<u8>)>,
+) -> std.OrderedMap<str, str> {
+    let map = std.OrderedMap.new<str, str>()
+    for (_, data) in sorted_entries(entries) {
+        parse_table(data).for_each { key, value =>
+            if !map.contains(key) {
+                map.insert(key.clone(), value.clone())
+            }
+        }
+    }
+    map
+}
+
+/// Entries in merge priority order: `(rank, name)`, ties
+/// in input order (the Rust sort is stable; the index
+/// tiebreak makes that explicit rather than depending on
+/// Blood's sort stability).
+priv fn sorted_entries(
+    entries: Vec<(str, Vec<u8>)>,
+) -> Vec<(str, Vec<u8>)> {
+    let indexed: Vec<(u64, str, Vec<u8>)> = []
+    for i in 0..entries.len() {
+        indexed.push((i, entries[i].0.clone(), entries[i].1.clone()))
+    }
+    indexed.sort_by { (a: (u64, str, Vec<u8>), b: (u64, str, Vec<u8>)) -> Ordering =>
+        let rank_a = table_file_rank(a.1)
+        let rank_b = table_file_rank(b.1)
+        if rank_a != rank_b {
+            if rank_a < rank_b { .Less } else { .Greater }
+        } else {
+            let by_name = std.text.cmp(a.1, b.1)
+            if by_name != .Equal {
+                by_name
+            } else if a.0 < b.0 {
+                .Less
+            } else if a.0 > b.0 {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+    }
+    let out: Vec<(str, Vec<u8>)> = []
+    for (_, name, data) in move indexed {
+        out.push((name, data))
+    }
+    out
+}
+
+/// True when pak entries repeat a localization key across
+/// files (export regenerates those into one file instead of
+/// preserving the duplicated pak byte-for-byte).
+pub fn has_duplicate_keys(entries: Vec<Vec<u8>>) -> bool {
+    // Keys only: values are never materialized into a map.
+    // A key repeated within one file is not a duplicate
+    // here (parse_table dedupes it into one entry), so
+    // each file's keys dedupe before the cross-file check.
+    let seen = Set.new<str>()
+    for data in entries {
+        let root = modforge_parse.xml.parse(data) ?? continue
+        let file_keys = Set.new<str>()
+        for row in root.children {
+            if !tag_is(row, "Row") {
+                continue
+            }
+            let cells = cells_of(row)
+            if cells.len() < 2 {
+                continue
+            }
+            let key = modforge_parse.util.trim_rust(cells[0].text)
+            if key.is_empty() || !file_keys.insert(key.clone()) {
+                continue
+            }
+            if !seen.insert(key) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn render_table(entries: std.OrderedMap<str, str>) -> str {
+    let sorted: Vec<(str, str)> = []
+    entries.for_each { key, value =>
+        if !modforge_parse.util.trim_rust(key).is_empty() {
+            sorted.push((key.clone(), value.clone()))
+        }
+    }
+    sorted.sort_by { (a: (str, str), b: (str, str)) -> Ordering =>
+        std.text.cmp(a.0, b.0)
+    }
+    let out = "<Table>\n"
+    // Key escaped once into a reused scratch, emitted twice.
+    // Exact historical bytes: a string with no `&<>"'` is
+    // emitted raw (literal newline/tab included); one with
+    // any of them goes through escape_xml_into, which also
+    // entity-escapes `\n\r\t`. Do not "fix" either side.
+    let key_scratch = ""
+    for (key, value) in sorted {
+        std.text.clear(mut key_scratch)
+        escape_table_text(mut key_scratch, key)
+        out.push("  <Row>\n    <Cell>")
+        out.push(key_scratch)
+        out.push("</Cell>\n    <Cell>")
+        out.push(key_scratch)
+        out.push("</Cell>\n    <Cell>")
+        escape_table_text(mut out, value)
+        out.push("</Cell>\n  </Row>\n")
+    }
+    out.push("</Table>")
+    out
+}
+
+/// `render_table`'s historical escaping (see there).
+priv fn escape_table_text(mut out: str, text: str) {
+    if text.contains("&") || text.contains("<") || text.contains(">")
+        || text.contains("\"") || text.contains("'") {
+        modforge_parse.xml.escape_xml_into(mut out, text)
+    } else {
+        out.push(text)
+    }
+}
+
+/// Entries as editable table XML, in entry order (the
+/// Lang editor's text mode; `render_table` sorts for
+/// export, an editor buffer must not reorder under the
+/// user's cursor).
+pub fn render_table_entries(entries: Vec<(str, str)>) -> str {
+    let out = "<Table>\n"
+    // Key escaped once into a reused scratch, emitted twice.
+    // Full escape_xml_into semantics here (unlike
+    // render_table): `\n\r\t` become character references.
+    let key_scratch = ""
+    for (key, value) in entries {
+        std.text.clear(mut key_scratch)
+        modforge_parse.xml.escape_xml_into(mut key_scratch, key)
+        out.push("  <Row>\n    <Cell>")
+        out.push(key_scratch)
+        out.push("</Cell>\n    <Cell>")
+        out.push(key_scratch)
+        out.push("</Cell>\n    <Cell>")
+        modforge_parse.xml.escape_xml_into(mut out, value)
+        out.push("</Cell>\n  </Row>\n")
+    }
+    out.push("</Table>\n")
+    out
+}
+
+/// Text-editor parse of table XML back into ordered
+/// entries: detailed errors, wrong root/row shape named,
+/// duplicate or empty keys rejected (export dedupes by
+/// key, so a duplicate typed here would silently lose
+/// one value), lossy shapes as warnings.
+pub fn parse_table_entries_detailed(
+    text: str,
+) -> (Vec<(str, str)>, Vec<str>) fails { modforge_parse.xml.XmlParseError } {
+    let (root, shapes) = modforge_parse.xml.parse_str_detailed_lossy(text)?
+    if !tag_is(root, "Table") {
+        fail modforge_parse.xml.XmlParseError.at_root(
+            text,
+            "expected root element <Table>, found <${root.tag}>",
+        )
+    }
+    // Layout whitespace between Row/Cell elements is not
+    // a loss here: cell values keep their exact text.
+    let warnings: Vec<str> = []
+    for shape in shapes {
+        let layout_only = match shape {
+            .Bom | .Crlf | .TextWhitespace(_) => true,
+            _ => false,
+        }
+        if !layout_only {
+            warnings.push(shape.describe())
+        }
+    }
+    let entries: Vec<(str, str)> = []
+    let seen = Set.new<str>()
+    for row in root.children {
+        if !tag_is(row, "Row") {
+            fail modforge_parse.xml.XmlParseError.at_root(
+                text,
+                "expected <Row> inside <Table>, found <${row.tag}>",
+            )
+        }
+        // Count + first/last cell, no per-row Vec of cells:
+        // key is the first Cell (trimmed), value the last.
+        let child_count = row.children.len()
+        let cell_count: u64 = 0
+        let key = ""
+        let value = ""
+        for cell in row.children {
+            if !tag_is(cell, "Cell") {
+                continue
+            }
+            if cell_count == 0 {
+                key = modforge_parse.util.trim_rust(cell.text)
+            }
+            value = cell.text.clone()
+            cell_count += 1
+        }
+        if !(cell_count == 2 || cell_count == 3) || child_count != cell_count {
+            fail modforge_parse.xml.XmlParseError.at_root(
+                text,
+                "each <Row> needs three <Cell> elements (key, key, value) or the legacy two (key, value)",
+            )
+        }
+        if key.is_empty() {
+            fail modforge_parse.xml.XmlParseError.at_root(
+                text,
+                "localization key must not be empty",
+            )
+        }
+        if !seen.insert(key.clone()) {
+            fail modforge_parse.xml.XmlParseError.at_root(
+                text,
+                "duplicate localization key `${key}`",
+            )
+        }
+        entries.push((key, value))
+    }
+    (entries, warnings)
+}
+
+pub fn write_table(
+    entries: std.OrderedMap<str, str>,
+    path: str,
+) -> () needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, modforge_parse.util.FolderInWay } {
+    modforge_parse.util.write_xml(render_table(entries), path)?
+}
+
+/// Stage-4 edited save through a single-source backing:
+/// only edited rows are rewritten in the source document
+/// — comments, row order, the unused second cell, extra
+/// cells, row/table attributes, non-row children and
+/// encoding survive; added keys append, deleted rows are
+/// removed (their comments stay, per the trivia tree's
+/// attachment rules), duplicate rows for one key all take
+/// the edited value. `.None` = the backing does not
+/// account for `entries` (blank/whitespace-padded keys,
+/// non-`<Table>` root, sync/verify failure): the caller
+/// writes the canonical sorted table and the stage-1
+/// lossy warnings apply — never a silent drop.
+pub fn render_table_trivia(
+    mut trivia: modforge_parse.xml.trivia.TypedTrivia,
+    entries: std.OrderedMap<str, str>,
+) -> Option<Vec<u8>> {
+    let bad_key = false
+    entries.for_each { key, _ =>
+        if modforge_parse.util.trim_rust(key) != key || key.is_empty() {
+            bad_key = true
+        }
+    }
+    if bad_key {
+        return .None
+    }
+    let baseline = trivia.projection() ?? return .None
+    if !tag_is(baseline, "Table") {
+        return .None
+    }
+    // Last authored value per key (the one the merged
+    // map carries unedited): when the model value still
+    // equals it, every row for the key stays verbatim,
+    // duplicate rows included — rewriting them all to
+    // the last value would change an unedited document.
+    let last_authored = Map.new<str, str>()
+    for row in baseline.children {
+        if !tag_is(row, "Row") {
+            continue
+        }
+        let cells = cells_of(row)
+        if cells.len() < 2 {
+            continue
+        }
+        let key = modforge_parse.util.trim_rust(cells[0].text)
+        if key.is_empty() {
+            continue
+        }
+        let value_cell = if cells.len() >= 3 { cells[2] } else { cells[1] }
+        last_authored.insert(key, modforge_parse.util.trim_rust(value_cell.text))
+    }
+    // Tag casing for appended rows follows the last
+    // authored row/cell the walk saw; canonical otherwise
+    // (the Rust closure overwrites both per row).
+    let row_tag = "Row"
+    let cell_tag = "Cell"
+    let seen = Set.new<str>()
+    let kept: Vec<modforge_parse.xml.XmlNode> = []
+    for row in baseline.children {
+        if !tag_is(row, "Row") {
+            kept.push(row.clone()) // non-row content, verbatim
+            continue
+        }
+        row_tag = row.tag.clone()
+        // Cell ordinal -> child index (non-Cell children
+        // of a row are carried verbatim).
+        let cell_indices: Vec<u64> = []
+        for i in 0..row.children.len() {
+            if tag_is(row.children[i], "Cell") {
+                cell_indices.push(i)
+            }
+        }
+        if !cell_indices.is_empty() {
+            cell_tag = row.children[cell_indices[0]].tag.clone()
+        }
+        if cell_indices.len() < 2 {
+            kept.push(row.clone()) // unused shape, verbatim
+            continue
+        }
+        let key = modforge_parse.util.trim_rust(row.children[cell_indices[0]].text)
+        if key.is_empty() {
+            kept.push(row.clone()) // unused shape, verbatim
+            continue
+        }
+        let value = entries.get_cloned(key) ?? continue
+        // Deleted key: the row goes, its comment stays
+        // (the trivia render keeps leading trivia).
+        seen.insert(key.clone())
+        let edited = row.clone()
+        let authored = last_authored.lookup(key)
+        if authored is .None || authored != .Some(modforge_parse.util.trim_rust(value)) {
+            let value_idx = if cell_indices.len() >= 3 {
+                cell_indices[2]
+            } else {
+                cell_indices[1]
+            }
+            edited.children[value_idx].text = value.clone()
+        }
+        kept.push(edited)
+    }
+    let current = baseline.clone()
+    current.children = kept
+    entries.for_each { key, value =>
+        if !seen.contains(key) {
+            let row = modforge_parse.xml.XmlNode.new(row_tag)
+            for text in [key.clone(), key.clone(), value.clone()] {
+                let cell = modforge_parse.xml.XmlNode.new(cell_tag)
+                cell.text = text.clone()
+                row.children.push(cell)
+            }
+            current.children.push(row)
+        }
+    }
+    let rendered = trivia.render_exact(current, verify_table_render)
+    match rendered {
+        .Some((_, bytes)) => .Some(bytes),
+        .None => .None,
+    }
+}
+
+/// Map equality as the Rust verify closure spelled it:
+/// same keys, same values, order aside (both sides are
+/// compared as `BTreeMap`s there).
+priv fn maps_equal(
+    a: std.OrderedMap<str, str>,
+    b: std.OrderedMap<str, str>,
+) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let equal = true
+    a.for_each { key, value =>
+        if b.get_cloned(key) != .Some(value.clone()) {
+            equal = false
+        }
+    }
+    equal
+}
+
+/// Reparse verification for `render_table_trivia`
+/// (Rust's closure compared against `entries`; Blood
+/// functions cannot capture, so the expected map is
+/// derived from `current` — the projection built from
+/// `entries` above — with `parse_table`'s row rules).
+priv fn verify_table_render(
+    text: str,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    maps_equal(parse_table(text), table_map_of_node(current))
+}
+
+/// The map `parse_table` would read from a table
+/// projection: Row children, key = first Cell trimmed,
+/// value = third Cell (legacy two-cell: second),
+/// repeated keys take the later value.
+priv fn table_map_of_node(
+    root: modforge_parse.xml.XmlNode,
+) -> std.OrderedMap<str, str> {
+    let out = std.OrderedMap.new<str, str>()
+    for row in root.children {
+        if !tag_is(row, "Row") {
+            continue
+        }
+        let cells = cells_of(row)
+        if cells.len() < 2 {
+            continue
+        }
+        let key = modforge_parse.util.trim_rust(cells[0].text)
+        if key.is_empty() {
+            continue
+        }
+        let value = if cells.len() >= 3 {
+            cells[2].text.clone()
+        } else {
+            cells[1].text.clone()
+        }
+        out.insert(key, value)
+    }
+    out
+}
+
+/// Load every `<game>/Localization/<Language>_xml.pak` that exists.
+pub fn load_game_localizations(
+    game_dir: str,
+) -> std.OrderedMap<modforge_parse.language.Language, std.OrderedMap<str, str>> needs { std.sys.Fs } {
+    load_localizations_for(game_dir, modforge_parse.language.Language.valid())
+}
+
+/// Load only the named languages. Startup loads the configured
+/// language + English fallback; the other fourteen game languages
+/// (tens of thousands of rows each) load on demand in the Lang page
+/// instead of taxing every launch.
+pub fn load_localizations_for(
+    game_dir: str,
+    langs: Vec<modforge_parse.language.Language>,
+) -> std.OrderedMap<modforge_parse.language.Language, std.OrderedMap<str, str>> needs { std.sys.Fs } {
+    let out = std.OrderedMap.new<modforge_parse.language.Language, std.OrderedMap<str, str>>()
+    if modforge_parse.util.trim_rust(game_dir).is_empty() {
+        return out
+    }
+    // BTreeMap collect in Rust: language-value order,
+    // a repeated language's later load wins.
+    let loaded: Vec<(modforge_parse.language.Language, std.OrderedMap<str, str>)> = []
+    for lang in langs {
+        if load_one_language(game_dir, lang) is .Some(map) {
+            loaded.push((lang, map))
+        }
+    }
+    loaded.sort_by { (a: (modforge_parse.language.Language, std.OrderedMap<str, str>),
+        b: (modforge_parse.language.Language, std.OrderedMap<str, str>)) -> Ordering =>
+        if a.0.value() < b.0.value() {
+            .Less
+        } else if a.0.value() > b.0.value() {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for (lang, map) in move loaded {
+        out.insert(lang, move map)
+    }
+    out
+}
+
+/// Language a `<identity>_xml[.pak]` name belongs to, any
+/// spelling: canonical stem, lowercase, or an alias
+/// (`chinese_simplified_xml.pak`, `Magyar_xml/`) — identity
+/// is the language, not the authored casing.
+priv fn lang_xml_identity(name: str, pak: bool) -> Option<modforge_parse.language.Language> {
+    let stem = name.clone()
+    if pak {
+        if !modforge_parse.util.ends_with_ignore_case(name, ".pak") {
+            return .None
+        }
+        stem = name[..name.len() - 4].clone()
+    }
+    if !modforge_parse.util.ends_with_ignore_case(stem, "_xml") {
+        return .None
+    }
+    modforge_parse.language.Language.from_any(stem[..stem.len() - 4])
+}
+
+/// Every `<Language>_xml.pak` under `dir`, any casing or
+/// alias spelling of folder or file name
+/// (`localization/english_xml.pak`,
+/// `Localization/ENGLISH_XML.PAK`,
+/// `chinese_simplified_xml.pak` — all valid input, the
+/// language identity is canonical regardless), canonical
+/// spelling first. Case-variant duplicates on a
+/// case-sensitive filesystem all load and merge; picking
+/// one spelling would silently drop the other's keys.
+pub fn loc_paks(
+    dir: std.path.OsPath,
+    lang: modforge_parse.language.Language,
+) -> Vec<std.path.OsPath> needs { std.sys.Fs } {
+    let want = "${lang.pak_stem()}_xml.pak"
+    let paks = loc_entries(dir, lang, true)
+    // Canonical spelling first, then path order.
+    paks.sort_by { (a: std.path.OsPath, b: std.path.OsPath) -> Ordering =>
+        let rank_a = file_name_is_not(a, want)
+        let rank_b = file_name_is_not(b, want)
+        if rank_a != rank_b {
+            if rank_a { .Greater } else { .Less }
+        } else {
+            std.bytes.cmp(a.view_of(), b.view_of())
+        }
+    }
+    paks
+}
+
+priv fn file_name_is_not(path: std.path.OsPath, want: str) -> bool {
+    match path.file_name() {
+        .Some(found) => std.text.from_utf8_lossy(found) != want,
+        .None => true,
+    }
+}
+
+/// Loose `<Language>_xml/` source folders under `dir`, any
+/// casing or alias spelling (the official-tool source
+/// shape validate already reads keys from).
+pub fn loc_loose_folders(
+    dir: std.path.OsPath,
+    lang: modforge_parse.language.Language,
+) -> Vec<std.path.OsPath> needs { std.sys.Fs } {
+    let folders = loc_entries(dir, lang, false)
+    folders.sort()
+    folders
+}
+
+/// Shared discovery: `<Language>_xml.pak` files (`pak`) or
+/// `<Language>_xml/` folders under every case-variant
+/// `Localization/` root, unsorted (callers own the order).
+priv fn loc_entries(
+    dir: std.path.OsPath,
+    lang: modforge_parse.language.Language,
+    pak: bool,
+) -> Vec<std.path.OsPath> needs { std.sys.Fs } {
+    let out: Vec<std.path.OsPath> = []
+    for root in modforge_parse.paths.child_dirs_ci(dir, "Localization") {
+        let root_str = root.to_str() catch { std.Malformed { .. } => continue }
+        let listing: Option<std.os.DirListing> =
+            try std.sys.Fs.list_lossless(root_str)
+        let listing = listing ?? continue
+        for entry in listing.entries {
+            if lang_xml_identity(entry.name, pak) != .Some(lang) {
+                continue
+            }
+            let child = root.join_str(entry.name)
+            if entry_kind_is(child, entry.kind, pak) {
+                out.push(child)
+            }
+        }
+        // Non-UTF-8 names: Rust matched on the lossy
+        // spelling, so a name that lossy-decodes to a
+        // language identity counts too.
+        for invalid in listing.invalid {
+            let lossy = std.text.from_utf8_lossy(invalid)
+            if lang_xml_identity(lossy, pak) != .Some(lang) {
+                continue
+            }
+            let child = root.join(invalid)
+            let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(child)
+            let is_match = match stat {
+                .Some(s) => if pak { s.kind == .File } else { s.kind == .Dir },
+                .None => false,
+            }
+            if is_match {
+                out.push(child)
+            }
+        }
+    }
+    out
+}
+
+/// Rust `Path::is_file`/`is_dir` follow symlinks, so a
+/// link to a pak/folder counts; DirEntry kind alone
+/// would call it a symlink.
+priv fn entry_kind_is(
+    child: std.path.OsPath,
+    kind: std.sys.FileKind,
+    pak: bool,
+) -> bool needs { std.sys.Fs } {
+    match kind {
+        .File => pak,
+        .Dir => !pak,
+        .Symlink => {
+            let stat: Option<std.sys.Stat> =
+                try std.sys.Fs.stat_follow_os(child)
+            match stat {
+                .Some(s) => if pak { s.kind == .File } else { s.kind == .Dir },
+                .None => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+/// One language's table from `<dir>/Localization/`:
+/// `<Language>_xml.pak` entries plus loose
+/// `<Language>_xml/*.xml`, every casing merged (loose
+/// first — it is the editable source; canonical pak
+/// spelling before case variants). Keys dedupe by the
+/// usual table priority. `.None` when nothing readable
+/// defines a key.
+pub fn load_one_language(
+    game_dir: str,
+    lang: modforge_parse.language.Language,
+) -> Option<std.OrderedMap<str, str>> needs { std.sys.Fs } {
+    match load_one_language_impl(game_dir, lang, false) {
+        .Some((map, _)) => .Some(map),
+        .None => .None,
+    }
+}
+
+/// `load_one_language` plus the stage-4 trivia backing
+/// when exactly one source table contributes every key
+/// (the mod-load path; game languages load without a
+/// backing — tens of thousands of rows each, and the
+/// game table is never rewritten). Keys merged from
+/// several files have no single source document to
+/// patch: no backing, canonical generated table, and
+/// the stage-1 lossy warnings say so.
+pub fn load_one_language_with_trivia(
+    game_dir: str,
+    lang: modforge_parse.language.Language,
+) -> Option<(
+    std.OrderedMap<str, str>,
+    Option<modforge_parse.xml.trivia.TypedTrivia>,
+)> needs { std.sys.Fs } {
+    load_one_language_impl(game_dir, lang, true)
+}
+
+/// Every language of a mod folder, with single-source
+/// trivia backings where they exist (see
+/// `load_one_language_with_trivia`).
+pub fn load_localizations_with_trivia(
+    dir: str,
+) -> (
+    std.OrderedMap<modforge_parse.language.Language, std.OrderedMap<str, str>>,
+    std.OrderedMap<
+        modforge_parse.language.Language,
+        modforge_parse.xml.trivia.TypedTrivia,
+    >,
+) needs { std.sys.Fs } {
+    let maps = std.OrderedMap.new<modforge_parse.language.Language, std.OrderedMap<str, str>>()
+    let backings = std.OrderedMap.new<
+        modforge_parse.language.Language,
+        modforge_parse.xml.trivia.TypedTrivia,
+    >()
+    if modforge_parse.util.trim_rust(dir).is_empty() {
+        return (maps, backings)
+    }
+    for lang in modforge_parse.language.Language.valid() {
+        if load_one_language_with_trivia(dir, lang) is .Some((map, trivia)) {
+            maps.insert(lang, map)
+            if trivia is .Some(backing) {
+                backings.insert(lang, backing)
+            }
+        }
+    }
+    (maps, backings)
+}
+
+priv fn load_one_language_impl(
+    game_dir: str,
+    lang: modforge_parse.language.Language,
+    with_trivia: bool,
+) -> Option<(
+    std.OrderedMap<str, str>,
+    Option<modforge_parse.xml.trivia.TypedTrivia>,
+)> needs { std.sys.Fs } {
+    let dir = std.path.OsPath.from_str(game_dir)
+    let owned: Vec<(str, Vec<u8>)> = []
+    for folder in loc_loose_folders(dir, lang) {
+        let folder_str = folder.to_str() catch {
+            std.Malformed { .. } => continue
+        }
+        let files: Vec<str> = []
+        modforge_parse.pak.collect_files(folder_str, mut files)
+        files.sort()
+        for file in files {
+            if !modforge_parse.util.ends_with_ignore_case(file, ".xml") {
+                continue
+            }
+            // Relative slash path inside the loose folder
+            // (the merge priority reads the file name).
+            let rel = rel_slash(file, folder_str) ?? continue
+            let data: Option<Vec<u8>> = try std.sys.Fs.read(file)
+            if data is .Some(bytes) {
+                owned.push((rel, bytes))
+            }
+        }
+    }
+    for pak in loc_paks(dir, lang) {
+        let pak_str = pak.to_str() catch { std.Malformed { .. } => continue }
+        let entries: Option<Vec<modforge_parse.pak.PakEntry>> =
+            try modforge_parse.pak.read_entries(pak_str)
+        let entries = entries ?? continue
+        for entry in entries {
+            owned.push((entry.name.clone(), entry.data.clone()))
+        }
+    }
+    // Parse each source once (the merge and the
+    // single-source backing check share the maps), in
+    // merge_table_entries' priority order.
+    let parsed: Vec<(str, Vec<u8>, std.OrderedMap<str, str>)> = []
+    let sorted = sorted_entries(owned)
+    for (name, data) in move sorted {
+        parsed.push((name, data.clone(), parse_table(data)))
+    }
+    let map = std.OrderedMap.new<str, str>()
+    for (_, _, table) in parsed {
+        table.for_each { key, value =>
+            if !map.contains(key) {
+                map.insert(key.clone(), value.clone())
+            }
+        }
+    }
+    if map.is_empty() {
+        return .None
+    }
+    let trivia: Option<modforge_parse.xml.trivia.TypedTrivia> =
+        .None
+    if with_trivia {
+        let contributors: Vec<(Vec<u8>, std.OrderedMap<str, str>)> = []
+        for i in 0..parsed.len() {
+            if !parsed[i].2.is_empty() {
+                contributors.push((parsed[i].1.clone(), parsed[i].2.clone()))
+            }
+        }
+        if contributors.len() == 1 && maps_equal(contributors[0].1, map)
+            && contributors[0].1.len() == map.len() {
+            let backing =
+                modforge_parse.xml.trivia.TypedTrivia.parse_bytes_exact(
+                    contributors[0].0,
+                )
+            if backing is .Some(candidate) {
+                // The projection must account for the model: a
+                // <Table> root whose rows re-render to the same
+                // map (forgiving-loader-only shapes refuse here
+                // and fall back canonical with warnings).
+                if render_table_trivia(mut candidate, map) is .Some(_) {
+                    trivia = .Some(candidate)
+                }
+            }
+        }
+    }
+    .Some((map, trivia))
+}
+
+/// `file` relative to `root`, slash-separated; `.None`
+/// when `file` is not under `root` (the Rust
+/// `strip_prefix` + `slash_path` pair). Kept local:
+/// unlike `util::rel_slash`, `file == root` is `.None`
+/// and `root` is not separator-normalized — callers
+/// here pass collected file paths under a real folder.
+priv fn rel_slash(file: str, root: str) -> Option<str> {
+    let prefix = if root.ends_with("/") { root.clone() } else { "${root}/" }
+    if file.starts_with(prefix) {
+        let rel = ""
+        for c in file[prefix.len()..].chars() {
+            if c == '\\' {
+                rel.push("/")
+            } else {
+                rel.push_char(c)
+            }
+        }
+        .Some(rel)
+    } else {
+        .None
+    }
+}
+
+// ── Bundled UI translations ───────────────────────────────────────────────
+
+priv fn ui_source(lang: modforge_parse.language.Language) -> Option<str> {
+    // File stems differ from display names only for the two Chineses.
+    let stem = match lang.name() {
+        "Chinese (Simplified)" => "Chinese_Simplified",
+        "Chinese (Traditional)" => "Chinese_Traditional",
+        name => name,
+    }
+    for (name, text) in ui_tables() {
+        if name == stem {
+            return .Some(text.clone())
+        }
+    }
+    .None
+}
+
+pub struct UiStrings {
+    priv map: std.OrderedMap<modforge_parse.language.Language, std.OrderedMap<str, str>> =
+        std.OrderedMap.new<modforge_parse.language.Language, std.OrderedMap<str, str>>(),
+}
+
+/// Every bundled locale. The GUI uses `load_for`
+/// instead: parsing all 17 tables (~469 KB) cost ~7 ms on
+/// every `Forge::new`, headless CLI runs included, for the
+/// one language actually shown.
+pub fn UiStrings.load() -> UiStrings {
+    let ui = UiStrings {}
+    for lang in modforge_parse.language.Language.valid() {
+        if ui_source(lang) is .Some(text) {
+            ui.map.insert(lang, parse_table(text))
+        }
+    }
+    ui
+}
+
+/// One language plus the English fallback — all `get` /
+/// `get_ref` ever read. Switching language reloads.
+pub fn UiStrings.load_for(lang: modforge_parse.language.Language) -> UiStrings {
+    let ui = UiStrings {}
+    ui.ensure(lang)
+    ui
+}
+
+/// Parse `lang` (and English) if not already loaded.
+pub fn UiStrings.ensure(mut ui: UiStrings, lang: modforge_parse.language.Language) {
+    for wanted in [lang, modforge_parse.language.ENGLISH] {
+        if !ui.map.contains(wanted) {
+            if ui_source(wanted) is .Some(text) {
+                ui.map.insert(wanted, parse_table(text))
+            }
+        }
+    }
+}
+
+/// Configured language (non-blank) -> English -> the
+/// key itself: the one lookup `get`/`get_ref` share.
+priv fn UiStrings.raw(ui: UiStrings, lang: modforge_parse.language.Language, key: str) -> str {
+    let table = ui.map.get_view(lang)
+    if table is .Some(found) {
+        if found.get_cloned(key) is .Some(value)
+            && !modforge_parse.util.trim_rust(value).is_empty() {
+            return value
+        }
+    }
+    let english = ui.map.get_view(modforge_parse.language.ENGLISH)
+    if english is .Some(found) {
+        if found.get_cloned(key) is .Some(value) {
+            return value
+        }
+    }
+    key.clone()
+}
+
+/// Configured language -> English -> raw key. `{0}`/`{1}` substitution
+/// like Java `MessageFormat` (without its whitespace collapsing).
+pub fn UiStrings.get(ui: UiStrings, lang: modforge_parse.language.Language, key: str, args: Vec<str>) -> str {
+    if modforge_parse.util.trim_rust(key).is_empty() {
+        return std.text.join(args, " ")
+    }
+    let raw = ui.raw(lang, key)
+    if !raw.contains("''") && !raw.contains("{") {
+        return raw
+    }
+    // Single pass over the template: the chained-`replace`
+    // version allocated once per arg (plus once for `''`)
+    // and rescanned already-inserted args, so an arg that
+    // itself contained `{1}` or `''` was substituted again.
+    // Inserted text is literal here. Placeholders with no
+    // matching arg (or a leading zero, `{01}`) stay verbatim,
+    // as they did when no `replace` pattern matched them.
+    let bytes: [u8] = raw
+    let out = std.text.with_capacity(raw.len())
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '\'' && i + 1 < bytes.len() && bytes[i + 1] == '\'' {
+            out.push(raw[start..i])
+            out.push("'")
+            i += 2
+            start = i
+        } else if bytes[i] == '{' {
+            let j = i + 1
+            let idx: u64 = 0
+            while j < bytes.len() && bytes[j] >= '0' && bytes[j] <= '9' {
+                // Saturating, like the Rust original: a
+                // huge index simply matches no arg.
+                idx = saturating_index(idx, (bytes[j] - '0').to_u64())
+                j += 1
+            }
+            let digits = j - i - 1
+            let arg: Option<str> = .None
+            if digits > 0 && j < bytes.len() && bytes[j] == '}'
+                && !(digits > 1 && bytes[i + 1] == '0')
+                && idx < args.len() {
+                arg = .Some(args[idx].clone())
+            }
+            if arg is .Some(found) {
+                out.push(raw[start..i])
+                out.push(found)
+                i = j + 1
+                start = i
+            } else {
+                i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    out.push(raw[start..])
+    out
+}
+
+/// Borrowed lookup for the common no-args, no-escapes case:
+/// per-frame labels (sidebar) should not allocate a String
+/// per label per frame. (Blood `str` returns clone where
+/// Rust returned `Cow::Borrowed`; the value is the same,
+/// the allocation saving is not — see the module header.)
+pub fn UiStrings.get_ref(ui: UiStrings, lang: modforge_parse.language.Language, key: str) -> str {
+    if modforge_parse.util.trim_rust(key).is_empty() {
+        return ""
+    }
+    let raw = ui.raw(lang, key)
+    if raw.contains("''") || raw.contains("{") {
+        ui.get(lang, key, [])
+    } else {
+        raw
+    }
+}
+
+pub fn UiStrings.keys(ui: UiStrings, lang: modforge_parse.language.Language) -> u64 {
+    match ui.map.get_view(lang) {
+        .Some(table) => table.len(),
+        .None => 0,
+    }
+}
+
+priv fn saturating_index(idx: u64, digit: u64) -> u64 {
+    // u64::MAX / 10, spelled out: beyond it the Rust
+    // saturating_mul/add pins at MAX, matching no arg.
+    if idx > 1844674407370955161 {
+        18446744073709551615
+    } else {
+        idx * 10 + digit
+    }
+}

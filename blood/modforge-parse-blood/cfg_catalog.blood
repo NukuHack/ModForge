@@ -1,0 +1,500 @@
+/// English cvar catalog and `DumpCommandsVars` parsing,
+/// ported from the catalog half of
+/// `crates/modforge-parse/src/cfg.rs` in ModForge (Rust).
+/// The bundled TSV data lives in `cfg_catalog_data.blood`.
+///
+/// Semantics, from CryEngine's own console documentation: a cvar is a
+/// typed int/float/string registered with a default, flags and help text.
+/// There is no generic engine-enforced min/max or allowed-values list in
+/// that registration. Help text may document discrete states
+/// (`Usage: x [0/1/2]`) or an open-ended numeric value (`[0/...]`), and
+/// CVarGroups (sys_spec_*) have named states plus a custom state.
+///
+/// The catalog therefore keeps three ideas separate and never merges
+/// them into a misleading "allowed values" claim:
+/// - documented values: states with documented meanings (safest choices;
+///   an undocumented value may still be accepted, ignored or clamped),
+/// - suggested values: common/guide/inferred choices (not complete),
+/// - suggested range: editing guidance, never a hard ModForge limit.
+///
+/// Difference from the Rust original: there is no cached
+/// catalog (`OnceLock`); `cvar_catalog` parses the
+/// embedded TSV on each call and returns owned rows, and
+/// `cvar_info` returns an owned row. Key lookup for the
+/// space-form setting parser binary-searches the
+/// generated key table instead of parsing the TSV.
+namespace modforge_parse.cfg
+
+@derive(Eq, Show)
+pub struct CvarChoice {
+    pub value: str,
+    pub meaning: str,
+}
+
+@derive(Eq, Show)
+pub struct CvarInfo {
+    pub key: str,
+    pub category: str,
+    pub description: str,
+    pub documented_values: Vec<CvarChoice> = [],
+    pub suggested_values: Vec<CvarChoice> = [],
+    pub suggested_range: Option<(f64, f64)> = .None,
+    pub default_value: Option<str> = .None,
+    pub example: Option<str> = .None,
+    pub notes: str = "",
+    pub source: str = "",
+}
+
+pub fn CvarInfo.value_kind_label(info: CvarInfo) -> str {
+    match (
+        !info.documented_values.is_empty(),
+        !info.suggested_values.is_empty(),
+        info.suggested_range.is_some(),
+    ) {
+        (true, _, true) => "Documented values + suggested range",
+        (true, _, false) => "Documented values",
+        (false, true, true) => "Suggested values + suggested range",
+        (false, false, true) => "Suggested range (free number)",
+        (false, true, false) => "Suggested values (free value)",
+        (false, false, false) => {
+            match info.example {
+                .Some(example) if example.contains(" ")
+                    || example.contains(",")
+                    || example.contains("\"") =>
+                    "Free text / list",
+                .Some(example) if parse_f64_rust(trim_ws(example)).is_some() =>
+                    "Free number",
+                _ => "Free value",
+            }
+        },
+    }
+}
+
+pub fn CvarInfo.add_value(info: CvarInfo) -> str {
+    match info.default_value {
+        .Some(value) => return value.clone(),
+        .None => {},
+    }
+    if !info.documented_values.is_empty() {
+        return info.documented_values[0].value.clone()
+    }
+    match info.example {
+        .Some(example) => {
+            let first: view str = match split_once_str(example, " / ") {
+                .Some((first, _)) => first,
+                .None => example,
+            }
+            return trim_ws(first).to_owned()
+        },
+        .None => {},
+    }
+    if !info.suggested_values.is_empty() {
+        return info.suggested_values[0].value.clone()
+    }
+    ""
+}
+
+pub fn CvarInfo.detail_lines(info: CvarInfo) -> Vec<str> {
+    let lines: Vec<str> = [info.description.clone()]
+    if !info.documented_values.is_empty() {
+        lines.push("Documented values: ${format_choices(info.documented_values)}")
+    }
+    if !info.suggested_values.is_empty() {
+        lines.push(
+            "Suggested values (not a complete list): ${format_choices(info.suggested_values)}",
+        )
+    }
+    match info.suggested_range {
+        .Some((min, max)) => lines.push(
+            "Suggested range: ${format_number(min)}–${format_number(max)} (guide guidance, not a hard limit)",
+        ),
+        .None => {},
+    }
+    match info.default_value {
+        .Some(value) => lines.push("Default: ${value}"),
+        .None => {},
+    }
+    match info.example {
+        .Some(example) => lines.push("Example in cleanup.cfg: ${example}"),
+        .None => {},
+    }
+    if !info.notes.is_empty() {
+        lines.push(info.notes.clone())
+    }
+    lines.push("Source: ${info.source}")
+    lines
+}
+
+/// Soft editing warnings. These never block saving: documented
+/// values and suggested ranges are guidance, not engine proof.
+pub fn CvarInfo.warnings_for(info: CvarInfo, raw_value: str) -> Vec<str> {
+    let value = trim_ws(raw_value)
+    let warnings: Vec<str> = []
+    if value.is_empty() {
+        warnings.push(
+            "Empty value: this sets nothing useful; comment it out or give it a value.",
+        )
+        return warnings
+    }
+    if !info.documented_values.is_empty() {
+        let documented = false
+        for choice in info.documented_values {
+            if values_equal(choice.value, value) {
+                documented = true
+            }
+        }
+        if !documented {
+            let states = ""
+            for i in 0..info.documented_values.len() {
+                if i > 0 {
+                    states.push(", ")
+                }
+                states.push(info.documented_values[i].value)
+            }
+            warnings.push(
+                "Undocumented value for ${info.key}: documented states are ${states}. Other values may be accepted, ignored or clamped by game code.",
+            )
+        }
+    }
+    match info.suggested_range {
+        .Some((min, max)) => {
+            match parse_f64_rust(value) {
+                .Some(n) => {
+                    if n < min || n > max {
+                        warnings.push(
+                            "Outside the suggested range ${format_number(min)}–${format_number(max)} (guidance only, not a hard limit).",
+                        )
+                    }
+                },
+                .None => warnings.push(
+                    "Expected a number for this cvar's suggested range.",
+                ),
+            }
+        },
+        .None => {
+            let example_numeric = match info.example {
+                .Some(example) => parse_f64_rust(trim_ws(example)).is_some(),
+                .None => false,
+            }
+            if example_numeric
+                && parse_f64_rust(value).is_none()
+                && !std.text.eq_ignore_ascii_case(value, "inf")
+            {
+                warnings.push(
+                    "Example values are numeric; this value is not a number.",
+                )
+            }
+        },
+    }
+    warnings
+}
+
+pub fn CvarInfo.matches(info: CvarInfo, search_lower: str) -> bool {
+    search_lower.is_empty()
+        || modforge_parse.util.contains_ignore_case(info.key, search_lower)
+        || modforge_parse.util.contains_ignore_case(info.category, search_lower)
+        || modforge_parse.util.contains_ignore_case(info.description, search_lower)
+}
+
+priv fn format_choices(choices: Vec<CvarChoice>) -> str {
+    let out = ""
+    for i in 0..choices.len() {
+        if i > 0 {
+            out.push("; ")
+        }
+        out.push("${choices[i].value} = ${choices[i].meaning}")
+    }
+    out
+}
+
+priv fn format_number(n: f64) -> str {
+    if n.fract() == 0.0f64 && n.abs() < 1000000000000000.0f64 {
+        "${n.to_i64()}"
+    } else {
+        let text = std.text.fmt_f64_fixed(n, 6)
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) == '0' {
+            end -= 1
+        }
+        if end > 0 && text.byte(end - 1) == '.' {
+            end -= 1
+        }
+        text[..end].clone()
+    }
+}
+
+priv fn values_equal(a: str, b: str) -> bool {
+    if std.text.eq_ignore_ascii_case(a, b) {
+        return true
+    }
+    match (parse_f64_rust(a), parse_f64_rust(b)) {
+        (.Some(x), .Some(y)) => (x - y).abs() < std.f64.EPSILON,
+        _ => false,
+    }
+}
+
+priv fn parse_choices(text: str) -> Vec<CvarChoice> {
+    let out: Vec<CvarChoice> = []
+    if trim_ws(text).is_empty() {
+        return out
+    }
+    for part in text.split("|") {
+        match split_once_byte(part, '=') {
+            .Some((value, meaning)) => out.push(CvarChoice {
+                value: trim_ws(value).to_owned(),
+                meaning: trim_ws(meaning).to_owned(),
+            }),
+            .None => {},
+        }
+    }
+    out
+}
+
+priv fn optional_text(text: str) -> Option<str> {
+    let trimmed = trim_ws(text)
+    if trimmed.is_empty() { .None } else { .Some(trimmed.to_owned()) }
+}
+
+/// Bundled English details for every configurable key in cleanup.cfg,
+/// plus the modding cvars ModForge already surfaced. For the full
+/// game-version list, import a `DumpCommandsVars` dump in the editor.
+/// Sorted by ASCII-lowercased key.
+pub fn cvar_catalog() -> Vec<CvarInfo> {
+    let rows: Vec<CvarInfo> = []
+    for line in lines_rust(CATALOG_TSV) {
+        if trim_ws(line).is_empty() || line.starts_with("#") {
+            continue
+        }
+        let cols = line.split("\t")
+        if cols.len() != 10 {
+            continue
+        }
+        let suggested_range: Option<(f64, f64)> = match split_once_str(cols[5], "..") {
+            .Some((a, b)) => match (
+                parse_f64_rust(trim_ws(a)),
+                parse_f64_rust(trim_ws(b)),
+            ) {
+                (.Some(min), .Some(max)) => .Some((min, max)),
+                _ => .None,
+            },
+            .None => .None,
+        }
+        rows.push(CvarInfo {
+            key: trim_ws(cols[0]).to_owned(),
+            category: trim_ws(cols[1]).to_owned(),
+            description: trim_ws(cols[2]).to_owned(),
+            documented_values: parse_choices(cols[3]),
+            suggested_values: parse_choices(cols[4]),
+            suggested_range,
+            default_value: optional_text(cols[6]),
+            example: optional_text(cols[7]),
+            notes: trim_ws(cols[8]).to_owned(),
+            source: trim_ws(cols[9]).to_owned(),
+        })
+    }
+    rows.sort_by { (a: CvarInfo, b: CvarInfo) -> Ordering =>
+        modforge_parse.util.cmp_ignore_ascii_case(a.key, b.key)
+    }
+    rows
+}
+
+priv fn split_once_str(s: str, sep: str) -> Option<(view str, view str)> {
+    let at: Option<u64> = try s.find(sep)
+    match at {
+        .Some(at) => .Some((s[..at], s[at + sep.len()..])),
+        .None => .None,
+    }
+}
+
+/// Is `key` in the bundled catalog? Binary search over
+/// the generated key table; this is what lets the
+/// space-form setting parser recognise catalogued cvars.
+pub fn is_catalogued_cvar(key: str) -> bool {
+    let keys = catalog_keys()
+    let lo: u64 = 0
+    let hi = keys.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match modforge_parse.util.cmp_ignore_ascii_case(keys[mid], key) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return true,
+        }
+    }
+    false
+}
+
+pub fn cvar_info(key: str) -> Option<CvarInfo> {
+    for info in cvar_catalog() {
+        if std.text.eq_ignore_ascii_case(info.key, key) {
+            return .Some(info.clone())
+        }
+    }
+    .None
+}
+
+/// Category for a cvar that only exists in an imported dump.
+pub fn cvar_category(key: str) -> str {
+    for (prefix, category) in [
+        ("wh_cs_", "Input / combat lock-on"),
+        ("wh_ui_", "UI"),
+        ("wh_ai_", "AI"),
+        ("wh_ca_", "Animation / cloth"),
+        ("wh_env_", "Environment / weather"),
+        ("wh_e_", "Engine / world"),
+        ("wh_r_", "Rendering"),
+        ("wh_snd_", "Audio"),
+        ("wh_sys_", "System"),
+        ("wh_ed_", "Editor"),
+        ("wh_rpg_", "RPG"),
+        ("wh_", "Warhorse"),
+        ("sys_", "System"),
+        ("con_", "Console"),
+        ("r_", "Rendering"),
+        ("e_", "Engine / world"),
+        ("ca_", "Animation / cloth"),
+        ("ai_", "AI"),
+        ("ac_", "Animation / collision"),
+        ("es_", "Entity system"),
+        ("p_", "Physics"),
+        ("gpu_", "Physics"),
+        ("s_", "Audio"),
+        ("cl_", "Camera / input"),
+        ("g_", "Game"),
+        ("q_", "Shaders"),
+        ("t_", "Time"),
+    ] {
+        if key.len() >= prefix.len()
+            && std.text.eq_ignore_ascii_case(key[..prefix.len()], prefix)
+        {
+            return category.clone()
+        }
+    }
+    "Other"
+}
+
+/// One entry from a game `DumpCommandsVars` / `consolecommandsandvars.txt`
+/// dump. The value is the value when dumped, not necessarily a default.
+/// A dump entry is either a cvar with its dumped value or a bare
+/// command (no value at all, not an empty-string value).
+@derive(Eq, Show)
+pub enum DumpedKind {
+    Cvar { value: str },
+    Command,
+}
+
+@derive(Eq, Show)
+pub struct DumpedCvar {
+    pub name: str,
+    pub kind: DumpedKind,
+    pub flags: Vec<str> = [],
+}
+
+pub fn DumpedCvar.is_command(entry: DumpedCvar) -> bool {
+    entry.kind is .Command
+}
+
+/// The dumped value; `.None` for commands.
+pub fn DumpedCvar.value(entry: DumpedCvar) -> Option<str> {
+    match entry.kind {
+        .Cvar { value } => .Some(value.clone()),
+        .Command => .None,
+    }
+}
+
+pub fn parse_cvar_dump(text: str) -> Vec<DumpedCvar> {
+    let out: Vec<DumpedCvar> = []
+    let seen = std.Set.new<str>()
+    for line in lines_rust(text) {
+        // Rust `trim().trim_start_matches(['-', '*', ' '])`:
+        // repeated, any of the three.
+        let s = trim_ws(line)
+        while !s.is_empty() {
+            let bytes: [u8] = s
+            if bytes[0] == '-' || bytes[0] == '*' || bytes[0] == ' ' {
+                s = s[1..]
+            } else {
+                break
+            }
+        }
+        if s.is_empty() || s.starts_with("#") {
+            continue
+        }
+        // `name = value [FLAG FLAG]` / `name=value []`
+        let body: view str = s
+        let flags: Vec<str> = []
+        match (rfind_byte(s, '['), rfind_byte(s, ']')) {
+            (.Some(a), .Some(b)) if b > a => {
+                body = trim_ws(s[..a])
+                for flag in split_whitespace_rust(s[a + 1..b]) {
+                    flags.push(flag.clone())
+                }
+            },
+            _ => {},
+        }
+        let parsed: Option<DumpedCvar> = match split_once_byte(body, '=') {
+            .Some((raw_name, value)) => {
+                let name = trim_ws(raw_name)
+                if valid_key(name) {
+                    .Some(DumpedCvar {
+                        name: name.to_owned(),
+                        kind: .Cvar { value: trim_ws(value).to_owned() },
+                        flags: flags.clone(),
+                    })
+                } else {
+                    .None
+                }
+            },
+            .None => {
+                // Commands are listed bare, sometimes as `name (Command)`.
+                let name = match strip_suffix_view(body, "(Command)") {
+                    .Some(rest) => trim_ws(rest),
+                    .None => trim_ws(body),
+                }
+                if valid_key(name) {
+                    .Some(DumpedCvar {
+                        name: name.to_owned(),
+                        kind: .Command,
+                        flags: flags.clone(),
+                    })
+                } else {
+                    .None
+                }
+            },
+        }
+        match parsed {
+            .Some(entry) => {
+                let lower = std.text.ascii_lower_str(entry.name)
+                if !seen.contains(lower) {
+                    seen.insert(lower.clone())
+                    out.push(entry.clone())
+                }
+            },
+            .None => {},
+        }
+    }
+    out.sort_by { (a: DumpedCvar, b: DumpedCvar) -> Ordering =>
+        modforge_parse.util.cmp_ignore_ascii_case(a.name, b.name)
+    }
+    out
+}
+
+/// Rust `split_whitespace` (Unicode whitespace).
+priv fn split_whitespace_rust(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes: [u8] = s
+    let i = 0
+    while i < bytes.len() {
+        let n = ws_len_at(bytes, i)
+        if n > 0 {
+            i += n
+            continue
+        }
+        let start = i
+        while i < bytes.len() && ws_len_at(bytes, i) == 0 {
+            i += 1
+        }
+        out.push(s[start..i].clone())
+    }
+    out
+}

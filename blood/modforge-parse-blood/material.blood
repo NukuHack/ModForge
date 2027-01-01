@@ -1,0 +1,1692 @@
+/// Materials (`.mtl`): CryEngine material definitions,
+/// ported from `crates/modforge-parse/src/material.rs` in
+/// ModForge (Rust).
+///
+/// ```xml
+/// <Material MtlFlags="524288" Shader="Illum" GenMask="1"
+///           StringGenMask="%ALLOW_POM" SurfaceType="mat_fabric"
+///           MatTemplate="" Diffuse="0,0,0" Specular="0,0,0"
+///           Shininess="10" Opacity="1">
+///   <Textures>
+///     <Texture Map="Diffuse" File="textures/defaults/black.dds">
+///       <TexMod TexMod_TexGenType="0" TileU="1" TileV="1" />
+///     </Texture>
+///   </Textures>
+///   <PublicParams FresnelPower="4" IndirectColor="0.25,0.25,0.25" />
+/// </Material>
+/// ```
+///
+/// A multi-material instead carries `<SubMaterials>` with
+/// nested `<Material Name="…">` children. The model keeps
+/// attribute lists verbatim and in file order (the editor
+/// edits them in place), preserves unknown elements, and
+/// round-trips semantically:
+/// `MaterialFile.parse_str(file.serialize()) == .Some(file)`.
+/// `MaterialFile.novel_shapes` reports anything outside the
+/// shapes seen in the vanilla `Materials/` examples this
+/// parser was built from, for the accepted-but-unused audit.
+///
+/// Round-trip stage 3: a parsed file also carries its
+/// trivia tree (`modforge_parse.xml.trivia.TypedTrivia`)
+/// when the typed projection accounts for the document,
+/// so an edited save patches only the edits into the
+/// original bytes (comments, mixed text, interleaved
+/// unknowns, declaration encoding, BOM, CRLF and UTF-16
+/// survive; unedited serialize is byte-identical; a
+/// deleted texture keeps its attached comment, a moved
+/// one carries it, an inserted one renders canonically
+/// in position). Forgiving-loader-only shapes the trivia
+/// tree refuses fall back to the canonical serializer
+/// with stage-1 warnings. `TypedTrivia.render` takes
+/// `mut` (its caches are plain fields, where Rust used
+/// interior mutability), so `trivia_render` renders
+/// through a clone of the backing and `serialize` keeps
+/// its borrowed receiver; the clone's cache serves that
+/// one render.
+///
+/// Iterator APIs (`materials`, `textures`, `texture_files`)
+/// return `Vec` clones here: Blood has no borrowing iterator
+/// to hand out, and the detail-pane walk the Rust comment
+/// optimizes for re-reads through `material_at`/
+/// `replace_material` instead of a `&mut` iterator.
+namespace modforge_parse.material
+
+/// One parsed `.mtl` document. No `Show` derive: the
+/// trivia backing has none (Rust derived `Debug` only
+/// on the model parts, not the backing).
+pub struct MaterialFile {
+    /// Whether the file carried an `<?xml …?>` declaration
+    /// (most vanilla files do, a few do not).
+    pub has_declaration: bool = false,
+    pub root: Material = Material {},
+    /// Original document as a trivia tree; `.None` on
+    /// canonical fallback (forgiving-loader-only shapes,
+    /// or a model built from a root without source text).
+    trivia: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Semantic equality: same declaration presence and same
+/// typed model. Original layout/backing is not identity —
+/// an edited file equals its reparse.
+impl std.Eq for MaterialFile {
+    fn eq(a: Self, b: Self) -> bool {
+        a.has_declaration == b.has_declaration && a.root == b.root
+    }
+}
+
+/// One `<Material>` (root or sub-material).
+@derive(Eq, Show)
+pub struct Material {
+    /// Attributes verbatim, in file order.
+    pub attrs: Vec<(str, str)> = [],
+    pub children: Vec<MaterialChild> = [],
+}
+
+/// A child element of a `Material`.
+@derive(Eq, Show)
+pub enum MaterialChild {
+    Textures(Textures),
+    SubMaterials(SubMaterials),
+    /// `<PublicParams … />`: shader parameters as attributes.
+    PublicParams(Vec<(str, str)>),
+    /// `<VertexDeform …>` (may carry `<WaveX>`/`<WaveY>`
+    /// children).
+    VertexDeform {
+        attrs: Vec<(str, str)>,
+        children: Vec<modforge_parse.xml.XmlNode>,
+    },
+    /// `<FeatureSlots Slot00="…" … />`: named feature slots.
+    FeatureSlots(Vec<(str, str)>),
+    /// `<Decals><Decal Offset Rotation Scale TextureId /></Decals>`.
+    Decals(Decals),
+    /// `<MaterialPropagationFlags flags="…" />`.
+    MaterialPropagationFlags(Vec<(str, str)>),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// `<Textures>` wrapper.
+@derive(Eq, Show)
+pub struct Textures {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub textures: Vec<Texture> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// One `<Texture Map="…" File="…">`.
+@derive(Eq, Show)
+pub struct Texture {
+    pub attrs: Vec<(str, str)> = [],
+    pub tex_mod: Option<TexMod> = .None,
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<TexMod … />` texture-coordinate modifier.
+@derive(Eq, Show)
+pub struct TexMod {
+    pub attrs: Vec<(str, str)> = [],
+    pub children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<Decals>` wrapper.
+@derive(Eq, Show)
+pub struct Decals {
+    pub extra_attrs: Vec<(str, str)> = [],
+    /// `<Decal>` attribute sets, verbatim.
+    pub decals: Vec<Vec<(str, str)>> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<SubMaterials>` wrapper of a multi-material. Entries
+/// keep file order: `<MaterialRef>` slots delegate to
+/// another `.mtl` and interleave with inline `<Material>`
+/// entries.
+@derive(Eq, Show)
+pub struct SubMaterials {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub entries: Vec<SubEntry> = [],
+}
+
+/// One `<SubMaterials>` entry.
+@derive(Eq, Show)
+pub enum SubEntry {
+    Material(Material),
+    /// `<MaterialRef Name="objects/…/overlay" />`.
+    Ref(Vec<(str, str)>),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// Inline sub-materials in file order (clones; see the
+/// iterator note in the file header).
+pub fn SubMaterials.materials(sub: SubMaterials) -> Vec<Material> {
+    let out: Vec<Material> = []
+    for entry in sub.entries {
+        if entry is .Material(material) {
+            out.push(material.clone())
+        }
+    }
+    out
+}
+
+/// Replace the `index`-th inline sub-material (the
+/// `materials_mut` spelling): false when out of range.
+pub fn SubMaterials.replace_material(
+    mut sub: SubMaterials,
+    index: u64,
+    move material: Material,
+) -> bool {
+    let seen: u64 = 0
+    for i in 0..sub.entries.len() {
+        if sub.entries[i] is .Material(_) {
+            if seen == index {
+                sub.entries[i] = .Material(move material)
+                return true
+            }
+            seen += 1
+        }
+    }
+    false
+}
+
+/// Parse `.mtl` bytes. `.None` when malformed or root is
+/// not `<Material>`.
+pub fn MaterialFile.parse(bytes: [u8]) -> Option<MaterialFile> {
+    let text = modforge_parse.xml.decode_bytes(bytes) ?? return .None
+    let file = MaterialFile.from_root_owned(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    ) ?? return .None
+    file.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_bytes(bytes, file.to_node())
+    .Some(file)
+}
+
+/// Parse `.mtl` text; see `MaterialFile.parse`.
+pub fn MaterialFile.parse_str(text: str) -> Option<MaterialFile> {
+    let file = MaterialFile.from_root_owned(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    ) ?? return .None
+    file.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_str(text, file.to_node())
+    .Some(file)
+}
+
+/// Text-editor parse: detailed errors (line/column),
+/// wrong-root named, lossy shapes as warnings.
+pub fn MaterialFile.parse_str_detailed(
+    text: str,
+) -> (MaterialFile, Vec<str>) fails { modforge_parse.xml.XmlParseError } {
+    let (file, warnings) = modforge_parse.xml.parse_typed_detailed_owned(
+        text,
+        "Material",
+        { move root =>
+            MaterialFile.from_root_owned(
+                move root,
+                modforge_parse.xml.has_declaration(text),
+            )
+        },
+    )?
+    file.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_str(text, file.to_node())
+    if file.preserves_trivia() {
+        // The trivia tree carries comments/mixed text/layout
+        // through an edited save; nothing drops.
+        warnings.clear()
+    }
+    (file, warnings)
+}
+
+/// Build from an already-parsed XML root (clones it;
+/// prefer `from_root_owned` when the root is freshly
+/// parsed and disposable).
+pub fn MaterialFile.from_root(
+    root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<MaterialFile> {
+    MaterialFile.from_root_owned(move root.clone(), has_declaration)
+}
+
+/// Build consuming an already-parsed XML root: attributes
+/// and unknown subtrees move into the model instead of
+/// cloning.
+pub fn MaterialFile.from_root_owned(
+    move root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<MaterialFile> {
+    if root.tag != "Material" {
+        return .None
+    }
+    .Some(MaterialFile {
+        has_declaration,
+        root: material_from_node(move root),
+        trivia: .None,
+    })
+}
+
+/// Root + sub-materials, root first (clones; see the
+/// iterator note in the file header).
+pub fn MaterialFile.materials(file: MaterialFile) -> Vec<Material> {
+    let out: Vec<Material> = [file.root.clone()]
+    for child in file.root.children {
+        if child is .SubMaterials(sub) {
+            for material in sub.materials() {
+                out.push(material.clone())
+            }
+        }
+    }
+    out
+}
+
+/// The `index`-th material (0 = root) across every
+/// `<SubMaterials>` block, matching `materials`.
+pub fn MaterialFile.material_at(file: MaterialFile, index: u64) -> Option<Material> {
+    let all = file.materials()
+    if index < all.len() {
+        .Some(all[index].clone())
+    } else {
+        .None
+    }
+}
+
+/// Replace the `index`-th material (0 = root), the
+/// `material_mut` spelling: false when out of range.
+pub fn MaterialFile.replace_material(
+    mut file: MaterialFile,
+    index: u64,
+    move material: Material,
+) -> bool {
+    if index == 0 {
+        file.root = move material
+        return true
+    }
+    let remaining = index
+    for i in 0..file.root.children.len() {
+        if file.root.children[i] is .SubMaterials(sub) {
+            let count = sub.materials().len()
+            if remaining <= count {
+                // `sub` is a clone of the child payload:
+                // mutate it, then write it back.
+                let updated = sub.clone()
+                if updated.replace_material(remaining - 1, move material) {
+                    file.root.children[i] = .SubMaterials(move updated)
+                    return true
+                }
+                return false
+            }
+            remaining -= count
+        }
+    }
+    false
+}
+
+/// `material_count` from a borrowed root: scan counting
+/// built the whole typed model just to count. `.None` for
+/// a wrong root, exactly like `from_root`.
+pub fn MaterialFile.material_count_in_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<u64> {
+    if root.tag != "Material" {
+        return .None
+    }
+    let count: u64 = 1
+    for child in root.children {
+        if child.tag == "SubMaterials" {
+            for entry in child.children {
+                if entry.tag == "Material" {
+                    count += 1
+                }
+            }
+        }
+    }
+    .Some(count)
+}
+
+/// Material count including sub-materials.
+pub fn MaterialFile.material_count(file: MaterialFile) -> u64 {
+    file.materials().len()
+}
+
+/// Every texture file referenced, in file order.
+pub fn MaterialFile.texture_files(file: MaterialFile) -> Vec<str> {
+    let out: Vec<str> = []
+    for material in file.materials() {
+        for texture in material.textures() {
+            if texture.file() is .Some(path) && !path.is_empty() {
+                out.push(path.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Whether an edited save preserves the original
+/// document's trivia instead of reserializing canonically.
+pub fn MaterialFile.preserves_trivia(file: MaterialFile) -> bool {
+    file.trivia is .Some(_)
+}
+
+/// The typed projection as an `XmlNode` tree, in the
+/// canonical serializer's order (typed children, then
+/// extra children). This is the baseline/current pair
+/// trivia diff sync patches between.
+pub fn MaterialFile.to_node(file: MaterialFile) -> modforge_parse.xml.XmlNode {
+    material_to_node(file.root)
+}
+
+/// Serialize: through the trivia tree when it carries
+/// the document (unedited = original bytes, edited =
+/// edits patched into the original layout/encoding),
+/// else the vanilla canonical layout (tab indentation,
+/// self-closing leaves, declaration iff the source had
+/// one).
+pub fn MaterialFile.serialize(file: MaterialFile) -> str {
+    if file.trivia_render() is .Some((text, _)) {
+        return text
+    }
+    file.serialize_canonical()
+}
+
+/// Bytes an edited save/clone writes: the trivia
+/// render in the original encoding/BOM, or the canonical
+/// serializer's UTF-8 on fallback.
+pub fn MaterialFile.serialize_bytes(file: MaterialFile) -> Vec<u8> {
+    if file.trivia_render() is .Some((_, bytes)) {
+        return bytes
+    }
+    let text = file.serialize_canonical()
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+priv fn MaterialFile.trivia_render(
+    file: MaterialFile,
+) -> Option<(str, Vec<u8>)> {
+    // `TypedTrivia.render` takes `mut` (plain-field
+    // caches); render through a clone so this receiver
+    // stays borrowed like Rust's `&self`.
+    let trivia = file.trivia.clone() ?? return .None
+    if file.has_declaration != trivia.doc().has_declaration() {
+        return .None
+    }
+    // Unedited fast path (Rust's `render_lazy` eq check):
+    // allocation-free model-vs-baseline equality, no
+    // projection tree built per dirty check.
+    if trivia.baseline() is .Some(baseline) &&
+        material_eq_node(file.root, baseline)
+    {
+        return .Some(trivia.render_unedited())
+    }
+    // The verify closure cannot capture `file` (Blood
+    // `fn` parameters capture nothing), so it checks the
+    // projection; the exact model check Rust's closure
+    // did runs on the rendered text below.
+    let rendered = trivia.render(file.to_node(), { text, current =>
+        match MaterialFile.parse_str(text) {
+            .Some(again) => again.to_node() == current,
+            .None => false,
+        }
+    })
+    match rendered {
+        .Some((text, bytes)) => {
+            if MaterialFile.parse_str(text) == .Some(file.clone()) {
+                .Some((text, bytes))
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn MaterialFile.serialize_canonical(file: MaterialFile) -> str {
+    let out = std.text.with_capacity(material_estimate(file.root) + 64)
+    if file.has_declaration {
+        out.push("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n")
+    }
+    let writer = modforge_parse.xml.XmlWriter.tab(out, true)
+    render_material(mut writer, file.root, 0)
+    writer.out.push("\n")
+    writer.out.clone()
+}
+
+pub fn Material.attr(material: Material, name: str) -> Option<str> {
+    modforge_parse.xml.attr_in(material.attrs, name)
+}
+
+pub fn Material.set_attr(mut material: Material, name: str, value: str) {
+    modforge_parse.xml.set_attr_in(mut material.attrs, name, value)
+}
+
+/// `Name` attribute (sub-materials; roots are named by
+/// file).
+pub fn Material.name(material: Material) -> Option<str> {
+    material.attr("Name")
+}
+
+pub fn Material.shader(material: Material) -> Option<str> {
+    material.attr("Shader")
+}
+
+pub fn Material.surface_type(material: Material) -> Option<str> {
+    material.attr("SurfaceType")
+}
+
+/// Textures across every `<Textures>` child (clones).
+pub fn Material.textures(material: Material) -> Vec<Texture> {
+    let out: Vec<Texture> = []
+    for child in material.children {
+        if child is .Textures(textures) {
+            for texture in textures.textures {
+                out.push(texture.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn Texture.attr(texture: Texture, name: str) -> Option<str> {
+    modforge_parse.xml.attr_in(texture.attrs, name)
+}
+
+pub fn Texture.set_attr(mut texture: Texture, name: str, value: str) {
+    modforge_parse.xml.set_attr_in(mut texture.attrs, name, value)
+}
+
+/// `Map` attribute (`Diffuse`, `Bumpmap`, …).
+pub fn Texture.map(texture: Texture) -> Option<str> {
+    texture.attr("Map")
+}
+
+/// `File` attribute (texture path, usually `.tif`).
+pub fn Texture.file(texture: Texture) -> Option<str> {
+    texture.attr("File")
+}
+
+priv fn material_from_node(move node: modforge_parse.xml.XmlNode) -> Material {
+    let children: Vec<MaterialChild> = []
+    for child in move node.children {
+        children.push(child_from_node(move child.clone()))
+    }
+    Material { attrs: node.attrs.clone(), children }
+}
+
+priv fn child_from_node(move node: modforge_parse.xml.XmlNode) -> MaterialChild {
+    match node.tag {
+        "Textures" => {
+            let textures: Vec<Texture> = []
+            let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+            for child in node.children {
+                if child.tag == "Texture" {
+                    textures.push(texture_from_node(move child.clone()))
+                } else {
+                    extra_children.push(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )
+                }
+            }
+            .Textures(Textures {
+                extra_attrs: node.attrs.clone(),
+                textures,
+                extra_children,
+            })
+        },
+        "SubMaterials" => {
+            let entries: Vec<SubEntry> = []
+            for child in node.children {
+                match child.tag {
+                    "Material" => entries.push(
+                        .Material(material_from_node(move child.clone())),
+                    ),
+                    "MaterialRef" if child.children.is_empty() => entries.push(
+                        .Ref(child.attrs.clone()),
+                    ),
+                    _ => entries.push(.Unknown(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )),
+                }
+            }
+            .SubMaterials(SubMaterials {
+                extra_attrs: node.attrs.clone(),
+                entries,
+            })
+        },
+        "FeatureSlots" if node.children.is_empty() => .FeatureSlots(node.attrs.clone()),
+        "MaterialPropagationFlags" if node.children.is_empty() =>
+            .MaterialPropagationFlags(node.attrs.clone()),
+        "Decals" => {
+            let decals: Vec<Vec<(str, str)>> = []
+            let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+            for child in node.children {
+                if child.tag == "Decal" && child.children.is_empty() {
+                    decals.push(child.attrs.clone())
+                } else {
+                    extra_children.push(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )
+                }
+            }
+            .Decals(Decals {
+                extra_attrs: node.attrs.clone(),
+                decals,
+                extra_children,
+            })
+        },
+        "PublicParams" if node.children.is_empty() => .PublicParams(node.attrs.clone()),
+        "VertexDeform" => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for child in node.children {
+                children.push(modforge_parse.xml.clean_node_owned(move child.clone()))
+            }
+            .VertexDeform { attrs: node.attrs.clone(), children }
+        },
+        _ => .Unknown(modforge_parse.xml.clean_node_owned(move node.clone())),
+    }
+}
+
+priv fn texture_from_node(move node: modforge_parse.xml.XmlNode) -> Texture {
+    let tex_mod: Option<TexMod> = .None
+    let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in node.children {
+        if child.tag == "TexMod" && tex_mod is .None {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for kid in child.children {
+                children.push(modforge_parse.xml.clean_node_owned(move kid.clone()))
+            }
+            tex_mod = .Some(TexMod { attrs: child.attrs.clone(), children })
+        } else {
+            extra_children.push(modforge_parse.xml.clean_node_owned(move child.clone()))
+        }
+    }
+    Texture { attrs: node.attrs.clone(), tex_mod, extra_children }
+}
+
+priv fn xml_node(
+    tag: str,
+    attrs: Vec<(str, str)>,
+    move children: Vec<modforge_parse.xml.XmlNode>,
+) -> modforge_parse.xml.XmlNode {
+    modforge_parse.xml.XmlNode {
+        tag: tag.clone(),
+        attrs: attrs.clone(),
+        children,
+        text: "",
+    }
+}
+
+/// Typed projection of a material, in canonical render
+/// order (see `MaterialFile.to_node`).
+priv fn material_to_node(material: Material) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in material.children {
+        children.push(child_to_node(child))
+    }
+    xml_node("Material", material.attrs, move children)
+}
+
+priv fn child_to_node(child: MaterialChild) -> modforge_parse.xml.XmlNode {
+    match child {
+        .Textures(textures) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for texture in textures.textures {
+                children.push(texture_to_node(texture))
+            }
+            for extra in textures.extra_children {
+                children.push(extra.clone())
+            }
+            xml_node("Textures", textures.extra_attrs, move children)
+        },
+        .SubMaterials(sub) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for entry in sub.entries {
+                match entry {
+                    .Material(material) => children.push(material_to_node(material)),
+                    .Ref(attrs) => children.push(xml_node("MaterialRef", attrs, [])),
+                    .Unknown(node) => children.push(node.clone()),
+                }
+            }
+            xml_node("SubMaterials", sub.extra_attrs, move children)
+        },
+        .PublicParams(attrs) => xml_node("PublicParams", attrs, []),
+        .VertexDeform { attrs, children } =>
+            xml_node("VertexDeform", attrs, children.clone()),
+        .FeatureSlots(attrs) => xml_node("FeatureSlots", attrs, []),
+        .Decals(decals) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for attrs in decals.decals {
+                children.push(xml_node("Decal", attrs, []))
+            }
+            for extra in decals.extra_children {
+                children.push(extra.clone())
+            }
+            xml_node("Decals", decals.extra_attrs, move children)
+        },
+        .MaterialPropagationFlags(attrs) =>
+            xml_node("MaterialPropagationFlags", attrs, []),
+        .Unknown(node) => node.clone(),
+    }
+}
+
+priv fn texture_to_node(texture: Texture) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    if texture.tex_mod is .Some(tex_mod) {
+        children.push(xml_node("TexMod", tex_mod.attrs, tex_mod.children.clone()))
+    }
+    for extra in texture.extra_children {
+        children.push(extra.clone())
+    }
+    xml_node("Texture", texture.attrs, move children)
+}
+
+/// Allocation-free typed-model vs projection equality
+/// (the unedited/cache-hit serialize check; building the
+/// projection tree per dirty check measured ~12x the
+/// canonical serialize on a large `.adb`).
+priv fn material_eq_node(
+    material: Material,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    if node.tag != "Material" || !node.text.is_empty()
+        || node.attrs != material.attrs
+        || node.children.len() != material.children.len()
+    {
+        return false
+    }
+    for i in 0..material.children.len() {
+        if !child_eq_node(material.children[i], node.children[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn leaf_eq_node(
+    tag: str,
+    attrs: Vec<(str, str)>,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    node.tag == tag && node.text.is_empty() && node.attrs == attrs
+        && node.children.is_empty()
+}
+
+priv fn child_eq_node(
+    child: MaterialChild,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    match child {
+        .Textures(textures) => {
+            if node.tag != "Textures" || !node.text.is_empty()
+                || node.attrs != textures.extra_attrs
+                || node.children.len()
+                    != textures.textures.len() + textures.extra_children.len()
+            {
+                return false
+            }
+            for i in 0..textures.textures.len() {
+                if !texture_eq_node(textures.textures[i], node.children[i]) {
+                    return false
+                }
+            }
+            nodes_eq_from(node.children, textures.textures.len(), textures.extra_children)
+        },
+        .SubMaterials(sub) => {
+            if node.tag != "SubMaterials" || !node.text.is_empty()
+                || node.attrs != sub.extra_attrs
+                || node.children.len() != sub.entries.len()
+            {
+                return false
+            }
+            for i in 0..sub.entries.len() {
+                let entry_ok = match sub.entries[i] {
+                    .Material(material) => material_eq_node(material, node.children[i]),
+                    .Ref(attrs) => leaf_eq_node("MaterialRef", attrs, node.children[i]),
+                    .Unknown(unknown) => unknown == node.children[i],
+                }
+                if !entry_ok {
+                    return false
+                }
+            }
+            true
+        },
+        .PublicParams(attrs) => leaf_eq_node("PublicParams", attrs, node),
+        .VertexDeform { attrs, children } => node.tag == "VertexDeform"
+            && node.text.is_empty() && node.attrs == attrs
+            && node.children == children,
+        .FeatureSlots(attrs) => leaf_eq_node("FeatureSlots", attrs, node),
+        .Decals(decals) => {
+            if node.tag != "Decals" || !node.text.is_empty()
+                || node.attrs != decals.extra_attrs
+                || node.children.len()
+                    != decals.decals.len() + decals.extra_children.len()
+            {
+                return false
+            }
+            for i in 0..decals.decals.len() {
+                if !leaf_eq_node("Decal", decals.decals[i], node.children[i]) {
+                    return false
+                }
+            }
+            nodes_eq_from(node.children, decals.decals.len(), decals.extra_children)
+        },
+        .MaterialPropagationFlags(attrs) =>
+            leaf_eq_node("MaterialPropagationFlags", attrs, node),
+        .Unknown(unknown) => unknown == node,
+    }
+}
+
+/// `nodes[from..] == expected`, without slicing clones.
+priv fn nodes_eq_from(
+    nodes: Vec<modforge_parse.xml.XmlNode>,
+    from: u64,
+    expected: Vec<modforge_parse.xml.XmlNode>,
+) -> bool {
+    if nodes.len() != from + expected.len() {
+        return false
+    }
+    for i in 0..expected.len() {
+        if nodes[from + i] != expected[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn texture_eq_node(
+    texture: Texture,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    if node.tag != "Texture" || !node.text.is_empty()
+        || node.attrs != texture.attrs
+    {
+        return false
+    }
+    let typed: u64 = if texture.tex_mod is .Some(_) { 1 } else { 0 }
+    if node.children.len() != typed + texture.extra_children.len() {
+        return false
+    }
+    if texture.tex_mod is .Some(tex_mod) {
+        let kid = node.children[0]
+        if kid.tag != "TexMod" || !kid.text.is_empty()
+            || kid.attrs != tex_mod.attrs || kid.children != tex_mod.children
+        {
+            return false
+        }
+    }
+    nodes_eq_from(node.children, typed, texture.extra_children)
+}
+
+/// Rough serialized size of a material tree, for the
+/// output reserve (saturating; estimate, not exact).
+priv fn material_estimate(material: Material) -> u64 {
+    let size = modforge_parse.util.saturating_add(64, modforge_parse.xml.attrs_estimate(material.attrs))
+    for child in material.children {
+        size = modforge_parse.util.saturating_add(size, 48)
+        size = modforge_parse.util.saturating_add(size, match child {
+            .Textures(textures) => {
+                let s = modforge_parse.util.saturating_add(
+                    modforge_parse.xml.attrs_estimate(textures.extra_attrs),
+                    nodes_estimate(textures.extra_children),
+                )
+                for texture in textures.textures {
+                    s = modforge_parse.util.saturating_add(s, 48)
+                    s = modforge_parse.util.saturating_add(
+                        s,
+                        modforge_parse.xml.attrs_estimate(texture.attrs),
+                    )
+                    s = modforge_parse.util.saturating_add(s, nodes_estimate(texture.extra_children))
+                    if texture.tex_mod is .Some(tex_mod) {
+                        s = modforge_parse.util.saturating_add(s, 32)
+                        s = modforge_parse.util.saturating_add(
+                            s,
+                            modforge_parse.xml.attrs_estimate(tex_mod.attrs),
+                        )
+                        s = modforge_parse.util.saturating_add(s, nodes_estimate(tex_mod.children))
+                    }
+                }
+                s
+            },
+            .SubMaterials(sub) => {
+                let s = modforge_parse.xml.attrs_estimate(sub.extra_attrs)
+                for entry in sub.entries {
+                    s = modforge_parse.util.saturating_add(s, match entry {
+                        .Material(m) => material_estimate(m),
+                        .Ref(attrs) => modforge_parse.util.saturating_add(
+                            32,
+                            modforge_parse.xml.attrs_estimate(attrs),
+                        ),
+                        .Unknown(node) => modforge_parse.xml.render_estimate(node),
+                    })
+                }
+                s
+            },
+            .PublicParams(attrs) | .FeatureSlots(attrs)
+            | .MaterialPropagationFlags(attrs) =>
+                modforge_parse.xml.attrs_estimate(attrs),
+            .VertexDeform { attrs, children } => modforge_parse.util.saturating_add(
+                modforge_parse.xml.attrs_estimate(attrs),
+                nodes_estimate(children),
+            ),
+            .Decals(decals) => {
+                let s = modforge_parse.util.saturating_add(
+                    modforge_parse.xml.attrs_estimate(decals.extra_attrs),
+                    nodes_estimate(decals.extra_children),
+                )
+                for attrs in decals.decals {
+                    s = modforge_parse.util.saturating_add(s, 32)
+                    s = modforge_parse.util.saturating_add(
+                        s,
+                        modforge_parse.xml.attrs_estimate(attrs),
+                    )
+                }
+                s
+            },
+            .Unknown(node) => modforge_parse.xml.render_estimate(node),
+        })
+    }
+    size
+}
+
+priv fn nodes_estimate(nodes: Vec<modforge_parse.xml.XmlNode>) -> u64 {
+    let size: u64 = 0
+    for node in nodes {
+        size = modforge_parse.util.saturating_add(size, modforge_parse.xml.render_estimate(node))
+    }
+    size
+}
+
+
+/// Direct typed rendering for `serialize` (no deep-cloned
+/// `XmlNode` tree), including extra-children-after-typed
+/// order.
+priv fn render_material(
+    mut w: modforge_parse.xml.XmlWriter,
+    material: Material,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Material",
+        material.attrs,
+        "",
+        !material.children.is_empty(),
+        { mut w =>
+            for child in material.children {
+                render_child(mut w, child, depth + 1)
+                w.newline()
+            }
+        },
+    )
+}
+
+priv fn render_child(
+    mut w: modforge_parse.xml.XmlWriter,
+    child: MaterialChild,
+    depth: u64,
+) {
+    match child {
+        .Textures(textures) => w.element(
+            depth,
+            "Textures",
+            textures.extra_attrs,
+            "",
+            !textures.textures.is_empty() || !textures.extra_children.is_empty(),
+            { mut w =>
+                for texture in textures.textures {
+                    render_texture(mut w, texture, depth + 1)
+                    w.newline()
+                }
+                w.nodes(textures.extra_children, depth + 1)
+            },
+        ),
+        .SubMaterials(sub) => w.element(
+            depth,
+            "SubMaterials",
+            sub.extra_attrs,
+            "",
+            !sub.entries.is_empty(),
+            { mut w =>
+                for entry in sub.entries {
+                    match entry {
+                        .Material(material) =>
+                            render_material(mut w, material, depth + 1),
+                        .Ref(attrs) => w.element(
+                            depth + 1,
+                            "MaterialRef",
+                            attrs,
+                            "",
+                            false,
+                            { mut _w => () },
+                        ),
+                        .Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline()
+                }
+            },
+        ),
+        .FeatureSlots(attrs) =>
+            w.element(depth, "FeatureSlots", attrs, "", false, { mut _w => () }),
+        .MaterialPropagationFlags(attrs) => w.element(
+            depth,
+            "MaterialPropagationFlags",
+            attrs,
+            "",
+            false,
+            { mut _w => () },
+        ),
+        .Decals(decals) => w.element(
+            depth,
+            "Decals",
+            decals.extra_attrs,
+            "",
+            !decals.decals.is_empty() || !decals.extra_children.is_empty(),
+            { mut w =>
+                for attrs in decals.decals {
+                    w.element(depth + 1, "Decal", attrs, "", false, { mut _w => () })
+                    w.newline()
+                }
+                w.nodes(decals.extra_children, depth + 1)
+            },
+        ),
+        .PublicParams(attrs) =>
+            w.element(depth, "PublicParams", attrs, "", false, { mut _w => () }),
+        .VertexDeform { attrs, children } => w.element(
+            depth,
+            "VertexDeform",
+            attrs,
+            "",
+            !children.is_empty(),
+            { mut w => w.nodes(children, depth + 1) },
+        ),
+        .Unknown(node) => w.node(node, depth),
+    }
+}
+
+priv fn render_texture(
+    mut w: modforge_parse.xml.XmlWriter,
+    texture: Texture,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Texture",
+        texture.attrs,
+        "",
+        texture.tex_mod is .Some(_) || !texture.extra_children.is_empty(),
+        { mut w =>
+            if texture.tex_mod is .Some(tex_mod) {
+                w.element(
+                    depth + 1,
+                    "TexMod",
+                    tex_mod.attrs,
+                    "",
+                    !tex_mod.children.is_empty(),
+                    { mut w => w.nodes(tex_mod.children, depth + 2) },
+                )
+                w.newline()
+            }
+            w.nodes(texture.extra_children, depth + 1)
+        },
+    )
+}
+
+// ── Novel shapes vs the vanilla Materials/ examples ─────────────────
+
+/// Known-shape tables, generated from `material.rs` by
+/// `scripts/convert_known_tables.py`; kept sorted for
+/// `util.sorted_contains` (tests assert it).
+priv const KNOWN_MATERIAL_ATTRS: [str; 23] = [
+    "AlphaTest",
+    "CloakAmount",
+    "CustomSortPriority",
+    "Diffuse",
+    "Emissive",
+    "Emittance",
+    "FurAmount",
+    "GenMask",
+    "GlowAmount",
+    "HeatAmountScaled",
+    "LayerAct",
+    "MatTemplate",
+    "MtlFlags",
+    "Name",
+    "Opacity",
+    "RelativeAlphaTestShadows",
+    "Shader",
+    "Shininess",
+    "Specular",
+    "StringGenMask",
+    "SurfaceType",
+    "VoxelCoverage",
+    "vertModifType",
+]
+priv const KNOWN_SHADERS: [str; 19] = [
+    "BBSimple",
+    "Distanceclouds",
+    "Eye",
+    "Glass",
+    "Hair",
+    "HumanSkin",
+    "Humanskin",
+    "Illum",
+    "MultiLayeredMaterials",
+    "Multilayeredmaterials",
+    "NoDraw",
+    "Nodraw",
+    "Particleimposter",
+    "Particles",
+    "Terrain.Layer",
+    "Vegetation",
+    "Water",
+    "Waterfall",
+    "Watervolume",
+]
+priv const KNOWN_TEXTURE_ATTRS: [str; 6] = [
+    "File",
+    "Filter",
+    "IsTileU",
+    "IsTileV",
+    "Map",
+    "TexType",
+]
+priv const KNOWN_TEXTURE_MAPS: [str; 12] = [
+    "Bumpmap",
+    "Custom",
+    "Decal",
+    "Detail",
+    "Diffuse",
+    "Emittance",
+    "Environment",
+    "Heightmap",
+    "Opacity",
+    "Specular",
+    "SubSurface",
+    "[1] Custom",
+]
+priv const KNOWN_PUBLIC_PARAMS: [str; 306] = [
+    "AlphaBlendMul",
+    "AlphaBlendMultiplier",
+    "AlphaTestSoftening",
+    "AlphaTransparency",
+    "AmbientColorMultiplier",
+    "AmbientMultiplier",
+    "AmbientSpecMult",
+    "AnimAmplitude",
+    "AnimAmplitudeWav0",
+    "AnimAmplitudeWav2",
+    "AnimFrequency",
+    "AnimOffset",
+    "AnimPhase",
+    "AnimSpeed",
+    "AnisotropicShape",
+    "Attenuation",
+    "BackDiffuseLightening",
+    "BackDiffuseMultiplier",
+    "BackFaceBrightnessMult",
+    "BackLightScale",
+    "BackViewDep",
+    "BlendFactor",
+    "BlendFalloff",
+    "BlendLayer2Specular",
+    "BlendLayer2Tiling",
+    "BlendMaskTiling",
+    "BlendTerrainCol",
+    "BlendTerrainColDist",
+    "BlendTerrainCol_Albedo",
+    "BlendTerrainCol_Normal",
+    "BlendTerrainCol_Reflectance",
+    "BlendTerrainCol_Smoothness",
+    "BlendTerrainCol_Transmittance",
+    "BloodBreakup",
+    "BloodColor",
+    "BloodDistances",
+    "BloodDistances1",
+    "BloodDistances2",
+    "BloodGloss",
+    "BloodMaskHardness",
+    "BloodNormalBlend",
+    "BloodNormalScale",
+    "BloodNormalTiling",
+    "BloodSource0",
+    "BloodSource1",
+    "BloodSource2",
+    "BloodSource3",
+    "BloodSource4",
+    "BloodSource5",
+    "BloodSpec",
+    "BloodSpecular",
+    "BloodSphereMaskOverride",
+    "BloodTintBorder",
+    "BloodTintCenter",
+    "BlurAmount",
+    "BumpAnimSpeed",
+    "BumpMapTile",
+    "BumpScale",
+    "BumpScaleLayer0",
+    "BumpScaleLayer1",
+    "BumpTilling",
+    "CapOpacityFalloff",
+    "ClothingSystemDebug",
+    "CloudinessReducesGloss",
+    "ColorizingBrightness",
+    "ColorizingHue",
+    "ColorizingSaturation",
+    "CorneaOpacity",
+    "CorneaReflectionFresnelCap",
+    "CorneaRefraction",
+    "CorneaSmoothness",
+    "DebugUVScale",
+    "DecalAlphaMult",
+    "DecalAngleBasedFading",
+    "DecalDiffuseOpacity",
+    "DecalFalloff",
+    "DecalNormalOpacity",
+    "DecalSpecularOpacity",
+    "DepthScaleFactor",
+    "Detail2BumpScale",
+    "Detail2DiffuseScale",
+    "Detail2GlossScale",
+    "DetailBumpMapTile",
+    "DetailBumpScale",
+    "DetailDiffuseScale",
+    "DetailFadeoutDistance",
+    "DetailGlossScale",
+    "DetailNormalsScale",
+    "DetailTextureStrength",
+    "DetailTextureStrengthFade",
+    "DetailTilling",
+    "DiffOccStrength",
+    "DiffuseRange",
+    "DiffuseWrap",
+    "DirOverlayBumpScale",
+    "DirOverlayThresholdMax",
+    "DirOverlayThresholdMin",
+    "DirOverlayTilingU",
+    "DirOverlayTilingV",
+    "DirOverlayX",
+    "DirOverlayY",
+    "DirOverlayZ",
+    "DirtColor",
+    "DirtGloss",
+    "DirtGlossFactor",
+    "DirtIntensity",
+    "DirtMapAlphaInfluence",
+    "DirtSpec",
+    "DirtStrength",
+    "DirtTiling",
+    "DirtTint",
+    "EmittanceMapGamma",
+    "EnvCubeReflMul",
+    "EnvCubeScale",
+    "EnvProbeDiffuseMultiplier",
+    "EnvProbeSpecularMultiplier",
+    "Exposure",
+    "FoamAmount",
+    "FoamCrestAmount",
+    "FoamDeform",
+    "FoamMultiplier",
+    "FoamSoftIntersectionFactor",
+    "FoamTilling",
+    "FogColor",
+    "FogCutoffEnd",
+    "FogDensity",
+    "FresnelBias",
+    "FresnelHighlightColor",
+    "FresnelPower",
+    "FresnelScale",
+    "GlintMul",
+    "GlobalIlluminationAmount",
+    "GlossFromDiffuseAmount",
+    "GlossFromDiffuseBrightness",
+    "GlossFromDiffuseContrast",
+    "GlossFromDiffuseOffset",
+    "GlossMapBias",
+    "GlossMapChannelB",
+    "GlossMapExponent",
+    "GlossMapScale",
+    "GlossMapTilling",
+    "GradientScale",
+    "GrimeDiffuse",
+    "GrimeGloss",
+    "GrimeLevel",
+    "GrimeLevelOverride",
+    "GrimeMaskHardness",
+    "GrimeOpacity",
+    "GrimeSpecular",
+    "HairColor",
+    "HeightBias",
+    "HeightScale",
+    "HideMask",
+    "IndirectColor",
+    "IrisColor",
+    "IrisDepth",
+    "IrisSSS",
+    "IrisScattering",
+    "IrisShadowing",
+    "Layer0ReflectivityScale",
+    "Layer1ReflectivityScale",
+    "Layer1Smoothness",
+    "Layer1Thickness",
+    "Layer2ReflectivityScale",
+    "Layer2Smoothness",
+    "Layer2Thickness",
+    "MacroBumpScale",
+    "MacroDiffuseScale",
+    "MacroGlossScale",
+    "MacroSpecularScale",
+    "MaskBrightness1",
+    "MaskBrightness2",
+    "MaskBrightness3",
+    "MaskHue1",
+    "MaskHue2",
+    "MaskHue3",
+    "MaskSaturation1",
+    "MaskSaturation2",
+    "MaskSaturation3",
+    "MaterialAtlasDebug",
+    "Melanin",
+    "NormalMapBumpiness",
+    "NormalViewDependency",
+    "NormalsFlatten",
+    "NormalsScale",
+    "ObmDisplacement",
+    "Opacity",
+    "OverlayTilingU",
+    "OverlayTilingV",
+    "Phase",
+    "PomDisplacement",
+    "PrimarySpecColor",
+    "PrimarySpecPow",
+    "PrimarySpecShift",
+    "PupilDilation",
+    "PupilDynDilation",
+    "PupilX",
+    "PupilY",
+    "RainTilling",
+    "RealtimeReflMul",
+    "ReflectionBumpScale",
+    "ReflectionLerpScale",
+    "ReflectionScale",
+    "RefrBumpScale",
+    "RefractionBumpScale",
+    "RefractionOffsetScale",
+    "RimMultiplier",
+    "RipplesNormalsScale",
+    "RockDarkeningPrePostDetail",
+    "RockDarkeningSoftEdge",
+    "RockDarkeningStrength",
+    "RockDarkeningThreshold",
+    "SSSIndex",
+    "ScleraSSS",
+    "ScratchIntensity",
+    "ScratchLevelOverride",
+    "ScratchMaskHardness",
+    "ScratchNormalScale",
+    "ScratchSeed",
+    "SecondPassDistance",
+    "SecondPassUVScale",
+    "SecondaryHighlightColor",
+    "SecondaryHighlightShiftAmount",
+    "SecondaryHighlightWidth",
+    "SecondarySpecColor",
+    "SecondarySpecPow",
+    "SecondarySpecShift",
+    "SelfShadowSoftening",
+    "SelfShadowStrength",
+    "ShiftVariation",
+    "SilPomDisplacement",
+    "SilPomNumSteps",
+    "SilPomStepSizeViewDep",
+    "SndUVsTileU",
+    "SndUVsTileV",
+    "SoftDepthTestDistRatio",
+    "SoftDepthTestRange",
+    "SoftIntersection",
+    "SoftIntersectionFactor",
+    "SoftParticlesScale",
+    "SoftParticlesVolumeScale",
+    "SpecMapChannelB",
+    "SpecMapChannelG",
+    "SpecMapChannelR",
+    "SpecOccStrength",
+    "SpecularMul",
+    "SpeedLayer0",
+    "SpeedLayer1",
+    "StepSize",
+    "StrandWidth",
+    "SubSurfaceScatteringScale",
+    "SubsurfaceScatteringAmount",
+    "SunColorMultiplier",
+    "SunMultiplier",
+    "Thickness",
+    "ThicknessAbsorption",
+    "ThicknessScale",
+    "ThinHairThreshold",
+    "Tilling",
+    "TillingLayer0",
+    "TillingLayer1",
+    "TintCloudiness",
+    "TintColor",
+    "TranslucencyMultiplier",
+    "TransmittanceColor",
+    "VertexAlphaBlendFactor",
+    "VertexWaveScale",
+    "WaterFlowSpeed",
+    "WeaponBloodBlendFactor",
+    "WeaponBloodBlendFalloff",
+    "WeaponBloodColor",
+    "WeaponBloodGloss",
+    "WeaponBloodSpecular",
+    "WeaponBloodTexScale",
+    "WeaponQualityZone0",
+    "WeaponQualityZone1",
+    "WeaponQualityZone2",
+    "WeaponQualityZone3",
+    "WeaponQualityZone4",
+    "WeaponQualityZone5",
+    "WeaponQualityZone6",
+    "WeaponQualityZone7",
+    "WeaponRustBlend",
+    "WeaponRustBlendFactor",
+    "WeaponRustBlendFalloff",
+    "WeaponRustTexScale",
+    "WrinklesBlend",
+    "ZoneBlood1",
+    "ZoneBlood2",
+    "ZoneBlood3",
+    "ZoneBlood4",
+    "ZoneBlood5",
+    "ZoneBlood6",
+    "ZoneBlood7",
+    "ZoneBlood8",
+    "ZoneBlood9",
+    "bendDetailBranchAmplitude",
+    "bendDetailBranchXYAmplitude",
+    "bendDetailBranchXYFreq",
+    "bendDetailBranchZAmplitude",
+    "bendDetailBranchZFreq",
+    "bendDetailBranchZOffset",
+    "bendDetailFrequency",
+    "bendDetailLeafAmplitude",
+    "bendTriangleWaveMultiplier",
+    "ssrBorderSizeY",
+]
+priv const KNOWN_TEXMOD_ATTRS: [str; 30] = [
+    "OffsetU",
+    "OffsetV",
+    "RotateU",
+    "RotateV",
+    "RotateW",
+    "TexMod_RotateType",
+    "TexMod_TexGenType",
+    "TexMod_UOscillatorAmplitude",
+    "TexMod_UOscillatorPhase",
+    "TexMod_UOscillatorRate",
+    "TexMod_UOscillatorType",
+    "TexMod_URotateAmplitude",
+    "TexMod_URotateCenter",
+    "TexMod_URotatePhase",
+    "TexMod_URotateRate",
+    "TexMod_VOscillatorAmplitude",
+    "TexMod_VOscillatorPhase",
+    "TexMod_VOscillatorRate",
+    "TexMod_VOscillatorType",
+    "TexMod_VRotateAmplitude",
+    "TexMod_VRotateCenter",
+    "TexMod_VRotatePhase",
+    "TexMod_VRotateRate",
+    "TexMod_WRotateAmplitude",
+    "TexMod_WRotateCenter",
+    "TexMod_WRotatePhase",
+    "TexMod_WRotateRate",
+    "TexMod_bTexGenProjected",
+    "TileU",
+    "TileV",
+]
+priv const KNOWN_VERTEX_DEFORM_ATTRS: [str; 4] = [
+    "DividerX",
+    "DividerY",
+    "NoiseScale",
+    "Type",
+]
+
+/// Shapes differing from the vanilla `Materials/` examples:
+/// unknown elements/attributes, new shaders/texture maps/
+/// public params. Deduplicated, sorted; empty = nothing
+/// new. Values (colors, paths, numbers) are data, never
+/// reported.
+pub fn MaterialFile.novel_shapes(file: MaterialFile) -> Vec<str> {
+    let out = modforge_parse.util.ShapeSet.new()
+    novel_material(file.root, true, mut out)
+    out.finish()
+}
+
+priv fn novel_attrs(
+    attrs: Vec<(str, str)>,
+    known: [str],
+    what: str,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    for (name, _) in attrs {
+        if !modforge_parse.util.sorted_contains(known, name) {
+            out.add2("{} attribute @{}", what, name)
+        }
+    }
+}
+
+priv fn novel_material(
+    material: Material,
+    is_root: bool,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    novel_attrs(material.attrs, KNOWN_MATERIAL_ATTRS, "Material", mut out)
+    if material.shader() is .Some(shader)
+        && !modforge_parse.util.sorted_contains(KNOWN_SHADERS, shader)
+    {
+        out.add_quoted("Shader {}", shader)
+    }
+    for child in material.children {
+        match child {
+            .Textures(textures) => {
+                novel_attrs(textures.extra_attrs, [], "Textures", mut out)
+                for node in textures.extra_children {
+                    out.add("unknown element <{}> in Textures", node.tag)
+                }
+                for texture in textures.textures {
+                    novel_attrs(texture.attrs, KNOWN_TEXTURE_ATTRS, "Texture", mut out)
+                    if texture.map() is .Some(map)
+                        && !modforge_parse.util.sorted_contains(KNOWN_TEXTURE_MAPS, map)
+                    {
+                        out.add_quoted("Texture Map {}", map)
+                    }
+                    if texture.tex_mod is .Some(tex_mod) {
+                        novel_attrs(tex_mod.attrs, KNOWN_TEXMOD_ATTRS, "TexMod", mut out)
+                        for node in tex_mod.children {
+                            out.add("unknown element <{}> in TexMod", node.tag)
+                        }
+                    }
+                    for node in texture.extra_children {
+                        out.add("unknown element <{}> in Texture", node.tag)
+                    }
+                }
+            },
+            .SubMaterials(sub) => {
+                if !is_root {
+                    out.add_const("nested SubMaterials")
+                }
+                novel_attrs(sub.extra_attrs, [], "SubMaterials", mut out)
+                for entry in sub.entries {
+                    match entry {
+                        .Material(sub_material) =>
+                            novel_material(sub_material, false, mut out),
+                        .Ref(attrs) =>
+                            novel_attrs(attrs, ["Name"], "MaterialRef", mut out),
+                        .Unknown(node) => out.add(
+                            "unknown element <{}> in SubMaterials",
+                            node.tag,
+                        ),
+                    }
+                }
+            },
+            .PublicParams(attrs) =>
+                novel_attrs(attrs, KNOWN_PUBLIC_PARAMS, "PublicParams", mut out),
+            .VertexDeform { attrs, children } => {
+                novel_attrs(attrs, KNOWN_VERTEX_DEFORM_ATTRS, "VertexDeform", mut out)
+                for node in children {
+                    if node.tag != "WaveX" && node.tag != "WaveY" {
+                        out.add("unknown element <{}> in VertexDeform", node.tag)
+                    }
+                }
+            },
+            .FeatureSlots(attrs) => {
+                for (name, _) in attrs {
+                    if !name.starts_with("Slot") {
+                        out.add("FeatureSlots attribute @{}", name)
+                    }
+                }
+            },
+            .MaterialPropagationFlags(attrs) =>
+                novel_attrs(attrs, ["flags"], "MaterialPropagationFlags", mut out),
+            .Decals(decals) => {
+                novel_attrs(decals.extra_attrs, [], "Decals", mut out)
+                for attrs in decals.decals {
+                    novel_attrs(
+                        attrs,
+                        ["Offset", "Rotation", "Scale", "TextureId"],
+                        "Decal",
+                        mut out,
+                    )
+                }
+                for node in decals.extra_children {
+                    out.add("unknown element <{}> in Decals", node.tag)
+                }
+            },
+            .Unknown(node) => out.add("unknown element <{}> in Material", node.tag),
+        }
+    }
+}
+
+/// A material found on disk or in a pak, for
+/// browsing/editing. No `Show`: `file`'s trivia backing
+/// has none.
+@derive(Eq)
+pub struct CollectedMaterial {
+    /// Path inside its source (`Materials/decals/arrow.mtl`).
+    pub inner: str = "",
+    /// Display source: pak file name, or empty for loose
+    /// files.
+    pub source: str = "",
+    /// Loose file on disk when editable in place.
+    pub loose: Option<str> = .None,
+    /// Pak the entry lives in, when not loose (raw re-read
+    /// for the Generic detail/clone without reserializing).
+    pub pak: Option<str> = .None,
+    /// File size in bytes (entry size in a pak, file size
+    /// loose).
+    pub size: u64 = 0,
+    /// Held bytes when the mod folder is gone after a full
+    /// load: raw-read fallback, disk wins. (Rust held an
+    /// `Arc<[u8]>`; Blood owns the bytes.)
+    pub held: Option<Vec<u8>> = .None,
+    pub file: MaterialFile = MaterialFile {},
+    /// What an edited save drops/moves vs the original
+    /// bytes (comments, CRLF, …); empty when semantically
+    /// exact. Computed on the collect worker, shown in the
+    /// detail pane and toasted after a reserializing save.
+    pub lossy: Vec<str> = [],
+}
+
+impl modforge_parse.pak.Collected for CollectedMaterial {
+    fn source(row: CollectedMaterial) -> str {
+        row.source.clone()
+    }
+    fn inner(row: CollectedMaterial) -> str {
+        row.inner.clone()
+    }
+    fn loose(row: CollectedMaterial) -> Option<str> {
+        row.loose.clone()
+    }
+    fn pak(row: CollectedMaterial) -> Option<str> {
+        row.pak.clone()
+    }
+    fn size(row: CollectedMaterial) -> u64 {
+        row.size
+    }
+    fn held(row: CollectedMaterial) -> Option<Vec<u8>> {
+        row.held.clone()
+    }
+}
+
+priv fn is_mtl(name: str) -> bool {
+    modforge_parse.util.ends_with_ignore_case(name, ".mtl")
+}
+
+/// Collect every parseable `.mtl` under `root`: a single
+/// `.mtl` file, a single `.pak`, or a directory tree
+/// (loose files plus `.mtl` entries inside every `.pak`,
+/// recursively — a game `Data/` folder works). Sorted by
+/// location. Returns the materials plus how many
+/// `.mtl`/pak sources were skipped as
+/// unreadable/unparseable, so callers can surface the
+/// loss.
+pub fn collect_materials(
+    root: str,
+) -> (Vec<CollectedMaterial>, u64) needs { std.sys.Fs } {
+    modforge_parse.pak.collect_kind(
+        root,
+        { name => is_mtl(name) },
+        { path, inner =>
+            let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+            let bytes = read ?? return .None
+            let file = MaterialFile.parse(bytes) ?? return .None
+            .Some(CollectedMaterial {
+                inner: inner.clone(),
+                source: "",
+                loose: .Some(path.clone()),
+                pak: .None,
+                size: bytes.len(),
+                held: .None,
+                lossy: if file.preserves_trivia() {
+                    []
+                } else {
+                    modforge_parse.xml.lossy_warnings(bytes)
+                },
+                file,
+            })
+        },
+        { pak_path => collect_from_pak(pak_path) },
+    )
+}
+
+/// Collect one pak's materials sequentially: entry-parallel
+/// workers each re-open the pak and re-parse its central
+/// directory, which measured far slower than the
+/// decompress+parse it parallelized. (The Blood
+/// `collect_kind` callback returns its rows instead of
+/// taking `&mut Vec`, so this returns the pair.)
+priv fn collect_from_pak(
+    pak: str,
+) -> (Vec<CollectedMaterial>, u64) needs { std.sys.Fs } {
+    let out: Vec<CollectedMaterial> = []
+    let skipped = modforge_parse.pak.collect_parsed_from_pak(
+        pak,
+        { name => is_mtl(name) },
+        mut out,
+        { pak_path, source, inner, bytes =>
+            let file = MaterialFile.parse(bytes) ?? return .None
+            .Some(CollectedMaterial {
+                inner: inner.clone(),
+                source: source.clone(),
+                loose: .None,
+                pak: .Some(pak_path.clone()),
+                size: bytes.len(),
+                held: .None,
+                lossy: if file.preserves_trivia() {
+                    []
+                } else {
+                    modforge_parse.xml.lossy_warnings(bytes)
+                },
+                file,
+            })
+        },
+    )
+    (out, skipped)
+}

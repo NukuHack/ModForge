@@ -1,0 +1,1279 @@
+/// Tests for `archive`, ported from
+/// `crates/modforge-parse/src/archive/tests.rs`.
+/// Adaptations are noted per test; 7z tests use the
+/// hand-crafted fixtures in `sevenz_fixtures.blood`
+/// (no 7z writer in Blood), and RAR tests use
+/// `rar_fixtures.blood`: stored entries install,
+/// compressed ones refuse by name (no RAR
+/// decompression decoder in Blood).
+namespace modforge_parse.archive
+
+priv const MANIFEST: str =
+    "<kcd_mod><info><modid>cool_mod</modid><name>Cool</name></info></kcd_mod>"
+
+priv fn make_zip(
+    path: str,
+    entries: [(str, str)],
+) needs { std.sys.Fs } fails { ArchiveError } {
+    let archive = zip.Archive.new()
+    for (name, data) in entries {
+        let bytes: [u8] = data
+        try { archive.put(name, bytes, .Stored)? } catch {
+            e => fail ArchiveError.msg("make_zip put ${name}: ${e}")
+        }
+    }
+    try { std.sys.Fs.write(path, zip.Archive.to_bytes(archive))? } catch {
+        e => fail io_fail(e)
+    }
+}
+
+priv fn write_text(
+    path: str,
+    text: str,
+) needs { std.sys.Fs } fails { ArchiveError } {
+    modforge_parse.pak.ensure_parent(path) catch { e => fail ArchiveError.Msg { message: modforge_parse.pak.PakError.display(e) } }
+    let bytes: Vec<u8> = []
+    let raw: [u8] = text
+    bytes.push_bytes(raw)
+    try { std.sys.Fs.write(path, bytes)? } catch { e => fail io_fail(e) }
+}
+
+priv fn write_bytes(
+    path: str,
+    bytes: Vec<u8>,
+) needs { std.sys.Fs } fails { ArchiveError } {
+    modforge_parse.pak.ensure_parent(path) catch { e => fail pak_fail(e) }
+    try { std.sys.Fs.write(path, bytes)? } catch { e => fail io_fail(e) }
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { ArchiveError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail ArchiveError.msg("not utf8: ${path}"),
+        e => fail io_fail(e),
+    }
+}
+
+priv fn install_err(
+    archive: str,
+    mods: str,
+) -> str needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let result: Result<InstallOutcome, ArchiveError> =
+        try install_archive(archive, mods)
+    match result {
+        .Ok(outcome) => "installed: ${outcome.placed}",
+        .Err(e) => e.display(),
+    }
+}
+
+priv fn install_err_password(
+    archive: str,
+    mods: str,
+    password: str,
+) -> str needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let result: Result<InstallOutcome, ArchiveError> =
+        try install_archive_with_password(
+            archive,
+            mods,
+            .InProcess,
+            password,
+        )
+    match result {
+        .Ok(outcome) => "installed: ${outcome.placed}",
+        .Err(e) => e.display(),
+    }
+}
+
+test "rar subprocess failure is clean error" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rar-subprocess")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let archive = modforge_parse.util.join_path(base, "x.rar")
+        write_text(archive, "Rar!\u{1a}\u{7}\u{1}\u{0}junk")?
+        // Missing extractor binary: clean error, no panic.
+        let result: Result<Vec<str>, ArchiveError> = try extract_rar_subprocess(
+            modforge_parse.util.join_path(base, "no-such-exe"),
+            archive,
+            base,
+        )
+        assert result is .Err(e)
+            && e.display().contains("Cannot start RAR extractor")
+        // In-process RAR on a truncated archive is a
+        // typed refusal in Blood (Rust: UnRAR treats
+        // truncated as empty).
+        let in_process: Result<Vec<str>, ArchiveError> =
+            try extract_rar_to_staging(archive, base)
+        assert in_process is .Err(e2)
+            && e2.display().contains("Cannot read RAR archive")
+    }
+}
+
+test "rar seed refused cleanly (malformed archive)" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Rust: archive_rar_seed_installs. The fuzz seed
+        // is not a well-formed RAR archive; the ported
+        // assertion is a clean typed refusal and
+        // nothing placed.
+        let dir = std.r#test.TempDir.with_prefix("archive-rar-seed")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let rar = modforge_parse.util.join_path(base, "seed.rar")
+        write_text(rar, "Rar!\u{1a}\u{7}\u{0}seed-bytes")?
+        let err = install_err(rar, modforge_parse.util.join_path(base, "Mods"))
+        assert err.contains("Cannot read RAR archive")
+        assert !path_exists(modforge_parse.util.join_path(base, "Mods/seed_mod"))
+    }
+}
+
+test "install zip wrapper and root" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let zip_path = modforge_parse.util.join_path(base, "cool.zip")
+        make_zip(zip_path, [
+            ("wrapper/mod.manifest", MANIFEST),
+            ("wrapper/Data/x.pak", "pak"),
+        ])?
+        // Folder is the modid, not the wrapper name.
+        assert install_archive(zip_path, mods)?.placed == ["cool_mod"]
+        assert path_exists(modforge_parse.util.join_path(mods, "cool_mod/Data/x.pak"))
+        // Reinstall replaces instead of merging.
+        let zip2 = modforge_parse.util.join_path(base, "whatever.zip")
+        make_zip(zip2, [("Mod.manifest", MANIFEST)])?
+        assert install_archive(zip2, mods)?.placed == ["cool_mod"]
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod/Data/x.pak"))
+        assert path_exists(modforge_parse.util.join_path(mods, "cool_mod/mod.manifest"))
+        // Staging cleaned.
+        let listing = std.sys.Fs.list(mods)?
+        for entry in listing {
+            assert !entry.name.starts_with(".install")
+        }
+    }
+}
+
+test "install swap rollback at every rename" {
+    provide { std.sys.Host } {
+        for fail_at in 1..5 {
+            let dir = std.r#test.TempDir.with_prefix("archive-swap-fail")?
+            defer dir.close_quiet()
+            let base = dir.path()
+            let mods = modforge_parse.util.join_path(base, "Mods")
+            let plans: Vec<PlannedInstall> = []
+            let staged: Vec<str> = []
+            for name in ["mod_a", "mod_b"] {
+                std.sys.Fs.make_dir_all(modforge_parse.util.join_path(mods, name))?
+                write_text(modforge_parse.util.join_path(mods, "${name}/version.txt"), "old")?
+                let fresh = modforge_parse.util.join_path(mods, ".install-new-${name}")
+                std.sys.Fs.make_dir_all(fresh)?
+                write_text(modforge_parse.util.join_path(fresh, "version.txt"), "new")?
+                plans.push(PlannedInstall {
+                    root: fresh.clone(),
+                    folder: name.clone(),
+                    dest: modforge_parse.util.join_path(mods, name),
+                    manifest_path: .None,
+                })
+                staged.push(fresh)
+            }
+            let result: Result<u64, ArchiveError> = try {
+                swap_planned(plans, staged, mods, .FailAt { call: fail_at })?
+                1
+            }
+            assert result is .Err(e)
+                && e.display().contains("install failed while placing")
+            for name in ["mod_a", "mod_b"] {
+                assert read_text(modforge_parse.util.join_path(mods, "${name}/version.txt"))? == "old"
+            }
+            let listing = std.sys.Fs.list(mods)?
+            for entry in listing {
+                assert !entry.name.starts_with(".install")
+            }
+        }
+    }
+}
+
+test "install swap rollback failure names backup" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-swap-rollback-fail")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        std.sys.Fs.make_dir_all(modforge_parse.util.join_path(mods, "mod_a"))?
+        write_text(modforge_parse.util.join_path(mods, "mod_a/version.txt"), "old")?
+        let fresh = modforge_parse.util.join_path(mods, ".install-new-a")
+        std.sys.Fs.make_dir_all(fresh)?
+        write_text(modforge_parse.util.join_path(fresh, "version.txt"), "new")?
+        let plans = [PlannedInstall {
+            root: fresh.clone(),
+            folder: "mod_a",
+            dest: modforge_parse.util.join_path(mods, "mod_a"),
+            manifest_path: .None,
+        }]
+        // 1: dest->backup ok, 2: staged->dest fails,
+        // 3: rollback backup->dest fails too.
+        let result: Result<u64, ArchiveError> = try {
+            swap_planned(plans, [fresh], mods, .FailFrom { call: 2 })?
+            1
+        }
+        assert result is .Err(e)
+            && e.display().contains("could not restore previous mod_a")
+            && e.display().contains("backup left at")
+        let backups: Vec<str> = []
+        for entry in std.sys.Fs.list(mods)? {
+            if entry.name.starts_with(".install-old-") {
+                backups.push(modforge_parse.util.join_path(mods, entry.name))
+            }
+        }
+        assert backups.len() == 1
+        assert read_text(modforge_parse.util.join_path(backups[0], "version.txt"))? == "old"
+    }
+}
+
+test "install same modid roots refused before placing" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-same-modid")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        std.sys.Fs.make_dir_all(modforge_parse.util.join_path(mods, "cool_mod"))?
+        write_text(modforge_parse.util.join_path(mods, "cool_mod/keep.txt"), "old")?
+        let zip_path = modforge_parse.util.join_path(base, "two.zip")
+        make_zip(zip_path, [
+            ("one/mod.manifest", MANIFEST),
+            ("one/Data/a.txt", "a"),
+            ("two/mod.manifest", MANIFEST),
+            ("two/Data/b.txt", "b"),
+        ])?
+        let err = install_err(zip_path, mods)
+        assert err.contains("same destination")
+        assert read_text(modforge_parse.util.join_path(mods, "cool_mod/keep.txt"))? == "old"
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod/Data"))
+    }
+}
+
+test "install multi mod places and enables all" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-multi")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        std.sys.Fs.make_dir_all(mods)?
+        write_text(modforge_parse.util.join_path(mods, "mod_order.txt"), "existing_mod\n")?
+        let other = "<kcd_mod><info><modid>other_mod</modid></info></kcd_mod>"
+        let zip_path = modforge_parse.util.join_path(base, "multi.zip")
+        make_zip(zip_path, [
+            ("cool/mod.manifest", MANIFEST),
+            ("other/mod.manifest", other),
+        ])?
+        let outcome = install_archive(zip_path, mods)?
+        assert outcome.placed == ["cool_mod", "other_mod"]
+        assert outcome.warnings.is_empty()
+        assert read_text(modforge_parse.util.join_path(mods, "mod_order.txt"))?
+            == "existing_mod\ncool_mod\nother_mod\n"
+    }
+}
+
+test "install enable failure is warning not silent" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-enable-fail")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        // mod_order.txt as a directory: enable must fail.
+        std.sys.Fs.make_dir_all(modforge_parse.util.join_path(mods, "mod_order.txt"))?
+        let zip_path = modforge_parse.util.join_path(base, "cool.zip")
+        make_zip(zip_path, [("cool_mod/mod.manifest", MANIFEST)])?
+        let outcome = install_archive(zip_path, mods)?
+        assert outcome.placed == ["cool_mod"]
+        assert outcome.warnings.len() == 1
+        assert outcome.warnings[0].contains("installed but not enabled")
+    }
+}
+
+test "install symlink dest blocks whole archive" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-symlink-dest")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        std.sys.Fs.make_dir_all(mods)?
+        std.sys.Fs.symlink(
+            modforge_parse.util.join_path(base, "elsewhere"),
+            modforge_parse.util.join_path(mods, "other_mod"),
+        )?
+        let other = "<kcd_mod><info><modid>other_mod</modid></info></kcd_mod>"
+        let zip_path = modforge_parse.util.join_path(base, "multi.zip")
+        make_zip(zip_path, [
+            ("cool/mod.manifest", MANIFEST),
+            ("other/mod.manifest", other),
+        ])?
+        let err = install_err(zip_path, mods)
+        assert err.contains("symlink")
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod"))
+    }
+}
+
+test "install rejects" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-reject")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let zip_path = modforge_parse.util.join_path(base, "nomod.zip")
+        make_zip(zip_path, [("readme.txt", "hi")])?
+        assert install_err(zip_path, mods).contains("mod.manifest")
+        let slip = modforge_parse.util.join_path(base, "slip.zip")
+        make_zip(slip, [("../evil/mod.manifest", MANIFEST)])?
+        let err = install_err(slip, mods)
+        assert err.contains("unsafe")
+        assert !path_exists(modforge_parse.util.join_path(base, "evil"))
+        let garbage = modforge_parse.util.join_path(base, "g.zip")
+        write_text(garbage, "not an archive")?
+        let result: Result<InstallOutcome, ArchiveError> =
+            try install_archive(garbage, mods)
+        assert result is .Err(_)
+    }
+}
+
+priv fn make_tar(
+    path: str,
+    entries: [(tar.Header, str)],
+) needs { std.sys.Fs } fails { ArchiveError } {
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    let out: Vec<u8> = []
+    for (header, data) in entries {
+        let bytes: [u8] = data
+        try { writer.write_entry(header, bytes, mut out)? } catch {
+            e => fail ArchiveError.msg("make_tar: ${e}")
+        }
+    }
+    try { writer.finish(mut out)? } catch {
+        e => fail ArchiveError.msg("make_tar finish: ${e}")
+    }
+    try { std.sys.Fs.write(path, out)? } catch { e => fail io_fail(e) }
+}
+
+priv fn tar_bytes(entries: [(tar.Header, str)]) -> Vec<u8> fails { ArchiveError } {
+    let writer = tar.Writer.with_options(tar.Options.raw())
+    let out: Vec<u8> = []
+    for (header, data) in entries {
+        let bytes: [u8] = data
+        try { writer.write_entry(header, bytes, mut out)? } catch {
+            e => fail ArchiveError.msg("tar_bytes: ${e}")
+        }
+    }
+    try { writer.finish(mut out)? } catch {
+        e => fail ArchiveError.msg("tar_bytes finish: ${e}")
+    }
+    out
+}
+
+test "install tar gz" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-tar")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let tar_data = tar_bytes([
+            (tar.Header.file("cool_mod/mod.manifest", MANIFEST.len()), MANIFEST),
+            (tar.Header.file("cool_mod/Data/x.txt", 1), "x"),
+        ])?
+        let gz_path = modforge_parse.util.join_path(base, "cool.tar.gz")
+        std.sys.Fs.write(gz_path, std.compress.gzip.compress(tar_data))?
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        assert install_archive(gz_path, mods)?.placed == ["cool_mod"]
+        assert archive_stem("a.tar.gz") == "a"
+        assert archive_stem("a.TGZ") == "a"
+        assert archive_stem("a.zip") == "a"
+        assert archive_stem("a.7z") == "a"
+        assert archive_stem("archive") == "archive"
+    }
+}
+
+test "adversarial zip entries rejected" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-adversarial")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        for name in [
+            "..\\evil\\mod.manifest",
+            "/abs/mod.manifest",
+            "C:\\evil\\mod.manifest",
+            "C:evil/mod.manifest",
+        ] {
+            let zip_path = modforge_parse.util.join_path(base, "x.zip")
+            make_zip(zip_path, [(name.clone(), MANIFEST)])?
+            let err = install_err(zip_path, mods)
+            assert err.contains("unsafe") || err.contains("Cannot read zip")
+        }
+        // Case-colliding paths abort.
+        let zip_path = modforge_parse.util.join_path(base, "collide.zip")
+        make_zip(zip_path, [
+            ("mod.manifest", MANIFEST),
+            ("Data/A.txt", "a"),
+            ("data/a.txt", "b"),
+        ])?
+        assert install_err(zip_path, mods).contains("colliding")
+        // File/dir collision aborts.
+        let zip2 = modforge_parse.util.join_path(base, "filedir.zip")
+        make_zip(zip2, [
+            ("mod.manifest", MANIFEST),
+            ("Data", "file"),
+            ("Data/x.txt", "x"),
+        ])?
+        let err2 = install_err(zip2, mods)
+        assert err2.contains("colliding") || err2.contains("Cannot read zip")
+    }
+}
+
+test "zip symlink entry skipped" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-zip-symlink")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let archive = zip.Archive.new()
+        let manifest_bytes: [u8] = MANIFEST
+        archive.put("cool_mod/mod.manifest", manifest_bytes, .Stored)?
+        let target: [u8] = "/etc/passwd"
+        let target_vec: Vec<u8> = []
+        target_vec.push_bytes(target)
+        archive.put_entry(zip.Entry {
+            path: "cool_mod/link",
+            method: .Stored,
+            crc32: std.hash.crc32(target),
+            uncompressed_size: target.len(),
+            raw_compressed: target_vec,
+            version_made_by: 0x0314,
+            external_attrs: 0o120777 << 16,
+        })?
+        let zip_path = modforge_parse.util.join_path(base, "link.zip")
+        std.sys.Fs.write(zip_path, zip.Archive.to_bytes(archive))?
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        assert install_archive(zip_path, mods)?.placed == ["cool_mod"]
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod/link"))
+    }
+}
+
+test "tar link entries skipped and slip rejected" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-tar-link")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let tar_path = modforge_parse.util.join_path(base, "link.tar")
+        make_tar(tar_path, [
+            (tar.Header.file("cool_mod/mod.manifest", MANIFEST.len()), MANIFEST),
+            (tar.Header.symlink("cool_mod/link", "/etc/passwd"), ""),
+            (tar.Header.hardlink("cool_mod/hard", "/etc/passwd"), ""),
+        ])?
+        assert install_archive(tar_path, mods)?.placed == ["cool_mod"]
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod/link"))
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod/hard"))
+        // Duplicate and case-colliding tar entries abort.
+        for entries in [
+            [
+                (tar.Header.file("mod.manifest", MANIFEST.len()), MANIFEST),
+                (tar.Header.file("Data/a.txt", 1), "a"),
+                (tar.Header.file("Data/a.txt", 1), "b"),
+            ],
+            [
+                (tar.Header.file("mod.manifest", MANIFEST.len()), MANIFEST),
+                (tar.Header.file("Data/A.txt", 1), "a"),
+                (tar.Header.file("data/a.txt", 1), "b"),
+            ],
+        ] {
+            let dup = modforge_parse.util.join_path(base, "dup.tar")
+            make_tar(dup, entries)?
+            assert install_err(dup, mods).contains("colliding")
+        }
+        let slip = modforge_parse.util.join_path(base, "slip.tar")
+        make_tar(slip, [
+            (tar.Header.file("../evil/mod.manifest", MANIFEST.len()), MANIFEST),
+        ])?
+        assert install_err(slip, mods).contains("unsafe")
+        assert !path_exists(modforge_parse.util.join_path(base, "evil"))
+    }
+}
+
+test "guard declared size precheck" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-guard")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let guard = Guard.fresh(base)
+        // Per-entry cap.
+        let r1: Result<u64, ArchiveError> = try {
+            guard.check_declared(MAX_ENTRY_EXPANDED + 1)?
+            1
+        }
+        assert r1 is .Err(e) && e.display().contains("allowed size")
+        // Total budget: existing bytes count.
+        guard.bytes = MAX_EXPANDED - 10
+        let r2: Result<u64, ArchiveError> = try {
+            guard.check_declared(11)?
+            1
+        }
+        assert r2 is .Err(e2) && e2.display().contains("allowed size")
+        guard.check_declared(10)?
+    }
+}
+
+test "guard record actual deletes on overflow" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-record")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let target = modforge_parse.util.join_path(base, "big.bin")
+        write_text(target, "0123456789")?
+        let guard = Guard.fresh(base)
+        guard.bytes = MAX_EXPANDED - 5
+        let result: Result<u64, ArchiveError> = try {
+            guard.record_actual(target, 10)?
+            1
+        }
+        assert result is .Err(_)
+        assert !path_exists(target)
+    }
+}
+
+test "guard write entry aborts past cap" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-write-cap")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let guard = Guard.fresh(base)
+        let target = modforge_parse.util.join_path(base, "out.bin")
+        let data: Vec<u8> = std.Vec.filled(1024, 7)
+        // Total budget below data size: refused, nothing
+        // written (Rust streams and aborts mid-write;
+        // the whole-entry form refuses up front).
+        guard.bytes = MAX_EXPANDED - 512
+        let result: Result<u64, ArchiveError> = try {
+            guard.write_entry(target, data)?
+            1
+        }
+        assert result is .Err(e) && e.display().contains("allowed size")
+        assert !path_exists(target)
+        // Total budget cap.
+        guard.bytes = MAX_EXPANDED - 10
+        let result2: Result<u64, ArchiveError> = try {
+            guard.write_entry(target, data)?
+            1
+        }
+        assert result2 is .Err(_)
+        assert !path_exists(target)
+    }
+}
+
+test "symlink predicates" {
+    provide { std.sys.Host } {
+        assert mode_is_symlink(0o120777)
+        assert !mode_is_symlink(0o100644)
+        assert !mode_is_symlink(0o040755)
+        assert !mode_is_symlink(0o644)
+        assert sevenz_is_symlink(0o120777 << 16)
+        assert sevenz_is_symlink(0x400)
+        assert !sevenz_is_symlink(0o100644 << 16)
+        assert rar_is_symlink(0o120777)
+        assert rar_is_symlink(0x400)
+        assert !rar_is_symlink(0o102644)
+        assert !rar_is_symlink(0o100644)
+        assert mode_is_nonregular(0o010644)
+        assert mode_is_nonregular(0o020644)
+        assert mode_is_nonregular(0o060644)
+        assert mode_is_nonregular(0o140755)
+        assert !mode_is_nonregular(0o100644)
+        assert !mode_is_nonregular(0o040755)
+        assert !mode_is_nonregular(0o644)
+        assert !mode_is_nonregular(0)
+    }
+}
+
+test "collision key normalizes windows aliases" {
+    provide { std.sys.Host } {
+        assert collision_key("Data/A.txt") == "data/a.txt"
+        assert collision_key("Data/a.txt/") == "data/a.txt"
+        assert collision_key("Data./a.txt ") == "data/a.txt"
+        assert collision_key("a/b...") == "a/b"
+        assert collision_key("a/b. .") == "a/b"
+        assert collision_key("CAFÉ/x") == collision_key("café/x")
+        assert collision_key("Å/x") == collision_key("å/x")
+    }
+}
+
+test "collision key resolves dot components" {
+    provide { std.sys.Host } {
+        assert collision_key("a/./b") == "a/b"
+        assert collision_key("a/../b") == "b"
+        assert collision_key("./a") == "a"
+        assert collision_key("a//b") == "a/b"
+        assert collision_key(".../b") == "/b"
+        assert collision_key("a/.../b") == "a//b"
+        assert collision_key(".../../b") == "b"
+    }
+}
+
+test "collision key nfc nfd" {
+    provide { std.sys.Host } {
+        // é precomposed vs e + combining acute.
+        assert collision_key("caf\u{e9}/x") == collision_key("cafe\u{301}/x")
+        // Å precomposed vs A + combining ring, case-folded.
+        assert collision_key("\u{c5}/x") == collision_key("a\u{30a}/x")
+        // Hangul syllable vs jamo sequence.
+        assert collision_key("\u{ac00}/x")
+            == collision_key("\u{1100}\u{1161}/x")
+    }
+}
+
+test "install zip nfc collision" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-nfc")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let zip_path = modforge_parse.util.join_path(base, "nfc.zip")
+        make_zip(zip_path, [
+            ("mod.manifest", MANIFEST),
+            ("Data/caf\u{e9}.txt", "a"),
+            ("Data/cafe\u{301}.txt", "b"),
+        ])?
+        assert install_err(zip_path, modforge_parse.util.join_path(base, "Mods"))
+            .contains("colliding")
+    }
+}
+
+test "guard rejects windows reserved names" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-reserved")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        for name in [
+            "CON",
+            "con.txt",
+            "PRN",
+            "AUX",
+            "NUL",
+            "COM1",
+            "com9.txt",
+            "LPT1",
+            "CONIN$",
+            "CONOUT$",
+            "data/CON/x.txt",
+        ] {
+            let guard = Guard.fresh(base)
+            let result: Result<Option<str>, ArchiveError> =
+                try guard.entry(name, base)
+            assert result is .Err(e) && e.display().contains("unsafe")
+        }
+        for name in ["console.txt", "com10.txt", "auxiliary", "nul2"] {
+            let guard = Guard.fresh(base)
+            assert guard.entry(name, base)? is .Some(_)
+        }
+    }
+}
+
+test "install 7z stored and encoded header lzma1 solid" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Rust: install_7z_and_symlink_skipped (the
+        // symlink half is the repack test below; no
+        // fixture combines manifest + symlink). Stored
+        // entries, a directory entry and an empty file
+        // install through the full path.
+        let dir = std.r#test.TempDir.with_prefix("archive-7z")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let stored = modforge_parse.util.join_path(base, "cool.7z")
+        write_bytes(
+            stored,
+            modforge_parse.archive.sevenz_fixtures.stored(),
+        )?
+        assert install_archive(stored, mods)?.placed == ["cool_mod"]
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods, "cool_mod/hello.txt"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_hello()
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods, "cool_mod/mod.manifest"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+        assert file_len(modforge_parse.util.join_path(mods, "cool_mod/empty.txt")) == 0
+        // Encoded (compressed) header over an LZMA1
+        // solid block: the shape 7-Zip writes by
+        // default.
+        let mods2 = modforge_parse.util.join_path(base, "Mods2")
+        let encoded = modforge_parse.util.join_path(base, "encoded.7z")
+        write_bytes(
+            encoded,
+            modforge_parse.archive.sevenz_fixtures.encoded_header_lzma1(),
+        )?
+        assert install_archive(encoded, mods2)?.placed == ["cool_mod"]
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods2, "cool_mod/hello.txt"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_hello()
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods2, "cool_mod/mod.manifest"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+    }
+}
+
+test "list entries census includes directories" {
+    provide { std.sys.MemFs } {
+        // The stored fixture carries a directory entry
+        // and an empty file; listing is a census, so
+        // both appear (install skips the directory).
+        std.sys.Fs.write(
+            "/cool.7z",
+            modforge_parse.archive.sevenz_fixtures.stored(),
+        )?
+        assert list_entries("/cool.7z")? == [
+            ("cool_mod/", 0),
+            (
+                "cool_mod/hello.txt",
+                modforge_parse.archive.sevenz_fixtures.expected_hello().len(),
+            ),
+            (
+                "cool_mod/mod.manifest",
+                modforge_parse.archive.sevenz_fixtures.expected_manifest().len(),
+            ),
+            ("cool_mod/empty.txt", 0),
+        ]
+    }
+}
+
+test "install rar stored and list compressed" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Stored RAR4/RAR5 fixtures carry a cool_mod
+        // manifest and install through the same guards
+        // as zip/7z; compressed entries list fine and
+        // refuse install by method name.
+        let dir = std.r#test.TempDir.with_prefix("archive-rar")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let rar4 = modforge_parse.util.join_path(base, "cool4.rar")
+        write_bytes(
+            rar4,
+            modforge_parse.archive.rar_fixtures.rar4_stored(),
+        )?
+        assert list_entries(rar4)? == [
+            ("cool_mod/", 0),
+            (
+                "cool_mod/hello.txt",
+                modforge_parse.archive.rar_fixtures.expected_hello().len(),
+            ),
+            (
+                "cool_mod/mod.manifest",
+                modforge_parse.archive.rar_fixtures.expected_manifest().len(),
+            ),
+            ("cool_mod/empty.txt", 0),
+        ]
+        assert install_archive(rar4, mods)?.placed == ["cool_mod"]
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods, "cool_mod/hello.txt"))?
+            == modforge_parse.archive.rar_fixtures.expected_hello()
+
+        let mods5 = modforge_parse.util.join_path(base, "Mods5")
+        let rar5 = modforge_parse.util.join_path(base, "cool5.rar")
+        write_bytes(
+            rar5,
+            modforge_parse.archive.rar_fixtures.rar5_stored(),
+        )?
+        let outcome = install_archive(rar5, mods5)?
+        assert outcome.placed == ["cool_mod"]
+        // The symlink entry is skipped, never
+        // materialized (skip warnings surface on
+        // re-pack, not in the install outcome).
+        assert !path_exists(modforge_parse.util.join_path(mods5, "cool_mod/link.txt"))
+        assert !path_exists(modforge_parse.util.join_path(mods5, "link.txt"))
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods5, "cool_mod/über.txt"))?
+            == modforge_parse.archive.rar_fixtures.expected_uber()
+
+        let compressed =
+            modforge_parse.util.join_path(base, "compressed.rar")
+        write_bytes(
+            compressed,
+            modforge_parse.archive.rar_fixtures.rar5_compressed(),
+        )?
+        assert list_entries(compressed)?.len() == 1
+        let err = install_err(
+            compressed,
+            modforge_parse.util.join_path(base, "ModsC"),
+        )
+        assert err.contains("Cannot read RAR archive")
+        assert err.contains("compression method 3 (normal)")
+
+        // Encrypted headers refuse listing by name, as
+        // Unsupported (the C ABI's code 3 shape).
+        let enc = modforge_parse.util.join_path(base, "enc.rar")
+        write_bytes(
+            enc,
+            modforge_parse.archive.rar_fixtures.rar5_encrypted_header(),
+        )?
+        let unlisted: Result<Vec<(str, u64)>, ArchiveError> =
+            try list_entries(enc)
+        assert unlisted is .Err(e)
+            && e is .Unsupported { .. }
+            && e.display().contains("encrypted headers")
+    }
+}
+
+test "repack rar stored" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-rar")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let rar = modforge_parse.util.join_path(base, "cool.rar")
+        write_bytes(
+            rar,
+            modforge_parse.archive.rar_fixtures.rar4_stored(),
+        )?
+        let report = repack_archive(rar, .None, .InProcess)?
+        assert report.entries == 3
+        let names: Vec<str> = []
+        for entry in pak_entries(report.output)? {
+            names.push(entry.path.clone())
+        }
+        assert names == [
+            "cool_mod/empty.txt",
+            "cool_mod/hello.txt",
+            "cool_mod/mod.manifest",
+        ]
+    }
+}
+
+test "install 7z unsupported coder and corrupt refused" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Coders with no Blood decoder refuse by name
+        // through the install path, wrapped like Rust;
+        // corrupt/truncated archives refuse cleanly
+        // and place nothing.
+        let dir = std.r#test.TempDir.with_prefix("archive-7z-refused")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let ppmd = modforge_parse.util.join_path(base, "ppmd.7z")
+        write_bytes(
+            ppmd,
+            modforge_parse.archive.sevenz_fixtures.unsupported_ppmd(),
+        )?
+        let err = install_err(ppmd, mods)
+        assert err.contains("Cannot read 7z archive")
+        assert err.contains("unsupported 7z coder: PPMd")
+        let crc = modforge_parse.util.join_path(base, "crc.7z")
+        write_bytes(
+            crc,
+            modforge_parse.archive.sevenz_fixtures.crc_mismatch(),
+        )?
+        assert install_err(crc, mods).contains("CRC mismatch")
+        let truncated = modforge_parse.util.join_path(base, "truncated.7z")
+        write_bytes(
+            truncated,
+            modforge_parse.archive.sevenz_fixtures.truncated(),
+        )?
+        assert install_err(truncated, mods)
+            .contains("Cannot read 7z archive")
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod"))
+    }
+}
+
+test "install 7z aes encrypted header with password" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Encrypted header + encrypted folder: listing
+        // itself needs the password, so this exercises
+        // parse_with_password and extract_with_password
+        // through the full install path.
+        let dir = std.r#test.TempDir.with_prefix("archive-7z-aes")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        let enc = modforge_parse.util.join_path(base, "enc.7z")
+        write_bytes(
+            enc,
+            modforge_parse.archive.sevenz_fixtures.aes_encoded_header(),
+        )?
+        // Empty password (the plain entry point) refuses
+        // naming AES-256 and places nothing.
+        let err = install_err(enc, mods)
+        assert err.contains("Cannot read 7z archive")
+        assert err.contains("AES-256")
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod"))
+        // Wrong password: clean refusal, nothing placed,
+        // no staging left behind.
+        let wrong = install_err_password(enc, mods, "hunter3")
+        assert wrong.contains("Cannot read 7z archive")
+        assert !path_exists(modforge_parse.util.join_path(mods, "cool_mod"))
+        for entry in std.sys.Fs.list(mods)? {
+            assert !entry.name.starts_with(".install-")
+        }
+        // Right password installs.
+        assert install_archive_with_password(
+            enc,
+            mods,
+            .InProcess,
+            "hunter2",
+        )?.placed == ["cool_mod"]
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods, "cool_mod/hello.txt"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_hello()
+        assert std.sys.Fs.read(modforge_parse.util.join_path(mods, "cool_mod/mod.manifest"))?
+            == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+    }
+}
+
+test "repack 7z aes lzma1 solid with password" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Plain header, encrypted LZMA1 solid folder
+        // (no manifest, so re-pack is its archive-layer
+        // path). Without a password it refuses naming
+        // AES-256; wrong password refuses and writes no
+        // pak; right password repacks both entries.
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-aes")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let enc = modforge_parse.util.join_path(base, "enc.7z")
+        write_bytes(
+            enc,
+            modforge_parse.archive.sevenz_fixtures.aes_lzma1_solid(),
+        )?
+        let output = modforge_parse.util.join_path(base, "enc.pak")
+        let refused: Result<RepackReport, ArchiveError> =
+            try repack_archive(enc, .None, .InProcess)
+        assert refused is .Err(e)
+            && e.display().contains("AES-256")
+        assert !path_exists(output)
+        let wrong: Result<RepackReport, ArchiveError> =
+            try repack_archive_with_password(
+                enc,
+                .None,
+                .InProcess,
+                "hunter3",
+            )
+        assert wrong is .Err(_)
+        assert !path_exists(output)
+        let report = repack_archive_with_password(
+            enc,
+            .None,
+            .InProcess,
+            "hunter2",
+        )?
+        assert report.output == output
+        assert report.entries == 2
+        assert report.warnings.is_empty()
+        let names: Vec<str> = []
+        for entry in pak_entries(report.output)? {
+            names.push(entry.path.clone())
+        }
+        assert names == ["a/data.bin", "a/hello.txt"]
+        // Listing: plain header lists without a password;
+        // the encrypted-header fixture needs one.
+        assert list_entries(enc)?.len() == 2
+        let header_enc = modforge_parse.util.join_path(base, "header.7z")
+        write_bytes(
+            header_enc,
+            modforge_parse.archive.sevenz_fixtures.aes_encoded_header(),
+        )?
+        let unlisted: Result<Vec<(str, u64)>, ArchiveError> =
+            try list_entries(header_enc)
+        assert unlisted is .Err(e)
+            && e.display().contains("AES-256")
+        assert list_entries_with_password(header_enc, "hunter2")? == [
+            (
+                "cool_mod/mod.manifest",
+                modforge_parse.archive.sevenz_fixtures.expected_manifest().len(),
+            ),
+            (
+                "cool_mod/hello.txt",
+                modforge_parse.archive.sevenz_fixtures.expected_hello().len(),
+            ),
+        ]
+    }
+}
+
+test "ratio guard boundaries and zip bomb" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        assert !ratio_exceeded(RATIO_MIN_EXPANDED, 1)
+        assert ratio_exceeded(RATIO_MIN_EXPANDED + 1, 1)
+        assert !ratio_exceeded(100 * 1024 * 1024, 2 * 1024 * 1024)
+        assert ratio_exceeded(100 * 1024 * 1024, 512 * 1024)
+        let dir = std.r#test.TempDir.with_prefix("archive-bomb")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let archive = zip.Archive.new()
+        let manifest_bytes: [u8] = MANIFEST
+        archive.put("mod.manifest", manifest_bytes, .Stored)?
+        let zeros: Vec<u8> = std.Vec.filled(70 * 1024 * 1024, 0)
+        archive.put("Data/bomb.bin", zeros, .Deflated)?
+        let zip_path = modforge_parse.util.join_path(base, "bomb.zip")
+        std.sys.Fs.write(zip_path, zip.Archive.to_bytes(archive))?
+        let err = install_err(zip_path, modforge_parse.util.join_path(base, "Mods"))
+        assert err.contains("zip-bomb")
+    }
+}
+
+test "symlink dir then file stays contained" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-symlink-dir")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let tar_path = modforge_parse.util.join_path(base, "linkdir.tar")
+        make_tar(tar_path, [
+            (tar.Header.file("cool_mod/mod.manifest", MANIFEST.len()), MANIFEST),
+            (tar.Header.symlink("cool_mod/Data", "/etc"), ""),
+            (tar.Header.file("cool_mod/Data/x.txt", 1), "x"),
+        ])?
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        assert install_archive(tar_path, mods)?.placed == ["cool_mod"]
+        // The file lands in a real directory, not /etc.
+        assert read_text(modforge_parse.util.join_path(mods, "cool_mod/Data/x.txt"))? == "x"
+        assert !is_symlink(modforge_parse.util.join_path(mods, "cool_mod/Data"))
+    }
+}
+
+test "write entry atomic on failure" {
+    provide { std.sys.Host } {
+        // Rust: write_reader_is_atomic_on_failure (a
+        // reader dying mid-stream). The whole-entry
+        // form's failure is the cap; either way no
+        // partial target and no temp left behind.
+        let dir = std.r#test.TempDir.with_prefix("archive-write-atomic")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let guard = Guard.fresh(base)
+        let target = modforge_parse.util.join_path(base, "sub/out.bin")
+        let data: Vec<u8> = std.Vec.filled(2048, 3)
+        guard.bytes = MAX_EXPANDED - 1024
+        let result: Result<u64, ArchiveError> = try {
+            guard.write_entry(target, data)?
+            1
+        }
+        assert result is .Err(_)
+        assert !path_exists(target)
+        assert !path_exists(modforge_parse.util.join_path(base, "sub"))
+        // Success writes whole file via temp+rename.
+        guard.bytes = 0
+        guard.write_entry(target, data)?
+        assert file_len(target) == 2048
+    }
+}
+
+test "stale install dirs cleaned backups kept" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-stale")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let mods = modforge_parse.util.join_path(base, "Mods")
+        for name in [
+            ".install-abcdef012345",
+            ".install-new-abcdef012345",
+            ".install-old-abcdef012345",
+            ".install-notes",
+            "cool_mod",
+        ] {
+            std.sys.Fs.make_dir_all(modforge_parse.util.join_path(mods, name))?
+            // Age everything to the epoch.
+            std.sys.Fs.set_times(
+                modforge_parse.util.join_path(mods, name),
+                .Omit,
+                .At { value: std.time.Timestamp { ns: 0 } },
+            )?
+        }
+        cleanup_stale_install_dirs(mods, 24 * 60 * 60)
+        assert !path_exists(modforge_parse.util.join_path(mods, ".install-abcdef012345"))
+        assert !path_exists(modforge_parse.util.join_path(mods, ".install-new-abcdef012345"))
+        assert path_exists(modforge_parse.util.join_path(mods, ".install-old-abcdef012345"))
+        assert path_exists(modforge_parse.util.join_path(mods, ".install-notes"))
+        assert path_exists(modforge_parse.util.join_path(mods, "cool_mod"))
+    }
+}
+
+priv fn pak_entries(
+    path: str,
+) -> Vec<zip.Entry> needs { std.sys.Fs } fails { ArchiveError } {
+    let raw = std.sys.Fs.read(path) catch { e => fail io_fail(e) }
+    let archive = zip.Archive.from_bytes_with(raw, zip_options()) catch {
+        e => fail ArchiveError.msg("pak read: ${e}")
+    }
+    zip.Archive.entries(archive).to_vec()
+}
+
+priv fn repack_err(
+    input: str,
+    choice: Option<RepackChoice>,
+) -> str needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } {
+    let result: Result<RepackReport, ArchiveError> =
+        try repack_archive(input, choice, .InProcess)
+    match result {
+        .Ok(report) => "repacked: ${report.output}",
+        .Err(e) => e.display(),
+    }
+}
+
+test "repack zip to pak verbatim paths stored ogg" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-repack")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let zip_path = modforge_parse.util.join_path(base, "mod.zip")
+        make_zip(zip_path, [
+            ("Libs/Tables/item__mod.xml", "<x/>"),
+            ("Sounds/voice.ogg", "ogg-bytes"),
+            ("Data\\back\\slash.txt", "bs"),
+        ])?
+        let before = std.sys.Fs.read(zip_path)?
+        let report = repack_archive(zip_path, .None, .InProcess)?
+        assert report.output == modforge_parse.util.join_path(base, "mod.pak")
+        assert report.entries == 3
+        assert report.warnings.is_empty()
+        assert std.sys.Fs.read(zip_path)? == before
+        let entries = pak_entries(report.output)?
+        let names: Vec<str> = []
+        for entry in entries {
+            names.push(entry.path.clone())
+            if entry.path.ends_with(".ogg") {
+                assert entry.method == zip.Method.Stored
+            }
+            if entry.path.ends_with(".xml") {
+                assert entry.method == zip.Method.Deflated
+            }
+        }
+        assert names == [
+            "Data/back/slash.txt",
+            "Libs/Tables/item__mod.xml",
+            "Sounds/voice.ogg",
+        ]
+    }
+}
+
+test "repack pak backup replace suffixed" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-pak")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let pak = modforge_parse.util.join_path(base, "mod.pak")
+        make_zip(pak, [("a.txt", "old")])?
+        // Choice required for a .pak input.
+        assert repack_err(pak, .None).contains("choose whether")
+        // Backup: original preserved at .bak.
+        let report = repack_archive(pak, .Some(.BackupExisting), .InProcess)?
+        assert report.backup == .Some(modforge_parse.util.join_path(base, "mod.pak.bak"))
+        assert pak_entries(modforge_parse.util.join_path(base, "mod.pak.bak"))?[0].path == "a.txt"
+        // Backup again refuses: .bak already exists.
+        assert repack_err(pak, .Some(.BackupExisting))
+            .contains("refusing to overwrite")
+        // Replace overwrites in place.
+        let replaced = repack_archive(pak, .Some(.ReplaceExisting), .InProcess)?
+        assert replaced.output == pak
+        assert replaced.backup == .None
+        // Suffixed writes beside, refuses when present.
+        let suffixed = repack_archive(pak, .Some(.Suffixed), .InProcess)?
+        assert suffixed.output == modforge_parse.util.join_path(base, "mod_repacked.pak")
+        assert repack_err(pak, .Some(.Suffixed))
+            .contains("refusing to overwrite")
+    }
+}
+
+test "repack nonpak collision and suffixed without" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-collide")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let zip_path = modforge_parse.util.join_path(base, "mod.zip")
+        make_zip(zip_path, [("a.txt", "new")])?
+        write_text(modforge_parse.util.join_path(base, "mod.pak"), "existing")?
+        assert repack_err(zip_path, .None).contains("choose whether")
+        let report = repack_archive(zip_path, .Some(.Suffixed), .InProcess)?
+        assert report.output == modforge_parse.util.join_path(base, "mod_repacked.pak")
+        assert read_text(modforge_parse.util.join_path(base, "mod.pak"))? == "existing"
+        // No collision: suffixed choice still honored
+        // only when needed; fresh input writes plain.
+        let zip2 = modforge_parse.util.join_path(base, "fresh.zip")
+        make_zip(zip2, [("a.txt", "new")])?
+        let fresh = repack_archive(zip2, .None, .InProcess)?
+        assert fresh.output == modforge_parse.util.join_path(base, "fresh.pak")
+    }
+}
+
+test "repack unsafe unsupported colliding rejected" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-reject")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let slip = modforge_parse.util.join_path(base, "slip.zip")
+        make_zip(slip, [("../evil.txt", "x")])?
+        assert repack_err(slip, .None).contains("unsafe")
+        assert !path_exists(modforge_parse.util.join_path(base, "slip.pak"))
+        let garbage = modforge_parse.util.join_path(base, "g.zip")
+        write_text(garbage, "not an archive")?
+        assert repack_err(garbage, .None).contains("Unsupported")
+        let collide = modforge_parse.util.join_path(base, "collide.zip")
+        make_zip(collide, [("Data/A.txt", "a"), ("data/a.txt", "b")])?
+        assert repack_err(collide, .None).contains("colliding")
+        assert repack_err(modforge_parse.util.join_path(base, "missing.zip"), .None)
+            .contains("not found")
+    }
+}
+
+test "repack tar gz 7z and symlink warning" {
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        // Rust: repack_7z_and_tar_gz_and_symlink_warning.
+        // The 7z symlink warning is exercised below
+        // through the encoded-header fixture; a zip
+        // symlink covers the same warning shape.
+        let dir = std.r#test.TempDir.with_prefix("archive-repack-targz")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let tar_data = tar_bytes([
+            (tar.Header.file("Libs/Tables/x.xml", 4), "<x/>"),
+        ])?
+        let gz_path = modforge_parse.util.join_path(base, "mod.tar.gz")
+        std.sys.Fs.write(gz_path, std.compress.gzip.compress(tar_data))?
+        let report = repack_archive(gz_path, .None, .InProcess)?
+        assert report.output == modforge_parse.util.join_path(base, "mod.pak")
+        assert report.entries == 1
+        // Zip with symlink: skipped with warning.
+        let archive = zip.Archive.new()
+        let a_bytes: [u8] = "a"
+        archive.put("a.txt", a_bytes, .Stored)?
+        let target: [u8] = "/etc/passwd"
+        let target_vec: Vec<u8> = []
+        target_vec.push_bytes(target)
+        archive.put_entry(zip.Entry {
+            path: "link",
+            method: .Stored,
+            crc32: std.hash.crc32(target),
+            uncompressed_size: target.len(),
+            raw_compressed: target_vec,
+            version_made_by: 0x0314,
+            external_attrs: 0o120777 << 16,
+        })?
+        let zip_path = modforge_parse.util.join_path(base, "link.zip")
+        std.sys.Fs.write(zip_path, zip.Archive.to_bytes(archive))?
+        let linked = repack_archive(zip_path, .None, .InProcess)?
+        assert linked.entries == 1
+        assert linked.warnings.len() == 1
+        assert linked.warnings[0].contains("skipped symlink")
+        // 7z LZMA1 solid block repacks both files.
+        let seven = modforge_parse.util.join_path(base, "seven.7z")
+        write_bytes(
+            seven,
+            modforge_parse.archive.sevenz_fixtures.lzma1_solid(),
+        )?
+        let solid = repack_archive(seven, .None, .InProcess)?
+        assert solid.output == modforge_parse.util.join_path(base, "seven.pak")
+        assert solid.entries == 2
+        assert solid.warnings.is_empty()
+        let solid_names: Vec<str> = []
+        for entry in pak_entries(solid.output)? {
+            solid_names.push(entry.path.clone())
+        }
+        assert solid_names == ["a/data.bin", "a/hello.txt"]
+        // 7z symlink skipped with a warning, anti item
+        // skipped silently, unicode name preserved.
+        let linked7 = modforge_parse.util.join_path(base, "linked.7z")
+        write_bytes(
+            linked7,
+            modforge_parse.archive.sevenz_fixtures.encoded_header_copy(),
+        )?
+        let linked_report = repack_archive(linked7, .None, .InProcess)?
+        assert linked_report.entries == 1
+        assert linked_report.warnings.len() == 1
+        assert linked_report.warnings[0].contains("skipped symlink")
+        assert linked_report.warnings[0].contains("link.txt")
+        let linked_entries = pak_entries(linked_report.output)?
+        assert linked_entries.len() == 1
+        assert linked_entries[0].path == "Data/über_mod/Readme.txt"
+    }
+}

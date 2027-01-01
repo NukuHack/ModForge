@@ -1,0 +1,373 @@
+/// Parity tests for the Blood port of `cfg.rs`.
+/// Mirrors `crates/modforge-parse/src/cfg/document_tests.rs`
+/// in ModForge, same fixtures and assertions.
+namespace modforge_parse.cfg
+
+test "parse_config_last_assignment_wins_at_its_position" {
+    let map = parse_config("Foo=1\nbar=2\nFOO=3\nbaz=4\nBar=5\n")
+    assert map.pairs() == [("FOO", "3"), ("baz", "4"), ("Bar", "5")]
+}
+
+test "merge_configs_overlay_wins_at_overlay_position" {
+    let base = parse_config("Foo=1\nbar=2\nbaz=3\n")
+    let overlay = parse_config("foo=9\nqux=4\n")
+    let merged = merge_configs(base, overlay)
+    assert merged.pairs()
+        == [("bar", "2"), ("baz", "3"), ("foo", "9"), ("qux", "4")]
+}
+
+test "document_round_trip_preserves_comments" {
+    let text = "; my config\n\nfoo = bar ; inline note\n// about baz\nbaz = 1 // one\nweird line\n"
+    let doc = CfgDocument.parse(text)
+    // settings normalize to spec form cvar=value (no spaces);
+    // invalid `//` markers normalize to the valid `;`
+    assert doc.render()
+        == "; my config\n\nfoo=bar ; inline note\n; about baz\nbaz=1 ; one\nweird line\n"
+    doc.set("foo", "new", .None)
+    doc.set("wh_sys_PreferredDB", "XML", .Some("editor table format"))
+    assert doc.get("foo") == .Some("new")
+    let out = doc.render()
+    assert out.contains("foo=new ; inline note")
+    assert out.contains("; editor table format\nwh_sys_PreferredDB=XML")
+    doc.remove("baz")
+    assert doc.get("baz") == .None
+}
+
+test "duplicates_block_comments_binds_and_case" {
+    let text = "r_VSync = 0\nR_VSYNC = 1\nbind 6 t_scale 0.3\n/*\nr_VSync = 9\nold = 1\n*/\n;r_MotionBlur = 1\nempty =\nr_MotionBlur 1\n"
+    let doc = CfgDocument.parse(text)
+    assert doc.get("r_vsync") == .Some("1")
+    assert doc.get("old") == .None
+    let summary = doc.summary()
+    assert summary.duplicate_keys == 1
+    assert summary.duplicate_lines == 1
+    assert summary.empty_values == 1
+    assert summary.binds == 1
+    assert summary.commented_settings >= 2
+    let analysis = doc.analysis()
+    assert analysis[0].duplicate is .Shadowed
+    assert analysis[1].duplicate is .Effective
+    assert doc.remove_earlier_duplicates() == 1
+    assert doc.get("r_VSync") == .Some("1")
+    // enabling a block-commented line inserts an active copy after the block
+    let old_index: Option<u64> = .None
+    for i in 0..doc.lines.len() {
+        match doc.lines[i] {
+            .Raw(t) if t == "old = 1" => old_index = .Some(i),
+            _ => {},
+        }
+    }
+    assert doc.enable_commented(old_index ?? 999)
+    assert doc.get("old") == .Some("1")
+    assert doc.render().contains("/*\nr_VSync = 9\nold = 1\n*/")
+    // parse_config agrees
+    let cfg = parse_config(text)
+    assert cfg.get("R_VSYNC") == .Some("1")
+    assert !cfg.contains_key("old")
+    assert cfg.get("r_MotionBlur") == .Some("1")
+}
+
+test "comment_out_and_enable_preserves_inline_comment" {
+    for (text, round_trip) in [
+        ("r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+        // `//` is invalid cfg syntax: it comes back as `;`.
+        ("r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
+        ("r_VSync=1 -- keep me\n", "r_VSync=1 -- keep me\n"),
+        ("bind 6 t_scale 0.3 ; slow-mo\n", "bind 6 t_scale 0.3 ; slow-mo\n"),
+        ("bind 6 t_scale 0.3 // slow-mo\n", "bind 6 t_scale 0.3 ; slow-mo\n"),
+    ] {
+        let doc = CfgDocument.parse(text)
+        assert doc.comment_out(0)
+        assert doc.enable_commented(0)
+        assert doc.render() == round_trip
+    }
+    // Already-commented lines in a file keep their inline comment
+    // when enabled, whatever the outer marker was.
+    for (commented, enabled) in [
+        (";r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+        (";r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
+        ("//r_VSync=1 ; keep me\n", "r_VSync=1 ; keep me\n"),
+        ("// r_VSync=1 // keep me\n", "r_VSync=1 ; keep me\n"),
+    ] {
+        let doc = CfgDocument.parse(commented)
+        assert doc.enable_commented(0)
+        assert doc.render() == enabled
+    }
+}
+
+test "duplicate_groups_and_git_style_resolution" {
+    let text = "; header\nr_VSync = 0 ; old note\nsys_MaxFPS = 60\nR_VSYNC = 1 ; new note\ne_Shadows = 2\ne_Shadows = 2\n"
+    let doc = CfgDocument.parse(text)
+    let groups = doc.duplicate_groups()
+    assert groups.len() == 2
+    let vsync = groups[0]
+    assert vsync.key == "R_VSYNC"
+    assert !vsync.same_value
+    assert vsync.occurrences.len() == 2
+    assert !vsync.occurrences[0].effective
+    assert vsync.occurrences[1].effective
+    assert groups[1].same_value
+
+    // Keep the earlier line in place, delete the effective one.
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_vsync",
+        1,
+        CfgDuplicateResolution {},
+        .KeepChosenLine,
+        .Delete,
+    ) == .Some(1)
+    assert doc.get("r_VSync") == .Some("0")
+    assert doc.render().contains("r_VSync=0 ; old note")
+    assert !doc.render().contains("R_VSYNC=1")
+
+    // Move the earlier value/comment to the last line, comment
+    // out the earlier occurrence instead of deleting it.
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_VSync",
+        1,
+        CfgDuplicateResolution { value_override: .Some("2") },
+        .KeepLastLine,
+        .CommentOut,
+    ) == .Some(1)
+    let out = doc.render()
+    assert out.contains(";r_VSync=0 ; old note")
+    assert out.contains("R_VSYNC=2 ; old note")
+    assert doc.get("r_VSync") == .Some("2")
+
+    // Hand-merge pieces from the red line: keep the effective
+    // line/value, but take the deleted line's key spelling and
+    // comment, with a manually edited comment on top.
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_VSync",
+        3,
+        CfgDuplicateResolution {
+            key_override: .Some(" r_VSync "),
+            value_override: .Some("1"),
+            comment_override: .Some(.Some("old note / new note")),
+        },
+        .KeepChosenLine,
+        .Delete,
+    ) == .Some(1)
+    assert doc.render().contains("r_VSync=1 ; old note / new note")
+    // Comment can be cleared, and a different cvar name is rejected.
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_VSync",
+        3,
+        CfgDuplicateResolution { comment_override: .Some(.None) },
+        .KeepChosenLine,
+        .Delete,
+    ) == .Some(1)
+    assert doc.render().contains("R_VSYNC=1\n")
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_VSync",
+        3,
+        CfgDuplicateResolution { key_override: .Some("sys_MaxFPS") },
+        .KeepChosenLine,
+        .Delete,
+    ) == .None
+
+    // Stale choices are rejected, not guessed.
+    let doc = CfgDocument.parse(text)
+    assert doc.resolve_duplicate(
+        "r_VSync",
+        2,
+        CfgDuplicateResolution {},
+        .KeepChosenLine,
+        .Delete,
+    ) == .None
+    assert doc.render() == CfgDocument.parse(text).render()
+}
+
+test "catalog_covers_cleanup_keys_and_semantics" {
+    let catalog = cvar_catalog()
+    assert catalog.len() >= 487
+    let seen = std.Set.new<str>()
+    for info in catalog {
+        assert seen.insert(std.text.ascii_lower_str(info.key))
+        assert !info.description.is_empty()
+        assert !info.category.is_empty()
+        // Descriptions say what the setting configures, not what
+        // cleanup.cfg chose to do with it.
+        let description = std.text.ascii_lower_str(info.description)
+        let states_what = false
+        for prefix in [
+            "controls ",
+            "sets ",
+            "selects ",
+            "caps ",
+            "names ",
+            "records ",
+        ] {
+            if description.starts_with(prefix) {
+                states_what = true
+            }
+        }
+        assert states_what
+        for banned in ["cleanup", "toggle for", "default is", " you ", " your "] {
+            assert !description.contains(banned)
+        }
+        match info.suggested_range {
+            .Some((min, max)) => {
+                assert min <= max
+                // Suggested/documented/default values must not
+                // contradict the suggested range shown next to them.
+                let values: Vec<str> = []
+                for choice in info.documented_values {
+                    values.push(choice.value.clone())
+                }
+                for choice in info.suggested_values {
+                    values.push(choice.value.clone())
+                }
+                match info.default_value {
+                    .Some(value) => values.push(value.clone()),
+                    .None => {},
+                }
+                for value in values {
+                    match parse_f64_rust(trim_ws(value)) {
+                        .Some(number) => assert number >= min && number <= max,
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+    for key in [
+        "wh_sys_PreferredDB",
+        "sys_pakPriority",
+        "r_TexturesStreaming",
+        "wh_e_hlodvegetationswitchingdistances",
+        "e_svoTI_AsyncCompute",
+        "wh_cs_playerinputmouseunlockminoppangle",
+        "t_scale",
+    ] {
+        assert cvar_info(key).is_some()
+        assert cvar_info(std.text.ascii_upper_str(key)).is_some()
+    }
+    let vsync = cvar_info("r_VSync") ?? CvarInfo {
+        key: "",
+        category: "",
+        description: "",
+    }
+    assert vsync.documented_values.len() == 3
+    assert vsync.warnings_for("7")[0].contains("Undocumented value")
+    let fps = cvar_info("sys_MaxFPS") ?? CvarInfo {
+        key: "",
+        category: "",
+        description: "",
+    }
+    assert fps.suggested_range.is_some()
+    assert fps.warnings_for("999")[0].contains("guidance only")
+    assert fps.warnings_for("")[0].contains("Empty value")
+}
+
+test "cvar_dump_parsing" {
+    let dump = parse_cvar_dump(
+        "r_VSync = 1 [REQUIRE_APP_RESTART]\nwh_cheat_money (Command)\nsys_MaxFPS = -1 []\nnot a cvar line with spaces\n",
+    )
+    assert dump.len() == 3
+    let vsync_flags: Vec<str> = []
+    let cheat_is_command = false
+    for entry in dump {
+        if entry.name == "r_VSync" {
+            vsync_flags = entry.flags.clone()
+        }
+        if entry.name == "wh_cheat_money" && entry.is_command() {
+            cheat_is_command = true
+        }
+    }
+    assert vsync_flags == ["REQUIRE_APP_RESTART"]
+    assert cheat_is_command
+}
+
+test "replace_text_keeps_original_snapshot" {
+    let doc = CfgDocument.parse("r_Width=1920\r\n; note\r\n")
+    assert doc.is_unedited()
+    doc.replace_text("r_Width = 1280\n; note\n")
+    assert !doc.is_unedited()
+    assert doc.get("r_width") == .Some("1280")
+    // Typing back to the original lines restores the
+    // byte-exact unedited state.
+    doc.replace_text("r_Width=1920\n; note\n")
+    assert doc.is_unedited()
+}
+
+test "catalog_helpers_and_counts" {
+    // Public surface the Rust tests do not pin directly.
+    assert commented_setting(";r_VSync = 1") == .Some(("r_VSync", "1"))
+    assert commented_setting("r_VSync = 1") == .None
+    assert cvar_category("wh_ui_Foo") == "UI"
+    assert cvar_category("wh_r_Foo") == "Rendering"
+    assert cvar_category("r_Foo") == "Rendering"
+    assert cvar_category("zzz") == "Other"
+    let vsync = cvar_info("r_VSync") ?? CvarInfo {
+        key: "",
+        category: "",
+        description: "",
+    }
+    assert vsync.value_kind_label() == "Documented values"
+    assert vsync.add_value() == "0"
+    let lines = vsync.detail_lines()
+    assert lines[0] == "Controls vertical sync."
+    assert lines[1].contains("0 = Off; 1 = On; 2 = Adaptive")
+    assert vsync.matches("vsync")
+    assert vsync.matches("")
+    assert !vsync.matches("maxfps")
+    let fps = cvar_info("sys_MaxFPS") ?? CvarInfo {
+        key: "",
+        category: "",
+        description: "",
+    }
+    assert fps.value_kind_label() == "Suggested values + suggested range"
+    assert fps.add_value() == "60"
+    let doc = CfgDocument.parse("Foo=1\nfoo=2\nbar=3\nbind f1 cmd\n")
+    assert doc.active_key_counts() == [("bar", 1), ("foo", 2)]
+    assert is_catalogued_cvar("R_VSYNC")
+    assert !is_catalogued_cvar("wh_cheat_money")
+}
+
+test "document load save filesystem round trip" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        // Missing file loads as an empty document.
+        assert CfgDocument.load("/nope/a.cfg").lines.is_empty()
+        std.sys.Fs.make_dir_all("/doc")?
+        // BOM + CRLF + spacing + no trailing newline:
+        // unedited save is byte-exact.
+        let original = "\u{feff}foo = 1 ; note\r\nbind  f1   cmd\r\n; tail"
+        std.sys.Fs.write("/doc/a.cfg", std.bytes.of_str(original))?
+        let doc = CfgDocument.load("/doc/a.cfg")
+        assert doc.get("foo") == .Some("1")
+        doc.save("/doc/a.cfg")?
+        assert std.sys.Fs.read_text("/doc/a.cfg")? == original
+        // Save creates parent folders for a new document.
+        let fresh = CfgDocument.parse("foo=1\n")
+        fresh.save("/doc/deep/b.cfg")?
+        assert std.sys.Fs.read_text("/doc/deep/b.cfg")? == "foo=1\n"
+        // Non-UTF8: load keeps settings; unedited save
+        // keeps bytes; an edit elsewhere byte-patches;
+        // touching the non-UTF8 line itself is refused
+        // and the file is untouched.
+        std.sys.Fs.write("/doc/legacy.cfg", b"; caf\xe9\nfoo = 1\n")?
+        let legacy = CfgDocument.load("/doc/legacy.cfg")
+        assert legacy.get("foo") == .Some("1")
+        legacy.save("/doc/legacy.cfg")?
+        assert std.sys.Fs.read("/doc/legacy.cfg")?
+            == b"; caf\xe9\nfoo = 1\n"
+        let edited = CfgDocument.load("/doc/legacy.cfg")
+        edited.lines.push(.Raw("; edited"))
+        edited.save("/doc/legacy.cfg")?
+        let patched = std.sys.Fs.read("/doc/legacy.cfg")?
+        assert patched[..15] == b"; caf\xe9\nfoo = 1\n"
+        assert std.text.from_utf8_lossy(patched).contains("; edited")
+        let touched = CfgDocument.load("/doc/legacy.cfg")
+        touched.lines[0] = .Raw("; cafe")
+        let refused: Option<()> = try touched.save("/doc/legacy.cfg")
+        assert refused.is_none()
+        assert std.sys.Fs.read("/doc/legacy.cfg")? == patched
+    }
+}

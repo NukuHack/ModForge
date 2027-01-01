@@ -1,0 +1,565 @@
+/// `java.util.Properties` compatible reader/writer, ported
+/// from `crates/modforge-parse/src/props.rs` in ModForge
+/// (Rust).
+///
+/// Existing user files (`loadouts.properties`,
+/// `conflict-checker.properties`, `workshop-titles.properties`,
+/// `update-check.properties`, `kcd-converter.properties`)
+/// were written by Java; this module reads them and writes
+/// the same escaping so downgrading still works.
+///
+/// Every file written now carries `version=1` as its first
+/// key, so a future format change has something to migrate
+/// from. Reading tolerates a missing version
+/// (pre-versioning files) and a higher one (newer
+/// ModForge): unknown keys are kept, known keys are read
+/// best-effort. The `version` key itself is not part of
+/// the map, so map consumers (loadout names, workshop ids)
+/// never see it.
+///
+/// Ported in full: the pure format core (`parse`,
+/// `store`/`store_at`, `get`, `set`, escaping) and the
+/// filesystem half (`load`/`save`/`replace_file` with
+/// stale-aside recovery). Paths are `str`, as in the
+/// `util`/`cfg` ports. One seam: Rust's `save` goes
+/// through `util::write_atomic`, whose rename step *is*
+/// `replace_file`; the Blood `util.write_atomic` has its
+/// own private rename without stale-aside recovery, so
+/// `save` (and the other wrappers) recover stale asides
+/// first, then write atomically. Observable difference:
+/// if the atomic write then fails, a restored aside
+/// stays restored instead of remaining an aside.
+namespace modforge_parse.props
+
+/// Format version written by `Properties.store_at`.
+pub const PROPERTIES_VERSION: u32 = 1
+
+@derive(Eq, Show)
+pub struct Properties {
+    pub map: std.OrderedMap<str, str> = std.OrderedMap.new<str, str>(),
+    /// `version=` as read from disk; 0 = missing (old file).
+    pub version: u32 = PROPERTIES_VERSION,
+}
+
+pub fn Properties.get(p: Properties, key: str) -> Option<str> {
+    p.map.get_cloned(key)
+}
+
+pub fn Properties.set(mut p: Properties, move key: str, move value: str) {
+    p.map.insert(move key, move value)
+}
+
+/// Parse properties text. `None` on a malformed `\u`
+/// escape anywhere (key or value), exactly like the Rust
+/// original; everything else is tolerated.
+pub fn Properties.parse(text: str) -> Option<Properties> {
+    let map = std.OrderedMap.new<str, str>()
+    let logical = ""
+    let continuing = false
+    for raw_line in text.lines() {
+        // Java strips leading whitespace on continuation lines
+        let raw = if continuing {
+            trim_start_java_ws(raw_line)
+        } else {
+            raw_line
+        }
+        // line continuation: odd number of trailing backslashes
+        let trailing = count_trailing_backslashes(raw)
+        if trailing % 2 == 1 {
+            logical.push(raw[..raw.len() - 1])
+            continuing = true
+            continue
+        }
+        continuing = false
+        logical.push(raw)
+        let line = logical
+        logical = ""
+        parse_line(line, mut map)?
+    }
+    if !logical.is_empty() {
+        parse_line(logical, mut map)?
+    }
+    // `version` is format metadata, not a data key: lift it
+    // out of the map. Unparseable/missing = 0 (old file).
+    let version = match map.remove("version") {
+        .Some(v) => parse_version(v),
+        .None => 0,
+    }
+    .Some(Properties { map: move map, version })
+}
+
+/// Missing/corrupt file -> empty (every Java loader
+/// behaved this way). A `version=` newer than this build
+/// understands is logged (in the file's directory) and
+/// read best-effort, never refused.
+pub fn Properties.load(
+    path: str,
+) -> Properties needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let props = match text {
+        .Some(text) => Properties.parse(text) ?? Properties {},
+        .None => Properties {},
+    }
+    if props.version > PROPERTIES_VERSION {
+        if parent_of(path) is .Some(parent) && !parent.is_empty() {
+            modforge_parse.log.LogFile.in_config_dir(
+                std.path.OsPath.from_str(parent),
+            ).warn(
+                "${path} has properties version ${props.version} (this ModForge understands ${PROPERTIES_VERSION}); reading it best-effort",
+            )
+        }
+    }
+    props
+}
+
+/// Serialize with the clock's UTC stamp, like Rust's
+/// `store`.
+pub fn Properties.store(
+    p: Properties,
+    comment: str,
+) -> str needs { std.sys.Clock } {
+    p.store_at(comment, modforge_parse.util.datetime_string())
+}
+
+/// Serialize. `datetime` is the `yyyy-MM-dd HH:mm:ss` UTC
+/// stamp written as the second comment line.
+pub fn Properties.store_at(p: Properties, comment: str, datetime: str) -> str {
+    let out = ""
+    if !comment.is_empty() {
+        out.push("#")
+        out.push(comment)
+        out.push("\n")
+    }
+    out.push("#${datetime}\n")
+    out.push("version=${PROPERTIES_VERSION}\n")
+    for (k, v) in p.map.entries() {
+        out.push("${escape_common(k, true)}=${escape_common(v, false)}\n")
+    }
+    out
+}
+
+/// Rust `v.trim().parse::<u32>()`: surrounding whitespace
+/// ignored, one leading `+` allowed, digits only, and
+/// anything past `u32::MAX` is unparseable. Failure = 0.
+priv fn parse_version(v: str) -> u32 {
+    let s = v.trim()
+    let bytes: [u8] = s
+    let i = 0
+    if i < bytes.len() && bytes[i] == '+' {
+        i += 1
+    }
+    if i >= bytes.len() {
+        return 0
+    }
+    let value: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b < '0' || b > '9' {
+            return 0
+        }
+        value = value * 10 + (b - '0').to_u64()
+        if value > 4294967295 {
+            return 0
+        }
+        i += 1
+    }
+    value.to_u32()
+}
+
+priv fn trim_start_java_ws(s: str) -> str {
+    let bytes: [u8] = s
+    let i = 0
+    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == 12) {
+        i += 1
+    }
+    s[i..]
+}
+
+priv fn count_trailing_backslashes(s: str) -> u64 {
+    let bytes: [u8] = s
+    let n = 0
+    while n < bytes.len() && bytes[bytes.len() - 1 - n] == '\\' {
+        n += 1
+    }
+    n
+}
+
+priv fn is_java_ws(c: u32) -> bool {
+    c == 32 || c == 9 || c == 12
+}
+
+priv fn parse_line(line: str, mut map: std.OrderedMap<str, str>) -> Option<()> {
+    let s = trim_start_java_ws(line)
+    if s.is_empty() || s.starts_with("#") || s.starts_with("!") {
+        return .Some(())
+    }
+    let chars = collect_chars(s)
+    let i: u64 = 0
+    let key = ""
+    while i < chars.len() {
+        let c = chars[i]
+        if c == 92 {
+            let (ch, n) = unescape(chars, i)?
+            std.text.push_scalar(mut key, ch)
+            i = n
+        } else if c == 61 || c == 58 || is_java_ws(c) {
+            break
+        } else {
+            std.text.push_scalar(mut key, c)
+            i += 1
+        }
+    }
+    i = skip_ws(chars, i)
+    if i < chars.len() && (chars[i] == 61 || chars[i] == 58) {
+        i = skip_ws(chars, i + 1)
+    }
+    let value = ""
+    while i < chars.len() {
+        if chars[i] == 92 {
+            let (ch, n) = unescape(chars, i)?
+            std.text.push_scalar(mut value, ch)
+            i = n
+        } else {
+            std.text.push_scalar(mut value, chars[i])
+            i += 1
+        }
+    }
+    map.insert(move key, move value)
+    .Some(())
+}
+
+priv fn skip_ws(chars: [u32], start: u64) -> u64 {
+    let i = start
+    while i < chars.len() && is_java_ws(chars[i]) {
+        i += 1
+    }
+    i
+}
+
+priv fn collect_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        out.push(cp)
+    }
+    out
+}
+
+/// One `\x` escape at `chars[start]` (a backslash):
+/// the decoded code point and the index just past it.
+/// `None` for a dangling backslash or a malformed `\u`
+/// (short, non-hex, lone surrogate), like the Rust
+/// original.
+priv fn unescape(chars: [u32], start: u64) -> Option<(u32, u64)> {
+    if start + 1 >= chars.len() {
+        return .None
+    }
+    let c = chars[start + 1]
+    match c {
+        116 => .Some((9, start + 2)),
+        110 => .Some((10, start + 2)),
+        114 => .Some((13, start + 2)),
+        102 => .Some((12, start + 2)),
+        117 => {
+            let code = hex4(chars, start + 2)?
+            // surrogate pairs
+            if code >= 0xD800 && code < 0xDC00 {
+                if start + 7 < chars.len() && chars[start + 6] == 92 && chars[start + 7] == 117 {
+                    let low = hex4(chars, start + 8)?
+                    if low >= 0xDC00 && low < 0xE000 {
+                        let cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                        return .Some((cp, start + 12))
+                    }
+                }
+                return .None
+            }
+            if code >= 0xDC00 && code < 0xE000 {
+                return .None
+            }
+            .Some((code, start + 6))
+        }
+        _ => .Some((c, start + 2)),
+    }
+}
+
+priv fn hex4(chars: [u32], start: u64) -> Option<u32> {
+    if start + 4 > chars.len() {
+        return .None
+    }
+    let value: u32 = 0
+    for i in start..start + 4 {
+        let digit = hex_digit(chars[i])?
+        value = value * 16 + digit
+    }
+    .Some(value)
+}
+
+priv fn hex_digit(c: u32) -> Option<u32> {
+    if c >= 48 && c <= 57 {
+        .Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        .Some(c - 97 + 10)
+    } else if c >= 65 && c <= 70 {
+        .Some(c - 65 + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn escape_common(s: str, is_key: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    for c in s.chars() {
+        let cp: u32 = c
+        match cp {
+            92 => out.push("\\\\"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            13 => out.push("\\r"),
+            12 => out.push("\\f"),
+            32 if is_key || i == 0 => out.push("\\ "),
+            61 | 58 | 35 | 33 if is_key => {
+                out.push("\\")
+                std.text.push_scalar(mut out, cp)
+            }
+            _ if cp < 0x20 => {
+                out.push("\\u")
+                push_hex4(mut out, cp)
+            }
+            _ => std.text.push_scalar(mut out, cp),
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn push_hex4(mut out: str, cp: u32) {
+    let digits: [u8] = "0123456789abcdef"
+    for shift in [12u32, 8, 4, 0] {
+        let d = ((cp >> shift) & 15).to_u64()
+        std.text.push_byte(mut out, digits[d] & 127)
+    }
+}
+
+/// Is `name` one of `replace_file`'s crash-recovery
+/// asides for `target_name`
+/// (`<target>.modforge-bak-<12 hex>.tmp`)? Pure name
+/// check, ported ahead of the filesystem half.
+priv fn is_aside_name(target_name: str, name: str) -> bool {
+    let rest: Option<str> = try name.strip_prefix(target_name)
+    let .Some(rest) = rest else { return false }
+    let rest: Option<str> = try rest.strip_prefix(".modforge-bak-")
+    let .Some(rest) = rest else { return false }
+    let hex: Option<str> = try rest.strip_suffix(".tmp")
+    let .Some(hex) = hex else { return false }
+    if hex.len() != 12 {
+        return false
+    }
+    let bytes: [u8] = hex
+    for b in bytes {
+        if !std.text.is_ascii_hexdigit(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// Write atomically (temp file + sync + rename), creating
+/// parent directories. Stale asides are recovered first
+/// (see module docs for the seam vs Rust).
+pub fn Properties.save(
+    p: Properties,
+    path: str,
+    comment: str,
+) -> () needs { std.sys.Fs, std.sys.Random, std.sys.Clock }
+    fails { std.sys.IoError, std.os.Errno, modforge_parse.util.FolderInWay }
+{
+    recover_stale_asides(path)
+    modforge_parse.util.write_atomic(path, p.store(comment))?
+}
+
+/// Rename `tmp` over `target`, recovering stale asides
+/// first. A folder at the target is never replaceable by
+/// a file. When a plain rename fails (Windows cannot
+/// always overwrite), move the old file aside first so a
+/// failed retry does not lose it, restoring it on
+/// failure; the original error is the one reported.
+pub fn replace_file(
+    tmp: str,
+    target: str,
+) -> () needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, modforge_parse.util.FolderInWay }
+{
+    let target_stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(target)
+    if target_stat is .Some(meta) && meta.kind == .Dir {
+        fail modforge_parse.util.FolderInWay { path: target.clone() }
+    }
+    // Random aside name: the old fixed `*.bak.tmp`
+    // collided with a user's own backup file, which
+    // stale-aside recovery then deleted beside a live
+    // target.
+    let aside = aside_path(target)?
+    recover_stale_asides(target)
+    let renamed: Option<()> = try std.sys.Fs.rename(tmp, target)
+    if renamed.is_some() {
+        return
+    }
+    let moved_aside: Option<()> = try std.sys.Fs.rename(target, aside)
+    let _ = moved_aside
+    std.sys.Fs.rename(tmp, target) catch {
+        e => {
+            // Best-effort restore of the previous file.
+            let restored: Option<()> = try std.sys.Fs.rename(aside, target)
+            let _ = restored
+            fail e
+        },
+    }
+    // Cleanup only: the new target is already in place, a
+    // leftover aside is recovered/removed next time.
+    remove_quiet(aside)
+}
+
+/// `<file name>.modforge-bak-<12 hex>.tmp` beside
+/// `target`.
+priv fn aside_path(
+    target: str,
+) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let name = file_name_of(target) ?? "file"
+    let parent = parent_of(target) ?? ""
+    let aside_name =
+        "${name}.modforge-bak-${modforge_parse.util.random_string(12)?}.tmp"
+    if parent.is_empty() {
+        aside_name
+    } else {
+        join_path(parent, aside_name)
+    }
+}
+
+
+/// A crash between "move old aside" and "move new in"
+/// leaves an aside behind. On the next replace: if the
+/// target is missing, an aside *is* the last good file —
+/// put one back; if the target exists, asides are stale
+/// — remove them. A planted symlink/dir is never
+/// followed or restored. The legacy fixed `*.bak.tmp`
+/// aside is only restored when the target is missing,
+/// never deleted beside a live target (it may be the
+/// user's own backup).
+pub fn recover_stale_asides(target: str) needs { std.sys.Fs } {
+    let parent = match parent_of(target) {
+        .Some(dir) if !dir.is_empty() => dir.clone(),
+        _ => ".",
+    }
+    let target_name = file_name_of(target) ?? ""
+    let asides: Vec<str> = []
+    let listing: Option<Vec<std.sys.DirEntry>> =
+        try std.sys.Fs.list(parent)
+    if listing is .Some(entries) {
+        for entry in entries {
+            if is_aside_name(target_name, entry.name) {
+                asides.push(join_path(parent, entry.name))
+            }
+        }
+    }
+    asides.sort()
+    let legacy = with_extension(target, "bak.tmp")
+    let target_stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(target)
+    if target_stat.is_none() {
+        // Restore the first regular aside (ours first,
+        // then legacy); the rest are stale duplicates.
+        let restored = false
+        let candidates = asides.clone()
+        candidates.push(legacy)
+        for aside in candidates {
+            if restored {
+                break
+            }
+            let aside_stat: Option<std.sys.Stat> =
+                try std.sys.Fs.lstat(aside)
+            if aside_stat is .Some(meta) && meta.kind == .File {
+                let renamed: Option<()> =
+                    try std.sys.Fs.rename(aside, target)
+                restored = renamed.is_some()
+            }
+        }
+        if restored {
+            for aside in asides {
+                remove_quiet(aside)
+            }
+        }
+        return
+    }
+    for aside in asides {
+        remove_quiet(aside)
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let removed: Option<()> = try std.sys.Fs.remove(path)
+    let _ = removed
+}
+
+/// Rust `Path::parent` spelling: `a/b` -> `a`, `/a` ->
+/// `/`, `a` -> `Some("")`, `/` -> `None`.
+priv fn parent_of(path: str) -> Option<str> {
+    if path == "/" {
+        return .None
+    }
+    let trimmed = trim_trailing_slashes(path)
+    let found: Option<u64> = try trimmed.rfind("/")
+    if found is .Some(i) {
+        if i == 0 {
+            .Some("/")
+        } else {
+            .Some(trimmed[..i].clone())
+        }
+    } else {
+        .Some("")
+    }
+}
+
+priv fn file_name_of(path: str) -> Option<str> {
+    let trimmed = trim_trailing_slashes(path)
+    if trimmed.is_empty() {
+        return .None
+    }
+    let found: Option<u64> = try trimmed.rfind("/")
+    if found is .Some(i) {
+        .Some(trimmed[i + 1..].clone())
+    } else {
+        .Some(trimmed.clone())
+    }
+}
+
+/// Rust `Path::with_extension`: replace the file name's
+/// extension (a leading dot is not an extension), or add
+/// one when there is none.
+priv fn with_extension(path: str, ext: str) -> str {
+    let slash: Option<u64> = try path.rfind("/")
+    let name_start = if slash is .Some(i) { i + 1 } else { 0 }
+    let name = path[name_start..]
+    let dot: Option<u64> = try name.rfind(".")
+    if dot is .Some(i) && i > 0 {
+        "${path[..name_start + i]}.${ext}"
+    } else {
+        "${path}.${ext}"
+    }
+}
+
+priv fn trim_trailing_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path[end - 1..end] == "/" {
+        end -= 1
+    }
+    path[..end].clone()
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir.is_empty() {
+        name.clone()
+    } else if dir.ends_with("/") {
+        "${dir}${name}"
+    } else {
+        "${dir}/${name}"
+    }
+}

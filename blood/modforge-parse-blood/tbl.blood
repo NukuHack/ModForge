@@ -1,0 +1,218 @@
+/// Read-only inspector for the binary `.tbl` database
+/// tables shipped beside the table XML in `Tables.pak`,
+/// ported from `crates/modforge-parse/src/tbl.rs` in
+/// ModForge (Rust).
+///
+/// Format as reverse-engineered 2026-12-31 from the 390
+/// vanilla `.tbl`/XML pairs in a real `Tables.pak` (no
+/// public format document was found; web sources only
+/// describe unrelated `.tbl` formats). Every one of the
+/// 390 files fits this layout exactly:
+///
+/// ```text
+/// offset  size  field
+/// 0       u32   format version (3 in every vanilla file)
+/// 4       u64   schema hash (196 distinct values over
+///               390 files; tables sharing a row schema
+///               share the hash, derivation unknown)
+/// 12      u32   table version (the XML group element's
+///               `version` attribute, 390/390)
+/// 16      u32   row count
+/// 20      u32   string-blob byte length
+/// 24      u32   string count
+/// 28      ..    fixed-size rows, row count × row size
+/// ..      ..    string blob: NUL-terminated UTF-8
+///               strings, deduplicated, no empty string
+/// ```
+///
+/// Row layout is schema-defined and NOT in the file:
+/// columns are C-struct fields in game-code order
+/// (`i32`/`f32`/`bool`-as-`i32`, `u64` byte offset into
+/// the string blob, 16-byte Windows-layout GUID), with
+/// alignment padding. The shipped `schema0.xsd` gives
+/// column names/types but its attribute order does not
+/// always match the binary order, and 182 of the 390
+/// tables have no schema in the shipped XSDs at all, so
+/// this module deliberately does not decode rows or
+/// write `.tbl` files — see `docs/ROADMAP.md` in ModForge
+/// for the exact missing evidence. What it proves is
+/// structural: header consistency, row size, and the
+/// string table.
+///
+/// All multi-byte fields are little-endian (the Rust
+/// original reads them with `u32::from_le_bytes`).
+namespace modforge_parse.tbl
+
+/// Header size in bytes (see module docs).
+pub const TBL_HEADER_BYTES: u64 = 28
+
+/// The only format version seen in vanilla data. A
+/// successfully inspected table's version is this type,
+/// so "version 3" is carried by the value, not re-checked.
+pub type KnownVersion = u32 where self == 3
+
+pub const TBL_KNOWN_VERSION: KnownVersion = 3
+
+/// Structural summary of one binary `.tbl`.
+@derive(Eq, Show)
+pub struct TblInfo {
+    pub version: KnownVersion,
+    /// Schema hash from the header (derivation unknown;
+    /// equal hashes = equal row schema in vanilla data).
+    pub schema_hash: u64,
+    /// The XML group element's `version` attribute.
+    pub table_version: u32,
+    pub row_count: u32,
+    /// Bytes per row; `None` when there are no rows.
+    pub row_size: Option<u64>,
+    /// Deduplicated string table, in blob order.
+    pub strings: Vec<str>,
+    /// Strings appearing more than once in the blob
+    /// (vanilla blobs deduplicate; duplicates are noted,
+    /// not an error — the game may accept them).
+    pub duplicate_strings: u64,
+}
+
+/// Why a `.tbl` is not structurally a version-3 table.
+/// `UnsupportedVersion` is kept distinct: a future game
+/// version's table is unknown, not proven broken.
+@derive(Copy, Eq, Show)
+pub enum TblError {
+    /// 0 bytes: the known startup-crash shape when the
+    /// name is vanilla-named (see validate in ModForge).
+    Empty,
+    /// Shorter than the 28-byte header.
+    TooShort { len: u64 },
+    UnsupportedVersion { version: u32 },
+    /// String blob claims more bytes than the file holds.
+    StringBlobOverruns { claimed: u32, available: u64 },
+    /// Row region does not divide into whole rows (or
+    /// rows exist with no bytes / bytes with no rows).
+    RowRegionMismatch { row_bytes: u64, row_count: u32 },
+    /// Blob does not end with a NUL terminator.
+    StringBlobUnterminated,
+    /// NUL-separated piece count != header string count.
+    StringCountMismatch { claimed: u32, found: u64 },
+    /// A blob string is not valid UTF-8.
+    StringNotUtf8 { offset: u64 },
+}
+
+/// The Rust original's `Display` text, verbatim.
+pub fn TblError.describe(e: TblError) -> str {
+    match e {
+        .Empty => "empty file (0 bytes)",
+        .TooShort { len } =>
+            "${len} byte(s), shorter than the 28-byte .tbl header",
+        .UnsupportedVersion { version } =>
+            "format version ${version} (only version 3 is understood)",
+        .StringBlobOverruns { claimed, available } =>
+            "string blob claims ${claimed} byte(s) but only ${available} follow the header",
+        .RowRegionMismatch { row_bytes, row_count } =>
+            "${row_bytes} row byte(s) do not divide into ${row_count} whole row(s)",
+        .StringBlobUnterminated =>
+            "string blob does not end with a NUL terminator",
+        .StringCountMismatch { claimed, found } =>
+            "header claims ${claimed} string(s), blob holds ${found}",
+        .StringNotUtf8 { offset } =>
+            "string at blob offset ${offset} is not valid UTF-8",
+    }
+}
+
+/// Inspect one binary `.tbl`. Structural only: rows are
+/// not decoded (their layout is schema-defined and not
+/// in the file; module docs).
+pub fn inspect_tbl(data: [u8]) -> TblInfo fails { TblError } {
+    if data.is_empty() {
+        fail .Empty
+    }
+    if data.len() < TBL_HEADER_BYTES {
+        fail .TooShort { len: data.len() }
+    }
+    let raw_version = std.bytes.load_u32_le(data, 0)
+    if raw_version != TBL_KNOWN_VERSION {
+        fail .UnsupportedVersion { version: raw_version }
+    }
+    let version: KnownVersion = raw_version
+    let schema_hash = std.bytes.load_u64_le(data, 4)
+    let table_version = std.bytes.load_u32_le(data, 12)
+    let row_count = std.bytes.load_u32_le(data, 16)
+    let string_bytes = std.bytes.load_u32_le(data, 20)
+    let string_count = std.bytes.load_u32_le(data, 24)
+
+    let body_len = data.len() - TBL_HEADER_BYTES
+    let blob_len = string_bytes.to_u64()
+    if blob_len > body_len {
+        fail .StringBlobOverruns {
+            claimed: string_bytes,
+            available: body_len,
+        }
+    }
+    let row_bytes = body_len - blob_len
+    let row_size: Option<u64> = if row_count == 0 && row_bytes == 0 {
+        .None
+    } else if row_count == 0 || row_bytes == 0 {
+        fail .RowRegionMismatch { row_bytes, row_count }
+    } else if row_bytes % row_count.to_u64() == 0 {
+        .Some(row_bytes / row_count.to_u64())
+    } else {
+        fail .RowRegionMismatch { row_bytes, row_count }
+    }
+
+    let blob_start = TBL_HEADER_BYTES + row_bytes
+    let strings: Vec<str> = []
+    if blob_len > 0 {
+        if data[blob_start + blob_len - 1] != 0 {
+            fail .StringBlobUnterminated
+        }
+        // NUL-separated pieces; the trailing NUL ends the
+        // last string, it does not start an extra empty one.
+        let offset = 0
+        while offset < blob_len {
+            let end = offset
+            while data[blob_start + end] != 0 {
+                end += 1
+            }
+            let piece = data[blob_start + offset..blob_start + end]
+            let text = std.text.from_utf8_slice(piece) catch {
+                std.Malformed { .. } =>
+                    fail .StringNotUtf8 { offset }
+            }
+            strings.push(text)
+            offset = end + 1
+        }
+    }
+    if strings.len() != string_count.to_u64() {
+        fail .StringCountMismatch {
+            claimed: string_count,
+            found: strings.len(),
+        }
+    }
+    let sorted = strings.clone()
+    sorted.sort()
+    sorted.dedup()
+    let duplicate_strings = strings.len() - sorted.len()
+
+    TblInfo {
+        version,
+        schema_hash,
+        table_version,
+        row_count,
+        row_size,
+        strings,
+        duplicate_strings,
+    }
+}
+
+/// The raw fixed-size row region of an inspected table
+/// (empty when there are no rows). Callers must not
+/// decode columns without the table's schema. A `data`
+/// too short for the region `info` describes yields an
+/// empty slice, matching the Rust original.
+pub fn tbl_row_region(data: [u8], info: TblInfo) -> [u8] {
+    let rows = (info.row_size ?? 0) * info.row_count.to_u64()
+    if TBL_HEADER_BYTES + rows <= data.len() {
+        data[TBL_HEADER_BYTES..TBL_HEADER_BYTES + rows]
+    } else {
+        data[0..0]
+    }
+}

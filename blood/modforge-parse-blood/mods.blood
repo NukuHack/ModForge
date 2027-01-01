@@ -1,0 +1,178 @@
+/// Mod identity and `mod_order.txt` format rules, ported from
+/// `crates/modforge-parse/src/mods.rs` in ModForge (Rust).
+///
+/// Ported in full: `classify_mod_id`, `mod_id_valid`,
+/// `parse_mod_order`, and `enable_in_mod_order`
+/// (filesystem, via `util.write_atomic`).
+namespace modforge_parse.mods
+
+/// Shape of a modid, as ModForge treats it. Preferred is
+/// lowercase letters + underscore. Digits are allowed —
+/// shipped mods use them (`zfast_forward_r3`) and the game
+/// loads those fine; refusing made such a mod unexportable
+/// in ModForge — but they warn everywhere (editor, export
+/// checks, `--validate`), like a broad supports version:
+/// kept verbatim, never blocked.
+@derive(Copy, Eq, Show)
+pub enum ModIdShape {
+    /// `^[a-z][a-z_]{0,63}$` — the preferred rule.
+    Preferred,
+    /// Valid shape, but carries a digit: warn, never block.
+    Digits,
+    /// Outside `^[a-z][a-z0-9_]{0,63}$` entirely.
+    Invalid,
+}
+
+pub fn classify_mod_id(id: str) -> ModIdShape {
+    let bytes: [u8] = id
+    if bytes.len() == 0 || bytes.len() > 64 {
+        return .Invalid
+    }
+    let first = bytes[0]
+    if first < 'a' || first > 'z' {
+        return .Invalid
+    }
+    let has_digit = false
+    for i in 1..bytes.len() {
+        let b = bytes[i]
+        if b >= '0' && b <= '9' {
+            has_digit = true
+        } else if !(b >= 'a' && b <= 'z') && b != '_' {
+            return .Invalid
+        }
+    }
+    if has_digit { .Digits } else { .Preferred }
+}
+
+/// Allowed at all (preferred or digits); digits only warn.
+pub fn mod_id_valid(id: str) -> bool {
+    classify_mod_id(id) != .Invalid
+}
+
+/// Parsed `mod_order.txt`: the enabled mods in load
+/// order plus named warnings. Semantics (researched
+/// 2026-12-30; the game side is not documented by
+/// Warhorse, so this is the conservative reading):
+///
+/// - One entry per line: a modid or a mod folder name.
+/// - The file is a whitelist: mods not listed are
+///   disabled, listed order is load order.
+/// - `#` starts a comment, whole-line or inline.
+/// - `;;` is also read as a comment marker, defensively:
+///   a Nexus comment claims the game uses `;;`, not `#`,
+///   which is unverified. Accepting it only affects how
+///   ModForge *reads* a preset — a `;;` line the game
+///   treated as an entry would name no mod either way —
+///   and every file using it is warned about by name, so
+///   the unverified syntax is never silently blessed.
+///   ModForge still writes `#` comments only.
+/// - Blank lines are ignored; duplicate entries keep the
+///   first occurrence and warn by name.
+@derive(Eq, Show)
+pub struct ModOrder {
+    pub entries: Vec<str> = [],
+    pub warnings: Vec<str> = [],
+}
+
+pub fn parse_mod_order(text: str) -> ModOrder {
+    let out = ModOrder {}
+    let saw_semicolon_comments = false
+    let lines = text.lines()
+    for index in 0..lines.len() {
+        let raw = lines[index]
+        // A UTF-8 BOM is only stripped on the first line,
+        // matching the Rust original.
+        let line = if index == 0 {
+            raw.strip_prefix("\u{feff}") ?? raw
+        } else {
+            raw
+        }
+        // Earliest comment marker wins; an entry cannot
+        // contain either marker.
+        let hash: Option<u64> = try line.find("#")
+        let semis: Option<u64> = try line.find(";;")
+        let cut = match (hash, semis) {
+            (.Some(h), .Some(s)) => if h < s { h } else { s },
+            (.Some(h), .None) => h,
+            (.None, .Some(s)) => s,
+            (.None, .None) => line.len(),
+        }
+        if semis is .Some(s) && cut == s {
+            saw_semicolon_comments = true
+        }
+        let entry = line[..cut].trim()
+        if entry.is_empty() {
+            continue
+        }
+        let duplicate = false
+        for existing in out.entries {
+            if std.text.eq_ignore_ascii_case(existing, entry) {
+                duplicate = true
+            }
+        }
+        if duplicate {
+            out.warnings.push(
+                "duplicate mod_order.txt entry \"${entry}\" (line ${index + 1}) ignored; first occurrence wins",
+            )
+            continue
+        }
+        out.entries.push(entry)
+    }
+    if saw_semicolon_comments {
+        out.warnings.push(
+            "mod_order.txt uses ;; comments, which are not verified game syntax; ModForge read them as comments for this preset (it writes # comments)",
+        )
+    }
+    out
+}
+
+/// Append a freshly installed mod to `mod_order.txt`
+/// when the file exists (otherwise the game loads
+/// alphabetically and needs no entry). Already-listed
+/// ids (trimmed line equality, as in Rust) are left
+/// alone; the write is atomic.
+pub fn enable_in_mod_order(
+    mods_dir: str,
+    id: str,
+) -> () needs { std.sys.Fs, std.sys.Random }
+    fails {
+        std.sys.IoError,
+        std.os.Errno,
+        std.Malformed,
+        modforge_parse.util.FolderInWay,
+    }
+{
+    let target = join_path(mods_dir, "mod_order.txt")
+    let exists = std.sys.Fs.exists(target) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists {
+        return
+    }
+    // Rust `read_to_string`: non-UTF8 is an io error
+    // there, `std.Malformed` here.
+    let existing = std.sys.Fs.read_text(target)?
+    for line in existing.lines() {
+        if line.trim() == id {
+            return
+        }
+    }
+    let content = existing.clone()
+    if !content.is_empty() && !content.ends_with("\n") {
+        content.push("\n")
+    }
+    content.push(id)
+    content.push("\n")
+    modforge_parse.props.recover_stale_asides(target)
+    modforge_parse.util.write_atomic(target, content)?
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir.is_empty() {
+        name.clone()
+    } else if dir.ends_with("/") {
+        "${dir}${name}"
+    } else {
+        "${dir}/${name}"
+    }
+}

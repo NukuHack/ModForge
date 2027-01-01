@@ -1,0 +1,515 @@
+/// Parity tests for the Blood port of `formats.rs`,
+/// mirroring `crates/modforge-parse/src/formats/tests.rs`
+/// in ModForge. `skald_graph_*` lives in
+/// `skald_graph_tests.blood`; the `GenericXml` arm of
+/// the prefab trivia test is in `files_tests.blood`.
+/// Structural trivia edits (deleting
+/// a node, appending a command) patch in place through
+/// the real trivia tree, pinned to the Rust output.
+namespace modforge_parse.formats
+
+priv fn is_sorted_strs(values: Vec<str>) -> bool {
+    for i in 1..values.len() {
+        if values[i - 1] > values[i] {
+            return false
+        }
+    }
+    true
+}
+
+test "known shape tables stay sorted for binary search" {
+    let commands: Vec<str> = []
+    for command in KNOWN_COMMANDS {
+        commands.push(command.clone())
+    }
+    assert is_sorted_strs(commands)
+    let roots: Vec<str> = []
+    for shape in GAME_XML_REGISTRY {
+        roots.push(shape.root.clone())
+        assert is_sorted_strs(shape.children)
+        assert is_sorted_strs(shape.rows)
+        // Every registry root must find itself.
+        match known_game_xml(shape.root) {
+            .Some(found) => assert found.root == shape.root,
+            .None => assert false,
+        }
+    }
+    assert is_sorted_strs(roots)
+    let kinds: Vec<str> = []
+    for (kind, sections) in SKALD_SECTIONS {
+        kinds.push(kind.clone())
+        assert is_sorted_strs(sections)
+    }
+    assert is_sorted_strs(kinds)
+}
+
+test "blend space round trips" {
+    let text = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<ParaGroup>\n\t<Dimensions>\n\t\t<Param Name=\"MoveSpeed\" Min=\"0.8\" Max=\"1.5\" Cells=\"9\" Scale=\"2\" />\n\t</Dimensions>\n\t<ExampleList>\n\t\t<Example SetPara0=\"0.8\" AName=\"walk\" PlaybackScale=\"0.7\" />\n\t</ExampleList>\n\t<Blendable>\n\t\t<Face p0=\"0\" p1=\"0\" />\n\t</Blendable>\n</ParaGroup>\n"
+    let file = BlendSpace.parse(text) ?? BlendSpace {}
+    assert !file.combined
+    assert file.animation_names() == ["walk"]
+    assert file.novel_shapes().is_empty()
+    match BlendSpace.parse_str(file.serialize()) {
+        .Some(again) => assert again == file,
+        .None => assert false,
+    }
+
+    let comb = BlendSpace.parse_str(
+        "<CombinedBlendSpace><Dimensions><Param name=\"MoveSpeed\" /></Dimensions><BlendSpaces><BlendSpace AName=\"a.bspace\" /></BlendSpaces></CombinedBlendSpace>",
+    ) ?? BlendSpace {}
+    assert comb.combined
+    assert comb.animation_names() == ["a.bspace"]
+    assert BlendSpace.parse_str("<Nope />") is .None
+}
+
+test "prefab and commands round trip" {
+    let prefab_root = modforge_parse.xml.parse_str(
+        "<Prefab Id=\"abc\"><Objects><Object EntityClass=\"AnimalSpawner\" Id=\"x\" Name=\"s\" Type=\"Entity\"><Properties RespawnDays=\"1\" /></Object></Objects></Prefab>",
+    ) ?? modforge_parse.xml.XmlNode {}
+    let prefab = Prefab.from_root(prefab_root, false) ?? Prefab {}
+    assert prefab.attrs == [("Id", "abc")]
+    assert prefab.objects().len() == 1
+    assert prefab.novel_shapes().is_empty()
+    let reparsed = modforge_parse.xml.parse_str(prefab.serialize()) ??
+        modforge_parse.xml.XmlNode {}
+    match Prefab.from_root(reparsed, false) {
+        .Some(again) => assert again == prefab,
+        .None => assert false,
+    }
+
+    let commands = CommandList.parse_str(
+        "<Commands><WaitUntilReady /><Wait seconds=\"5\" /><Console command=\"goto x\" /></Commands>",
+    ) ?? CommandList {}
+    assert commands.commands.len() == 3
+    assert commands.novel_shapes().is_empty()
+    match CommandList.parse_str(commands.serialize()) {
+        .Some(again) => assert again == commands,
+        .None => assert false,
+    }
+}
+
+test "anim json shapes" {
+    let json = AnimJson.from_value(
+        parse_json_lenient(
+            "{\"entries\": [{\"path\": \"a.dba\", \"condition\": {\"and\": {\"conditions\": [{\"inFolder\": {\"path\": \"a/\"}}, {\"nameContains\": {\"substring\": \"x\"}}]}},},],}",
+        ) ?? std.json.Value.Null,
+    ) ?? AnimJson {}
+    assert json.entries.len() == 1
+    assert json.novel_shapes().is_empty()
+    let novel = AnimJson.from_value(
+        parse_json_lenient(
+            "{\"entries\": [{\"path\": \"a\", \"future\": 1}], \"extra\": 2}",
+        ) ?? std.json.Value.Null,
+    ) ?? AnimJson {}
+    assert novel.novel_shapes() ==
+        ["entry key \"future\"", "top-level key \"extra\""]
+    assert AnimJson.from_value(
+        parse_json_lenient("{\"nope\": []}") ?? std.json.Value.Null,
+    ) is .None
+}
+
+test "borrowed counts match typed models" {
+    // Scan counting must agree with building the typed
+    // model, including wrong-root declines.
+    let docs: Vec<str> = [
+        "<ParaGroup><ExampleList><Example AName=\"a\"/><Example/></ExampleList><BlendSpaces><BlendSpace AName=\"b\"/></BlendSpaces></ParaGroup>",
+        "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"b\"/><BlendSpace AName=\"c\"/></BlendSpaces></CombinedBlendSpace>",
+        "<Prefab Id=\"p\"><Objects><Object/><Object/></Objects><Tags><Tag/></Tags><Objects><Object/></Objects></Prefab>",
+        "<Commands><Wait seconds=\"1\"/><Console command=\"x\"/></Commands>",
+        "<CharacterDefinition><AttachmentList><Attachment/><Attachment/></AttachmentList><AttachmentList/></CharacterDefinition>",
+        "<Database><Skald><Quest/><Dialog/></Skald><Skald><Quest/></Skald></Database>",
+        "<Database><Other/></Database>",
+        "<ActionMaps><actionmap><action/><action/></actionmap><actionmap/></ActionMaps>",
+        "<ActionMaps/>",
+        "<Nope><Kid/></Nope>",
+    ]
+    for doc in docs {
+        let root = modforge_parse.xml.parse_str(doc) ??
+            modforge_parse.xml.XmlNode {}
+        let blend_model: Option<u64> = match BlendSpace.from_root(root, true) {
+            .Some(f) => .Some(f.animation_names().len()),
+            .None => .None,
+        }
+        assert BlendSpace.animation_count_in_root(root) == blend_model
+        let prefab_model: Option<u64> = match Prefab.from_root(root, true) {
+            .Some(f) => .Some(f.objects().len()),
+            .None => .None,
+        }
+        assert Prefab.object_count_in_root(root) == prefab_model
+        let command_model: Option<u64> = match CommandList.from_root(root, true) {
+            .Some(f) => .Some(f.commands.len()),
+            .None => .None,
+        }
+        assert CommandList.command_count_in_root(root) == command_model
+        let cdf_model: Option<u64> = match CharacterDefinition.from_root(root, true) {
+            .Some(f) => .Some(f.attachments().len()),
+            .None => .None,
+        }
+        assert CharacterDefinition.attachment_count_in_root(root) == cdf_model
+        let skald_model: Option<u64> = match SkaldDatabase.from_root(root, true) {
+            .Some(f) => .Some(f.entries.len()),
+            .None => .None,
+        }
+        assert SkaldDatabase.entry_count_in_root(root) == skald_model
+        let game_model: Option<u64> = match GameXml.from_root(root, true) {
+            .Some(f) => .Some(f.entry_count()),
+            .None => .None,
+        }
+        assert GameXml.entry_count_in_root(root) == game_model
+    }
+    for json in [
+        "{\"entries\":[1,2,3],\"extra\":{\"a\":1}}",
+        "{\"entries\":[]}",
+        "{\"other\":[]}",
+        "{\"entries\":{}}",
+        "[1,2]",
+    ] {
+        let value = parse_json_lenient(json) ?? std.json.Value.Null
+        let model: Option<u64> = match AnimJson.from_value(value) {
+            .Some(f) => .Some(f.entries.len()),
+            .None => .None,
+        }
+        assert AnimJson.entry_count_in_value(value) == model
+    }
+}
+
+test "prefab cdf trivia edited save" {
+    // Typed scene-field edit (object Pos) patches into
+    // the original bytes; comments/mixed text/encoding
+    // survive.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<Prefab Id='p1'>note<Objects><!-- hero --><Object Name=\"hero\" Pos=\"1,2,3\" Rotate=\"0,0,0,1\"><Brush File=\"x.cgf\"/></Object><Object Name=\"side\" Pos=\"4,5,6\"/></Objects><FutureSection x=\"1\"/></Prefab>\r\n"
+    let prefab = Prefab.parse_str(source) ?? Prefab {}
+    assert prefab.preserves_trivia()
+    assert prefab.serialize() == source
+    prefab.sections[0].children[0].set_attr("Pos", "9,9,9")
+    assert prefab.serialize() ==
+        source.replace("Pos=\"1,2,3\"", "Pos=\"9,9,9\"")
+    // Deleting an object keeps its comment.
+    let prefab2 = Prefab.parse_str(source) ?? Prefab {}
+    let kept: Vec<modforge_parse.xml.XmlNode> = []
+    for i in 1..prefab2.sections[0].children.len() {
+        kept.push(prefab2.sections[0].children[i].clone())
+    }
+    prefab2.sections[0].children = kept
+    let text = prefab2.serialize()
+    assert text.contains("<!-- hero -->")
+    assert !text.contains("hero\"")
+    match Prefab.parse_str(text) {
+        .Some(again) => assert again == prefab2,
+        .None => assert false,
+    }
+
+    let cdf_source = "<CharacterDefinition><!-- body --><Model File=\"hero.chr\" Material=\"hero\"/><AttachmentList><Attachment Type=\"CA_BONE\" AName=\"hat\" Binding=\"head\"/></AttachmentList></CharacterDefinition>\n"
+    let cdf = CharacterDefinition.parse_str(cdf_source) ??
+        CharacterDefinition {}
+    assert cdf.preserves_trivia()
+    assert cdf.serialize() == cdf_source
+    cdf.sections[1].children[0].set_attr("Binding", "neck")
+    assert cdf.serialize() ==
+        cdf_source.replace("Binding=\"head\"", "Binding=\"neck\"")
+
+    // Fallback shape: canonical + no trivia claim.
+    let fallback = Prefab.parse_str("<!-- a -- b --><Prefab Id=\"x\"/>") ??
+        Prefab {}
+    assert !fallback.preserves_trivia()
+    match Prefab.parse_str(fallback.serialize()) {
+        .Some(again) => assert again == fallback,
+        .None => assert false,
+    }
+}
+
+test "blend and commands trivia edited save" {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\n<ParaGroup><!-- dims --><Dimensions><Param Name=\"speed\" Min=\"0\" Max=\"1\"/></Dimensions><ExampleList><Example AName=\"run\"/></ExampleList><FutureSection/></ParaGroup>\n"
+    let blend = BlendSpace.parse_str(source) ?? BlendSpace {}
+    assert blend.preserves_trivia()
+    assert blend.serialize() == source
+    blend.sections[0].children[0].set_attr("Max", "2")
+    assert blend.serialize() == source.replace("Max=\"1\"", "Max=\"2\"")
+    match BlendSpace.parse_str(blend.serialize()) {
+        .Some(again) => assert again == blend,
+        .None => assert false,
+    }
+
+    let comb_text = "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"x\"/></BlendSpaces></CombinedBlendSpace>"
+    let comb = BlendSpace.parse_str(comb_text) ?? BlendSpace {}
+    assert comb.combined && comb.preserves_trivia()
+    assert comb.serialize() == comb_text
+    match BlendSpace.parse_str(comb.serialize()) {
+        .Some(again) => assert again == comb,
+        .None => assert false,
+    }
+
+    // Rooted commands.
+    let cmd_source = "<Commands><!-- seq --><Wait seconds=\"1\"/><Console command=\"x\"/></Commands>\n"
+    let commands = CommandList.parse_str(cmd_source) ?? CommandList {}
+    assert !commands.rootless && commands.preserves_trivia()
+    assert commands.serialize() == cmd_source
+    commands.commands[0].set_attr("seconds", "5")
+    assert commands.serialize() ==
+        cmd_source.replace("seconds=\"1\"", "seconds=\"5\"")
+
+    // Rootless fragment keeps fragment form; attr edits
+    // patch in place, comments survive.
+    let fragment = "<Wait seconds=\"1\"/>\n<!-- pause -->\n<Console command=\"x\"/>\n<WaitSingleFrame/>\n"
+    let frag = CommandList.parse_str(fragment) ?? CommandList {}
+    assert frag.rootless && frag.preserves_trivia()
+    assert frag.serialize() == fragment
+    frag.commands[0].set_attr("seconds", "3")
+    assert frag.serialize() ==
+        fragment.replace("seconds=\"1\"", "seconds=\"3\"")
+    // Appending a command patches in place, fragment
+    // form kept, no wrapper invented (Rust exact bytes).
+    frag.commands.push(modforge_parse.xml.XmlNode.new("WaitUntilReady"))
+    let text = frag.serialize()
+    assert text ==
+        "<Wait seconds=\"3\"/>\n<!-- pause -->\n<Console command=\"x\"/>\n<WaitSingleFrame/>\n<WaitUntilReady />\n"
+    assert !text.contains("<Commands>")
+    match CommandList.parse_str(text) {
+        .Some(again) => assert again == frag,
+        .None => assert false,
+    }
+    // Deleting the first command leaves the comment;
+    // the result still verifies as the same fragment
+    // list (parse_str's first-tag heuristic would not
+    // claim a comment-first file, exactly as in Rust).
+    let frag2 = CommandList.parse_str(fragment) ?? CommandList {}
+    let kept: Vec<modforge_parse.xml.XmlNode> = []
+    for i in 1..frag2.commands.len() {
+        kept.push(frag2.commands[i].clone())
+    }
+    frag2.commands = kept
+    let text2 = frag2.serialize()
+    assert text2.contains("<!-- pause -->")
+    assert !text2.contains("seconds")
+    assert !text2.contains("<Commands>")
+
+    // Fallback shape.
+    let fallback = CommandList.parse_str(
+        "<Commands><!-- a -- b --><Wait/></Commands>",
+    ) ?? CommandList {}
+    assert !fallback.preserves_trivia()
+    match CommandList.parse_str(fallback.serialize()) {
+        .Some(again) => assert again == fallback,
+        .None => assert false,
+    }
+}
+
+test "game xml trivia patches original" {
+    let source = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\r\n<!-- trees -->\r\n<BehaviorTrees>\r\n\t<BehaviorTree name=\"a\">text<Root id=\"1\" /></BehaviorTree>\r\n\t<UnknownSection keep=\"yes\" />\r\n\t<BehaviorTree name=\"b\"><Root id=\"2\" /></BehaviorTree>\r\n</BehaviorTrees>\r\n"
+    let doc = GameXml.parse(source) ?? GameXml {}
+    assert doc.preserves_trivia()
+    let source_bytes: [u8] = source
+    assert doc.serialize_bytes() == source_bytes.to_vec()
+    assert doc.entry_count() == 2
+    doc.root.children[0].set_attr("name", "a2")
+    assert doc.serialize() == source.replace("name=\"a\"", "name=\"a2\"")
+    // Forgiving-loader-only shape: in Rust this parses
+    // semantic + canonical with no backing. Blood's
+    // pkg/xml scanner validates `--` in comments, so the
+    // xml port refuses the document outright (documented
+    // scanner difference in the xml port).
+    let forgiving = "<BehaviorTrees><!-- a -- b --><BehaviorTree name=\"a\" /></BehaviorTrees>"
+    assert GameXml.parse_str(forgiving) is .None
+    assert GameXml.parse_str("<Nope />") is .None
+}
+
+test "skald trivia patches original" {
+    let source = "<Database Name=\"quests\">\n<!-- graph -->\n<ExtraBefore />\n<Skald>\n<Quest name=\"q1\"><Nodes><Node id=\"1\" /></Nodes></Quest>\n<Dialog name=\"d1\" />\n</Skald>\n<Skald><Quest name=\"second\" /></Skald>\n</Database>\n"
+    let db = SkaldDatabase.parse(source) ?? SkaldDatabase {}
+    assert db.preserves_trivia()
+    assert db.entries.len() == 2
+    assert db.extra_children.len() == 2
+    let source_bytes: [u8] = source
+    assert db.serialize_bytes() == source_bytes.to_vec()
+    db.entries[0].set_attr("name", "q1_edited")
+    assert db.serialize() ==
+        source.replace("name=\"q1\"", "name=\"q1_edited\"")
+    // Borrowed count agrees, wrong shapes decline.
+    let root = modforge_parse.xml.parse_str(source) ??
+        modforge_parse.xml.XmlNode {}
+    assert SkaldDatabase.entry_count_in_root(root) == .Some(2)
+    assert SkaldDatabase.parse_str("<Database />") is .None
+    assert SkaldDatabase.parse_str("<Nope />") is .None
+    // Novel shapes: extras and unknown sections flagged.
+    let shapes = db.novel_shapes()
+    assert shapes.contains("unknown element <ExtraBefore> in Database")
+    assert shapes.contains("unknown element <Skald> in Database")
+}
+
+test "anim json trivia patches original" {
+    let source = "{\n  \"zeta\": 1.50,\n  \"entries\": [\n    {\"path\": \"a.dba\", \"weight\": 1e2, \"note\": \"caf\\u00e9\", \"custom\": true,},\n    {\"name\": \"b\", \"condition\": {\"inFolder\": {\"path\": \"x/\"},},},\n  ],\n  \"alpha\": [1, 2,],\n}\n"
+    let doc = AnimJson.parse(source) ?? AnimJson {}
+    assert doc.preserves_trivia()
+    let source_bytes: [u8] = source
+    assert doc.serialize_bytes() == source_bytes.to_vec()
+    // Edit entries[0].weight = 2.5 (rebuild the object;
+    // Blood Values are immutable snapshots).
+    doc.entries[0] = json_with_number(doc.entries[0], "weight", "2.5")
+    let out = doc.serialize()
+    assert out == source.replace("\"weight\": 1e2", "\"weight\": 2.5")
+    // Add/remove entry and top-level key: trailing
+    // commas stay consistent, order preserved.
+    let kept: Vec<std.json.Value> = [doc.entries[0].clone()]
+    doc.entries = kept
+    let kept_extra: Vec<(str, std.json.Value)> = []
+    for (key, value) in doc.extra {
+        if key != "alpha" {
+            kept_extra.push((key.clone(), value.clone()))
+        }
+    }
+    kept_extra.push((
+        "omega",
+        parse_json_lenient("{\"n\": 1}") ?? std.json.Value.Null,
+    ))
+    doc.extra = kept_extra
+    let out2 = doc.serialize()
+    match AnimJson.parse_str(out2) {
+        .Some(again) => assert again == doc,
+        .None => assert false,
+    }
+    let zeta_at: Option<u64> = try out2.find("\"zeta\"")
+    let entries_at: Option<u64> = try out2.find("\"entries\"")
+    match (zeta_at, entries_at) {
+        (.Some(z), .Some(e)) => assert z < e,
+        _ => assert false,
+    }
+    assert out2.contains("1.50")
+    assert out2.contains("caf\\u00e9")
+    // Duplicate keys: model parses (last wins), no
+    // backing, canonical serialize.
+    let dup = AnimJson.parse(
+        "{\"entries\": [], \"entries\": [{\"name\": \"x\"}]}",
+    ) ?? AnimJson {}
+    assert !dup.preserves_trivia()
+    assert dup.entries.len() == 1
+    assert AnimJson.parse_str("{\"nope\": 1}") is .None
+    assert AnimJson.parse_str("not json") is .None
+}
+
+/// Test helper: object value with one member replaced by
+/// a number spelling.
+priv fn json_with_number(
+    value: std.json.Value,
+    key: str,
+    spelling: str,
+) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let new_keys = std.buf.new<str>()
+            let new_values = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                new_keys.push(keys[i].clone())
+                if keys[i] == key {
+                    new_values.push(.Number {
+                        value: std.json.Number { text: spelling.clone() },
+                    })
+                } else {
+                    new_values.push(values[i].clone())
+                }
+            }
+            .Object { keys: new_keys, values: new_values }
+        },
+        _ => value.clone(),
+    }
+}
+
+test "every format parse serialize parse identity" {
+    // BlendSpace, rooted + combined.
+    for source in [
+        "<ParaGroup><!-- d --><Dimensions><Param Name=\"s\" Max=\"1\"/></Dimensions></ParaGroup>\n",
+        "<CombinedBlendSpace><BlendSpaces><BlendSpace AName=\"x\"/></BlendSpaces></CombinedBlendSpace>",
+    ] {
+        let doc = BlendSpace.parse(source) ?? BlendSpace {}
+        let bytes: [u8] = source
+        assert doc.serialize_bytes() == bytes.to_vec()
+        match BlendSpace.parse_str(doc.serialize()) {
+            .Some(again) => assert again == doc,
+            .None => assert false,
+        }
+    }
+    // Prefab / CharacterDefinition / CommandList rooted
+    // + fragment / GameXml / SkaldDatabase / AnimJson.
+    let prefab_source = "<Prefab Id=\"p\"><!-- o --><Objects><Object Name=\"a\"/></Objects></Prefab>\n"
+    let prefab = Prefab.parse(prefab_source) ?? Prefab {}
+    assert prefab.serialize() == prefab_source
+    match Prefab.parse_str(prefab.serialize()) {
+        .Some(again) => assert again == prefab,
+        .None => assert false,
+    }
+    let cdf_source = "<CharacterDefinition><Model File=\"h.chr\"/></CharacterDefinition>\n"
+    let cdf = CharacterDefinition.parse(cdf_source) ??
+        CharacterDefinition {}
+    assert cdf.serialize() == cdf_source
+    match CharacterDefinition.parse_str(cdf.serialize()) {
+        .Some(again) => assert again == cdf,
+        .None => assert false,
+    }
+    for source in [
+        "<Commands><!-- c --><Wait seconds=\"1\"/></Commands>\n",
+        "<Wait seconds=\"1\"/>\n<!-- p -->\n<Console command=\"x\"/>\n",
+    ] {
+        let doc = CommandList.parse(source) ?? CommandList {}
+        let bytes: [u8] = source
+        assert doc.serialize_bytes() == bytes.to_vec()
+        match CommandList.parse_str(doc.serialize()) {
+            .Some(again) => assert again == doc,
+            .None => assert false,
+        }
+    }
+    let game_source = "<BehaviorTrees><!-- t --><BehaviorTree name=\"a\"><Root id=\"1\"/></BehaviorTree></BehaviorTrees>\n"
+    let game = GameXml.parse(game_source) ?? GameXml {}
+    assert game.serialize() == game_source
+    match GameXml.parse_str(game.serialize()) {
+        .Some(again) => assert again == game,
+        .None => assert false,
+    }
+    let skald_source = "<Database Name=\"q\"><!-- g --><Skald><Quest name=\"q1\"/></Skald></Database>\n"
+    let skald = SkaldDatabase.parse(skald_source) ?? SkaldDatabase {}
+    assert skald.serialize() == skald_source
+    match SkaldDatabase.parse_str(skald.serialize()) {
+        .Some(again) => assert again == skald,
+        .None => assert false,
+    }
+    let anim_source = "{\n  \"entries\": [{\"path\": \"a.dba\", \"weight\": 1e2,},],\n}\n"
+    let anim = AnimJson.parse(anim_source) ?? AnimJson {}
+    assert anim.serialize() == anim_source
+    match AnimJson.parse_str(anim.serialize()) {
+        .Some(again) => assert again == anim,
+        .None => assert false,
+    }
+    // Forgiving-loader-only shapes: canonical fallback.
+    let fb_blend = BlendSpace.parse_str("<!-- a -- b --><ParaGroup/>") ??
+        BlendSpace {}
+    assert !fb_blend.preserves_trivia()
+    match BlendSpace.parse_str(fb_blend.serialize()) {
+        .Some(again) => assert again == fb_blend,
+        .None => assert false,
+    }
+    let fb_cdf = CharacterDefinition.parse_str(
+        "<!-- a -- b --><CharacterDefinition/>",
+    ) ?? CharacterDefinition {}
+    assert !fb_cdf.preserves_trivia()
+    match CharacterDefinition.parse_str(fb_cdf.serialize()) {
+        .Some(again) => assert again == fb_cdf,
+        .None => assert false,
+    }
+    // (GameXml fallback arm: the `--` comment shape is
+    // refused by Blood's XML scanner; see the game-xml
+    // trivia test.)
+    let fb_skald = SkaldDatabase.parse_str(
+        "<!-- a -- b --><Database><Skald><Quest name=\"q\"/></Skald></Database>",
+    ) ?? SkaldDatabase {}
+    assert !fb_skald.preserves_trivia()
+    match SkaldDatabase.parse_str(fb_skald.serialize()) {
+        .Some(again) => assert again == fb_skald,
+        .None => assert false,
+    }
+    let fb_anim = AnimJson.parse_str(
+        "{\"entries\": [], \"entries\": [{\"name\": \"x\"}]}",
+    ) ?? AnimJson {}
+    assert !fb_anim.preserves_trivia()
+    match AnimJson.parse_str(fb_anim.serialize()) {
+        .Some(again) => assert again == fb_anim,
+        .None => assert false,
+    }
+}

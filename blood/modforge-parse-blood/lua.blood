@@ -1,0 +1,1409 @@
+/// Lua script support, ported from
+/// `crates/modforge-parse/src/lua.rs` in ModForge (Rust):
+/// entry point `Scripts/Mods/<modid>.lua` runs at
+/// startup; sibling `<modid>_*.lua` modules load via
+/// `Script.LoadScript`. Also the editor's cheap syntax
+/// check and autocomplete. Not an interpreter.
+///
+/// Dependencies: `modforge_parse.lua_api` for
+/// completions, `pak` for pak reads/collection,
+/// `paths` for case-variant folders, `util` for case
+/// folding. Pak paths cross into `pak` as `str` (that
+/// port's convention): a non-UTF-8 pak path cannot be
+/// read/collected here and reports/skips like an
+/// unreadable pak; loose paths stay lossless `OsPath`.
+/// Filesystem access is a declared effect:
+/// `read`/`collect_scripts`/`missing_load_script_refs`
+/// need `{ std.sys.Fs }`; everything else is pure.
+///
+/// Blood differences from the Rust original:
+/// - Paths are `std.path.OsPath` (lossless bytes, like
+///   `PathBuf`); `held` is `Option<Vec<u8>>` instead of
+///   `Option<Arc<[u8]>>` (clone it to share).
+/// - `read` fails with `LuaReadError` instead of
+///   `io::Error`; the kind/message split mirrors the
+///   Rust error kinds (`InvalidData` for non-UTF-8,
+///   `NotFound` for "script not found").
+/// - `normalize_line_endings` returns an owned `str`
+///   instead of `Cow` (same text either way).
+/// - `apply_completion` takes `mut source: str`.
+/// - `missing_load_script_refs` takes `Set<str>` for
+///   `known` and bulk-reads pak entries via
+///   `pak::map_entries_parallel` (sequential in this
+///   port; results identical, speed is not).
+namespace modforge_parse.lua
+
+/// A `.lua` file belonging to a mod, loose or inside a pak.
+@derive(Eq, Show)
+pub struct LuaScript {
+    /// Path inside the mod's Data mirror, e.g. `Scripts/Mods/my_mod.lua`.
+    pub inner: str,
+    /// Loose file on disk when present (editable in place).
+    pub loose: Option<std.path.OsPath> = .None,
+    /// Pak it was found in, when not loose.
+    pub pak: Option<std.path.OsPath> = .None,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: read fallback, disk wins.
+    pub held: Option<Vec<u8>> = .None,
+}
+
+/// Why `LuaScript.read` failed, mirroring the Rust
+/// `io::Error` kinds the original produces.
+@derive(Eq, Show)
+pub enum LuaReadError {
+    /// Any other I/O failure (Rust: the error as-is, or
+    /// `Error::other` wrapping a pak error).
+    Io { message: str },
+    /// Non-UTF-8 script bytes (Rust: `InvalidData`).
+    InvalidData { message: str },
+    /// No loose file, no held bytes, no pak entry
+    /// (Rust: `NotFound`, "script not found").
+    NotFound { message: str },
+}
+
+pub fn LuaScript.is_entry_point(script: LuaScript, mod_id: str) -> bool {
+    // Alloc-free prefix/suffix/middle compare (was a
+    // format! per script per call).
+    let inner: [u8] = script.inner
+    let prefix: [u8] = "Scripts/Mods/"
+    let suffix: [u8] = ".lua"
+    let id: [u8] = mod_id
+    inner.len() == prefix.len() + id.len() + suffix.len()
+        && modforge_parse.util.eq_ignore_ascii_bytes(inner[..prefix.len()], prefix)
+        && modforge_parse.util.eq_ignore_ascii_bytes(inner[prefix.len() + id.len()..], suffix)
+        && modforge_parse.util.eq_ignore_ascii_bytes(inner[prefix.len()..prefix.len() + id.len()], id)
+}
+
+pub fn LuaScript.read(
+    script: LuaScript,
+) -> str needs { std.sys.Fs } fails { LuaReadError } {
+    if script.loose is .Some(path) && is_file(path) {
+        return read_loose(path)?
+    }
+    if script.held is .Some(held) {
+        // Strict UTF-8, like the loose read: lossy
+        // conversion would silently mangle the script
+        // on save.
+        return std.text.from_utf8_slice(held) catch {
+            std.Malformed { .. } => fail .InvalidData {
+                message: "script ${script.inner} is not valid UTF-8: ${utf8_error(held)}",
+            }
+        }
+    }
+    if script.loose is .Some(path) {
+        return read_loose(path)?
+    }
+    if script.pak is .Some(pak) {
+        let pak_str = pak.to_str() catch {
+            std.Malformed { .. } => fail .Io {
+                message: "cannot read pak ${pak.to_str_lossy()}: pak path is not valid UTF-8",
+            }
+        }
+        let found = modforge_parse.pak.read_entry(pak_str, script.inner) catch {
+            e => fail .Io {
+                message: match e {
+                    .Io { .. } => "cannot read pak ${pak.to_str_lossy()}",
+                    _ => "cannot read pak ${pak.to_str_lossy()}: ${modforge_parse.pak.PakError.display(e)}",
+                },
+            }
+        }
+        if found is .Some(data) {
+            return std.text.from_utf8_slice(data) catch {
+                std.Malformed { .. } => fail .InvalidData {
+                    message: "script ${script.inner} is not valid UTF-8: ${utf8_error(data)}",
+                }
+            }
+        }
+    }
+    fail .NotFound { message: "script not found" }
+}
+
+fn read_loose(path: std.path.OsPath) -> str needs { std.sys.Fs } fails { LuaReadError } {
+    std.sys.Fs.read_text_os(path) catch {
+        std.Malformed { .. } => fail .InvalidData {
+            // Rust `read_to_string`'s InvalidData text.
+            message: "stream did not contain valid UTF-8",
+        }
+        std.sys.IoError { .. } => fail .Io {
+            message: "cannot read ${path.to_str_lossy()}",
+        }
+    }
+}
+
+/// `Path::is_file`: follows symlinks, false on any error.
+fn is_file(path: std.path.OsPath) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(path)
+    stat is .Some(s) && s.kind == .File
+}
+
+/// Rust `FromUtf8Error`'s message for `bytes`, which the
+/// caller knows is not valid UTF-8.
+fn utf8_error(bytes: [u8]) -> str {
+    let i: u64 = 0
+    loop {
+        if i >= bytes.len() {
+            return "invalid utf-8"
+        }
+        let lead = bytes[i]
+        if lead < 0x80 {
+            i += 1
+            continue
+        }
+        // (sequence length, allowed range for byte 2)
+        let (len, lo, hi): (u64, u8, u8) = if lead >= 0xC2 && lead <= 0xDF {
+            (2, 0x80, 0xBF)
+        } else if lead == 0xE0 {
+            (3, 0xA0, 0xBF)
+        } else if lead >= 0xE1 && lead <= 0xEC {
+            (3, 0x80, 0xBF)
+        } else if lead == 0xED {
+            (3, 0x80, 0x9F)
+        } else if lead >= 0xEE && lead <= 0xEF {
+            (3, 0x80, 0xBF)
+        } else if lead == 0xF0 {
+            (4, 0x90, 0xBF)
+        } else if lead >= 0xF1 && lead <= 0xF3 {
+            (4, 0x80, 0xBF)
+        } else if lead == 0xF4 {
+            (4, 0x80, 0x8F)
+        } else {
+            return "invalid utf-8 sequence of 1 bytes from index ${i}"
+        }
+        if i + 1 >= bytes.len() {
+            return "incomplete utf-8 byte sequence from index ${i}"
+        }
+        if bytes[i + 1] < lo || bytes[i + 1] > hi {
+            return "invalid utf-8 sequence of 1 bytes from index ${i}"
+        }
+        let bad_at: Option<u64> = .None
+        for j in 2..len {
+            if i + j >= bytes.len() {
+                return "incomplete utf-8 byte sequence from index ${i}"
+            }
+            if bytes[i + j] < 0x80 || bytes[i + j] > 0xBF {
+                bad_at = .Some(j)
+                break
+            }
+        }
+        if bad_at is .Some(j) {
+            return "invalid utf-8 sequence of ${j} bytes from index ${i}"
+        }
+        i += len
+    }
+}
+
+/// All `.lua` scripts of a mod folder: loose under `Data/` plus entries
+/// inside `Data/*.pak` (loose wins on duplicate inner paths).
+///
+/// The collection algorithm is `pak::collect_mod_files`
+/// specialized to `LuaScript` (loose paths are lossless
+/// `OsPath` here, where `collect_mod_files` is
+/// `str`-pathed): every
+/// case-variant `Data` folder, loose files first in
+/// sorted order, then top-level paks in sorted order,
+/// first spelling of an inner path (case-insensitive)
+/// wins.
+pub fn collect_scripts(
+    mod_folder: std.path.OsPath,
+) -> Vec<LuaScript> needs { std.sys.Fs } {
+    let data_dirs = modforge_parse.paths.child_dirs_ci(mod_folder, "Data")
+    let files: Vec<std.path.OsPath> = []
+    for data in data_dirs {
+        modforge_parse.pak.collect_files_os(data, mut files)
+    }
+    files.sort()
+    files.dedup()
+    let seen: Set<str> = Set.new()
+    let scripts: Vec<LuaScript> = []
+    for file in files {
+        if !has_extension(file, "lua") {
+            continue
+        }
+        let inner = inner_path(data_dirs, file) ?? continue
+        if seen.insert(std.text.lower(inner)) {
+            scripts.push(LuaScript { inner, loose: .Some(file.clone()) })
+        }
+    }
+    for file in files {
+        if !has_extension(file, "pak") || !parent_is_one_of(file, data_dirs) {
+            continue
+        }
+        let file_str = file.to_str() catch {
+            std.Malformed { .. } => continue
+        }
+        let names: Option<Vec<str>> =
+            try modforge_parse.pak.entry_names(file_str)
+        let Some(names) = names else { continue }
+        for name in names {
+            if modforge_parse.util.ends_with_ignore_case(name, ".lua") && seen.insert(std.text.lower(name)) {
+                scripts.push(LuaScript { inner: name.clone(), pak: .Some(file.clone()) })
+            }
+        }
+    }
+    // ASCII-insensitive order without a lowercase key per
+    // script. Caveat: non-ASCII inners now order by raw
+    // bytes where Unicode lowercase folding tied/differed
+    // (e.g. Ä vs ä) — script paths are ASCII in practice,
+    // and the sort stays stable for ASCII-case ties.
+    scripts.sort_by { (a: LuaScript, b: LuaScript) -> Ordering =>
+        modforge_parse.util.cmp_ignore_ascii_case(a.inner, b.inner)
+    }
+    scripts
+}
+
+/// `Path::extension` compared case-insensitively,
+/// mirroring Rust: a leading-dot name (`.lua`) has no
+/// extension, `a.` has an empty one.
+fn has_extension(path: std.path.OsPath, ext: str) -> bool {
+    let Some(name) = path.file_name() else { return false }
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name[i] == '.' {
+            dot = .Some(i)
+        }
+    }
+    let Some(dot) = dot else { return false }
+    if dot == 0 {
+        return false
+    }
+    let want: [u8] = ext
+    modforge_parse.util.eq_ignore_ascii_bytes(name[dot + 1..], want)
+}
+
+
+/// `file` relative to the first `data_dirs` entry it sits
+/// under, slash-separated and lossy (`util::slash_path`
+/// of the stripped path), or `None` when under none.
+fn inner_path(data_dirs: Vec<std.path.OsPath>, file: std.path.OsPath) -> Option<str> {
+    let file_bytes = file.view_of()
+    for data in data_dirs {
+        let base = data.view_of()
+        if file_bytes.len() > base.len() && file_bytes[..base.len()] == base
+            && (file_bytes[base.len()] == '/' || file_bytes[base.len()] == '\\') {
+            let rel = std.text.from_utf8_lossy(file_bytes[base.len() + 1..])
+            return .Some(rel.replace("\\", "/"))
+        }
+    }
+    .None
+}
+
+fn parent_is_one_of(file: std.path.OsPath, dirs: Vec<std.path.OsPath>) -> bool {
+    let Some(parent) = file.parent() else { return false }
+    for dir in dirs {
+        if parent == dir.view_of() {
+            return true
+        }
+    }
+    false
+}
+
+/// `Script.LoadScript("...")` targets referenced by a script.
+/// Lexer pass: refs inside comments, strings and long strings
+/// are not refs, and the identifier must be whole
+/// (`xLoadScript` does not count).
+pub fn load_script_refs(source: str) -> Vec<str> {
+    // Precheck: most scripts never call it.
+    if !source.contains("LoadScript") {
+        return []
+    }
+    let bytes: [u8] = source
+    let refs: Vec<str> = []
+    let i: u64 = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let c = bytes[i]
+        if c == '-' && byte_at(bytes, i + 1) == .Some('-') {
+            if long_bracket_open(bytes, i + 2) is .Some((level, open_end)) {
+                i = match long_bracket_close(source, open_end, level) {
+                    .Some((_, end)) => end,
+                    .None => bytes.len(),
+                }
+            } else {
+                while i < bytes.len() && bytes[i] != '\n' {
+                    i += 1
+                }
+            }
+        } else if c == '"' || c == '\'' {
+            let quote = c
+            i += 1
+            while i < bytes.len() && bytes[i] != quote && bytes[i] != '\n' {
+                if bytes[i] == '\\' {
+                    i += 1
+                }
+                i += 1
+            }
+            i += 1
+        } else if c == '[' {
+            i = match long_bracket_open(bytes, i) {
+                .Some((level, open_end)) => match long_bracket_close(source, open_end, level) {
+                    .Some((_, end)) => end,
+                    .None => bytes.len(),
+                },
+                .None => i + 1,
+            }
+        } else if std.text.is_ascii_alpha(c) || c == '_' {
+            let start = i
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1
+            }
+            if source[start..i] != "LoadScript" {
+                continue
+            }
+            let at = skip_whitespace(source, i)
+            if byte_at(bytes, at) != .Some('(') {
+                continue
+            }
+            let at = skip_whitespace(source, at + 1)
+            let quote = byte_at(bytes, at) ?? continue
+            if quote != '"' && quote != '\'' {
+                continue
+            }
+            // First matching quote after the opener; the
+            // target is the text between, `\` normalized.
+            let end: Option<u64> = .None
+            for j in at + 1..bytes.len() {
+                if bytes[j] == quote {
+                    end = .Some(j)
+                    break
+                }
+            }
+            if end is .Some(end) {
+                refs.push(source[at + 1..end].clone().replace("\\", "/"))
+            }
+        } else {
+            i += 1
+        }
+    }
+    refs
+}
+
+fn byte_at(bytes: [u8], i: u64) -> Option<u8> {
+    if i < bytes.len() { .Some(bytes[i]) } else { .None }
+}
+
+/// Rust `str::trim_start` as an offset: Unicode
+/// whitespace, not just ASCII.
+fn skip_whitespace(source: str, from: u64) -> u64 {
+    let bytes: [u8] = source
+    let i = from
+    loop {
+        if i >= bytes.len() || !source.is_char_boundary(i) {
+            break
+        }
+        let decoded = std.text.decode_char(source, i)
+        let cp: u32 = decoded.c
+        if !modforge_parse.util.is_unicode_whitespace(cp.to_u64()) {
+            break
+        }
+        i += decoded.len
+    }
+    i
+}
+
+
+/// `LoadScript` targets referenced by `scripts` but absent from
+/// `known` (lowercased inner paths), in script order, deduplicated.
+///
+/// Pak scripts are bulk-read grouped by pak (the Rust
+/// original decompresses in parallel with one
+/// central-directory scan per pak; this port reads
+/// sequentially — same refs, slower). Reading each
+/// script through `LuaScript.read` instead reopened the
+/// pak and rescanned its directory per script — 26k pak
+/// opens for the base game's Scripts.pak, which made
+/// opening the Lua tab crawl.
+pub fn missing_load_script_refs(
+    scripts: Vec<LuaScript>,
+    known: Set<str>,
+) -> Vec<str> needs { std.sys.Fs } {
+    // Refs stored index-keyed by script slot, only when
+    // non-empty. Duplicate inner paths (case-insensitive)
+    // share the first index's slot and the last read wins
+    // — including an empty read clearing earlier refs, as
+    // the old inner-keyed map did. Loose reads happen
+    // first, pak reads overwrite them, pak entry order
+    // decides within a pak: the historical precedence.
+    let slot_of: Map<str, u64> = Map.new()
+    for i in 0..scripts.len() {
+        let key = std.text.lower(scripts[i].inner)
+        if !slot_of.contains(key) {
+            slot_of.insert(move key, i)
+        }
+    }
+    let refs_by_slot: Vec<Option<Vec<str>>> = []
+    for _ in 0..scripts.len() {
+        refs_by_slot.push(.None)
+    }
+    let pak_wanted: Vec<(std.path.OsPath, Map<str, u64>)> = []
+    for script in scripts {
+        let slot = slot_of.get(std.text.lower(script.inner)) catch {
+            std.NotFound { .. } => continue
+        }
+        if script.loose is .Some(path) && is_file(path) {
+            let text: Option<str> = try std.sys.Fs.read_text_os(path)
+            if text is .Some(text) {
+                store_refs(mut refs_by_slot, slot, load_script_refs(text))
+            }
+        } else if script.held is .Some(held) {
+            store_refs(
+                mut refs_by_slot,
+                slot,
+                load_script_refs(std.text.from_utf8_lossy(held)),
+            )
+        } else if script.pak is .Some(pak) {
+            let key = std.text.lower(script.inner)
+            let found: Option<u64> = .None
+            for j in 0..pak_wanted.len() {
+                if pak_wanted[j].0 == pak {
+                    found = .Some(j)
+                    break
+                }
+            }
+            match found {
+                .Some(j) => pak_wanted[j].1.insert(move key, slot),
+                .None => {
+                    let wanted: Map<str, u64> = Map.new()
+                    wanted.insert(move key, slot)
+                    pak_wanted.push((pak.clone(), move wanted))
+                }
+            }
+        }
+    }
+    for (pak, wanted) in pak_wanted {
+        // A skipped script only weakens the missing-refs
+        // list; it cannot corrupt anything.
+        let wanted_names: Set<str> = Set.new()
+        for name in wanted.keys_view() {
+            wanted_names.insert(name.clone())
+        }
+        let pak_str = pak.to_str() catch {
+            std.Malformed { .. } => continue
+        }
+        let (found, _) = modforge_parse.pak.map_entries_parallel(
+            pak_str,
+            { name => wanted_names.contains(std.text.lower(name)) },
+            { name, data => (std.text.lower(name), data.to_vec()) },
+        )
+        for (name, data) in found {
+            // Most scripts never call LoadScript: skip the
+            // lossy UTF-8 conversion for those entirely.
+            let refs = if contains_load_script(data) {
+                load_script_refs(std.text.from_utf8_lossy(data))
+            } else {
+                []
+            }
+            let slot: Option<u64> = wanted.lookup(name)
+            if slot is .Some(slot) {
+                store_refs(mut refs_by_slot, slot, refs)
+            }
+        }
+    }
+    let missing: Vec<str> = []
+    let seen_missing: Set<str> = Set.new()
+    for script in scripts {
+        let slot = slot_of.get(std.text.lower(script.inner)) catch {
+            std.NotFound { .. } => continue
+        }
+        let Some(refs) = refs_by_slot[slot] else { continue }
+        for r in refs {
+            if !known.contains(std.text.lower(r)) && seen_missing.insert(r.clone()) {
+                missing.push(r.clone())
+            }
+        }
+    }
+    missing
+}
+
+fn store_refs(mut refs_by_slot: Vec<Option<Vec<str>>>, slot: u64, move refs: Vec<str>) {
+    refs_by_slot[slot] = if refs.is_empty() { .None } else { .Some(move refs) }
+}
+
+/// `LoadScript` substring search scanning for candidate
+/// `L` bytes first.
+fn contains_load_script(data: [u8]) -> bool {
+    let needle: [u8] = "LoadScript"
+    if data.len() < needle.len() {
+        return false
+    }
+    for i in 0..data.len() - needle.len() + 1 {
+        if data[i] == 'L' && data[i..i + needle.len()] == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// One syntax problem with its position, so the editor can
+/// jump to (and select) the offending span.
+@derive(Eq, Show)
+pub struct SyntaxProblem {
+    pub message: str,
+    /// Byte offset of the span start.
+    pub byte: u64,
+    /// Byte offset just past the span.
+    pub end: u64,
+    /// 1-based line of `byte`.
+    pub line: u64,
+    /// 1-based column (in chars) of `byte`.
+    pub column: u64,
+}
+
+fn problem(source: str, message: str, byte: u64, end: u64) -> SyntaxProblem {
+    let upto = if byte < source.len() { byte } else { source.len() }
+    let before = source[..upto]
+    let line: u64 = 1
+    let column: u64 = 1
+    for c in before.chars() {
+        let cp: u32 = c
+        if cp == 10 {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+    }
+    let clamped_end = if end > byte { end } else { byte }
+    SyntaxProblem {
+        message: message.clone(),
+        byte,
+        end: if clamped_end < source.len() { clamped_end } else { source.len() },
+        line,
+        column,
+    }
+}
+
+/// Normalize CRLF/CR line endings to LF (and drop a leading
+/// BOM): the editor buffer form. Unedited files keep their
+/// original bytes; once edited, the buffer is normalized so
+/// cursor math, syntax positions and saves are consistent.
+pub fn normalize_line_endings(text: str) -> str {
+    let stripped = text.strip_prefix("\u{feff}") ?? text.clone()
+    if !stripped.contains("\r") {
+        return stripped
+    }
+    stripped.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+/// Cheap syntax sanity: unterminated strings/comments and unbalanced
+/// block keywords, with positions. Not a full parser — catches the
+/// common breakage. The lexer follows real Lua here: long brackets
+/// with levels (`[==[ ]==]`, also in comments), backslash-newline
+/// (LF, CR or CRLF) inside a short string, a leading BOM and a
+/// `#!` first line are all valid — vanilla scripts use the
+/// backslash-CRLF form, which used to false-positive as an
+/// unterminated string.
+pub fn syntax_problem_details(source: str) -> Vec<SyntaxProblem> {
+    let bytes: [u8] = source
+    // BOM and shebang line are not Lua tokens.
+    let i: u64 = if source.starts_with("\u{feff}") { 3 } else { 0 }
+    if byte_at(bytes, i) == .Some('#') {
+        while i < bytes.len() && bytes[i] != '\n' {
+            i += 1
+        }
+    }
+    // Stack of (keyword, byte) for block openers, so an
+    // unbalanced report points at the unclosed opener.
+    let stack: Vec<(str, u64)> = []
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let c = bytes[i]
+        if c == '-' && byte_at(bytes, i + 1) == .Some('-') {
+            if long_bracket_open(bytes, i + 2) is .Some((level, open_end)) {
+                match long_bracket_close(source, open_end, level) {
+                    .Some((_, end)) => i = end,
+                    .None => return [problem(source, "unterminated block comment", i, bytes.len())],
+                }
+            } else {
+                while i < bytes.len() && bytes[i] != '\n' {
+                    i += 1
+                }
+            }
+        } else if c == '"' || c == '\'' {
+            let quote = c
+            let start = i
+            i += 1
+            let closed = false
+            loop {
+                if i >= bytes.len() {
+                    break
+                }
+                let b = bytes[i]
+                if b == '\\' {
+                    // Escape: skip the next char; a newline
+                    // (LF/CR/CRLF) after the backslash is a
+                    // line continuation, not the end.
+                    i += 1
+                    match byte_at(bytes, i) {
+                        .Some('\r') => {
+                            i += 1
+                            if byte_at(bytes, i) == .Some('\n') {
+                                i += 1
+                            }
+                        }
+                        .Some(_) => i += 1,
+                        .None => {}
+                    }
+                } else if b == '\n' || b == '\r' {
+                    break
+                } else if b == quote {
+                    closed = true
+                    i += 1
+                    break
+                } else {
+                    i += 1
+                }
+            }
+            if !closed {
+                return [problem(source, "unterminated string", start, i)]
+            }
+        } else if c == '[' {
+            match long_bracket_open(bytes, i) {
+                .Some((level, open_end)) => match long_bracket_close(source, open_end, level) {
+                    .Some((_, end)) => i = end,
+                    .None => return [problem(source, "unterminated long string", i, bytes.len())],
+                },
+                .None => i += 1,
+            }
+        } else if std.text.is_ascii_alpha(c) || c == '_' {
+            let start = i
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1
+            }
+            let word = source[start..i]
+            if word == "function" || word == "if" || word == "do" || word == "repeat" {
+                stack.push((word.clone(), start))
+            } else if word == "end" || word == "until" {
+                let popped: Option<(str, u64)> = try stack.pop()
+                if popped.is_none() {
+                    return [problem(source, "unexpected '${word}'", start, i)]
+                }
+            }
+        } else {
+            i += 1
+        }
+    }
+    if !stack.is_empty() {
+        let (kw, at) = stack[0].clone()
+        return [problem(
+            source,
+            "unbalanced blocks: ${stack.len()} unclosed (first: '${kw}')",
+            at,
+            at + kw.len(),
+        )]
+    }
+    []
+}
+
+/// `syntax_problem_details` as plain messages with positions,
+/// for scan/report output.
+pub fn syntax_problems(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in syntax_problem_details(source) {
+        out.push("${p.message} at line ${p.line}, column ${p.column}")
+    }
+    out
+}
+
+/// What a completion inserts, for icon/colour and cursor placement.
+@derive(Copy, Eq, Show)
+pub enum CompletionKind {
+    /// An API or standard-library table (`System`, `string`, ...).
+    Table,
+    /// A callable: API function, method, or standard-library global.
+    Function,
+    Keyword,
+    /// An identifier defined in the current file.
+    Identifier,
+}
+
+/// One autocomplete candidate.
+@derive(Eq, Show)
+pub struct Completion {
+    /// Text replacing the typed prefix.
+    pub insert: str,
+    /// Signature or origin shown next to the candidate.
+    pub detail: str,
+    /// One-line description, possibly empty.
+    pub summary: str,
+    pub kind: CompletionKind,
+    /// Insert `()` after the name and put the cursor inside when true,
+    /// after the closing paren when false (no-arg functions).
+    pub takes_args: bool,
+}
+
+/// Candidates for the word ending at the cursor.
+@derive(Eq, Show)
+pub struct Completions {
+    /// Byte offset where the typed prefix starts; accepting a candidate
+    /// replaces `replace_start..cursor` with its `insert` text.
+    pub replace_start: u64,
+    pub prefix: str,
+    pub items: Vec<Completion>,
+}
+
+pub const LUA_KEYWORDS: [str; 22] = [
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+    "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+]
+
+pub const LUA_GLOBALS: [str; 18] = [
+    "assert", "error", "getmetatable", "ipairs", "next", "pairs", "pcall", "print",
+    "rawequal", "rawget", "rawset", "select", "setmetatable", "tonumber", "tostring", "type",
+    "unpack", "xpcall",
+]
+
+pub const MAX_COMPLETIONS: u64 = 50
+
+fn is_ident_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_'
+}
+
+/// If a long bracket (`[[`, `[==[`, ...) opens at `i`, returns its level
+/// and the offset just past the opening bracket. The one home for
+/// the Lua lexers here and in core's merge path scanner.
+pub fn long_bracket_open(bytes: [u8], i: u64) -> Option<(u64, u64)> {
+    if byte_at(bytes, i) != .Some('[') {
+        return .None
+    }
+    let j = i + 1
+    while byte_at(bytes, j) == .Some('=') {
+        j += 1
+    }
+    if byte_at(bytes, j) == .Some('[') {
+        .Some((j - i - 1, j + 1))
+    } else {
+        .None
+    }
+}
+
+/// The matching long-bracket close at or after `from`:
+/// `(content_end, offset just past the close)`.
+pub fn long_bracket_close(source: str, from: u64, level: u64) -> Option<(u64, u64)> {
+    if from > source.len() {
+        return .None
+    }
+    // Static spellings for the levels real scripts use: the
+    // substring search keeps its memchr fast path without a
+    // format allocation per long string/comment.
+    let close = match level {
+        0 => "]]",
+        1 => "]=]",
+        2 => "]==]",
+        _ => "]${std.text.repeat("=", level)}]",
+    }
+    let found: Option<u64> = try source.find_from(close, from)
+    match found {
+        .Some(at) => .Some((at, at + close.len())),
+        .None => .None,
+    }
+}
+
+/// If a string/comment/long-bracket starts at `i`, skip it within
+/// `limit`: `.Ok(next)` = closed, resume at `next`; `.Err(resume)` =
+/// unterminated within the limit (resume is where a full-file scan
+/// picks up again: after the newline that ended a string, else the
+/// limit). `None` = no such construct at `i`.
+fn skip_string_or_comment(source: str, i: u64, limit: u64) -> Option<Result<u64, u64>> {
+    let bytes: [u8] = source
+    if i >= bytes.len() {
+        return .None
+    }
+    let c = bytes[i]
+    if c == '-' && byte_at(bytes, i + 1) == .Some('-') {
+        if long_bracket_open(bytes, i + 2) is .Some((level, open_end)) {
+            return .Some(match long_bracket_close(source, open_end, level) {
+                .Some((_, end)) if end <= limit => .Ok(end),
+                _ => .Err(limit),
+            })
+        }
+        let found: Option<u64> = try source[i..limit].find("\n")
+        return .Some(match found {
+            .Some(nl) => .Ok(i + nl + 1),
+            .None => .Err(limit),
+        })
+    }
+    if c == '"' || c == '\'' {
+        let quote = c
+        let j = i + 1
+        loop {
+            if j >= limit {
+                break
+            }
+            let b = bytes[j]
+            if b == '\\' {
+                j += 1
+            } else if b == '\n' {
+                return .Some(.Err(j + 1))
+            } else if b == quote {
+                return .Some(.Ok(j + 1))
+            }
+            j += 1
+        }
+        return .Some(.Err(limit))
+    }
+    if c == '[' {
+        if long_bracket_open(bytes, i) is .Some((level, open_end)) {
+            return .Some(match long_bracket_close(source, open_end, level) {
+                .Some((_, end)) if end <= limit => .Ok(end),
+                _ => .Err(limit),
+            })
+        }
+    }
+    .None
+}
+
+/// True when `source[..cursor]` ends inside a string or comment, where
+/// completing identifiers makes no sense.
+fn in_string_or_comment(source: str, cursor: u64) -> bool {
+    let i: u64 = 0
+    loop {
+        if i >= cursor {
+            break
+        }
+        match skip_string_or_comment(source, i, cursor) {
+            .Some(.Ok(next)) => i = next,
+            .Some(.Err(_)) => return true,
+            .None => i += 1,
+        }
+    }
+    false
+}
+
+/// Identifier tokens outside strings/comments: (start, end, text).
+fn ident_tokens(source: str) -> Vec<(u64, u64, str)> {
+    let bytes: [u8] = source
+    let tokens: Vec<(u64, u64, str)> = []
+    let i: u64 = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        match skip_string_or_comment(source, i, bytes.len()) {
+            .Some(.Ok(next)) => i = next,
+            .Some(.Err(resume)) => i = resume,
+            .None => {
+                if std.text.is_ascii_alpha(bytes[i]) || bytes[i] == '_' {
+                    let start = i
+                    while i < bytes.len() && is_ident_byte(bytes[i]) {
+                        i += 1
+                    }
+                    tokens.push((start, i, source[start..i].clone()))
+                } else {
+                    i += 1
+                }
+            }
+        }
+    }
+    tokens
+}
+
+/// Which defined names a completion query can use:
+/// filtering during collection keeps non-matching names
+/// out of the dedup sets and output Vecs entirely (the
+/// token scan itself is the floor).
+@derive(Eq, Show)
+enum DefinedQuery {
+    Bare { prefix: str },
+    Members { receiver: str, prefix: str },
+}
+
+/// Identifiers a file defines: bare names (`local x`, `function f`,
+/// top-level `x =`) and members (`function t.f`, `t.f =`).
+fn defined_identifiers(
+    source: str,
+    query: DefinedQuery,
+) -> (Vec<str>, Vec<(str, str)>) {
+    let tokens = ident_tokens(source)
+    let bare: Vec<str> = []
+    let members: Vec<(str, str)> = []
+    // Dedup sets: linear `contains` over the output Vecs
+    // made this O(n^2) on files defining thousands of
+    // identifiers (completions run per keystroke).
+    let bare_seen: Set<str> = Set.new()
+    let member_seen: Set<(str, str)> = Set.new()
+    for idx in 0..tokens.len() {
+        let (start, end, name) = tokens[idx].clone()
+        if name == "local" {
+            // local [function] a [, b ...]
+            let j = idx + 1
+            if j < tokens.len() && tokens[j].2 == "function" {
+                j += 1
+            }
+            loop {
+                if j >= tokens.len() {
+                    break
+                }
+                let tok = tokens[j].2.clone()
+                if is_keyword(tok) {
+                    break
+                }
+                push_bare(query, tok, mut bare, mut bare_seen)
+                if next_byte(source, tokens[j].1) == .Some(',') {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+        } else if name == "function" {
+            // function a [.b|:b ...] ( — last segment is the member
+            if idx + 1 < tokens.len() {
+                let first = tokens[idx + 1].2.clone()
+                let receiver = first.clone()
+                let member: Option<str> = .None
+                let j = idx + 1
+                loop {
+                    if j + 1 >= tokens.len() {
+                        break
+                    }
+                    let sep = prev_byte(source, tokens[j + 1].0)
+                    if sep != .Some('.') && sep != .Some(':') {
+                        break
+                    }
+                    if member.is_none() {
+                        receiver = first.clone()
+                    }
+                    member = .Some(tokens[j + 1].2.clone())
+                    j += 1
+                }
+                match member {
+                    .Some(m) => {
+                        push_bare(query, first.clone(), mut bare, mut bare_seen)
+                        if member_wanted(query, receiver, m)
+                            && member_seen.insert((receiver.clone(), m.clone())) {
+                            members.push((receiver, m))
+                        }
+                    }
+                    .None => push_bare(query, first, mut bare, mut bare_seen),
+                }
+            }
+        } else {
+            // t.f = ... / top-level x = ...
+            let bytes: [u8] = source
+            if next_byte(source, end) == .Some('=')
+                && byte_at(bytes, end + 1) != .Some('=')
+                && (prev_byte(source, start).is_none()
+                    || prev_byte(source, start) == .Some('\n')) {
+                push_bare(query, name.clone(), mut bare, mut bare_seen)
+            }
+            if prev_byte(source, start) == .Some('.') && idx > 0
+                && next_byte(source, end) == .Some('=') {
+                let receiver = tokens[idx - 1].2.clone()
+                if member_wanted(query, receiver, name)
+                    && member_seen.insert((receiver.clone(), name.clone())) {
+                    members.push((receiver, name))
+                }
+            }
+        }
+    }
+    (bare, members)
+}
+
+fn is_keyword(name: str) -> bool {
+    for kw in LUA_KEYWORDS {
+        if kw == name {
+            return true
+        }
+    }
+    false
+}
+
+fn push_bare(
+    query: DefinedQuery,
+    move name: str,
+    mut bare: Vec<str>,
+    mut bare_seen: Set<str>,
+) {
+    let wanted = match query {
+        .Bare { prefix } => match_score(name, prefix).is_some(),
+        .Members { .. } => false,
+    }
+    if wanted && !is_keyword(name) && bare_seen.insert(name.clone()) {
+        bare.push(move name)
+    }
+}
+
+fn member_wanted(query: DefinedQuery, receiver: str, member: str) -> bool {
+    match query {
+        .Members { receiver: want, prefix } =>
+            want == receiver && match_score(member, prefix).is_some(),
+        .Bare { .. } => false,
+    }
+}
+
+/// Significant byte before a token (skipping spaces and tabs).
+fn prev_byte(source: str, start: u64) -> Option<u8> {
+    let bytes: [u8] = source
+    let i = start
+    loop {
+        if i == 0 {
+            return .None
+        }
+        i -= 1
+        if bytes[i] != ' ' && bytes[i] != '\t' {
+            return .Some(bytes[i])
+        }
+    }
+}
+
+/// Significant byte after a token (skipping spaces and tabs).
+fn next_byte(source: str, end: u64) -> Option<u8> {
+    let bytes: [u8] = source
+    let i = end
+    loop {
+        if i >= bytes.len() {
+            return .None
+        }
+        if bytes[i] != ' ' && bytes[i] != '\t' {
+            return .Some(bytes[i])
+        }
+        i += 1
+    }
+}
+
+/// Prefix match quality: 0 = exact-case prefix, 1 = case-insensitive
+/// prefix, `None` = no match. The already-typed word itself never
+/// completes to itself.
+fn match_score(name: str, prefix: str) -> Option<u64> {
+    if name == prefix {
+        .None
+    } else if name.starts_with(prefix) {
+        .Some(0)
+    } else if name.len() >= prefix.len()
+        && modforge_parse.util.eq_ignore_ascii_bytes(name_bytes(name)[..prefix.len()], name_bytes(prefix)) {
+        .Some(1)
+    } else {
+        .None
+    }
+}
+
+fn name_bytes(name: str) -> [u8] {
+    let bytes: [u8] = name
+    bytes
+}
+
+fn api_completion(f: modforge_parse.lua_api.ApiFunction, detail: str) -> Completion {
+    Completion {
+        insert: f.name.clone(),
+        detail: detail.clone(),
+        summary: f.summary.clone(),
+        kind: .Function,
+        takes_args: f.takes_args(),
+    }
+}
+
+/// Rank API functions: exact-case prefix first, confirmed before
+/// unconfirmed, then by usage, then alphabetically.
+fn rank_api(
+    funcs: Vec<modforge_parse.lua_api.ApiFunction>,
+    prefix: str,
+) -> Vec<modforge_parse.lua_api.ApiFunction> {
+    let scored: Vec<(u64, modforge_parse.lua_api.ApiFunction)> = []
+    for f in funcs {
+        if match_score(f.name, prefix) is .Some(score) {
+            scored.push((score, f.clone()))
+        }
+    }
+    scored.sort_by { (
+        a: (u64, modforge_parse.lua_api.ApiFunction),
+        b: (u64, modforge_parse.lua_api.ApiFunction),
+    ) -> Ordering =>
+        if a.0 != b.0 {
+            if a.0 < b.0 { .Less } else { .Greater }
+        } else if a.1.confirmed != b.1.confirmed {
+            if a.1.confirmed { .Less } else { .Greater }
+        } else if a.1.uses != b.1.uses {
+            if a.1.uses > b.1.uses { .Less } else { .Greater }
+        } else {
+            std.text.cmp(a.1.name, b.1.name)
+        }
+    }
+    let out: Vec<modforge_parse.lua_api.ApiFunction> = []
+    for (_, f) in move scored {
+        out.push(move f)
+    }
+    out
+}
+
+/// Completions for a receiver that is not a known API table: members
+/// defined in this file first, then method names from every API table,
+/// deduplicated by name keeping the best-ranked table's signature.
+fn unknown_receiver_completions(source: str, receiver: str, prefix: str) -> Vec<Completion> {
+    let items: Vec<Completion> = []
+    let (_, members) = defined_identifiers(
+        source,
+        .Members { receiver: receiver.clone(), prefix: prefix.clone() },
+    )
+    let member_names: Vec<str> = []
+    for (r, m) in move members {
+        if r == receiver && match_score(m, prefix).is_some() {
+            member_names.push(move m)
+        }
+    }
+    member_names.sort()
+    // The caller truncates to MAX_COMPLETIONS; building
+    // past it (a one-letter prefix ranks most of the API)
+    // formatted details nobody sees.
+    member_names.truncate(MAX_COMPLETIONS)
+    let seen: Set<str> = Set.new()
+    for m in member_names {
+        seen.insert(m.clone())
+        items.push(Completion {
+            insert: m.clone(),
+            detail: "${receiver}.${m} (defined in this file)",
+            summary: "",
+            kind: .Function,
+            takes_args: true,
+        })
+    }
+    let ranked = rank_api(modforge_parse.lua_api.API_FUNCTIONS.to_vec(), prefix)
+    for f in ranked {
+        if items.len() >= MAX_COMPLETIONS {
+            break
+        }
+        if !seen.insert(f.name.clone()) {
+            continue
+        }
+        let tables = modforge_parse.lua_api.function_name_count(f.name)
+        let detail = if tables > 1 {
+            "${f.signature}  (+${tables - 1} more tables)"
+        } else {
+            f.signature.clone()
+        }
+        items.push(api_completion(f, detail))
+    }
+    items
+}
+
+/// One sorted group of bare completions. Detail built
+/// only for matches: formatting one per candidate name
+/// (thousands of defined identifiers) before filtering
+/// was most of the allocs in the Rust original.
+fn completion_group(
+    names: Vec<str>,
+    prefix: str,
+    kind: CompletionKind,
+    dedup: bool,
+    detail: (str) -> str from { detail },
+) -> Vec<Completion> {
+    let items: Vec<Completion> = []
+    for name in names {
+        if match_score(name, prefix).is_some() {
+            items.push(Completion {
+                insert: name.clone(),
+                detail: detail(name),
+                summary: "",
+                kind,
+                takes_args: kind == .Function,
+            })
+        }
+    }
+    items.sort_by { (a: Completion, b: Completion) -> Ordering =>
+        std.text.cmp(a.insert, b.insert)
+    }
+    if dedup {
+        items.dedup_by { (a: Completion, b: Completion) -> bool => a.insert == b.insert }
+    }
+    items
+}
+
+/// Completions for a bare prefix (no receiver): API and standard-library
+/// tables, identifiers defined in this file, standard-library globals,
+/// then keywords.
+fn bare_completions(source: str, prefix: str) -> Vec<Completion> {
+    let tables = modforge_parse.lua_api.api_tables()
+    for t in modforge_parse.lua_api.STDLIB_TABLES {
+        tables.push(t.clone())
+    }
+    let items = completion_group(tables, prefix, .Table, true) { t =>
+        if is_stdlib_table(t) {
+            "Lua standard library"
+        } else {
+            "${t}.* — KCD2 Lua API table"
+        }
+    }
+    let (bare, _) = defined_identifiers(source, .Bare { prefix: prefix.clone() })
+    let defined = completion_group(bare, prefix, .Identifier, false) { _ =>
+        "defined in this file"
+    }
+    for item in move defined {
+        items.push(move item)
+    }
+    let globals: Vec<str> = []
+    for g in LUA_GLOBALS {
+        globals.push(g.clone())
+    }
+    let global_items = completion_group(globals, prefix, .Function, false) { g =>
+        "${g}(...) — Lua standard library"
+    }
+    for item in move global_items {
+        items.push(move item)
+    }
+    let keywords: Vec<str> = []
+    for kw in LUA_KEYWORDS {
+        keywords.push(kw.clone())
+    }
+    let keyword_items = completion_group(keywords, prefix, .Keyword, false) { _ =>
+        "Lua keyword"
+    }
+    for item in move keyword_items {
+        items.push(move item)
+    }
+    items
+}
+
+fn is_stdlib_table(name: str) -> bool {
+    for t in modforge_parse.lua_api.STDLIB_TABLES {
+        if t == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Autocomplete candidates at byte offset `cursor` in Lua `source`.
+///
+/// Contexts: `Sys|` completes table names, keywords, standard-library
+/// globals and identifiers defined in the file; `System.Log|` completes
+/// that table's functions; `entity:Get|` (or any unknown receiver)
+/// completes method names across all API tables plus members the file
+/// defines on that receiver. Inside strings and comments, and for a
+/// bare prefix shorter than two characters, returns `None`.
+pub fn completions(source: str, cursor: u64) -> Option<Completions> {
+    let at = if cursor < source.len() { cursor } else { source.len() }
+    let at = std.text.floor_char_boundary(source, at)
+    if in_string_or_comment(source, at) {
+        return .None
+    }
+    let bytes: [u8] = source
+    let start = at
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1
+    }
+    // A prefix starting with a digit is a number literal, not a name.
+    if start < at && std.text.is_ascii_digit(bytes[start]) {
+        return .None
+    }
+    let prefix = source[start..at].clone()
+    // Receiver: `recv.` / `recv:` immediately before the prefix.
+    let receiver: Option<str> = .None
+    if start >= 2 && (bytes[start - 1] == '.' || bytes[start - 1] == ':') {
+        let recv_start = start - 1
+        while recv_start > 0 && is_ident_byte(bytes[recv_start - 1]) {
+            recv_start -= 1
+        }
+        if recv_start < start - 1 {
+            receiver = .Some(source[recv_start..start - 1].clone())
+        }
+    }
+    if receiver.is_none() && prefix.len() < 2 {
+        return .None
+    }
+    let items = match receiver {
+        .Some(receiver) => {
+            let table_funcs = modforge_parse.lua_api.table_functions(receiver)
+            if table_funcs.is_empty() {
+                unknown_receiver_completions(source, receiver, prefix)
+            } else {
+                let out: Vec<Completion> = []
+                for f in rank_api(table_funcs, prefix) {
+                    out.push(api_completion(f, f.signature))
+                }
+                out
+            }
+        }
+        .None => bare_completions(source, prefix),
+    }
+    items.truncate(MAX_COMPLETIONS)
+    if items.is_empty() {
+        .None
+    } else {
+        .Some(Completions { replace_start: start, prefix, items })
+    }
+}
+
+/// Accept a completion: replace the typed prefix in `source` and return
+/// the new cursor byte offset. Functions get `()` appended (cursor inside
+/// when they take arguments, after when they don't), unless a `(` already
+/// follows the cursor.
+pub fn apply_completion(
+    mut source: str,
+    cursor: u64,
+    completions: Completions,
+    item: Completion,
+) -> u64 {
+    let start = if completions.replace_start < source.len() {
+        completions.replace_start
+    } else {
+        source.len()
+    }
+    let clamped = if cursor < start {
+        start
+    } else if cursor > source.len() {
+        source.len()
+    } else {
+        cursor
+    }
+    let replaced = source[..start].clone()
+    replaced.push(item.insert)
+    replaced.push(source[clamped..])
+    source = replaced
+    let after_name = start + item.insert.len()
+    if item.kind != .Function {
+        return after_name
+    }
+    let bytes: [u8] = source
+    if byte_at(bytes, after_name) == .Some('(') {
+        return after_name + 1
+    }
+    let with_parens = source[..after_name].clone()
+    with_parens.push("()")
+    with_parens.push(source[after_name..])
+    source = with_parens
+    after_name + if item.takes_args { 1 } else { 2 }
+}
+
+/// Starter entry-point script for a new mod. Name/id are
+/// sanitized for their context (comment, string, identifier)
+/// so a manifest value can never inject Lua.
+pub fn entry_point_template(mod_id: str, mod_name: str) -> str {
+    let comment_name = ""
+    let string_name = ""
+    for c in mod_name.chars() {
+        let cp: u32 = c
+        if cp != 10 && cp != 13 {
+            std.text.push_scalar(mut comment_name, cp)
+        }
+        if cp == 92 {
+            string_name.push("\\\\")
+        } else if cp == 34 {
+            string_name.push("\\\"")
+        } else if cp == 10 {
+            string_name.push("\\n")
+        } else if cp == 13 {
+            string_name.push("\\r")
+        } else if cp < 0x20 || (cp >= 0x7F && cp < 0xA0) {
+            string_name.push(" ")
+        } else {
+            std.text.push_scalar(mut string_name, cp)
+        }
+    }
+    let ident = ""
+    for c in mod_id.chars() {
+        let cp: u32 = c
+        if cp < 128 && std.text.is_ascii_alnum(cp.to_u8()) || cp == 95 {
+            std.text.push_scalar(mut ident, cp)
+        } else {
+            ident.push("_")
+        }
+    }
+    if ident.is_empty() || std.text.is_ascii_digit(ident.byte(0)) {
+        let prefixed = "_"
+        prefixed.push(ident)
+        ident = prefixed
+    }
+    "-- ${comment_name} entry point. Runs once at startup, after Scripts/main.lua.\n-- Load sibling modules with Script.LoadScript(\"Scripts/Mods/${mod_id}_example.lua\")\n\n${ident} = {}\n\nfunction ${ident}.OnGameplayStarted()\n    System.LogAlways(\"$$5[${string_name}] gameplay started\")\nend\n\nUIAction.RegisterEventSystemListener(\n    ${ident}, \"System\", \"OnGameplayStarted\", \"OnGameplayStarted\")\n"
+}

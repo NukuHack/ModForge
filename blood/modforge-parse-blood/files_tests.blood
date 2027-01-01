@@ -1,0 +1,688 @@
+/// Parity tests for the Blood port of `files.rs`. Cases
+/// mirror `crates/modforge-parse/src/files/tests.rs`;
+/// `MemFs` replaces the temp dir. The Rust
+/// `bench_type_filter` benchmark is `#[ignore]`d there and
+/// has no counterpart here.
+namespace modforge_parse.files
+
+priv fn write_file(
+    path: str,
+    bytes: Vec<u8>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if parent_of(path) is .Some(parent) {
+        let made: Option<()> = try std.sys.Fs.make_dir_all(parent)
+        let _ = made
+    }
+    std.sys.Fs.write(path, bytes)?
+}
+
+priv fn write_text(
+    path: str,
+    text: str,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file(path, std.bytes.of_str(text))?
+}
+
+priv fn read_file(
+    path: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+priv fn inners_of(index: Vec<IndexedFile>) -> Vec<str> {
+    let out: Vec<str> = []
+    for file in index {
+        out.push(file.inner.clone())
+    }
+    out
+}
+
+priv fn find_inner(
+    index: Vec<IndexedFile>,
+    inner: str,
+) -> Option<IndexedFile> {
+    for file in index {
+        if file.inner == inner {
+            return .Some(file.clone())
+        }
+    }
+    .None
+}
+
+test "index pak and loose without decompressing" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/files-index"
+        let data = "${dir}/Data"
+        modforge_parse.pak.write_pak(
+            "${data}/Tables.pak",
+            [
+                ("Libs/Tables/rpg/perk.xml", std.bytes.of_str("<database/>")),
+                ("Libs/Tables/rpg/perk.tbl", [0u8, 0u8, 0u8]),
+            ],
+        )?
+        write_text("${data}/Libs/Tables/loose.xml", "<x/>")?
+        write_text("${dir}/mod.manifest", "<kcd_mod/>")?
+
+        // Mod root: loose under Data/ is Data-relative.
+        let (index, skipped) = collect_file_index(dir)
+        assert skipped == 0
+        let inners = inners_of(index)
+        assert inners.contains("Libs/Tables/rpg/perk.xml")
+        assert inners.contains("Libs/Tables/loose.xml")
+        assert inners.contains("mod.manifest")
+        let perk = find_inner(index, "Libs/Tables/rpg/perk.xml") ?? IndexedFile {}
+        assert perk.source == "Data/Tables.pak"
+        assert perk.size == 11
+        assert perk.kind() == .Xml
+        assert perk.kind().label() == "XML"
+        assert read_indexed(perk)? == std.bytes.of_str("<database/>")
+        let tbl = find_inner(index, "Libs/Tables/rpg/perk.tbl") ?? IndexedFile {}
+        assert tbl.extension() == "tbl"
+        assert tbl.kind() == .BinaryTable
+
+        // Lowercase data/ mod folder: loose inner is still
+        // Data-relative, not `data/…`.
+        let lower = "/files-index-lower"
+        write_text("${lower}/data/Libs/loose.xml", "<x/>")?
+        let (lower_index, _) = collect_file_index(lower)
+        assert find_inner(lower_index, "Libs/loose.xml") is .Some(_)
+
+        // Nonexistent root: skipped, not an empty index.
+        let (none, none_skipped) = collect_file_index("${dir}/no-such-place")
+        assert none.len() == 0 && none_skipped == 1
+
+        // Data root directly.
+        let (data_index, _) = collect_file_index(data)
+        let found = false
+        for file in data_index {
+            if file.source == "Tables.pak" &&
+                file.inner == "Libs/Tables/rpg/perk.xml" {
+                found = true
+            }
+        }
+        assert found
+
+        // Single pak file and single loose file roots.
+        let (pak_index, pak_skipped) =
+            collect_file_index("${data}/Tables.pak")
+        assert pak_skipped == 0 && pak_index.len() == 2
+        assert pak_index[0].source == "Tables.pak"
+        let (loose_index, loose_skipped) =
+            collect_file_index("${data}/Libs/Tables/loose.xml")
+        assert loose_skipped == 0 && loose_index.len() == 1
+        assert loose_index[0].inner == "loose.xml"
+        assert loose_index[0].source == "loose"
+    }
+}
+
+test "clone and extract preserve paths and respect overwrite" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/files-clone"
+        let mod_folder = "${dir}/my_mod"
+        let data_child = modforge_parse.paths.existing_child_ci(
+            std.path.OsPath.from_str(mod_folder),
+            "Data",
+        ).to_str_lossy()
+        let target = modforge_parse.pak.safe_join(
+            data_child,
+            modforge_parse.paths.canonical_inner_path(
+                "Libs/Tables/rpg/perk.xml",
+            ),
+        ) ?? ""
+        assert target == "${mod_folder}/Data/Libs/Tables/rpg/perk.xml"
+        assert modforge_parse.pak.safe_join(
+            data_child,
+            modforge_parse.paths.canonical_inner_path("../escape.xml"),
+        ) is .None
+        let data = "${mod_folder}/Data"
+        assert write_preserving(
+            data,
+            "Libs/Tables/rpg/perk.xml",
+            std.bytes.of_str("one"),
+            false,
+        )?
+        assert read_file(target)? == std.bytes.of_str("one")
+        // Existing file + no overwrite = no write.
+        assert !write_preserving(
+            data,
+            "Libs/Tables/rpg/perk.xml",
+            std.bytes.of_str("two"),
+            false,
+        )?
+        assert read_file(target)? == std.bytes.of_str("one")
+        assert write_preserving(
+            data,
+            "Libs/Tables/rpg/perk.xml",
+            std.bytes.of_str("two"),
+            true,
+        )?
+        assert read_file(target)? == std.bytes.of_str("two")
+        let escaped: Result<bool, modforge_parse.error.Error> =
+            try write_preserving(
+                data,
+                "../escape.xml",
+                std.bytes.of_str("x"),
+                true,
+            )
+        assert escaped is .Err(_)
+    }
+}
+
+test "write set preflight blocks half written clone" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        // Fault injection: second set member's target is a
+        // folder. The set must fail before the first member
+        // lands (half-cloned split-DDS), and a folder target is
+        // an error even without overwrite (not an overwrite
+        // prompt that then fails).
+        let dir = "/files-write-set"
+        let base = "${dir}/Data"
+        std.sys.Fs.make_dir_all("${base}/tex/x.dds.1")?
+        let set: Vec<(str, Vec<u8>)> = [
+            ("tex/x.dds", std.bytes.of_str("main")),
+            ("tex/x.dds.1", std.bytes.of_str("part")),
+        ]
+        let blocked: Result<bool, modforge_parse.error.Error> =
+            try write_preserving_set(base, set, true)
+        match blocked {
+            .Err(e) => assert e.display().contains("folder is in the way"),
+            .Ok(_) => assert false,
+        }
+        assert !modforge_parse.util.path_exists("${base}/tex/x.dds")
+        // Parent component is a file: same preflight.
+        write_text("${base}/blocker", "file")?
+        let parent_blocked: Result<bool, modforge_parse.error.Error> =
+            try write_preserving_set(
+                base,
+                [("blocker/inner.xml", std.bytes.of_str("x"))],
+                true,
+            )
+        match parent_blocked {
+            .Err(e) => assert e.display().contains("not a folder"),
+            .Ok(_) => assert false,
+        }
+        // Single write onto a folder errors, never false.
+        let onto_folder: Result<bool, modforge_parse.error.Error> =
+            try write_preserving(
+                base,
+                "tex/x.dds.1",
+                std.bytes.of_str("x"),
+                false,
+            )
+        assert onto_folder is .Err(_)
+        // Existing member + no overwrite: nothing written.
+        write_text("${base}/tex/exists.dds", "old")?
+        let existing_set: Vec<(str, Vec<u8>)> = [
+            ("tex/new.dds", std.bytes.of_str("new")),
+            ("tex/exists.dds", std.bytes.of_str("clobber")),
+        ]
+        assert !write_preserving_set(base, existing_set, false)?
+        assert !modforge_parse.util.path_exists("${base}/tex/new.dds")
+        assert read_file("${base}/tex/exists.dds")? ==
+            std.bytes.of_str("old")
+    }
+}
+
+priv fn loose_row(inner: str) -> IndexedFile {
+    indexed_file_new(.None, "loose", inner, 1, .None)
+}
+
+test "type filter accepts comma alternatives" {
+    // Browser generic-view presets.
+    assert TypeFilter.parse("lua,ent").matches(loose_row("Scripts/a.lua"))
+    assert TypeFilter.parse("lua,ent").matches(loose_row("Entities/b.ent"))
+    assert !TypeFilter.parse("lua,ent").matches(loose_row("Libs/c.xml"))
+    assert TypeFilter.parse("dds,dds.*").matches(loose_row("Objects/tex.dds"))
+    assert TypeFilter.parse("dds,dds.*").matches(loose_row("Objects/tex.dds.1"))
+    assert TypeFilter.parse("dds,dds.*").matches(loose_row("Objects/tex.dds.a"))
+    assert !TypeFilter.parse("dds,dds.*").matches(loose_row("Objects/tex.png"))
+    // Not split parts: real extension/kind win (the old
+    // ".dds." substring test claimed these as textures).
+    assert !TypeFilter.parse("dds,dds.*").matches(loose_row("Objects/tex.dds.bak"))
+    assert loose_row("Objects/tex.dds.bak").extension() == "bak"
+    assert loose_row("Objects/tex.dds.1.png").extension() == "png"
+    // Single needle, kind match, blanks, case: unchanged.
+    assert TypeFilter.parse("xml").matches(loose_row("Libs/c.mtl"))
+    assert TypeFilter.parse("Audio").matches(loose_row("Dialog/d.ogg"))
+    assert TypeFilter.parse("").matches(loose_row("Libs/c.xml"))
+    assert TypeFilter.parse(" , ").matches(loose_row("Libs/c.xml"))
+    assert TypeFilter.parse(" LUA , ent ").matches(loose_row("Scripts/a.lua"))
+    // Kind-label spellings with spaces/slashes, and an
+    // extension that happens to spell a kind label: both
+    // matched before the enum and must keep matching.
+    assert TypeFilter.parse("binary table").matches(loose_row("Libs/c.tbl"))
+    assert TypeFilter.parse("Texture/Image").matches(loose_row("Objects/tex.png"))
+    assert TypeFilter.parse("audio").matches(loose_row("Odd/a.audio"))
+    assert !TypeFilter.parse("audio").matches(loose_row("Odd/a.bin"))
+}
+
+test "file kind labels round trip and cover every extension" {
+    // The label table is the external spelling contract.
+    let labels: Vec<str> = []
+    for kind in FILE_KIND_ALL {
+        labels.push(kind.label())
+    }
+    assert labels == [
+        "XML",
+        "Lua",
+        "JSON",
+        "Text",
+        "Texture/Image",
+        "Audio",
+        "Video",
+        "Scaleform movie",
+        "Mesh",
+        "Animation",
+        "Binary table",
+        "Archive",
+        "Binary",
+    ]
+    for kind in FILE_KIND_ALL {
+        assert FileKind.from_label(kind.label()) == .Some(kind)
+        assert FileKind.from_label(
+            std.text.ascii_lower_str(kind.label()),
+        ) == .Some(kind)
+    }
+    assert FileKind.from_label("dds") is .None
+    assert FileKind.from_label("") is .None
+    // Every extension arm of kind_of, incl. case and the
+    // over-long-extension fallback.
+    let cases: Vec<(str, FileKind)> = [
+        ("a.XML", .Xml),
+        ("a.ent", .Xml),
+        ("a.mtl", .Xml),
+        ("a.adb", .Xml),
+        ("a.manifest", .Xml),
+        ("a.ui", .Xml),
+        ("a.bspace", .Xml),
+        ("a.comb", .Xml),
+        ("a.chrparams", .Xml),
+        ("a.cdf", .Xml),
+        ("a.animevents", .Xml),
+        ("a.xsd", .Xml),
+        ("a.lua", .Lua),
+        ("a.json", .Json),
+        ("a.txt", .Text),
+        ("a.cfg", .Text),
+        ("a.md", .Text),
+        ("a.properties", .Text),
+        ("a.csv", .Text),
+        ("a.ini", .Text),
+        ("a.log", .Text),
+        ("a.dds", .TextureImage),
+        ("a.dds.1", .TextureImage),
+        ("a.png", .TextureImage),
+        ("a.jpg", .TextureImage),
+        ("a.jpeg", .TextureImage),
+        ("a.tga", .TextureImage),
+        ("a.bmp", .TextureImage),
+        ("a.tif", .TextureImage),
+        ("a.tiff", .TextureImage),
+        ("a.ogg", .Audio),
+        ("a.wav", .Audio),
+        ("a.mp3", .Audio),
+        ("a.fsb", .Audio),
+        ("a.bank", .Audio),
+        ("a.bk2", .Video),
+        ("a.mp4", .Video),
+        ("a.webm", .Video),
+        ("a.usm", .Video),
+        ("a.gfx", .ScaleformMovie),
+        ("a.cgf", .Mesh),
+        ("a.cgfm", .Mesh),
+        ("a.cga", .Mesh),
+        ("a.cax", .Mesh),
+        ("a.chr", .Mesh),
+        ("a.skin", .Mesh),
+        ("a.mesh", .Mesh),
+        ("a.anm", .Animation),
+        ("a.caf", .Animation),
+        ("a.dba", .Animation),
+        ("a.tbl", .BinaryTable),
+        ("a.pak", .Archive),
+        ("a.zip", .Archive),
+        ("a.rar", .Archive),
+        ("a.7z", .Archive),
+        ("a.bin", .Binary),
+        ("noext", .Binary),
+        ("a.verylongextensionname", .Binary),
+    ]
+    for (inner, want) in cases {
+        assert loose_row(inner).kind() == want
+    }
+}
+
+test "clone set carries whole split dds" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/files-clone-set"
+        let data = "${dir}/Data"
+        modforge_parse.pak.write_pak(
+            "${data}/Textures.pak",
+            [
+                ("Objects/tex.dds", std.bytes.of_str("main")),
+                ("Objects/tex.dds.1", std.bytes.of_str("mip")),
+                ("Objects/tex.dds.a", std.bytes.of_str("alpha")),
+                ("Objects/tex.dds.1a", std.bytes.of_str("alpha-mip")),
+                ("Objects/other.dds", std.bytes.of_str("other")),
+                ("Objects/readme.txt", std.bytes.of_str("hi")),
+            ],
+        )?
+        let (index, skipped) = collect_file_index(data)
+        assert skipped == 0
+        // Cloning a part clones the set, main first.
+        let part = find_inner(index, "Objects/tex.dds.1") ?? IndexedFile {}
+        let set = clone_set(index, part)
+        assert inners_of(set) == [
+            "Objects/tex.dds",
+            "Objects/tex.dds.1",
+            "Objects/tex.dds.a",
+            "Objects/tex.dds.1a",
+        ]
+        // Non-DDS clones alone; canonical clone target.
+        let readme = find_inner(index, "Objects/readme.txt") ?? IndexedFile {}
+        assert clone_set(index, readme).len() == 1
+        let data_child = modforge_parse.paths.existing_child_ci(
+            std.path.OsPath.from_str("${dir}/my_mod"),
+            "Data",
+        ).to_str_lossy()
+        let target = modforge_parse.pak.safe_join(
+            data_child,
+            modforge_parse.paths.canonical_inner_path(
+                "libs/ui/textures/icons/a.dds",
+            ),
+        ) ?? ""
+        assert target == "${dir}/my_mod/Data/Libs/UI/Textures/Icons/a.dds"
+        assert split_dds_base("x.dds.12a") == .Some("x.dds")
+        assert split_dds_base("x.dds.a") == .Some("x.dds")
+        assert split_dds_base("x.dds.1aa") is .None
+        assert split_dds_base("x.ddsa") is .None
+        assert split_dds_base("x.dds.") is .None
+        assert split_dds_base("a.dds.1/b.png") is .None
+        assert split_dds_base("x.dds.bak") is .None
+        assert split_dds_base("x.png") is .None
+        // Length-changing lowercase (İ) before .dds must
+        // not mis-slice.
+        assert split_dds_base("İx.DDS.1A") == .Some("İx.DDS")
+        assert is_texture_file("x.dds.1")
+        assert is_texture_file("x.tiff")
+        assert !is_texture_file("x.png")
+    }
+}
+
+test "generic xml edits and novel shapes" {
+    let doc = GenericXml.parse_str(
+        "<?xml version=\"1.0\"?><Head><Pose name=\"a\" weight=\"1\">text</Pose></Head>",
+    ) ?? GenericXml {}
+    assert doc.has_declaration
+    doc.root.children[0].set_attr("weight", "2")
+    let text = doc.serialize()
+    assert text.contains("weight=\"2\"")
+    assert (GenericXml.parse_str(text) ?? GenericXml {}) == doc
+    let unknown = GenericXml.parse_str("<Whatever a=\"1\"/>") ?? GenericXml {}
+    assert unknown.novel_shapes().len() == 1
+    assert GenericXml.parse_str("not xml") is .None
+}
+
+test "generic xml parse str detailed errors" {
+    let doc = GenericXml.parse_str_detailed(
+        "<root a=\"1\"><child>text</child></root>",
+    )?
+    assert doc.root.tag == "root"
+    let back = GenericXml.parse_str_detailed(doc.serialize())?
+    assert doc.root == back.root
+
+    let unclosed: Result<GenericXml, modforge_parse.xml.XmlParseError> =
+        try GenericXml.parse_str_detailed("<root>\n<child>")
+    match unclosed {
+        .Err(err) => {
+            assert err.message.contains("unclosed")
+            assert err.line == 2
+        },
+        .Ok(_) => assert false,
+    }
+    let empty: Result<GenericXml, modforge_parse.xml.XmlParseError> =
+        try GenericXml.parse_str_detailed("")
+    assert empty is .Err(_)
+    let two_roots: Result<GenericXml, modforge_parse.xml.XmlParseError> =
+        try GenericXml.parse_str_detailed("<a/><b/>")
+    assert two_roots is .Err(_)
+}
+
+test "generic xml trivia preserves edited save" {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<root>\r\n\t<!-- keep -->\r\n\t<row id='a'>before<unknown/>after</row>\r\n</root>\r\n"
+    let doc = GenericXml.parse(std.bytes.of_str(source)) ?? GenericXml {}
+    assert doc.preserves_trivia()
+    assert doc.lossy.is_empty()
+    assert doc.serialize() == source
+    doc.root.children[0].set_attr("id", "b")
+    assert doc.serialize() == source.replace("id='a'", "id='b'")
+    // Delete the row: its attached comment stays in
+    // place (trivia rule), layout otherwise untouched.
+    doc.root.children = []
+    let rendered = doc.serialize()
+    assert rendered.contains("<!-- keep -->")
+    assert (GenericXml.parse_str(rendered) ?? GenericXml {}).root == doc.root
+}
+
+test "generic xml trivia utf16 and fallback" {
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16(
+        "<root><!-- c --><a x=\"1\"/></root>",
+    ) {
+        bytes.push((unit % 256).to_u8())
+        bytes.push((unit / 256).to_u8())
+    }
+    let doc = GenericXml.parse(bytes) ?? GenericXml {}
+    assert doc.preserves_trivia()
+    assert doc.lossy.is_empty()
+    assert doc.serialize_bytes() == bytes
+    doc.root.children[0].set_attr("x", "2")
+    let edited = doc.serialize_bytes()
+    assert edited[0] == 0xFF && edited[1] == 0xFE
+    let back = GenericXml.parse(edited) ?? GenericXml {}
+    assert back.root.children[0].attr("x") == .Some("2")
+    assert back.serialize().contains("<!-- c -->")
+
+    // Forgiving-loader shape: Rust parses it, trivia
+    // refuses it, canonical serializer + the old warnings.
+    // Blood's xml scanner rejects `--` in comments
+    // outright (xml slice difference, same as the
+    // adb/formats ports), so it does not parse here.
+    assert GenericXml.parse_str("<!-- a -- b --><root/>") is .None
+    // Text-mode parse keeps the user's exact text.
+    let detailed = GenericXml.parse_str_detailed(
+        "<root><!-- mine --><a/></root>",
+    )?
+    assert detailed.preserves_trivia()
+    assert detailed.lossy.is_empty()
+    assert detailed.serialize() == "<root><!-- mine --><a/></root>"
+}
+
+priv fn pak_row(pak: Option<str>, inner: str, size: u64) -> IndexedFile {
+    IndexedFile.from_parts(pak, "src", inner, size, .None)
+}
+
+test "texture set rows collapse parts per source" {
+    let pak_a = "Data/Textures.pak"
+    let pak_b = "Data/Other.pak"
+    let entries: Vec<IndexedFile> = [
+        pak_row(.Some(pak_a.clone()), "tex/x.dds.2", 400),
+        pak_row(.Some(pak_a.clone()), "tex/x.dds", 100),
+        pak_row(.Some(pak_a.clone()), "tex/x.dds.1", 200),
+        pak_row(.Some(pak_a.clone()), "tex/x.dds.a", 50),
+        // Same inner in another pak: a different texture.
+        pak_row(.Some(pak_b), "tex/x.dds", 100),
+        pak_row(.Some(pak_a), "tex/y_dif.tif", 999),
+    ]
+    let all: Vec<u64> = [0, 1, 2, 3, 4, 5]
+    let rows = texture_set_rows(entries, all)
+    assert rows.len() == 3
+    // Main is the representative even when a part came first.
+    assert rows[0].representative == 1
+    assert rows[0].total_size == 750 && rows[0].parts == 4
+    assert rows[1].representative == 4
+    assert rows[2].representative == 5
+    // A search matching only one part still yields the set row.
+    let one: Vec<u64> = [2]
+    let single = texture_set_rows(entries, one)
+    assert single.len() == 1
+    assert single[0].representative == 2
+}
+
+test "find texture set prefers loose then last pak" {
+    let pak_a = "Data/A.pak"
+    let pak_b = "Data/B.pak"
+    let entries: Vec<IndexedFile> = [
+        pak_row(.Some(pak_a.clone()), "tex/x.dds", 10),
+        pak_row(.Some(pak_a.clone()), "tex/x.dds.1", 10),
+        pak_row(.Some(pak_b.clone()), "TEX/X.DDS", 10),
+        pak_row(.Some(pak_b.clone()), "TEX/X.DDS.1", 10),
+        IndexedFile.from_parts(
+            .None,
+            "src",
+            "other/x.dds",
+            10,
+            .Some("mod/Data/other/x.dds"),
+        ),
+    ]
+    // Last pak main wins when no loose override exists.
+    let set = find_texture_set(entries, "tex/x.dds")
+    assert set.len() == 2
+    assert set[0].inner == "TEX/X.DDS"
+    // Loose override beats paks; other folder never matches.
+    entries.push(IndexedFile.from_parts(
+        .None,
+        "src",
+        "tex/x.dds",
+        10,
+        .Some("mod/Data/tex/x.dds"),
+    ))
+    let loose_set = find_texture_set(entries, "tex/x.dds.2")
+    assert loose_set.len() == 1
+    assert loose_set[0].loose is .Some(_)
+    assert find_texture_set(entries, "tex/missing.dds").is_empty()
+    // Raster namesake matches by stem.
+    let raster: Vec<IndexedFile> = [IndexedFile.from_parts(
+        .None,
+        "src",
+        "tex/y.tif",
+        10,
+        .Some("mod/Data/tex/y.tif"),
+    )]
+    assert find_texture_set(raster, "tex/y.dds").len() == 1
+}
+
+test "texture sets group filtered rows once" {
+    let pak = "Data/Textures.pak"
+    let entries: Vec<IndexedFile> = [
+        pak_row(.Some(pak.clone()), "tex/x.dds.1", 10),
+        pak_row(.Some(pak.clone()), "tex/y.dds", 10),
+        pak_row(.Some(pak.clone()), "tex/x.dds", 10),
+        pak_row(.Some(pak.clone()), "tex/x.dds.a", 10),
+        pak_row(.Some(pak.clone()), "tex/z.tif", 10),
+    ]
+    let all: Vec<u64> = [0, 1, 2, 3, 4]
+    let sets = texture_sets(entries, all)
+    assert sets.len() == 3
+    assert sets[0].len() == 3
+    assert sets[1].len() == 1
+    assert sets[2][0].inner == "tex/z.tif"
+    // Same-set highlight mapping.
+    assert same_texture_set(entries[0], entries[2])
+    assert !same_texture_set(entries[0], entries[1])
+}
+
+test "held rows and prefix reads" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        // Held bytes are the read fallback when the folder
+        // is gone; disk wins when present.
+        let held = IndexedFile.from_held(
+            "Data/Tables.pak",
+            "Libs/Tables/perk.xml",
+            std.bytes.of_str("<database/>"),
+        )
+        assert held.size == 11
+        assert read_indexed(held)? == std.bytes.of_str("<database/>")
+        assert read_indexed_prefix(held, 4)? == std.bytes.of_str("<dat")
+        assert read_indexed_prefix(held, 999)? ==
+            std.bytes.of_str("<database/>")
+        // No source at all: named error, never silent empty.
+        let orphan = loose_row("x.xml")
+        let no_source: Result<Vec<u8>, modforge_parse.error.Error> =
+            try read_indexed(orphan)
+        match no_source {
+            .Err(e) => assert e.display().contains("no source for x.xml"),
+            .Ok(_) => assert false,
+        }
+        // Loose prefix read pages without the whole file.
+        write_text("/files-prefix/loose.bin", "0123456789")?
+        let loose = IndexedFile.from_parts(
+            .None,
+            "loose",
+            "loose.bin",
+            10,
+            .Some("/files-prefix/loose.bin"),
+        )
+        assert read_indexed_prefix(loose, 3)? == std.bytes.of_str("012")
+        assert read_indexed(loose)? == std.bytes.of_str("0123456789")
+        // Location / path matching / xml-like.
+        assert loose.location() == "/files-prefix/loose.bin"
+        assert loose.location_eq("/files-prefix/loose.bin")
+        assert !loose.location_eq("/files-prefix/other.bin")
+        let pak_entry = IndexedFile.from_parts(
+            .Some("Data/Tables.pak"),
+            "Data/Tables.pak",
+            "Libs/Tables/perk.xml",
+            11,
+            .None,
+        )
+        let located = IndexedFile.from_parts(
+            .Some("Data/Tables.pak"),
+            "Data/Tables.pak",
+            "Libs/Tables/perk.xml",
+            11,
+            .None,
+        )
+        assert located.location() == "Data/Tables.pak:Libs/Tables/perk.xml"
+        assert located.location_eq("Data/Tables.pak:Libs/Tables/perk.xml")
+        assert !located.location_eq("Data/Tables.pak:Libs/Tables/other.xml")
+        assert located.same_location(pak_entry)
+        assert located.is_xml_like()
+        assert located.matches_path("PERK")
+        assert located.matches_path("tables.pak")
+        assert !located.matches_path("zzz")
+        assert located.matches_path("")
+    }
+}
+
+test "part kind classification and ranks" {
+    // TEX SEAM parity with `tex::set::part_kind`.
+    assert modforge_parse.tex.set.part_kind("x.dds") == .Some(("x.dds", modforge_parse.tex.set.PartKind.Main))
+    assert modforge_parse.tex.set.part_kind("x.dds.a") == .Some(("x.dds", modforge_parse.tex.set.PartKind.AlphaMain))
+    assert modforge_parse.tex.set.part_kind("x.dds.1") == .Some(("x.dds", modforge_parse.tex.set.PartKind.Colour(1)))
+    assert modforge_parse.tex.set.part_kind("x.dds.12a") == .Some(("x.dds", modforge_parse.tex.set.PartKind.Alpha(12)))
+    assert modforge_parse.tex.set.part_kind("x.dds.0") ==
+        .Some(("x.dds", modforge_parse.tex.set.PartKind.Inert { alpha: false }))
+    assert modforge_parse.tex.set.part_kind("x.dds.01") ==
+        .Some(("x.dds", modforge_parse.tex.set.PartKind.Inert { alpha: false }))
+    assert modforge_parse.tex.set.part_kind("x.dds.64") ==
+        .Some(("x.dds", modforge_parse.tex.set.PartKind.Inert { alpha: false }))
+    assert modforge_parse.tex.set.part_kind("x.dds.0a") ==
+        .Some(("x.dds", modforge_parse.tex.set.PartKind.Inert { alpha: true }))
+    assert modforge_parse.tex.set.part_kind("x.png") is .None
+    assert modforge_parse.tex.set.PartKind.Main.rank() == (0, 0)
+    assert modforge_parse.tex.set.PartKind.Colour(2).rank() == (1, 2)
+    assert modforge_parse.tex.set.PartKind.AlphaMain.rank() == (2, 0)
+    assert modforge_parse.tex.set.PartKind.Alpha(2).rank() == (3, 2)
+    assert modforge_parse.tex.set.PartKind.Inert { alpha: true }.rank() == (4, 0)
+}
+
+test "unreadable pak counted skipped" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        write_text("/files-bad-pak/Data/Broken.pak", "not a zip")?
+        write_text("/files-bad-pak/Data/loose.xml", "<x/>")?
+        let (index, skipped) = collect_file_index("/files-bad-pak")
+        assert skipped == 1
+        assert find_inner(index, "loose.xml") is .Some(_)
+    }
+}

@@ -1,0 +1,887 @@
+/// RAR container reader, written for the Blood port of
+/// ModForge's `archive` module (Rust used UnRAR through
+/// a subprocess seam; Blood has no RAR package). Pure
+/// Blood, no capabilities: the caller hands over the
+/// whole archive bytes, lists entries, then extracts
+/// entry by entry through its own guards, exactly the
+/// `sevenz` shape.
+///
+/// Coverage: RAR4 (`Rar!` + `1A 07 00`) and RAR5
+/// (`1A 07 01 00`) headers — main/file/service/end and
+/// RAR5 encryption headers, header CRC verification
+/// (RAR4 low-half CRC32, RAR5 full CRC32), RAR4 encoded
+/// unicode names, RAR5 UTF-8 names, extra records
+/// (encryption and redirection are read; the rest are
+/// skipped by size), split/solid/encrypted flags, and
+/// stored (method 0) extraction with file CRC32
+/// verification. That is the whole of what listing
+/// needs and the only extraction that needs no
+/// decompression algorithm.
+///
+/// Compressed entries (methods 1..5, the actual RAR
+/// algorithm) list fine and refuse at `extract` with a
+/// typed `Unsupported` naming the method — never a fake
+/// extraction. Encrypted file data and encrypted
+/// headers refuse by name the same way (no password API
+/// here; the archive layer's subprocess seam remains
+/// the route for those). Entries split across volumes
+/// list from the volume at hand and refuse extraction
+/// naming the multi-volume shape.
+///
+/// Safety: every count/size from a header is checked
+/// against the bytes actually present before use, and
+/// extraction output is capped by the caller. A lying
+/// header gains nothing: sizes and CRCs are verified
+/// on the real bytes. The signature must be at offset
+/// 0 (self-extracting stubs are not searched for; the
+/// archive layer sniffs magic at offset 0 too).
+namespace modforge_parse.archive.rar
+
+/// Why a RAR archive was refused. `display()` is the
+/// text the archive slice wraps as
+/// `Cannot read RAR archive: …`.
+@derive(Eq, Show)
+pub enum RarError {
+    /// Not a RAR file, or a header shape this reader
+    /// cannot make sense of. Message says which.
+    Malformed { message: str },
+    /// Archive ends before a header or an entry's
+    /// packed data does.
+    Truncated { message: str },
+    /// A feature with no Blood decoder: compression
+    /// method, encryption, multi-volume split.
+    /// Message names it.
+    Unsupported { message: str },
+    /// CRC32 mismatch: header or file data.
+    CrcMismatch { what: str },
+    /// Declared/decoded size over the caller's cap, or
+    /// packed/unpacked sizes disagreeing for a stored
+    /// entry.
+    SizeMismatch { message: str },
+}
+
+pub fn RarError.display(e: RarError) -> str {
+    match e {
+        .Malformed { message } => message.clone(),
+        .Truncated { message } => message.clone(),
+        .Unsupported { message } => message.clone(),
+        .CrcMismatch { what } => "CRC mismatch in ${what}",
+        .SizeMismatch { message } => message.clone(),
+    }
+}
+
+priv fn malformed(move message: str) -> RarError {
+    .Malformed { message }
+}
+
+priv fn truncated(move message: str) -> RarError {
+    .Truncated { message }
+}
+
+priv fn unsupported(move message: str) -> RarError {
+    .Unsupported { message }
+}
+
+/// Compression method names, RAR4 `0x30..0x35` and
+/// RAR5 `0..5` normalized to the same numbers.
+pub fn method_name(method: u64) -> str {
+    match method {
+        0 => "store",
+        1 => "fastest",
+        2 => "fast",
+        3 => "normal",
+        4 => "good",
+        5 => "best",
+        _ => "method ${method}",
+    }
+}
+
+/// One listed entry.
+@derive(Eq, Show)
+pub struct Entry {
+    /// Entry name with `/` separators (RAR4 backslash
+    /// separators are normalized, as UnRAR presents
+    /// them); directories carry a trailing `/`.
+    pub name: str,
+    /// Declared unpacked size. When the header does
+    /// not declare one (RAR5 unknown-size flag),
+    /// `size_known` is false and this is the packed
+    /// size, a lower bound.
+    pub size: u64 = 0,
+    pub size_known: bool = true,
+    /// Packed bytes this entry occupies in this volume.
+    pub packed_size: u64 = 0,
+    /// Compression method 0 (store) .. 5 (best).
+    pub method: u64 = 0,
+    pub is_directory: bool = false,
+    /// Symlink (unix mode in attributes, or a RAR5
+    /// redirection record). Extractors skip these;
+    /// `extract` returns the stored target bytes for
+    /// RAR4, empty for RAR5 (target in `link_target`).
+    pub is_symlink: bool = false,
+    /// Hard link (RAR5 redirection record). Extractors
+    /// skip these too.
+    pub is_hardlink: bool = false,
+    /// Redirection target name (RAR5), when present.
+    pub link_target: Option<str> = .None,
+    /// File data is encrypted (RAR4 password flag /
+    /// RAR5 encryption extra record).
+    pub is_encrypted: bool = false,
+    /// Entry continues from the previous volume /
+    /// into the next volume.
+    pub split_before: bool = false,
+    pub split_after: bool = false,
+    /// Solid archive entry (dictionary shared with
+    /// previous entries; irrelevant for stored data).
+    pub is_solid: bool = false,
+    /// Raw attributes (unix mode on Unix hosts, DOS
+    /// attributes on Windows hosts). 0 when absent.
+    pub attributes: u64 = 0,
+    /// File CRC32 when the header carries one
+    /// (RAR4 always, RAR5 optionally).
+    pub crc32: Option<u32> = .None,
+    /// Byte range of the packed data in the archive.
+    priv data_offset: u64 = 0,
+}
+
+/// A parsed archive: entry list plus the format
+/// version. Packed bytes stay with the caller;
+/// `extract` takes the same archive bytes `parse` saw.
+pub struct Archive {
+    pub entries: Vec<Entry> = [],
+    /// 4 or 5.
+    pub version: u64 = 0,
+    /// Archive is one volume of a multi-volume set
+    /// (main/end header flags), whether or not any
+    /// entry is split.
+    pub is_volume: bool = false,
+    pub is_solid: bool = false,
+}
+
+priv const MAX_ENTRIES: u64 = 1_000_000
+/// Header size cap (RAR5 vint headers; RAR4 headers
+/// are u16-sized). Names live in headers, so this also
+/// bounds one name.
+priv const MAX_HEADER_SIZE: u64 = 64 * 1024 * 1024
+
+/// Parse the container: signature, then block headers
+/// until the end header or the bytes run out cleanly
+/// at a block boundary. Decodes nothing; compressed
+/// and encrypted entries list fine and only refuse at
+/// `extract`. Encrypted headers refuse here, by name,
+/// because there is nothing to list without them.
+pub fn parse(data: [u8]) -> Archive fails { RarError } {
+    if data.len() < 7 {
+        fail truncated("RAR archive is truncated (shorter than the signature)")
+    }
+    let sig4: [u8] = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]
+    if bytes_eq(data[..7], sig4) {
+        return parse_rar4(data)?
+    }
+    if data.len() >= 8 {
+        let sig5: [u8] = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00]
+        if bytes_eq(data[..8], sig5) {
+            return parse_rar5(data)?
+        }
+    }
+    fail unsupported(
+        "unsupported RAR signature (not RAR4 or RAR5)",
+    )
+}
+
+/// Extract one entry's bytes. Only stored entries
+/// decode; anything else is a typed `Unsupported`
+/// naming the method/encryption/split. Directories
+/// return empty bytes. `max_out` caps the entry; the
+/// file CRC32 is verified when the header carries one.
+pub fn Archive.extract(
+    archive: Archive,
+    data: [u8],
+    index: u64,
+    max_out: u64,
+) -> Vec<u8> fails { RarError } {
+    if index >= archive.entries.len() {
+        fail malformed("RAR entry index ${index} is out of range")
+    }
+    let entry = archive.entries[index]
+    if entry.is_directory {
+        return []
+    }
+    archive.check_extractable(index)?
+    // Stored data is the plaintext, so an undeclared
+    // unpacked size (RAR5 unknown-size flag, where
+    // `size` already carries the packed size) is exact.
+    if entry.packed_size != entry.size {
+        fail .SizeMismatch {
+            message: "stored RAR entry ${entry.name} declares ${entry.size} unpacked bytes but ${entry.packed_size} packed bytes",
+        }
+    }
+    if entry.size > max_out {
+        fail .SizeMismatch {
+            message: "RAR entry ${entry.name} expands beyond the allowed size",
+        }
+    }
+    let end = checked_add(entry.data_offset, entry.packed_size)?
+    if end > data.len() {
+        fail truncated(
+            "RAR archive is truncated (entry ${entry.name} data overruns the file)",
+        )
+    }
+    let out = data[entry.data_offset..end].to_vec()
+    if entry.crc32 is .Some(crc) && std.hash.crc32(out) != crc {
+        fail .CrcMismatch { what: "RAR entry ${entry.name}" }
+    }
+    out
+}
+
+/// Refuse, by name, an entry `extract` cannot decode
+/// (encrypted, split across volumes, compressed), so
+/// callers can preflight a whole archive before
+/// writing anything. Directories always pass.
+pub fn Archive.check_extractable(
+    archive: Archive,
+    index: u64,
+) -> () fails { RarError } {
+    if index >= archive.entries.len() {
+        fail malformed("RAR entry index ${index} is out of range")
+    }
+    let entry = archive.entries[index]
+    if entry.is_directory {
+        return
+    }
+    if entry.is_encrypted {
+        fail unsupported(
+            "RAR entry ${entry.name} is encrypted (no RAR decryption in the Blood port)",
+        )
+    }
+    if entry.split_before || entry.split_after {
+        fail unsupported(
+            "RAR entry ${entry.name} is split across volumes (multi-volume RAR extraction is not available in the Blood port)",
+        )
+    }
+    if entry.method != 0 {
+        fail unsupported(
+            "RAR entry ${entry.name} uses compression method ${entry.method} (${method_name(entry.method)}); only stored entries extract in the Blood port (no RAR decompression decoder)",
+        )
+    }
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn checked_add(a: u64, b: u64) -> u64 fails { RarError } {
+    if b > std.u64.MAX - a {
+        fail malformed("RAR size field overflows")
+    }
+    a + b
+}
+
+priv fn read_u16(bytes: [u8], at: u64) -> u16 {
+    bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)
+}
+
+priv fn read_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+/// Unix mode type bits say symlink / non-regular.
+/// Type 0 = unknown (Windows-created) stays regular.
+priv fn mode_is_symlink(mode: u64) -> bool {
+    mode & 0o170000 == 0o120000
+}
+
+priv fn mode_is_directory(mode: u64) -> bool {
+    mode & 0o170000 == 0o040000
+}
+
+/// Directory names in the census carry a trailing
+/// slash, zip/7z style.
+priv fn dir_name(name: str) -> str {
+    if name.ends_with("/") {
+        name
+    } else {
+        "${name}/"
+    }
+}
+
+// ── RAR4 ──────────────────────────────────────────────
+//
+// Block: HEAD_CRC u16, HEAD_TYPE u8, HEAD_FLAGS u16,
+// HEAD_SIZE u16, [ADD_SIZE u32 when flags & 0x8000],
+// type fields, then ADD_SIZE data bytes. The signature
+// is the mark block (type 0x72). Types: 0x73 main,
+// 0x74 file, 0x7a subblock, 0x7b end; the rest are
+// old-format comment/auth/recovery blocks, skipped by
+// size. HEAD_CRC is the low half of the CRC32 of the
+// header bytes from HEAD_TYPE to the header end.
+
+priv fn parse_rar4(data: [u8]) -> Archive fails { RarError } {
+    let archive = Archive { version: 4 }
+    let at: u64 = 7
+    let seen_main = false
+    while at < data.len() {
+        if data.len() - at < 7 {
+            fail truncated("RAR archive is truncated (partial block header)")
+        }
+        let head_crc = read_u16(data, at)
+        let head_type = data[at + 2]
+        let head_flags = read_u16(data, at + 3).to_u64()
+        let head_size = read_u16(data, at + 5).to_u64()
+        if head_size < 7 {
+            fail malformed(
+                "RAR block header size ${head_size} is smaller than a block header",
+            )
+        }
+        let head_end = checked_add(at, head_size)?
+        if head_end > data.len() {
+            fail truncated("RAR archive is truncated (block header overruns the file)")
+        }
+        if (std.hash.crc32(data[at + 2..head_end]) & 0xffff).to_u16()
+            != head_crc
+        {
+            fail .CrcMismatch { what: "RAR block header" }
+        }
+        let add_size: u64 = 0
+        if head_flags & 0x8000 != 0 {
+            if head_size < 11 {
+                fail malformed("RAR block header is too small for its data size")
+            }
+            add_size = read_u32(data, at + 7).to_u64()
+        }
+        let data_end = checked_add(head_end, add_size)?
+        match head_type {
+            0x73 => {
+                // Main header. Encrypted block headers
+                // mean everything after this is
+                // ciphertext: refuse by name.
+                if head_flags & 0x0080 != 0 {
+                    fail unsupported(
+                        "RAR archive has encrypted headers (no RAR decryption in the Blood port)",
+                    )
+                }
+                seen_main = true
+                archive.is_volume = head_flags & 0x0001 != 0
+                archive.is_solid = head_flags & 0x0008 != 0
+            }
+            0x74 => {
+                let entry = parse_rar4_file(
+                    data,
+                    at,
+                    head_flags,
+                    head_size,
+                    add_size,
+                    archive.is_solid,
+                )?
+                if archive.entries.len() >= MAX_ENTRIES {
+                    fail malformed("RAR archive has implausibly many entries")
+                }
+                archive.entries.push(entry)
+                // A split-after entry is the last thing
+                // in this volume; its data continues in
+                // the next one, so there are no further
+                // headers to read here even when the
+                // packed bytes present run past the end
+                // of this file.
+                if archive.entries[archive.entries.len() - 1].split_after {
+                    return archive
+                }
+            }
+            0x7b => {
+                // End block; flag 0x0001 = more volumes.
+                if head_flags & 0x0001 != 0 {
+                    archive.is_volume = true
+                }
+                return archive
+            }
+            _ => {
+                // Comment/auth/recovery/subblock and any
+                // unknown block: skipped by size below.
+            }
+        }
+        if data_end > data.len() {
+            fail truncated("RAR archive is truncated (block data overruns the file)")
+        }
+        at = data_end
+    }
+    if !seen_main && archive.entries.is_empty() {
+        fail truncated("RAR archive is truncated (no main header)")
+    }
+    archive
+}
+
+/// One FILE_HEAD (type 0x74). Fixed fields after the
+/// common block header and ADD_SIZE (= packed size):
+/// UNP_SIZE u32, HOST_OS u8, FILE_CRC u32, FTIME u32,
+/// UNP_VER u8, METHOD u8, NAME_SIZE u16, ATTR u32,
+/// [HIGH_PACK_SIZE + HIGH_UNP_SIZE u32s], name,
+/// [salt 8], [ext time]. Header size is 32 + name +
+/// optional fields.
+priv fn parse_rar4_file(
+    data: [u8],
+    at: u64,
+    head_flags: u64,
+    head_size: u64,
+    add_size: u64,
+    archive_solid: bool,
+) -> Entry fails { RarError } {
+    if head_flags & 0x8000 == 0 || head_size < 32 {
+        fail malformed("RAR file header is too small (${head_size} bytes)")
+    }
+    let packed = add_size
+    let unpacked = read_u32(data, at + 11).to_u64()
+    let host_os = data[at + 15].to_u64()
+    let file_crc = read_u32(data, at + 16)
+    let method_raw = data[at + 25].to_u64()
+    let name_size = read_u16(data, at + 26).to_u64()
+    let attr = read_u32(data, at + 28).to_u64()
+    let fields_end: u64 = 32
+    let packed_full = packed
+    let unpacked_full = unpacked
+    if head_flags & 0x0100 != 0 {
+        // LHD_LARGE: high halves of both sizes.
+        if head_size < fields_end + 8 {
+            fail malformed("RAR file header is too small for 64-bit sizes")
+        }
+        packed_full = packed
+            | (read_u32(data, at + fields_end).to_u64() << 32)
+        unpacked_full = unpacked
+            | (read_u32(data, at + fields_end + 4).to_u64() << 32)
+        fields_end += 8
+    }
+    if fields_end + name_size > head_size {
+        fail malformed("RAR file name overruns its header")
+    }
+    let name_at = at + fields_end
+    let name = decode_rar4_name(
+        data[name_at..name_at + name_size],
+        head_flags & 0x0200 != 0,
+    )?
+    let method = if method_raw >= 0x30 && method_raw <= 0x35 {
+        method_raw - 0x30
+    } else {
+        fail malformed("RAR entry ${name} has unknown compression method ${method_raw}")
+    }
+    // Dictionary-size bits 0x00e0 == 7 marks a
+    // directory; a trailing separator or a unix
+    // directory mode says the same.
+    let is_directory = head_flags & 0x00e0 == 0x00e0
+        || name.ends_with("/")
+        || (host_os == 3 && mode_is_directory(attr))
+    Entry {
+        name: if is_directory { dir_name(name) } else { name },
+        size: unpacked_full,
+        size_known: true,
+        packed_size: packed_full,
+        method,
+        is_directory,
+        // file_attr is a unix mode on Unix hosts (3),
+        // DOS attributes on Windows hosts; the reparse
+        // bit only counts with no unix type bits (else
+        // it is the setgid bit of a regular file).
+        is_symlink: (host_os == 3 && mode_is_symlink(attr))
+            || ((attr & 0o170000 == 0) && (attr & 0x400 != 0)),
+        is_hardlink: false,
+        link_target: .None,
+        is_encrypted: head_flags & 0x0004 != 0,
+        split_before: head_flags & 0x0001 != 0,
+        split_after: head_flags & 0x0002 != 0,
+        is_solid: archive_solid || head_flags & 0x0010 != 0,
+        attributes: attr,
+        crc32: .Some(file_crc),
+        data_offset: at + head_size,
+    }
+}
+
+/// RAR4 name: backslash separators normalized to `/`.
+/// With LHD_UNICODE the name field is an ASCII
+/// stand-in, a NUL, then the encoded-unicode form
+/// (high byte + flag groups); without it the bytes are
+/// the name in the archiver's codepage, decoded lossily
+/// (UnRAR does the same on a UTF-8 host).
+priv fn decode_rar4_name(
+    raw: [u8],
+    unicode: bool,
+) -> str fails { RarError } {
+    if !unicode {
+        return std.text.from_utf8_lossy(raw).replace("\\", "/")
+    }
+    let nul: Option<u64> = .None
+    for i in 0..raw.len() {
+        if raw[i] == 0 {
+            nul = .Some(i)
+            break
+        }
+    }
+    let plain_end = nul ?? fail malformed(
+        "RAR unicode file name has no ASCII part separator",
+    )
+    let plain = raw[..plain_end]
+    let enc = raw[plain_end + 1..]
+    if enc.is_empty() {
+        fail malformed("RAR unicode file name is empty after the separator")
+    }
+    let high_byte = enc[0].to_u32()
+    let out = ""
+    let enc_at: u64 = 1
+    let plain_at: u64 = 0
+    let flags: u64 = 0
+    let flag_bits: u64 = 0
+    while enc_at < enc.len() {
+        if flag_bits == 0 {
+            flags = enc[enc_at].to_u64()
+            enc_at += 1
+            flag_bits = 8
+            if enc_at >= enc.len() {
+                break
+            }
+        }
+        flag_bits -= 2
+        let kind = (flags >> flag_bits) & 3
+        if kind == 0 {
+            out.push_scalar(enc[enc_at].to_u32())
+            enc_at += 1
+            plain_at += 1
+        } else if kind == 1 {
+            out.push_scalar(enc[enc_at].to_u32() | (high_byte << 8))
+            enc_at += 1
+            plain_at += 1
+        } else if kind == 2 {
+            if enc_at + 1 >= enc.len() {
+                fail malformed("RAR unicode file name is truncated")
+            }
+            out.push_scalar(
+                enc[enc_at].to_u32()
+                    | (enc[enc_at + 1].to_u32() << 8),
+            )
+            enc_at += 2
+            plain_at += 1
+        } else {
+            let length = enc[enc_at].to_u64()
+            enc_at += 1
+            if length & 0x80 != 0 {
+                if enc_at >= enc.len() {
+                    fail malformed("RAR unicode file name is truncated")
+                }
+                let corr = enc[enc_at].to_u64()
+                enc_at += 1
+                for _ in 0..(length & 0x7f) + 2 {
+                    if plain_at >= plain.len() {
+                        fail malformed(
+                            "RAR unicode file name copy run overruns the ASCII part",
+                        )
+                    }
+                    let byte = (plain[plain_at].to_u64() + corr) & 0xff
+                    out.push_scalar(byte.to_u32() | (high_byte << 8))
+                    plain_at += 1
+                }
+            } else {
+                for _ in 0..length + 2 {
+                    if plain_at >= plain.len() {
+                        fail malformed(
+                            "RAR unicode file name copy run overruns the ASCII part",
+                        )
+                    }
+                    out.push_scalar(plain[plain_at].to_u32())
+                    plain_at += 1
+                }
+            }
+        }
+    }
+    out.replace("\\", "/")
+}
+
+// ── RAR5 ──────────────────────────────────────────────
+//
+// Header: CRC32 u32, header size vint (bytes from the
+// header type field to the end of the extra area),
+// header type vint, header flags vint, [extra area
+// size vint], [data size vint], type fields, extra
+// area, data area. Header flags: 0x0001 extra area,
+// 0x0002 data area, 0x0008 split before, 0x0010 split
+// after. Types: 1 main, 2 file, 3 service, 4 archive
+// encryption, 5 end. The CRC covers the header size
+// field through the extra area.
+
+priv struct Reader {
+    bytes: Vec<u8> = [],
+    at: u64 = 0,
+    end: u64 = 0,
+}
+
+priv fn Reader.remaining(r: Reader) -> u64 {
+    if r.at >= r.end { 0 } else { r.end - r.at }
+}
+
+priv fn Reader.u8(mut r: Reader) -> u8 fails { RarError } {
+    if r.at >= r.end {
+        fail truncated("RAR header is truncated")
+    }
+    let byte = r.bytes[r.at]
+    r.at += 1
+    byte
+}
+
+priv fn Reader.bytes(mut r: Reader, n: u64) -> Vec<u8> fails { RarError } {
+    if n > r.remaining() {
+        fail truncated("RAR header is truncated")
+    }
+    let out = r.bytes[r.at..r.at + n].to_vec()
+    r.at += n
+    out
+}
+
+/// Variable-length integer: 7 bits per byte,
+/// little-endian groups, high bit continues. At most
+/// 10 bytes for a u64, and the last byte may only
+/// carry the one bit that fits.
+priv fn Reader.vint(mut r: Reader) -> u64 fails { RarError } {
+    let value: u64 = 0
+    for i in 0..10 {
+        let byte = r.u8()?
+        let low = (byte & 0x7f).to_u64()
+        if i == 9 && low > 1 {
+            fail malformed("RAR variable-length integer overflows 64 bits")
+        }
+        value |= low << (7 * i)
+        if byte & 0x80 == 0 {
+            return value
+        }
+    }
+    fail malformed("RAR variable-length integer is longer than 10 bytes")
+}
+
+/// A vint at a raw offset: `(value, bytes consumed)`.
+priv fn read_vint(
+    data: [u8],
+    at: u64,
+) -> (u64, u64) fails { RarError } {
+    let take = if data.len() - at < 10 { data.len() - at } else { 10 }
+    let r = Reader {
+        bytes: data[at..at + take].to_vec(),
+        at: 0,
+        end: take,
+    }
+    let value = r.vint()?
+    (value, r.at)
+}
+
+priv fn parse_rar5(data: [u8]) -> Archive fails { RarError } {
+    let archive = Archive { version: 5 }
+    let at: u64 = 8
+    let seen_main = false
+    while at < data.len() {
+        if data.len() - at < 5 {
+            fail truncated("RAR archive is truncated (partial header)")
+        }
+        let head_crc = read_u32(data, at)
+        // Header size vint, read raw so the CRC range
+        // (size field through extra area) is exact.
+        let (head_size, size_len) = read_vint(data, at + 4)?
+        if head_size > MAX_HEADER_SIZE {
+            fail malformed(
+                "RAR header is implausibly large (${head_size} bytes)",
+            )
+        }
+        let fields_at = at + 4 + size_len
+        let head_end = checked_add(fields_at, head_size)?
+        if head_end > data.len() {
+            fail truncated("RAR archive is truncated (header overruns the file)")
+        }
+        if std.hash.crc32(data[at + 4..head_end]) != head_crc {
+            fail .CrcMismatch { what: "RAR header" }
+        }
+        // Reader over this header only; offsets inside
+        // it are header-relative.
+        let r = Reader {
+            bytes: data[fields_at..head_end].to_vec(),
+            at: 0,
+            end: head_size,
+        }
+        let head_type = r.vint()?
+        let head_flags = r.vint()?
+        let extra_size: u64 = 0
+        if head_flags & 0x0001 != 0 {
+            extra_size = r.vint()?
+        }
+        let data_size: u64 = 0
+        let has_data = head_flags & 0x0002 != 0
+        if has_data {
+            data_size = r.vint()?
+        }
+        if extra_size > head_size - r.at {
+            fail malformed("RAR extra area overruns its header")
+        }
+        let fields_end = head_size - extra_size
+        let data_end = checked_add(head_end, data_size)?
+        match head_type {
+            1 => {
+                let main_flags = r.vint()?
+                seen_main = true
+                archive.is_volume = main_flags & 0x0001 != 0
+                archive.is_solid = main_flags & 0x0004 != 0
+            }
+            2 => {
+                let entry = parse_rar5_file(
+                    mut r,
+                    fields_end,
+                    head_end,
+                    data_size,
+                    head_flags,
+                    archive.is_solid,
+                )?
+                if archive.entries.len() >= MAX_ENTRIES {
+                    fail malformed("RAR archive has implausibly many entries")
+                }
+                archive.entries.push(entry)
+                if archive.entries[archive.entries.len() - 1].split_after {
+                    return archive
+                }
+            }
+            3 => {
+                // Service header (comment, recovery
+                // record, …): same field shape as a
+                // file header, not a census entry.
+            }
+            4 => {
+                fail unsupported(
+                    "RAR archive has encrypted headers (no RAR decryption in the Blood port)",
+                )
+            }
+            5 => {
+                let end_flags = r.vint()?
+                if end_flags & 0x0001 != 0 {
+                    archive.is_volume = true
+                }
+                return archive
+            }
+            _ => {
+                // Unknown header type: skipped by size
+                // (the header flags say whether a data
+                // area follows, already accounted).
+            }
+        }
+        if data_end > data.len() {
+            fail truncated("RAR archive is truncated (entry data overruns the file)")
+        }
+        at = data_end
+    }
+    if !seen_main && archive.entries.is_empty() {
+        fail truncated("RAR archive is truncated (no main header)")
+    }
+    archive
+}
+
+/// One file header (type 2). Fields: file flags vint
+/// (0x0001 directory, 0x0002 mtime present, 0x0004
+/// CRC present, 0x0008 unpacked size unknown),
+/// [unpacked size vint], attributes vint, [mtime u32],
+/// [data CRC32 u32], compression info vint (version
+/// bits 0..5, solid bit 6, method bits 7..9), host OS
+/// vint, name length vint, name, then the extra area.
+priv fn parse_rar5_file(
+    mut r: Reader,
+    fields_end: u64,
+    head_end: u64,
+    data_size: u64,
+    head_flags: u64,
+    archive_solid: bool,
+) -> Entry fails { RarError } {
+    let file_flags = r.vint()?
+    let size_known = file_flags & 0x0008 == 0
+    let size = if size_known { r.vint()? } else { data_size }
+    let attr = r.vint()?
+    if file_flags & 0x0002 != 0 {
+        let _mtime = r.bytes(4)?
+    }
+    let crc: Option<u32> = .None
+    if file_flags & 0x0004 != 0 {
+        let raw = r.bytes(4)?
+        crc = .Some(read_u32(raw, 0))
+    }
+    let comp = r.vint()?
+    let method = (comp >> 7) & 0x7
+    let _host_os = r.vint()?
+    let name_len = r.vint()?
+    if name_len > fields_end - r.at {
+        fail malformed("RAR file name overruns its header")
+    }
+    let name_bytes = r.bytes(name_len)?
+    let name = std.text.from_utf8_lossy(name_bytes)
+    // Extra records: size vint (from the record type
+    // field), type vint, data. Encryption (1) and
+    // redirection (5) are read; the rest are skipped.
+    let is_encrypted = false
+    let is_symlink = mode_is_symlink(attr)
+    let is_hardlink = false
+    let link_target: Option<str> = .None
+    let extra = Reader {
+        bytes: r.bytes[fields_end..r.end].to_vec(),
+        at: 0,
+        end: r.end - fields_end,
+    }
+    while extra.at < extra.end {
+        let record_size = extra.vint()?
+        let record_end = checked_add(extra.at, record_size)?
+        if record_end > extra.end {
+            fail malformed("RAR extra record overruns its header")
+        }
+        let record_type = extra.vint()?
+        if record_type == 1 {
+            is_encrypted = true
+        } else if record_type == 5 {
+            // Redirection: type vint (1 unix symlink,
+            // 2 windows symlink, 3 windows junction,
+            // 4 hard link, 5 file copy), flags vint,
+            // name length vint, name.
+            let redirect_type = extra.vint()?
+            let _redirect_flags = extra.vint()?
+            let target_len = extra.vint()?
+            if target_len > record_end - extra.at {
+                fail malformed("RAR redirection target overruns its record")
+            }
+            let target = extra.bytes(target_len)?
+            link_target = .Some(std.text.from_utf8_lossy(target))
+            if redirect_type == 1 || redirect_type == 2
+                || redirect_type == 3
+            {
+                is_symlink = true
+            } else if redirect_type == 4 {
+                is_hardlink = true
+            }
+        }
+        extra.at = record_end
+    }
+    let is_directory = file_flags & 0x0001 != 0
+        || name.ends_with("/")
+        || mode_is_directory(attr)
+    Entry {
+        name: if is_directory { dir_name(name) } else { name },
+        size,
+        size_known,
+        packed_size: data_size,
+        method,
+        is_directory,
+        is_symlink,
+        is_hardlink,
+        link_target,
+        is_encrypted,
+        split_before: head_flags & 0x0008 != 0,
+        split_after: head_flags & 0x0010 != 0,
+        is_solid: archive_solid || comp & 0x40 != 0,
+        attributes: attr,
+        crc32: crc,
+        data_offset: head_end,
+    }
+}

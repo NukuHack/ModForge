@@ -1,0 +1,1120 @@
+/// Generic XSD schema validation for table XML — the
+/// schema-driven engine behind "more `.xsd`-derived
+/// editors + schema validation beyond item.xsd".
+/// Ported from `crates/modforge-parse/src/xsd.rs` in
+/// ModForge (Rust).
+///
+/// The game ships XSDs beside its tables (`item.xsd` is
+/// the known one; tables also carry
+/// `xsi:noNamespaceSchemaLocation="InventoryPreset.xsd"`
+/// and friends). This parses the XSD subset those files
+/// use — top-level `xs:element` with inline or named
+/// `xs:complexType`, `xs:attribute` (name/type/use/
+/// default/fixed), named `xs:simpleType` restrictions
+/// (enumeration, pattern, min/maxInclusive/Exclusive,
+/// length/minLength/maxLength) — and validates an XML
+/// document's rows against it with named issues.
+///
+/// Deliberately not a full XSD implementation: no
+/// imports/includes resolution, no mixed content, no
+/// occurrence counting beyond required attributes, and
+/// `xs:pattern` is reported as a named *unverifiable*
+/// facet instead of guessed at (no regex engine in the
+/// tree, and XSD patterns are implicitly anchored — a
+/// hand-rolled matcher would bless wrong values).
+/// Unknown attribute *types* are accepted as strings:
+/// the schema is the game's, and refusing a type this
+/// engine does not know would flag valid rows.
+///
+/// Blood shape notes: Rust's `BTreeMap` element table is
+/// an `OrderedMap` filled in sorted key order, so
+/// iteration matches; `Result<_, Error>` is
+/// `fails { modforge_parse.error.Error }`; paths are
+/// `str` (Rust `Path`/`PathBuf`), so non-UTF-8 file
+/// names are invisible to discovery, as elsewhere in
+/// this port.
+namespace modforge_parse.xsd
+
+/// One attribute declaration.
+@derive(Eq, Show)
+pub struct XsdAttr {
+    pub name: str = "",
+    /// Declared type with any `xs:`/namespace prefix
+    /// stripped; a named simpleType resolves to its
+    /// restriction at parse time.
+    pub ty: str = "",
+    pub required: bool = false,
+    pub default: Option<str> = .None,
+    pub fixed: Option<str> = .None,
+    pub enumeration: Vec<str> = [],
+    pub pattern: Option<str> = .None,
+    pub min_inclusive: Option<str> = .None,
+    pub max_inclusive: Option<str> = .None,
+    pub min_exclusive: Option<str> = .None,
+    pub max_exclusive: Option<str> = .None,
+    pub min_length: Option<u64> = .None,
+    pub max_length: Option<u64> = .None,
+}
+
+/// One element declaration: its attributes and the child
+/// element names its complexType allows (empty = leaf /
+/// unconstrained children are not checked).
+@derive(Eq, Show)
+pub struct XsdElement {
+    pub name: str = "",
+    pub attrs: Vec<XsdAttr> = [],
+    pub children: Vec<str> = [],
+}
+
+/// A parsed schema: elements by name (first wins),
+/// iterated in sorted name order like the Rust
+/// `BTreeMap`.
+@derive(Eq, Show)
+pub struct XsdSchema {
+    pub elements: std.OrderedMap<str, XsdElement> =
+        std.OrderedMap.new<str, XsdElement>(),
+    /// Named simpleTypes that carried a pattern facet:
+    /// named so callers can say what was not verified.
+    pub unverifiable_patterns: Vec<str> = [],
+}
+
+pub fn XsdSchema.element(schema: XsdSchema, name: str) -> Option<XsdElement> {
+    schema.elements.get_cloned(name)
+}
+
+/// Tag/type local name: after the last `:` (the Rust
+/// `local` and `strip_prefix` are this one operation).
+priv fn local_name(tag: str) -> str {
+    let colon: Option<u64> = try tag.rfind(":")
+    match colon {
+        .Some(i) => tag[i + 1..].clone(),
+        .None => tag.clone(),
+    }
+}
+
+@derive(Eq, Show)
+priv struct SimpleType {
+    base: str = "",
+    enumeration: Vec<str> = [],
+    pattern: Option<str> = .None,
+    min_inclusive: Option<str> = .None,
+    max_inclusive: Option<str> = .None,
+    min_exclusive: Option<str> = .None,
+    max_exclusive: Option<str> = .None,
+    min_length: Option<u64> = .None,
+    max_length: Option<u64> = .None,
+}
+
+/// Rust `str::parse::<usize>()` as `Option`: optional
+/// `+`, digits only, no trimming (a facet value with
+/// spaces simply does not parse, as in Rust).
+priv fn parse_usize(s: str) -> Option<u64> {
+    let bytes: [u8] = s
+    let start = if bytes.len() > 0 && bytes[0] == '+' { 1 } else { 0 }
+    if start >= bytes.len() {
+        return .None
+    }
+    for i in start..bytes.len() {
+        if bytes[i] < '0' || bytes[i] > '9' {
+            return .None
+        }
+    }
+    try std.num.parse_u64(s[start..])
+}
+
+priv fn parse_simple_type(node: modforge_parse.xml.XmlNode) -> SimpleType {
+    let out = SimpleType {}
+    for child in node.children {
+        if local_name(child.tag) != "restriction" {
+            continue
+        }
+        out.base = local_name(child.attr("base") ?? "string")
+        for facet in child.children {
+            let value = facet.attr("value") ?? ""
+            match local_name(facet.tag) {
+                "enumeration" => out.enumeration.push(value.clone()),
+                "pattern" => out.pattern = .Some(value.clone()),
+                "minInclusive" => out.min_inclusive = .Some(value.clone()),
+                "maxInclusive" => out.max_inclusive = .Some(value.clone()),
+                "minExclusive" => out.min_exclusive = .Some(value.clone()),
+                "maxExclusive" => out.max_exclusive = .Some(value.clone()),
+                "length" => {
+                    out.min_length = parse_usize(value)
+                    out.max_length = parse_usize(value)
+                },
+                "minLength" => out.min_length = parse_usize(value),
+                "maxLength" => out.max_length = parse_usize(value),
+                _ => {},
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_attr(
+    node: modforge_parse.xml.XmlNode,
+    simple: std.OrderedMap<str, SimpleType>,
+) -> Option<XsdAttr> {
+    let name = node.attr("name") ?? return .None
+    let declared = local_name(node.attr("type") ?? "string")
+    // Inline simpleType under the attribute, else a named one.
+    let restriction: Option<SimpleType> = .None
+    for child in node.children {
+        if local_name(child.tag) == "simpleType" {
+            restriction = .Some(parse_simple_type(child))
+            break
+        }
+    }
+    if restriction is .None {
+        restriction = simple.get_cloned(declared)
+    }
+    let ty = match restriction {
+        .Some(r) if !r.base.is_empty() => r.base.clone(),
+        _ => declared.clone(),
+    }
+    .Some(XsdAttr {
+        name: name.clone(),
+        ty,
+        required: node.attr("use") == .Some("required"),
+        default: node.attr("default"),
+        fixed: node.attr("fixed"),
+        enumeration: match restriction {
+            .Some(r) => r.enumeration.clone(),
+            .None => [],
+        },
+        pattern: match restriction {
+            .Some(r) => r.pattern.clone(),
+            .None => .None,
+        },
+        min_inclusive: match restriction {
+            .Some(r) => r.min_inclusive.clone(),
+            .None => .None,
+        },
+        max_inclusive: match restriction {
+            .Some(r) => r.max_inclusive.clone(),
+            .None => .None,
+        },
+        min_exclusive: match restriction {
+            .Some(r) => r.min_exclusive.clone(),
+            .None => .None,
+        },
+        max_exclusive: match restriction {
+            .Some(r) => r.max_exclusive.clone(),
+            .None => .None,
+        },
+        min_length: match restriction {
+            .Some(r) => r.min_length,
+            .None => .None,
+        },
+        max_length: match restriction {
+            .Some(r) => r.max_length,
+            .None => .None,
+        },
+    })
+}
+
+priv fn parse_complex_type(
+    node: modforge_parse.xml.XmlNode,
+    simple: std.OrderedMap<str, SimpleType>,
+) -> (Vec<XsdAttr>, Vec<str>) {
+    let attrs: Vec<XsdAttr> = []
+    let children: Vec<str> = []
+    for child in node.children {
+        match local_name(child.tag) {
+            "attribute" => {
+                if parse_attr(child, simple) is .Some(attr) {
+                    attrs.push(attr)
+                }
+            },
+            "sequence" | "choice" | "all" => {
+                for grand in child.children {
+                    if local_name(grand.tag) == "element" {
+                        let name: Option<str> = match grand.attr("name") {
+                            .Some(n) => .Some(n.clone()),
+                            .None => grand.attr("ref"),
+                        }
+                        if name is .Some(n) {
+                            children.push(local_name(n))
+                        }
+                    }
+                }
+            },
+            "complexContent" | "simpleContent" => {
+                for grand in child.children {
+                    let tag = local_name(grand.tag)
+                    if tag == "extension" || tag == "restriction" {
+                        let (more_attrs, more_children) =
+                            parse_complex_type(grand, simple)
+                        for attr in more_attrs {
+                            attrs.push(attr.clone())
+                        }
+                        for name in more_children {
+                            children.push(name.clone())
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    (attrs, children)
+}
+
+/// Parse an XSD document. Fails only when the bytes are
+/// not XML at all; a schema with no element declarations
+/// parses to an empty schema (callers name that).
+pub fn parse_xsd(data: [u8], source_name: str) -> XsdSchema
+    fails { modforge_parse.error.Error }
+{
+    let root = modforge_parse.xml.parse(data) ?? fail modforge_parse.error.Error.Parse {
+        file: source_name.clone(),
+        detail: "not readable: malformed XML",
+    }
+    let simple = std.OrderedMap.new<str, SimpleType>()
+    let complex = std.OrderedMap.new<str, (Vec<XsdAttr>, Vec<str>)>()
+    // Named types first, so elements can reference them.
+    for child in root.children {
+        match local_name(child.tag) {
+            "simpleType" => {
+                if child.attr("name") is .Some(name) {
+                    simple.insert(name.clone(), parse_simple_type(child))
+                }
+            },
+            "complexType" => {
+                if child.attr("name") is .Some(name) {
+                    // Attributes may reference simpleTypes
+                    // declared later; resolved in a second
+                    // pass below by re-parsing with the full
+                    // simple map.
+                    complex.insert(name.clone(), ([], []))
+                }
+            },
+            _ => {},
+        }
+    }
+    for child in root.children {
+        if local_name(child.tag) == "complexType" {
+            if child.attr("name") is .Some(name) {
+                complex.insert(name.clone(), parse_complex_type(child, simple))
+            }
+        }
+    }
+    // Rust collected these from a `BTreeMap`: sorted.
+    let unverifiable_patterns: Vec<str> = []
+    for (name, ty) in simple.entries() {
+        if ty.pattern is .Some(_) {
+            unverifiable_patterns.push(name.clone())
+        }
+    }
+    unverifiable_patterns.sort()
+    let found: Vec<XsdElement> = []
+    for child in root.children {
+        if local_name(child.tag) != "element" {
+            continue
+        }
+        let name = child.attr("name") ?? continue
+        // First declaration of a name wins.
+        let seen = false
+        for element in found {
+            if element.name == name {
+                seen = true
+            }
+        }
+        if seen {
+            continue
+        }
+        let inline: Option<modforge_parse.xml.XmlNode> = .None
+        for grand in child.children {
+            if local_name(grand.tag) == "complexType" {
+                inline = .Some(grand.clone())
+                break
+            }
+        }
+        let empty: (Vec<XsdAttr>, Vec<str>) = ([], [])
+        let (attrs, children) = match inline {
+            .Some(node) => parse_complex_type(node, simple),
+            .None => match child.attr("type") {
+                .Some(ty) => complex.get_cloned(local_name(ty)) ?? empty,
+                .None => empty,
+            },
+        }
+        found.push(XsdElement { name: name.clone(), attrs, children })
+    }
+    // Fill in sorted name order so iteration matches the
+    // Rust `BTreeMap`.
+    found.sort_by { (a: XsdElement, b: XsdElement) -> Ordering =>
+        a.name.cmp(b.name)
+    }
+    let schema = XsdSchema { unverifiable_patterns }
+    for element in found {
+        schema.elements.insert(element.name.clone(), element.clone())
+    }
+    schema
+}
+
+/// What one validation issue is. Severity is the caller's
+/// mapping; the kind is named in every message.
+@derive(Copy, Eq, Show)
+pub enum XsdIssueKind {
+    MissingRequiredAttr,
+    UnknownAttr,
+    BadValue,
+    UnknownElement,
+}
+
+pub fn XsdIssueKind.name(kind: XsdIssueKind) -> str {
+    match kind {
+        .MissingRequiredAttr => "missing-required-attribute",
+        .UnknownAttr => "unknown-attribute",
+        .BadValue => "bad-value",
+        .UnknownElement => "unknown-element",
+    }
+}
+
+@derive(Eq, Show)
+pub struct XsdIssue {
+    pub kind: XsdIssueKind,
+    /// Row identity for humans: `<tag>[@Id=…]`-ish path.
+    pub location: str,
+    pub detail: str,
+}
+
+/// The Rust `Display` text: `kind location: detail`.
+pub fn XsdIssue.display(issue: XsdIssue) -> str {
+    "${issue.kind.name()} ${issue.location}: ${issue.detail}"
+}
+
+priv fn is_ncname(value: str) -> bool {
+    let first = true
+    let any = false
+    for c in value.chars() {
+        any = true
+        if first {
+            if !std.text.is_alphabetic(c) && c != '_' {
+                return false
+            }
+            first = false
+        } else if !std.text.is_alphanumeric(c) && c != '_' && c != '-' && c != '.' {
+            return false
+        }
+    }
+    any
+}
+
+/// Rust `f64` `Display` for a range bound: integral
+/// values lose the `.0`, never exponent notation,
+/// `inf`/`-inf`/`NaN` spelled as Rust spells them.
+priv fn fmt_bound(bound: f64) -> str {
+    if std.f64.is_nan(bound) {
+        return "NaN"
+    }
+    if bound == std.f64.INFINITY {
+        return "inf"
+    }
+    if bound == std.f64.NEG_INFINITY {
+        return "-inf"
+    }
+    if bound == 0.0 && 1.0 / bound == std.f64.NEG_INFINITY {
+        return "-0"
+    }
+    modforge_parse.util.format_double(bound)
+}
+
+/// Rust `f64::from_str`, as `Option` (the same wrapper
+/// the cfg port uses; Blood's parser accepts spellings
+/// Rust rejects and vice versa).
+priv fn parse_f64_rust(s: str) -> Option<f64> {
+    match std.text.ascii_lower_str(s) {
+        "inf" | "+inf" | "infinity" | "+infinity" => return .Some(std.f64.INFINITY),
+        "-inf" | "-infinity" => return .Some(std.f64.NEG_INFINITY),
+        "nan" | "+nan" | "-nan" => return .Some(std.f64.NAN),
+        _ => {},
+    }
+    if s.contains(" ") || s.contains("\t") || s.contains("\n")
+        || s.contains("\r") || s.contains("_") || s.contains("x")
+        || s.contains("X")
+    {
+        return .None
+    }
+    try std.num.parse_f64(s)
+}
+
+/// Rust `i64::from_str`, as `Option`: optional sign,
+/// digits only (the caller trims, as Rust did).
+priv fn parse_i64_rust(s: str) -> Option<i64> {
+    let bytes: [u8] = s
+    let start = if bytes.len() > 0 && (bytes[0] == '+' || bytes[0] == '-') {
+        1
+    } else {
+        0
+    }
+    if start >= bytes.len() {
+        return .None
+    }
+    for i in start..bytes.len() {
+        if bytes[i] < '0' || bytes[i] > '9' {
+            return .None
+        }
+    }
+    try std.num.parse_i64(s)
+}
+
+priv fn numeric_bound(bound: Option<str>) -> Option<f64> {
+    match bound {
+        .Some(text) => parse_f64_rust(text),
+        .None => .None,
+    }
+}
+
+priv fn range_problem(attr: XsdAttr, value: str, v: f64) -> Option<str> {
+    if numeric_bound(attr.min_inclusive) is .Some(min) && v < min {
+        return .Some(
+            "attribute \"${attr.name}\" must be >= ${fmt_bound(min)}, got \"${value}\"",
+        )
+    }
+    if numeric_bound(attr.max_inclusive) is .Some(max) && v > max {
+        return .Some(
+            "attribute \"${attr.name}\" must be <= ${fmt_bound(max)}, got \"${value}\"",
+        )
+    }
+    if numeric_bound(attr.min_exclusive) is .Some(min) && v <= min {
+        return .Some(
+            "attribute \"${attr.name}\" must be > ${fmt_bound(min)}, got \"${value}\"",
+        )
+    }
+    if numeric_bound(attr.max_exclusive) is .Some(max) && v >= max {
+        return .Some(
+            "attribute \"${attr.name}\" must be < ${fmt_bound(max)}, got \"${value}\"",
+        )
+    }
+    .None
+}
+
+priv fn bad_value(attr: XsdAttr, value: str, want: str) -> Option<str> {
+    .Some("attribute \"${attr.name}\" must be ${want}, got \"${value}\"")
+}
+
+priv fn is_integer_type(ty: str) -> bool {
+    match ty {
+        "byte" | "short" | "int" | "long" | "integer"
+        | "nonNegativeInteger" | "positiveInteger" | "unsignedByte"
+        | "unsignedShort" | "unsignedInt" | "unsignedLong" => true,
+        _ => false,
+    }
+}
+
+priv fn value_problem(attr: XsdAttr, value: str) -> Option<str> {
+    if attr.fixed is .Some(fixed) && value != fixed {
+        return .Some(
+            "attribute \"${attr.name}\" is fixed to \"${fixed}\", got \"${value}\"",
+        )
+    }
+    if !attr.enumeration.is_empty() {
+        let listed = false
+        for candidate in attr.enumeration {
+            if candidate == value {
+                listed = true
+            }
+        }
+        if !listed {
+            return .Some(
+                "attribute \"${attr.name}\" must be one of [${std.text.join(attr.enumeration, ", ")}], got \"${value}\"",
+            )
+        }
+    }
+    if attr.ty == "boolean" {
+        if value != "true" && value != "false" && value != "1" && value != "0" {
+            return bad_value(attr, value, "a boolean (true/false/1/0)")
+        }
+    } else if is_integer_type(attr.ty) {
+        let v = parse_i64_rust(value.trim())
+            ?? return bad_value(attr, value, "a whole number")
+        if (attr.ty.starts_with("unsigned") || attr.ty == "nonNegativeInteger")
+            && v < 0
+        {
+            return bad_value(attr, value, "a non-negative whole number")
+        }
+        if attr.ty == "positiveInteger" && v <= 0 {
+            return bad_value(attr, value, "a positive whole number")
+        }
+        if range_problem(attr, value, v.to_f64()) is .Some(problem) {
+            return .Some(problem)
+        }
+    } else if attr.ty == "decimal" || attr.ty == "float" || attr.ty == "double" {
+        let trimmed = value.trim()
+        let v = parse_f64_rust(trimmed)
+            ?? return bad_value(attr, value, "a number")
+        if !std.f64.is_finite(v) && trimmed != "INF" && trimmed != "-INF"
+            && trimmed != "NaN"
+        {
+            return bad_value(attr, value, "a finite number")
+        }
+        if range_problem(attr, value, v) is .Some(problem) {
+            return .Some(problem)
+        }
+    } else if (attr.ty == "NCName" || attr.ty == "Name" || attr.ty == "ID"
+        || attr.ty == "IDREF" || attr.ty == "token")
+        && !value.is_empty() && !is_ncname(value)
+    {
+        return bad_value(attr, value, "an NCName")
+    }
+    let len = char_count(value)
+    if attr.min_length is .Some(min) && len < min {
+        return .Some(
+            "attribute \"${attr.name}\" must be at least ${min} character(s), got \"${value}\"",
+        )
+    }
+    if attr.max_length is .Some(max) && len > max {
+        return .Some(
+            "attribute \"${attr.name}\" must be at most ${max} character(s), got \"${value}\"",
+        )
+    }
+    .None
+}
+
+priv fn char_count(value: str) -> u64 {
+    let count: u64 = 0
+    for _c in value.chars() {
+        count += 1
+    }
+    count
+}
+
+
+priv fn row_label(node: modforge_parse.xml.XmlNode) -> str {
+    for key in ["Id", "id", "Name", "name", "StringName"] {
+        if node.attr(key) is .Some(v) && !v.is_empty() {
+            return "<${node.tag} ${key}=\"${v}\">"
+        }
+    }
+    "<${node.tag}>"
+}
+
+priv fn validate_node(
+    schema: XsdSchema,
+    node: modforge_parse.xml.XmlNode,
+    mut issues: Vec<XsdIssue>,
+    depth: u64,
+) {
+    // Table shape: <database><Group><Row/></Group></database>.
+    // A node whose tag the schema declares is validated;
+    // undeclared containers are walked through, and only
+    // flagged when a declared parent restricts children.
+    if depth > 64 {
+        return
+    }
+    if schema.element(node.tag) is .Some(element) {
+        let location = row_label(node)
+        for attr in element.attrs {
+            match node.attr(attr.name) {
+                .None => {
+                    if attr.required {
+                        issues.push(XsdIssue {
+                            kind: .MissingRequiredAttr,
+                            location: location.clone(),
+                            detail: "required attribute \"${attr.name}\" (${attr.ty}) is missing",
+                        })
+                    }
+                },
+                .Some(value) => {
+                    if value_problem(attr, value) is .Some(detail) {
+                        issues.push(XsdIssue {
+                            kind: .BadValue,
+                            location: location.clone(),
+                            detail,
+                        })
+                    }
+                },
+            }
+        }
+        if !element.attrs.is_empty() {
+            for (name, _value) in node.attrs {
+                if name.starts_with("xmlns") || name.contains(":") {
+                    continue
+                }
+                let declared = false
+                for attr in element.attrs {
+                    if attr.name == name {
+                        declared = true
+                    }
+                }
+                if !declared {
+                    issues.push(XsdIssue {
+                        kind: .UnknownAttr,
+                        location: location.clone(),
+                        detail: "attribute \"${name}\" is not declared for <${node.tag}> in the schema",
+                    })
+                }
+            }
+        }
+        if !element.children.is_empty() {
+            for child in node.children {
+                let allowed = false
+                for name in element.children {
+                    if name == child.tag {
+                        allowed = true
+                    }
+                }
+                if !allowed {
+                    issues.push(XsdIssue {
+                        kind: .UnknownElement,
+                        location: location.clone(),
+                        detail: "child <${child.tag}> is not declared under <${node.tag}> (allowed: ${std.text.join(element.children, ", ")})",
+                    })
+                }
+            }
+        }
+    }
+    for child in node.children {
+        validate_node(schema, child, mut issues, depth + 1)
+    }
+}
+
+/// Validate one XML document against a schema. Issues in
+/// document order; callers sort/dedupe for display.
+pub fn validate_xml(
+    schema: XsdSchema,
+    root: modforge_parse.xml.XmlNode,
+) -> Vec<XsdIssue> {
+    let issues: Vec<XsdIssue> = []
+    validate_node(schema, root, mut issues, 0)
+    issues
+}
+
+/// The schema a document names for itself:
+/// `xsi:noNamespaceSchemaLocation="Foo.xsd"` (any prefix),
+/// as a bare file name.
+pub fn declared_schema_name(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<str> {
+    for (name, value) in root.attrs {
+        if local_name(name) == "noNamespaceSchemaLocation" {
+            return .Some(after_last_separator(value))
+        }
+    }
+    .None
+}
+
+/// After the last `/` or `\` (the whole string when
+/// neither occurs; empty after a trailing separator).
+priv fn after_last_separator(value: str) -> str {
+    let cut: Option<u64> = .None
+    let bytes: [u8] = value
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            cut = .Some(i)
+        }
+    }
+    match cut {
+        .Some(i) => value[i + 1..].clone(),
+        .None => value.clone(),
+    }
+}
+
+// --- Schema-derived editor form ------------------------------------
+//
+// The typed form behind "more .xsd-derived editors": any
+// discovered schema (not just item.xsd) yields editable
+// rows for the elements it declares, wherever they sit in
+// the document. Fields carry the schema facts the editor
+// renders (enum choices, numeric/boolean kind, required,
+// default/fixed) and the live validation problem for the
+// current value — the same `value_problem` the validator
+// uses, so form and `--validate` never disagree. Unknown
+// attributes/elements are listed as preserved, never
+// edited or dropped: applying an edit touches exactly one
+// attribute in the DOM, so the trivia-preserving
+// serializer keeps comments/layout/unknowns in place.
+
+/// How a form field edits.
+@derive(Copy, Eq, Show)
+pub enum FormFieldKind {
+    Text,
+    Integer,
+    Number,
+    Boolean,
+    Enum,
+}
+
+pub fn XsdAttr.field_kind(attr: XsdAttr) -> FormFieldKind {
+    if !attr.enumeration.is_empty() {
+        return .Enum
+    }
+    if attr.ty == "boolean" {
+        .Boolean
+    } else if attr.ty == "decimal" || attr.ty == "float" || attr.ty == "double" {
+        .Number
+    } else if is_integer_type(attr.ty) {
+        .Integer
+    } else {
+        .Text
+    }
+}
+
+/// Live problem for a candidate value (`.None` value =
+/// attribute absent): required-missing, enum/range/
+/// type/length/fixed — validator-identical wording.
+pub fn XsdAttr.problem_for(attr: XsdAttr, value: Option<str>) -> Option<str> {
+    match value {
+        .None => {
+            if attr.required {
+                .Some(
+                    "required attribute \"${attr.name}\" (${attr.ty}) is missing",
+                )
+            } else {
+                .None
+            }
+        },
+        .Some(text) => value_problem(attr, text),
+    }
+}
+
+/// One editable field of a form row.
+@derive(Eq, Show)
+pub struct XsdFormField {
+    pub attr: XsdAttr,
+    pub value: Option<str>,
+    pub problem: Option<str>,
+}
+
+/// One schema-declared element as a form row: DOM path
+/// (child indices from the root), human label, declared
+/// fields in schema order, and the unknown attributes
+/// present on the element (preserved verbatim).
+@derive(Eq, Show)
+pub struct XsdFormRow {
+    pub path: Vec<u64>,
+    pub label: str,
+    pub fields: Vec<XsdFormField>,
+    pub unknown_attrs: Vec<(str, str)>,
+}
+
+/// Form rows for every schema-declared element in the
+/// document (document order, capped at `cap` rows; second
+/// value is the uncapped total so the UI can name what it
+/// is not showing).
+pub fn form_rows(
+    schema: XsdSchema,
+    root: modforge_parse.xml.XmlNode,
+    cap: u64,
+) -> (Vec<XsdFormRow>, u64) {
+    let rows: Vec<XsdFormRow> = []
+    let total: u64 = 0
+    let path: Vec<u64> = []
+    form_walk(schema, root, mut path, mut rows, mut total, cap, 0)
+    (rows, total)
+}
+
+priv fn form_walk(
+    schema: XsdSchema,
+    node: modforge_parse.xml.XmlNode,
+    mut path: Vec<u64>,
+    mut rows: Vec<XsdFormRow>,
+    mut total: u64,
+    cap: u64,
+    depth: u64,
+) {
+    if depth > 64 {
+        return
+    }
+    if schema.element(node.tag) is .Some(element) {
+        total += 1
+        if rows.len() < cap {
+            let fields: Vec<XsdFormField> = []
+            for attr in element.attrs {
+                let value = node.attr(attr.name)
+                fields.push(XsdFormField {
+                    attr: attr.clone(),
+                    value: value.clone(),
+                    problem: attr.problem_for(value),
+                })
+            }
+            let unknown_attrs: Vec<(str, str)> = []
+            for (name, value) in node.attrs {
+                if name.starts_with("xmlns") || name.contains(":") {
+                    continue
+                }
+                let declared = false
+                for attr in element.attrs {
+                    if attr.name == name {
+                        declared = true
+                    }
+                }
+                if !declared {
+                    unknown_attrs.push((name.clone(), value.clone()))
+                }
+            }
+            rows.push(XsdFormRow {
+                path: path.clone(),
+                label: row_label(node),
+                fields,
+                unknown_attrs,
+            })
+        }
+    }
+    for i in 0..node.children.len() {
+        path.push(i)
+        form_walk(schema, node.children[i], mut path, mut rows, mut total, cap, depth + 1)
+        let _popped: Option<u64> = try path.pop()
+    }
+}
+
+/// Apply one form edit at a row path: set (`.Some`) or
+/// remove (`.None`) exactly that attribute, preserving
+/// attribute order and every unknown attribute/element.
+/// False when the path no longer resolves (stale form).
+pub fn apply_form_edit(
+    mut root: modforge_parse.xml.XmlNode,
+    path: [u64],
+    attr_name: str,
+    value: Option<str>,
+) -> bool {
+    edit_at(mut root, path, 0, attr_name, value)
+}
+
+priv fn edit_at(
+    mut node: modforge_parse.xml.XmlNode,
+    path: [u64],
+    depth: u64,
+    attr_name: str,
+    value: Option<str>,
+) -> bool {
+    if depth >= path.len() {
+        match value {
+            .Some(text) => node.set_attr(attr_name, text),
+            .None => {
+                let kept: Vec<(str, str)> = []
+                for (name, existing) in node.attrs {
+                    if name != attr_name {
+                        kept.push((name.clone(), existing.clone()))
+                    }
+                }
+                node.attrs = kept
+            },
+        }
+        return true
+    }
+    let index = path[depth]
+    if index >= node.children.len() {
+        return false
+    }
+    edit_at(mut node.children[index], path, depth + 1, attr_name, value)
+}
+
+/// File name of a display path: after the last `/`, `\`
+/// or `:` (the pak display separator).
+priv fn display_file_name(path: str) -> str {
+    let cut: Option<u64> = .None
+    let bytes: [u8] = path
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' || bytes[i] == ':' {
+            cut = .Some(i)
+        }
+    }
+    match cut {
+        .Some(i) => path[i + 1..].clone(),
+        .None => path.clone(),
+    }
+}
+
+/// Which discovered schema a document uses: its declared
+/// `noNamespaceSchemaLocation` first, else a schema whose
+/// stem matches the document's file stem (`item.xml` →
+/// `item.xsd`), case-insensitively. `available` are
+/// display paths from `discover_schemas` or an index;
+/// the returned value is the matching entry verbatim.
+pub fn schema_for_document(
+    root: modforge_parse.xml.XmlNode,
+    inner: str,
+    available: [str],
+) -> Option<str> {
+    if declared_schema_name(root) is .Some(declared) {
+        for candidate in available {
+            if std.text.eq_ignore_ascii_case(
+                display_file_name(candidate),
+                declared,
+            ) {
+                return .Some(candidate.clone())
+            }
+        }
+    }
+    let file = display_file_name(inner)
+    let stem = match rsplit_once_dot(file) {
+        .Some((before, _ext)) => before,
+        .None => file.clone(),
+    }
+    for candidate in available {
+        let name = display_file_name(candidate)
+        if rsplit_once_dot(name) is .Some((candidate_stem, ext)) {
+            if std.text.eq_ignore_ascii_case(ext, "xsd")
+                && std.text.eq_ignore_ascii_case(candidate_stem, stem)
+            {
+                return .Some(candidate.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Split at the last `.` (Rust `rsplit_once('.')`).
+priv fn rsplit_once_dot(s: str) -> Option<(str, str)> {
+    let dot: Option<u64> = try s.rfind(".")
+    match dot {
+        .Some(i) => .Some((s[..i].clone(), s[i + 1..].clone())),
+        .None => .None,
+    }
+}
+
+
+priv fn has_extension(name: str, extension: str) -> bool {
+    match modforge_parse.util.extension_of(name) {
+        .Some(ext) => std.text.eq_ignore_ascii_case(ext, extension),
+        .None => false,
+    }
+}
+
+/// Discover `.xsd` files in a game folder: loose under
+/// `Data/` (bounded walk) and entries of `Data/*.pak`
+/// (central directories only, via the pak index).
+/// Returns sorted display paths (`Data/Tables.pak:Libs/…`
+/// for packed). Discovery only — reading a schema is the
+/// caller's explicit step.
+pub fn discover_schemas(game_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let data = modforge_parse.util.join_path(game_dir, "Data")
+    walk_schemas(data, "Data", 6, mut out)
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(data)
+    if listing is .Some(entries) {
+        for entry in entries {
+            if !has_extension(entry.name, "pak") {
+                continue
+            }
+            let index: Option<Vec<(str, u64)>> =
+                try modforge_parse.pak.entry_index(modforge_parse.util.join_path(data, entry.name))
+            if index is .Some(names) {
+                for (name, _size) in names {
+                    if modforge_parse.util.ends_with_ignore_case(name, ".xsd") {
+                        out.push(
+                            "Data/${entry.name}:${name.replace("\\", "/")}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+    out.sort()
+    let deduped: Vec<str> = []
+    for path in out {
+        if deduped.is_empty() || deduped[deduped.len() - 1] != path {
+            deduped.push(path.clone())
+        }
+    }
+    deduped
+}
+
+/// The loose-file half of discovery: `dir` on disk,
+/// `display` its game-relative spelling. Depth counts
+/// down from 6 exactly as the Rust walk did (files up to
+/// five folders below `Data/`). Symlinks are never
+/// followed (`Fs.stat` is lstat, like Rust's
+/// `DirEntry::file_type`): a link named `*.xsd` is
+/// listed, a linked folder is not entered.
+priv fn walk_schemas(
+    dir: str,
+    display: str,
+    depth: u64,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
+    if depth == 0 {
+        return
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries = match listing {
+        .Some(entries) => entries,
+        .None => return,
+    }
+    for entry in entries {
+        let path = modforge_parse.util.join_path(dir, entry.name)
+        let meta: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        let is_dir = match meta {
+            .Some(m) => m.kind == .Dir,
+            .None => false,
+        }
+        if is_dir {
+            walk_schemas(
+                path,
+                "${display}/${entry.name}",
+                depth - 1,
+                mut out,
+            )
+        } else if has_extension(entry.name, "xsd") {
+            out.push(
+                modforge_parse.util.slash_path("${display}/${entry.name}"),
+            )
+        }
+    }
+}
+
+/// Read one schema by a `discover_schemas` display path
+/// or a plain filesystem path.
+pub fn read_schema(game_dir: str, display: str) -> XsdSchema
+    needs { std.sys.Fs }
+    fails { modforge_parse.error.Error }
+{
+    let colon: Option<u64> = try display.find(":")
+    if colon is .Some(i) {
+        let pak = display[..i].clone()
+        let inner = display[i + 1..].clone()
+        if modforge_parse.util.ends_with_ignore_case(pak, ".pak") {
+            let entries = modforge_parse.pak.read_entries_filtered(
+                modforge_parse.util.join_path(game_dir, pak),
+                { name =>
+                    std.text.eq_ignore_ascii_case(
+                        name.replace("\\", "/"),
+                        inner,
+                    )
+                },
+            ) catch { e => fail pak_error_to_error(e) }
+            if entries.is_empty() {
+                fail modforge_parse.error.Error.Msg {
+                    message: "${inner} not found in ${pak}",
+                }
+            }
+            return parse_xsd(entries[0].data, display)?
+        }
+    }
+    let path = if display.starts_with("/") {
+        display.clone()
+    } else {
+        modforge_parse.util.join_path(game_dir, display)
+    }
+    let bytes = std.sys.Fs.read(path) catch { e =>
+        fail modforge_parse.error.Error.Io { error: e }
+    }
+    parse_xsd(bytes, display)?
+}
+
+/// `PakError` into the shared `Error` vocabulary (the
+/// Rust code propagated `crate::pak` failures as
+/// `Error` directly).
+priv fn pak_error_to_error(
+    move e: modforge_parse.pak.PakError,
+) -> modforge_parse.error.Error {
+    match e {
+        .Io { error } => modforge_parse.error.Error.Io { error: error.clone() },
+        .Msg { message } => modforge_parse.error.Error.Msg { message: message.clone() },
+        .Zip { message } => modforge_parse.error.Error.Zip { message: message.clone() },
+        .UnsafePath { name } => modforge_parse.error.Error.UnsafePath { name: name.clone() },
+        .LimitExceeded { detail } =>
+            modforge_parse.error.Error.LimitExceeded { detail: detail.clone() },
+        .Cancelled { detail } =>
+            modforge_parse.error.Error.Cancelled { detail: detail.clone() },
+        .DiskSpace { what, needed, free, path } =>
+            modforge_parse.error.Error.DiskSpace {
+                what: what.clone(),
+                needed,
+                free,
+                path: std.path.OsPath.from_str(path),
+            },
+    }
+}

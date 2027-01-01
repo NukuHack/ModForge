@@ -1,0 +1,303 @@
+/// Parity tests for the Blood port of `material.rs`.
+/// Cases mirror `crates/modforge-parse/src/material/tests.rs`
+/// in ModForge; adaptations for the Blood XML
+/// scanner's strictness are noted per test.
+namespace modforge_parse.material
+
+priv fn is_sorted(values: [str]) -> bool {
+    for i in 1..values.len() {
+        if std.text.cmp(values[i - 1], values[i]) == .Greater {
+            return false
+        }
+    }
+    true
+}
+
+test "known_shape_tables_stay_sorted_for_binary_search" {
+    assert is_sorted(KNOWN_MATERIAL_ATTRS)
+    assert is_sorted(KNOWN_SHADERS)
+    assert is_sorted(KNOWN_TEXTURE_ATTRS)
+    assert is_sorted(KNOWN_TEXTURE_MAPS)
+    assert is_sorted(KNOWN_PUBLIC_PARAMS)
+    assert is_sorted(KNOWN_TEXMOD_ATTRS)
+    assert is_sorted(KNOWN_VERTEX_DEFORM_ATTRS)
+}
+
+priv const SAMPLE: str = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<Material MtlFlags=\"524288\" Shader=\"Illum\" GenMask=\"1\" StringGenMask=\"%ALLOW_POM\" SurfaceType=\"mat_fabric\" MatTemplate=\"\" Diffuse=\"0,0,0\" Specular=\"0,0,0\" Shininess=\"10\" Opacity=\"1\">\n\t<Textures>\n\t\t<Texture Map=\"Diffuse\" File=\"textures/defaults/black.dds\">\n\t\t\t<TexMod TexMod_TexGenType=\"0\" TileU=\"2\" TileV=\"2\" />\n\t\t</Texture>\n\t\t<Texture Map=\"Bumpmap\" File=\"textures/defaults/black_ddna.tif\" />\n\t</Textures>\n\t<PublicParams FresnelPower=\"4\" IndirectColor=\"0.25,0.25,0.25\" />\n</Material>\n"
+
+priv const MULTI: str = "<Material MtlFlags=\"524544\" vertModifType=\"0\">\n  <SubMaterials>\n<Material Name=\"id_01\" Shader=\"Illum\" Diffuse=\"1,1,1\">\n  <Textures><Texture Map=\"Diffuse\" File=\"textures/defaults/white_diff.tif\" /></Textures>\n  <PublicParams SSSIndex=\"0\" />\n</Material>\n  </SubMaterials>\n  <PublicParams EmittanceMapGamma=\"1\" />\n</Material>\n"
+
+test "parses_and_round_trips" {
+    let file = MaterialFile.parse_str(SAMPLE) ?? MaterialFile {}
+    assert file.has_declaration
+    assert file.root.shader() == .Some("Illum")
+    assert file.root.surface_type() == .Some("mat_fabric")
+    assert file.material_count() == 1
+    assert file.texture_files() == [
+        "textures/defaults/black.dds",
+        "textures/defaults/black_ddna.tif",
+    ]
+    let public_params: u64 = 0
+    for child in file.root.children {
+        if child is .PublicParams(attrs) {
+            public_params = attrs.len()
+        }
+    }
+    assert public_params == 2
+    assert file.novel_shapes().is_empty()
+    assert MaterialFile.parse_str(file.serialize()) == .Some(file)
+
+    let multi = MaterialFile.parse_str(MULTI) ?? MaterialFile {}
+    assert !multi.has_declaration
+    assert multi.material_count() == 2
+    let second = multi.material_at(1) ?? Material {}
+    assert second.name() == .Some("id_01")
+    assert MaterialFile.parse_str(multi.serialize()) == .Some(multi)
+}
+
+test "editing_attrs_in_place" {
+    let file = MaterialFile.parse_str(SAMPLE) ?? MaterialFile {}
+    file.root.set_attr("Diffuse", "1,0,0")
+    file.root.set_attr("AlphaTest", "0.5")
+    let textures = file.root.textures()
+    assert textures.len() == 2
+    assert textures[0].map() == .Some("Diffuse")
+    let text = file.serialize()
+    assert text.contains("Diffuse=\"1,0,0\"")
+    assert text.contains("AlphaTest=\"0.5\"")
+}
+
+test "novel_shapes_and_rejection" {
+    let novel = MaterialFile.parse_str(
+        "<Material Shader=\"FutureShader\" FutureAttr=\"1\"><Textures><Texture Map=\"FutureMap\" File=\"x.tif\" /></Textures><PublicParams FutureParam=\"1\" /><FutureChild /></Material>",
+    ) ?? MaterialFile {}
+    assert novel.novel_shapes() == [
+        "Material attribute @FutureAttr",
+        "PublicParams attribute @FutureParam",
+        "Shader \"FutureShader\"",
+        "Texture Map \"FutureMap\"",
+        "unknown element <FutureChild> in Material",
+    ]
+    assert MaterialFile.parse_str("<NotMaterial />") is .None
+    assert MaterialFile.parse_str("<Material>") is .None
+    let not_xml: [u8] = "not xml"
+    assert MaterialFile.parse(not_xml) is .None
+}
+
+test "parse_str_detailed_round_trip_and_errors" {
+    let text = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<Material Name=\"m\" Shader=\"Illum\" CustomAttr=\"keep\">\n  <Textures><Texture Map=\"Diffuse\" File=\"a.dds\"/></Textures>\n  <UnknownThing foo=\"bar\"/>\n</Material>\n"
+    let (file, warnings) = MaterialFile.parse_str_detailed(text)?
+    assert warnings.is_empty()
+    let (back, _) = MaterialFile.parse_str_detailed(file.serialize())?
+    assert file == back
+    assert file.serialize().contains("CustomAttr=\"keep\"")
+    assert file.serialize().contains("UnknownThing")
+
+    let message = ""
+    let _ = MaterialFile.parse_str_detailed("<AnimDB/>") catch {
+        modforge_parse.xml.XmlParseError { message: m, .. } => {
+            message = m
+            (MaterialFile {}, Vec.new<str>())
+        }
+    }
+    assert message.contains("expected root element <Material>")
+    let bad_message = ""
+    let _ = MaterialFile.parse_str_detailed("<Material>\n<Textures>") catch {
+        modforge_parse.xml.XmlParseError { message: m, .. } => {
+            bad_message = m
+            (MaterialFile {}, Vec.new<str>())
+        }
+    }
+    assert bad_message.contains("unclosed")
+}
+
+test "from_root_owned_matches_borrowed" {
+    let doc = "<Material Name=\"m\"><Textures><Texture Map=\"Diffuse\"><TexMod A=\"1\"><Kid> t </Kid></TexMod><Odd/></Texture><OddTex/></Textures><SubMaterials><Material Name=\"sub\"/><MaterialRef Name=\"r\"/><MaterialRef Name=\"x\"><Kid/></MaterialRef></SubMaterials><FeatureSlots A=\"1\"/><PublicParams B=\"2\"><Kid/></PublicParams><Decals><Decal D=\"1\"/><Decal D=\"2\"><Kid/></Decal></Decals><VertexDeform V=\"1\"><Kid> v </Kid></VertexDeform><Mystery> m </Mystery></Material>"
+    let root = modforge_parse.xml.parse_str(doc) ?? modforge_parse.xml.XmlNode {}
+    let borrowed = MaterialFile.from_root(root, false) ?? MaterialFile {}
+    let owned = MaterialFile.from_root_owned(move root, false) ?? MaterialFile {}
+    assert borrowed.serialize() == owned.serialize()
+    // A parsed file carries its trivia tree: unedited
+    // serialize is the original bytes, not the canonical
+    // layout a root-built model writes. Semantics agree.
+    let parsed = MaterialFile.parse_str(doc) ?? MaterialFile {}
+    assert parsed.preserves_trivia()
+    assert parsed.serialize() == doc
+    assert parsed == owned
+}
+
+test "material_count_in_root_matches_typed" {
+    let doc = "<Material><SubMaterials><Material Name=\"a\"/><MaterialRef Name=\"r\"/><Material Name=\"b\"><SubMaterials><Material Name=\"nested\"/></SubMaterials></Material></SubMaterials><SubMaterials><Material Name=\"c\"/></SubMaterials></Material>"
+    let root = modforge_parse.xml.parse_str(doc) ?? modforge_parse.xml.XmlNode {}
+    let typed = MaterialFile.from_root(root, false) ?? MaterialFile {}
+    assert MaterialFile.material_count_in_root(root) == .Some(typed.material_count())
+    let wrong = modforge_parse.xml.parse_str("<Nope/>") ?? modforge_parse.xml.XmlNode {}
+    assert MaterialFile.material_count_in_root(wrong) is .None
+}
+
+test "trivia_edited_save_preserves_comments_mixed_and_interleaved" {
+    // Interleaved unknown inside Textures (typed model
+    // reorders it after the textures), mixed text, a
+    // comment, CRLF and a non-us-ascii declaration.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<!-- mat -->\r\n<Material Shader='Illum' Diffuse=\"0,0,0\">note<Textures><Texture Map=\"Diffuse\" File=\"a.tif\"/><!-- between --><Odd x=\"1\"/>mid<Texture Map=\"Bumpmap\" File=\"b.tif\"/></Textures><PublicParams FresnelPower=\"4\"/></Material>\r\n"
+    let file = MaterialFile.parse_str(source) ?? MaterialFile {}
+    assert file.preserves_trivia()
+    assert file.serialize() == source
+    let source_bytes: [u8] = source
+    assert file.serialize_bytes() == source_bytes.to_vec()
+    file.root.set_attr("Diffuse", "1,0,0")
+    let expected = source.replace("Diffuse=\"0,0,0\"", "Diffuse=\"1,0,0\"")
+    assert file.serialize() == expected
+    // Deleting a texture keeps its attached comment and
+    // patches in place (unknown spelling untouched).
+    let file = MaterialFile.parse_str(source) ?? MaterialFile {}
+    if file.root.children[0] is .Textures(textures) {
+        let kept = textures.clone()
+        let _ = kept.textures.remove(1)?
+        file.root.children[0] = .Textures(move kept)
+    }
+    let text = file.serialize()
+    assert text.contains("<!-- between -->")
+    assert !text.contains("Bumpmap")
+    assert text.contains("<Odd x=\"1\"/>")
+    assert MaterialFile.parse_str(text) == .Some(file)
+}
+
+test "trivia_utf16_and_bom_round_trip" {
+    let text = "<Material Shader=\"Illum\"><!-- c --><Textures/></Material>"
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16(text) {
+        bytes.push((unit % 256).to_u8())
+        bytes.push((unit / 256).to_u8())
+    }
+    let file = MaterialFile.parse(bytes) ?? MaterialFile {}
+    assert file.preserves_trivia()
+    assert file.serialize_bytes() == bytes
+    file.root.set_attr("Shader", "Glass")
+    let edited = file.serialize_bytes()
+    assert edited[0] == 0xFF && edited[1] == 0xFE
+    assert MaterialFile.parse(edited) == .Some(file)
+}
+
+test "trivia_fallback_shapes_named" {
+    // Rust shape: an invalid `--` in a comment, which its
+    // forgiving loader accepts and trivia refuses. Blood's
+    // pkg/xml scanner rejects that document outright (the
+    // xml slice's documented difference), so the fallback
+    // shape here is text outside the root: forgiving
+    // loader accepts, trivia tree refuses -> canonical
+    // serializer + lossy warnings.
+    let source = "junk<Material Shader=\"Illum\"/>"
+    let file = MaterialFile.parse_str(source) ?? MaterialFile {}
+    assert !file.preserves_trivia()
+    let source_bytes: [u8] = source
+    assert !modforge_parse.xml.lossy_warnings(source_bytes).is_empty()
+    let text = file.serialize()
+    assert !text.contains("junk")
+    assert MaterialFile.parse_str(text) == .Some(file)
+    // A trivia-carried file reports no lossy warnings.
+    let (_, warnings) =
+        MaterialFile.parse_str_detailed("<!-- ok --><Material Shader=\"Illum\"/>")?
+    assert warnings.is_empty()
+}
+
+test "collected_lossy_empty_when_trivia_carries" {
+    provide { std.sys.Host } {
+        let dir = modforge_parse.util.temp_dir("mtl-trivia-collect")?
+        std.sys.Fs.write(
+            "${dir}/a.mtl",
+            std.bytes.of_str("<!-- c -->\r\n<Material Shader=\"Illum\"/>\r\n"),
+        )?
+        // Rust wrote an invalid-`--` comment here (fallback
+        // + warnings); Blood's scanner rejects that file, so
+        // the fallback row uses text outside the root.
+        std.sys.Fs.write(
+            "${dir}/b.mtl",
+            std.bytes.of_str("junk<Material/>"),
+        )?
+        let (collected, skipped) = collect_materials(dir)
+        assert skipped == 0
+        assert collected.len() == 2
+        let a = collected[0].clone()
+        let b = collected[1].clone()
+        for row in collected {
+            if row.inner.ends_with("a.mtl") {
+                a = row.clone()
+            }
+            if row.inner.ends_with("b.mtl") {
+                b = row.clone()
+            }
+        }
+        assert a.file.preserves_trivia()
+        assert a.lossy.is_empty()
+        assert !b.file.preserves_trivia()
+        assert !b.lossy.is_empty()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "collect_from_pak_and_single_file" {
+    // Beyond the Rust tests (loose only): pak entries,
+    // unparseable entries counted, single-file root.
+    provide { modforge_parse.util.Statvfs, std.sys.Host } {
+        let dir = modforge_parse.util.temp_dir("mtl-collect-pak")?
+        let pak = "${dir}/mats.pak"
+        modforge_parse.pak.write_pak(pak, [
+            ("Materials/a.mtl", std.bytes.of_str("<Material Shader=\"Illum\"/>")),
+            ("Materials/broken.mtl", std.bytes.of_str("not xml")),
+            ("Materials/readme.txt", std.bytes.of_str("hi")),
+        ])?
+        let (collected, skipped) = collect_materials(pak)
+        assert collected.len() == 1
+        assert skipped == 1
+        assert collected[0].inner == "Materials/a.mtl"
+        assert collected[0].source == "mats.pak"
+        assert collected[0].pak == .Some(pak)
+        assert collected[0].file.root.shader() == .Some("Illum")
+
+        std.sys.Fs.write(
+            "${dir}/one.mtl",
+            std.bytes.of_str("<Material Shader=\"Glass\"/>"),
+        )?
+        let (single, single_skipped) = collect_materials("${dir}/one.mtl")
+        assert single_skipped == 0
+        assert single.len() == 1
+        assert single[0].inner == "one.mtl"
+        assert single[0].loose == .Some("${dir}/one.mtl")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "trivia_structural_insert_and_text_edit_patch_in_place" {
+    // Beyond the Rust tests: inserted texture renders in
+    // position, unknown-element text edits patch in
+    // place, comments/declaration/layout survive (the
+    // old attr-patch seam serialized both canonically).
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\n<!-- mat -->\n<Material Shader='Illum'>\n\t<Textures>\n\t\t<!-- diffuse -->\n\t\t<Texture Map=\"Diffuse\" File=\"a.tif\"/>\n\t</Textures>\n\t<Mystery>old</Mystery>\n</Material>\n"
+    let file = MaterialFile.parse_str(source) ?? MaterialFile {}
+    assert file.preserves_trivia()
+    if file.root.children[0] is .Textures(textures) {
+        let grown = textures.clone()
+        grown.textures.push(Texture {
+            attrs: [("Map", "Specular"), ("File", "s.tif")],
+        })
+        file.root.children[0] = .Textures(move grown)
+    }
+    if file.root.children[1] is .Unknown(node) {
+        let edited = node.clone()
+        edited.text = "new"
+        file.root.children[1] = .Unknown(move edited)
+    }
+    let text = file.serialize()
+    assert text.contains("encoding=\"windows-1250\"")
+    assert text.contains("<!-- mat -->")
+    assert text.contains("<!-- diffuse -->")
+    assert text.contains("Shader='Illum'")
+    assert text.contains("<Mystery>new</Mystery>")
+    let diffuse: Option<u64> = try text.find("Diffuse")
+    let specular: Option<u64> = try text.find("Specular")
+    let mystery: Option<u64> = try text.find("Mystery")
+    assert diffuse is .Some(d) && specular is .Some(s) &&
+        mystery is .Some(m) && d < s && s < m
+    assert MaterialFile.parse_str(text) == .Some(file)
+}

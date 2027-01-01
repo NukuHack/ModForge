@@ -1,0 +1,527 @@
+/// Pure-Blood bzip2 decoder, written for the Blood port
+/// of ModForge's `archive` module: the 7z BZip2 coder
+/// (method ID `04 02 02`, no properties) carries a
+/// standard bzip2 stream, which Rust read through
+/// `sevenz-rust2`'s `bzip2` feature (libbz2). Blood has
+/// no bzip2 package, so the format is decoded here
+/// directly: stream/block headers, Huffman tables,
+/// MTF + RLE2 symbol decoding, inverse BWT, RLE1
+/// expansion, and both CRCs (block and combined,
+/// CRC-32/BZIP2: MSB-first, init/xorout all-ones).
+///
+/// Whole-input shape, like the rest of the archive port:
+/// the caller hands over the packed bytes and a hard
+/// output cap; decoding either returns the exact bytes
+/// or a typed refusal. Concatenated multi-stream input
+/// (what `bz2.decompress` accepts) decodes as one call.
+/// The ancient randomised-block variant (pre-0.9.5
+/// bzip2, never written by 7-Zip) is refused by name.
+namespace modforge_parse.archive.bzip2
+
+/// Why a bzip2 stream was refused.
+@derive(Eq, Show)
+pub enum Bzip2Error {
+    /// Not a bzip2 stream, or a block shape no encoder
+    /// writes (bad magic, over-subscribed Huffman table,
+    /// selector/group counts out of range, run overrunning
+    /// the block, …). Message says which.
+    Malformed { message: str },
+    /// Input ends before the stream does.
+    Truncated { message: str },
+    /// Block or combined CRC mismatch.
+    CrcMismatch { what: str },
+    /// Decoded output would exceed the caller's cap.
+    TooLarge { max_out: u64 },
+    /// Randomised block (bzip2 < 0.9.5); refused, as
+    /// libbz2 itself no longer writes these and 7-Zip
+    /// never did.
+    RandomizedBlock,
+}
+
+pub fn Bzip2Error.display(e: Bzip2Error) -> str {
+    match e {
+        .Malformed { message } => message.clone(),
+        .Truncated { message } => message.clone(),
+        .CrcMismatch { what } => "CRC mismatch in ${what}",
+        .TooLarge { max_out } =>
+            "bzip2 stream expands beyond the allowed size (${max_out} bytes)",
+        .RandomizedBlock =>
+            "randomised bzip2 block is not supported",
+    }
+}
+
+priv fn malformed(move message: str) -> Bzip2Error {
+    .Malformed { message }
+}
+
+priv fn truncated(move message: str) -> Bzip2Error {
+    .Truncated { message }
+}
+
+priv const BLOCK_MAGIC: u64 = 0x314159265359
+priv const EOS_MAGIC: u64 = 0x177245385090
+
+/// Decode a whole bzip2 stream (or several concatenated
+/// streams) from `data`, refusing output past `max_out`.
+/// Trailing bytes that are not another stream are
+/// malformed, not ignored: in the 7z folder shape the
+/// packed length is exact, so trailing junk means the
+/// header lied.
+pub fn decode(data: [u8], max_out: u64) -> Vec<u8> fails { Bzip2Error } {
+    if data.is_empty() {
+        fail truncated("bzip2 stream is truncated (empty input)")
+    }
+    let reader = BitReader { bytes: data.to_vec(), at: 0, bitbuf: 0, bitcnt: 0 }
+    let table = crc_table()
+    let out: Vec<u8> = []
+    while reader.at < reader.bytes.len() {
+        decode_stream(mut reader, table, mut out, max_out)?
+        // Stream ends mid-byte; padding bits are dropped
+        // and the next stream (if any) starts byte-aligned.
+        // The bit reader never buffers past the current
+        // byte, so `at` is already the next stream start.
+        reader.bitbuf = 0
+        reader.bitcnt = 0
+    }
+    out
+}
+
+/// One `BZh[1-9]` stream: blocks until the end-of-stream
+/// magic, then the combined CRC.
+priv fn decode_stream(
+    mut reader: BitReader,
+    table: Vec<u64>,
+    mut out: Vec<u8>,
+    max_out: u64,
+) -> () fails { Bzip2Error } {
+    if reader.bytes.len() - reader.at < 4 {
+        fail truncated("bzip2 stream is truncated (shorter than the stream header)")
+    }
+    let magic = reader.bytes[reader.at..reader.at + 4].to_vec()
+    if magic[0] != 0x42 || magic[1] != 0x5a || magic[2] != 0x68 {
+        fail malformed("not a bzip2 stream (bad signature)")
+    }
+    if magic[3] < 0x31 || magic[3] > 0x39 {
+        fail malformed("bzip2 stream header has invalid block size digit")
+    }
+    let capacity = (magic[3].to_u64() - 0x30) * 100000
+    reader.at += 4
+    let combined_crc: u64 = 0
+    while true {
+        let block_magic = reader.get_bits(48)?
+        if block_magic == EOS_MAGIC {
+            let stored = reader.get_bits(32)?
+            if stored != combined_crc {
+                fail .CrcMismatch { what: "bzip2 combined CRC" }
+            }
+            return
+        }
+        if block_magic != BLOCK_MAGIC {
+            fail malformed("bzip2 block has bad magic")
+        }
+        let stored_crc = reader.get_bits(32)?
+        if reader.get_bits(1)? == 1 {
+            fail .RandomizedBlock
+        }
+        let orig_ptr = reader.get_bits(24)?
+        let block_crc = decode_block(
+            mut reader, table, capacity, orig_ptr, mut out, max_out,
+        )?
+        if block_crc != stored_crc {
+            fail .CrcMismatch { what: "bzip2 block data" }
+        }
+        combined_crc = (((combined_crc << 1) | (combined_crc >> 31))
+            & 0xffffffff) ^ block_crc
+    }
+}
+
+/// Decode one block, appending its output to `out`.
+/// Returns the block CRC of the bytes appended.
+priv fn decode_block(
+    mut reader: BitReader,
+    table: Vec<u64>,
+    capacity: u64,
+    orig_ptr: u64,
+    mut out: Vec<u8>,
+    max_out: u64,
+) -> u64 fails { Bzip2Error } {
+    // Symbol mapping table: 16 group bits, then 16 bits
+    // per used group.
+    let in_use: Vec<bool> = Vec.filled(256, false)
+    let n_in_use: u64 = 0
+    let group_bits = reader.get_bits(16)?
+    for group in 0..16 {
+        if group_bits & (0x8000 >> group) != 0 {
+            let bits = reader.get_bits(16)?
+            for i in 0..16 {
+                if bits & (0x8000 >> i) != 0 {
+                    in_use[group * 16 + i] = true
+                    n_in_use += 1
+                }
+            }
+        }
+    }
+    if n_in_use == 0 {
+        fail malformed("bzip2 block uses no symbols")
+    }
+    let alpha_size = n_in_use + 2
+    let eob = n_in_use + 1
+
+    let n_groups = reader.get_bits(3)?
+    if n_groups < 2 || n_groups > 6 {
+        fail malformed("bzip2 block has invalid Huffman group count ${n_groups}")
+    }
+    let n_selectors = reader.get_bits(15)?
+    if n_selectors == 0 || n_selectors > 18002 {
+        fail malformed("bzip2 block has invalid selector count ${n_selectors}")
+    }
+    // Selectors are unary-coded MTF values.
+    let selectors: Vec<u64> = Vec.filled(n_selectors, 0)
+    for i in 0..n_selectors {
+        let count: u64 = 0
+        while reader.get_bits(1)? == 1 {
+            count += 1
+            if count >= n_groups {
+                fail malformed("bzip2 selector value out of range")
+            }
+        }
+        selectors[i] = count
+    }
+    // Un-MTF the selectors into group indices.
+    let pos: Vec<u64> = Vec.filled(n_groups, 0)
+    for i in 0..n_groups {
+        pos[i] = i
+    }
+    for i in 0..n_selectors {
+        let chosen = pos[selectors[i]]
+        let j = selectors[i]
+        while j > 0 {
+            pos[j] = pos[j - 1]
+            j -= 1
+        }
+        pos[0] = chosen
+        selectors[i] = chosen
+    }
+
+    // Huffman length tables, delta-coded per symbol.
+    let tables: Vec<Huff> = []
+    for _group in 0..n_groups {
+        let lengths: Vec<u64> = Vec.filled(alpha_size, 0)
+        let curr = reader.get_bits(5)?
+        if curr < 1 || curr > 20 {
+            fail malformed("bzip2 Huffman code length ${curr} is invalid")
+        }
+        for i in 0..alpha_size {
+            while reader.get_bits(1)? == 1 {
+                if reader.get_bits(1)? == 0 {
+                    curr += 1
+                } else {
+                    curr -= 1
+                }
+                if curr < 1 || curr > 20 {
+                    fail malformed("bzip2 Huffman code length ${curr} is invalid")
+                }
+            }
+            lengths[i] = curr
+        }
+        tables.push(build_huff(lengths)?)
+    }
+
+    // Symbol decoding: Huffman -> MTF/RLE2 -> the BWT
+    // string `ll8` (length nblock <= capacity).
+    let ll8: Vec<u8> = Vec.filled(capacity, 0)
+    let nblock: u64 = 0
+    let mtf: Vec<u8> = Vec.filled(256, 0)
+    let mtf_len: u64 = 0
+    for i in 0..256 {
+        if in_use[i] {
+            mtf[mtf_len] = i.to_u8()
+            mtf_len += 1
+        }
+    }
+    let group_no: u64 = 0
+    let group_pos: u64 = 0
+    let symbol = next_symbol(mut reader, tables, selectors, mut group_no, mut group_pos)?
+    while symbol != eob {
+        if symbol == 0 || symbol == 1 {
+            // RUNA/RUNB: bijective base-2 run length of
+            // the current MTF front byte.
+            let run: u64 = 0
+            let mult: u64 = 1
+            while symbol == 0 || symbol == 1 {
+                run += (symbol + 1) * mult
+                if run > capacity {
+                    fail malformed("bzip2 run overruns the block")
+                }
+                mult *= 2
+                symbol = next_symbol(
+                    mut reader, tables, selectors, mut group_no, mut group_pos,
+                )?
+            }
+            if nblock + run > capacity {
+                fail malformed("bzip2 block data overruns the block size")
+            }
+            for _ in 0..run {
+                ll8[nblock] = mtf[0]
+                nblock += 1
+            }
+        } else {
+            // MTF index symbol-1; move that byte to front.
+            let idx = symbol - 1
+            if idx >= mtf_len {
+                fail malformed("bzip2 MTF index out of range")
+            }
+            let byte = mtf[idx]
+            let j = idx
+            while j > 0 {
+                mtf[j] = mtf[j - 1]
+                j -= 1
+            }
+            mtf[0] = byte
+            if nblock >= capacity {
+                fail malformed("bzip2 block data overruns the block size")
+            }
+            ll8[nblock] = byte
+            nblock += 1
+            symbol = next_symbol(
+                mut reader, tables, selectors, mut group_no, mut group_pos,
+            )?
+        }
+    }
+
+    if nblock == 0 {
+        if orig_ptr != 0 {
+            fail malformed("bzip2 block origin pointer out of range")
+        }
+        return 0
+    }
+    if orig_ptr >= nblock {
+        fail malformed("bzip2 block origin pointer out of range")
+    }
+
+    // Inverse BWT: tt[i] is the F-column position of the
+    // rotation whose last byte is ll8[i]; walking tt from
+    // the origin emits the pre-BWT (RLE1) stream.
+    let starts: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..nblock {
+        starts[ll8[i].to_u64()] += 1
+    }
+    let sum: u64 = 0
+    for i in 0..256 {
+        let count = starts[i]
+        starts[i] = sum
+        sum += count
+    }
+    let tt: Vec<u64> = Vec.filled(nblock, 0)
+    for i in 0..nblock {
+        let byte = ll8[i].to_u64()
+        tt[starts[byte]] = i
+        starts[byte] += 1
+    }
+
+    // RLE1 expansion + block CRC over the emitted bytes.
+    // A run of 4 identical bytes is followed by a count
+    // byte: that many extra copies.
+    let crc: u64 = 0xffffffff
+    let t = orig_ptr
+    let prev: u64 = 0
+    let have_prev = false
+    let run_len: u64 = 0
+    let expect_count = false
+    for _ in 0..nblock {
+        t = tt[t]
+        let byte = ll8[t].to_u64()
+        if expect_count {
+            for _ in 0..byte {
+                crc = emit(mut out, max_out, table, crc, prev)?
+            }
+            expect_count = false
+            have_prev = false
+            run_len = 0
+        } else {
+            crc = emit(mut out, max_out, table, crc, byte)?
+            if have_prev && byte == prev {
+                run_len += 1
+            } else {
+                prev = byte
+                have_prev = true
+                run_len = 1
+            }
+            if run_len == 4 {
+                expect_count = true
+            }
+        }
+    }
+    if expect_count {
+        fail malformed("bzip2 block ends inside an RLE run")
+    }
+    crc ^ 0xffffffff
+}
+
+/// Append one byte under the cap, folding it into the
+/// running (pre-xorout) block CRC.
+priv fn emit(
+    mut out: Vec<u8>,
+    max_out: u64,
+    table: Vec<u64>,
+    crc: u64,
+    byte: u64,
+) -> u64 fails { Bzip2Error } {
+    if out.len() >= max_out {
+        fail .TooLarge { max_out }
+    }
+    out.push(byte.to_u8())
+    ((crc << 8) & 0xffffffff) ^ table[((crc >> 24) ^ byte) & 0xff]
+}
+
+/// CRC-32/BZIP2 table (poly 0x04c11db7, MSB-first).
+priv fn crc_table() -> Vec<u64> {
+    let table: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..256 {
+        let crc = i << 24
+        for _ in 0..8 {
+            if crc & 0x80000000 != 0 {
+                crc = ((crc << 1) ^ 0x04c11db7) & 0xffffffff
+            } else {
+                crc = (crc << 1) & 0xffffffff
+            }
+        }
+        table[i] = crc
+    }
+    table
+}
+
+// ---- Huffman ----
+
+/// Canonical Huffman decode tables in libbz2's
+/// limit/base/perm shape.
+priv struct Huff {
+    limit: Vec<u64> = [],
+    base: Vec<u64> = [],
+    perm: Vec<u64> = [],
+    min_len: u64 = 0,
+    max_len: u64 = 0,
+}
+
+priv fn build_huff(lengths: Vec<u64>) -> Huff fails { Bzip2Error } {
+    let counts: Vec<u64> = Vec.filled(21, 0)
+    let min_len: u64 = 20
+    let max_len: u64 = 1
+    for len in lengths {
+        counts[len] += 1
+        if len < min_len {
+            min_len = len
+        }
+        if len > max_len {
+            max_len = len
+        }
+    }
+    // Kraft check: over-subscribed tables are malformed.
+    // Incomplete tables are left to fail at decode time
+    // if an undefined code is actually read.
+    let left: i64 = 1
+    for len in 1..21 {
+        left = left * 2 - counts[len].to_i64()
+        if left < 0 {
+            fail malformed("bzip2 Huffman table is over-subscribed")
+        }
+    }
+    let limit: Vec<u64> = Vec.filled(21, 0)
+    let base: Vec<u64> = Vec.filled(21, 0)
+    for i in 0..lengths.len() {
+        base[lengths[i] + 1] += 1
+    }
+    for i in 1..21 {
+        base[i] += base[i - 1]
+    }
+    let vec: u64 = 0
+    for len in min_len..max_len + 1 {
+        vec += counts[len]
+        limit[len] = vec - 1
+        vec <<= 1
+    }
+    for len in min_len + 1..max_len + 1 {
+        base[len] = ((limit[len - 1] + 1) << 1) - base[len]
+    }
+    let perm: Vec<u64> = Vec.filled(lengths.len(), 0)
+    let at: u64 = 0
+    for len in min_len..max_len + 1 {
+        for i in 0..lengths.len() {
+            if lengths[i] == len {
+                perm[at] = i
+                at += 1
+            }
+        }
+    }
+    Huff { limit, base, perm, min_len, max_len }
+}
+
+/// Next Huffman symbol, advancing the selector every 50
+/// symbols as the format requires.
+priv fn next_symbol(
+    mut reader: BitReader,
+    tables: Vec<Huff>,
+    selectors: Vec<u64>,
+    mut group_no: u64,
+    mut group_pos: u64,
+) -> u64 fails { Bzip2Error } {
+    if group_pos == 0 {
+        if group_no >= selectors.len() {
+            fail malformed("bzip2 block runs out of Huffman selectors")
+        }
+        group_pos = 50
+        group_no += 1
+    }
+    group_pos -= 1
+    let group = selectors[group_no - 1]
+    let zn = tables[group].min_len
+    let zvec = reader.get_bits(zn)?
+    while zvec > tables[group].limit[zn] {
+        zn += 1
+        if zn > tables[group].max_len {
+            fail malformed("bzip2 Huffman code is undefined")
+        }
+        zvec = (zvec << 1) | reader.get_bits(1)?
+    }
+    let index = zvec - tables[group].base[zn]
+    if index >= tables[group].perm.len() {
+        fail malformed("bzip2 Huffman code is undefined")
+    }
+    tables[group].perm[index]
+}
+
+// ---- bit reader ----
+
+/// MSB-first bit reader. Invariant: fewer than 8 bits
+/// are ever buffered, so at a stream boundary `at` is
+/// the next byte and buffered bits are padding.
+priv struct BitReader {
+    bytes: Vec<u8>,
+    at: u64 = 0,
+    bitbuf: u64 = 0,
+    bitcnt: u64 = 0,
+}
+
+priv fn BitReader.get_bits(
+    mut reader: BitReader,
+    count: u64,
+) -> u64 fails { Bzip2Error } {
+    while reader.bitcnt < count {
+        if reader.at >= reader.bytes.len() {
+            fail truncated("bzip2 stream is truncated")
+        }
+        reader.bitbuf = (reader.bitbuf << 8)
+            | reader.bytes[reader.at].to_u64()
+        reader.at += 1
+        reader.bitcnt += 8
+    }
+    let shift = reader.bitcnt - count
+    let value = (reader.bitbuf >> shift) & ((1 << count) - 1)
+    reader.bitcnt -= count
+    if reader.bitcnt == 0 {
+        reader.bitbuf = 0
+    } else {
+        reader.bitbuf &= (1 << reader.bitcnt) - 1
+    }
+    value
+}

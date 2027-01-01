@@ -1,0 +1,191 @@
+/// Extra coverage beyond the Rust test mirror: novel
+/// shapes per format, canonical serializer bytes, UTF-16
+/// round-trip, declaration toggling.
+namespace modforge_parse.formats
+
+test "novel shapes per format" {
+    let blend = BlendSpace.parse_str(
+        "<ParaGroup Version=\"1\"><Dimensions><Param Name=\"s\" Future=\"x\"/><Odd/></Dimensions><Mystery><Thing/></Mystery><ExampleList><Example AName=\"a\" SetPara0=\"1\" Bogus=\"2\"/></ExampleList></ParaGroup>",
+    ) ?? BlendSpace {}
+    let shapes = blend.novel_shapes()
+    assert shapes.contains("blend space root attribute @Version")
+    assert shapes.contains("Param attribute @Future")
+    assert shapes.contains("unknown element <Odd> in Dimensions")
+    assert shapes.contains("unknown blend space section <Mystery>")
+    assert shapes.contains("Example attribute @Bogus")
+
+    let prefab = Prefab.parse_str(
+        "<Prefab Id=\"p\" Future=\"x\"><Objects><Object><FutureChild/></Object><NotObject/></Objects><Weird/></Prefab>",
+    ) ?? Prefab {}
+    let prefab_shapes = prefab.novel_shapes()
+    assert prefab_shapes.contains("Prefab attribute @Future")
+    assert prefab_shapes.contains("unknown element <FutureChild> in Object")
+    assert prefab_shapes.contains("unknown element <NotObject> in Objects")
+    assert prefab_shapes.contains("unknown Prefab section <Weird>")
+
+    let commands = CommandList.parse_str(
+        "<Commands><Dance/><Wait seconds=\"1\" bogus=\"2\"/><Console command=\"x\" extra=\"y\"/></Commands>",
+    ) ?? CommandList {}
+    let command_shapes = commands.novel_shapes()
+    assert command_shapes.contains("command <Dance>")
+    assert command_shapes.contains("Wait attribute @bogus")
+    assert command_shapes.contains("Console attribute @extra")
+
+    let cdf = CharacterDefinition.parse_str(
+        "<CharacterDefinition><Model File=\"h.chr\"/><BogusSection><Thing/></BogusSection></CharacterDefinition>",
+    ) ?? CharacterDefinition {}
+    assert cdf.novel_shapes().contains(
+        "unknown element <BogusSection> in CharacterDefinition",
+    )
+
+    let game = GameXml.parse_str(
+        "<BehaviorTrees><BehaviorTree name=\"a\"><Root/></BehaviorTree><Nope><Row/></Nope></BehaviorTrees>",
+    ) ?? GameXml {}
+    let game_shapes = game.novel_shapes()
+    assert game_shapes.contains("unknown element <Nope> in BehaviorTrees")
+
+    let skald = SkaldDatabase.parse_str(
+        "<Database><Skald><Quest><Nodes/><BogusSection/></Quest><AlienKind><Nodes/></AlienKind></Skald></Database>",
+    ) ?? SkaldDatabase {}
+    let skald_shapes = skald.novel_shapes()
+    assert skald_shapes.contains("unknown section <BogusSection> in Skald Quest")
+    assert skald_shapes.contains("Skald entry kind <AlienKind>")
+}
+
+test "canonical serialize bytes" {
+    // From-root models have no backing: tab-indented
+    // canonical form, declaration iff flagged.
+    let root = modforge_parse.xml.parse_str(
+        "<Prefab Id=\"abc\"><Objects><Object Name=\"s\"/></Objects></Prefab>",
+    ) ?? modforge_parse.xml.XmlNode {}
+    let prefab = Prefab.from_root(root, true) ?? Prefab {}
+    assert prefab.serialize() ==
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<Prefab Id=\"abc\">\n\t<Objects>\n\t\t<Object Name=\"s\" />\n\t</Objects>\n</Prefab>\n"
+    let prefab2 = Prefab.from_root(root, false) ?? Prefab {}
+    assert prefab2.serialize() ==
+        "<Prefab Id=\"abc\">\n\t<Objects>\n\t\t<Object Name=\"s\" />\n\t</Objects>\n</Prefab>\n"
+
+    // AnimJson canonical: serde pretty, keys sorted.
+    let anim = AnimJson.from_value(
+        parse_json_lenient(
+            "{\"zeta\": 1.50, \"entries\": [{\"path\": \"a\", \"weight\": 2}], \"alpha\": [1, 2]}",
+        ) ?? std.json.Value.Null,
+    ) ?? AnimJson {}
+    assert anim.serialize() ==
+        "{\n  \"alpha\": [\n    1,\n    2\n  ],\n  \"entries\": [\n    {\n      \"path\": \"a\",\n      \"weight\": 2\n    }\n  ],\n  \"zeta\": 1.5\n}\n"
+}
+
+test "utf16 and declaration toggle" {
+    // UTF-16LE with BOM: unedited bytes identical, attr
+    // edit re-encodes in UTF-16LE.
+    let source = "<Prefab Id=\"p\"><Objects><Object Name=\"a\" Pos=\"1\"/></Objects></Prefab>\n"
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16(source) {
+        bytes.push((unit % 256).to_u8())
+        bytes.push((unit / 256).to_u8())
+    }
+    let prefab = Prefab.parse(bytes) ?? Prefab {}
+    assert prefab.preserves_trivia()
+    assert prefab.serialize_bytes() == bytes
+    // Rendered text leads with the BOM char (Rust
+    // `TriviaDoc::render`); bytes re-encode it as the mark.
+    assert prefab.serialize() == "\u{feff}${source}"
+    prefab.sections[0].children[0].set_attr("Pos", "2")
+    let edited = source.replace("Pos=\"1\"", "Pos=\"2\"")
+    assert prefab.serialize() == "\u{feff}${edited}"
+    let expected: Vec<u8> = [0xFF, 0xFE]
+    for unit in std.utf16.utf8_to_utf16(edited) {
+        expected.push((unit % 256).to_u8())
+        expected.push((unit / 256).to_u8())
+    }
+    assert prefab.serialize_bytes() == expected
+
+    // Toggling the declaration flag drops the backing
+    // render: canonical form with the new declaration.
+    let blend = BlendSpace.parse_str("<ParaGroup/>") ?? BlendSpace {}
+    assert blend.serialize() == "<ParaGroup/>"
+    blend.has_declaration = true
+    assert blend.serialize() ==
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<ParaGroup />\n"
+}
+
+test "command list declines non commands" {
+    assert CommandList.parse_str("<Dance/>") is .None
+    assert CommandList.parse_str("plain text") is .None
+    assert CommandList.parse_str("<Wait seconds=\"1\"") is .None
+    // BOM + leading whitespace fragment still claims.
+    let frag = CommandList.parse_str("\u{feff}  <Wait seconds=\"1\"/>\n") ??
+        CommandList {}
+    assert frag.rootless
+    assert frag.commands.len() == 1
+}
+
+test "structural edits patch in place" {
+    // Inserted/deleted/reordered nodes and text edits go
+    // through the trivia tree now, not the canonical
+    // serializer: comments and layout elsewhere survive.
+    let blend_source = "<ParaGroup>\n\t<!-- dims -->\n\t<Dimensions><Param Name=\"s\"/></Dimensions>\n\t<ExampleList><Example AName=\"run\"/></ExampleList>\n</ParaGroup>\n"
+    let blend = BlendSpace.parse_str(blend_source) ?? BlendSpace {}
+    assert blend.preserves_trivia()
+    // Delete ExampleList, append a Blendable section.
+    let kept: Vec<modforge_parse.xml.XmlNode> = [blend.sections[0].clone()]
+    blend.sections = kept
+    let section = modforge_parse.xml.XmlNode.new("Blendable")
+    let face = modforge_parse.xml.XmlNode.new("Face")
+    face.set_attr("p0", "1")
+    section.children.push(face)
+    blend.sections.push(section)
+    let blend_out = blend.serialize()
+    assert blend_out.contains("<!-- dims -->")
+    assert !blend_out.contains("ExampleList")
+    assert blend_out.contains("<Blendable>")
+    match BlendSpace.parse_str(blend_out) {
+        .Some(again) => assert again == blend,
+        .None => assert false,
+    }
+
+    // GameXml: append a tree after the unknown section;
+    // it lands inside the root with the document's tab
+    // indentation, unknown stays in position.
+    let game_source = "<BehaviorTrees>\n\t<BehaviorTree name=\"a\"/>\n\t<UnknownSection keep=\"yes\" />\n</BehaviorTrees>\n"
+    let game = GameXml.parse_str(game_source) ?? GameXml {}
+    assert game.preserves_trivia()
+    let tree = modforge_parse.xml.XmlNode.new("BehaviorTree")
+    tree.set_attr("name", "b")
+    game.root.children.push(tree)
+    let game_out = game.serialize()
+    assert game_out.contains("<UnknownSection keep=\"yes\" />")
+    assert game_out.contains("name=\"b\"")
+    match GameXml.parse_str(game_out) {
+        .Some(again) => assert again == game,
+        .None => assert false,
+    }
+    // Text edit in place.
+    game.root.children[0].text = "hello"
+    assert game.serialize().contains(">hello<")
+
+    // Skald: delete the extra before <Skald>, append an
+    // entry; comment and second <Skald> survive.
+    let skald_source = "<Database>\n<!-- graph -->\n<ExtraBefore />\n<Skald>\n<Quest name=\"q1\" />\n</Skald>\n<Skald><Quest name=\"second\" /></Skald>\n</Database>\n"
+    let db = SkaldDatabase.parse_str(skald_source) ?? SkaldDatabase {}
+    assert db.preserves_trivia()
+    let extras: Vec<modforge_parse.xml.XmlNode> = []
+    for extra in db.extra_children {
+        if extra.tag != "ExtraBefore" {
+            extras.push(extra.clone())
+        }
+    }
+    db.extra_children = extras
+    let dialog = modforge_parse.xml.XmlNode.new("Dialog")
+    dialog.set_attr("name", "d1")
+    db.entries.push(dialog)
+    let skald_out = db.serialize()
+    assert skald_out.contains("<!-- graph -->")
+    assert !skald_out.contains("ExtraBefore")
+    assert skald_out.contains("name=\"d1\"")
+    assert skald_out.contains("name=\"second\"")
+    match SkaldDatabase.parse_str(skald_out) {
+        .Some(again) => assert again == db,
+        .None => assert false,
+    }
+}

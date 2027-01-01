@@ -1,0 +1,437 @@
+/// Parity tests for the Blood port of `tex/codec.rs`.
+/// The cases mirror
+/// `crates/modforge-parse/src/tex/codec/tests.rs` in
+/// ModForge; decode cases run for real through
+/// `tex.bc`, encode cases round-trip through
+/// `tex.bc_encode` + the DX10 container.
+namespace modforge_parse.tex.codec
+
+priv fn codec_put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+priv fn codec_get_u32(bytes: [u8], off: u64) -> u32 {
+    bytes[off].to_u32()
+        | bytes[off + 1].to_u32() << 8
+        | bytes[off + 2].to_u32() << 16
+        | bytes[off + 3].to_u32() << 24
+}
+
+/// Minimal DX10 header naming `dxgi`, 4x4, 1 mip.
+priv fn codec_header(dxgi: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 0..148 {
+        bytes.push(0)
+    }
+    bytes[0] = 'D'
+    bytes[1] = 'D'
+    bytes[2] = 'S'
+    bytes[3] = ' '
+    codec_put_u32(mut bytes, 4, 124)
+    codec_put_u32(mut bytes, 8, 0x2_1007)
+    codec_put_u32(mut bytes, 12, 4)
+    codec_put_u32(mut bytes, 16, 4)
+    codec_put_u32(mut bytes, 28, 1)
+    codec_put_u32(mut bytes, 76, 32)
+    codec_put_u32(mut bytes, 80, 0x4)
+    bytes[84] = 'D'
+    bytes[85] = 'X'
+    bytes[86] = '1'
+    bytes[87] = '0'
+    codec_put_u32(mut bytes, 128, dxgi)
+    codec_put_u32(mut bytes, 132, 3)
+    codec_put_u32(mut bytes, 140, 1)
+    bytes
+}
+
+test "srgb patch tags colour formats only" {
+    // (UNorm dxgi, tagged dxgi): colour formats gain
+    // the sRGB twin (+1); BC5/BC4 stay UNorm.
+    let cases: Vec<(u32, u32)> = [
+        (71, 72), // BC1
+        (77, 78), // BC3
+        (98, 99), // BC7
+        (28, 29), // RGBA8
+        (83, 83), // BC5
+        (80, 80), // BC4
+    ]
+    for (unorm, tagged) in cases {
+        let patched = patch_srgb_tag(codec_header(unorm))
+        assert codec_get_u32(patched, 128) == tagged
+    }
+    // Non-DX10 and short inputs pass through untouched.
+    let plain: Vec<u8> = [1, 2, 3]
+    assert patch_srgb_tag(plain) == [1, 2, 3]
+}
+
+/// Smooth gradient + alpha ramp, the bc_encode
+/// quality-test shape.
+priv fn codec_gradient(width: u32, height: u32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            px.push_bytes([
+                (x * 255 / (width.to_u64() - 1)).to_u8(),
+                (y * 255 / (height.to_u64() - 1)).to_u8(),
+                ((x + y) * 255
+                    / (width.to_u64() + height.to_u64() - 2))
+                    .to_u8(),
+                (128 + x * 127 / (width.to_u64() - 1)).to_u8(),
+            ])
+        }
+    }
+    px
+}
+
+priv fn codec_mse(a: [u8], b: [u8]) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..a.len() {
+        let d = a[i].to_f64() - b[i].to_f64()
+        sum += d * d
+    }
+    sum / a.len().to_f64()
+}
+
+test "encode round trip per target" {
+    let px = codec_gradient(64, 64)
+    // (target, DXGI id, tex.set label, MSE bound vs the
+    // source; Rgba8 is exact, BC4/BC5 present only
+    // their channels so they get shape asserts below
+    // instead of an MSE bound).
+    let cases: Vec<(Target, u32, str, f64)> = [
+        (.Bc1, 71, "BC1 UNORM", 60.0),
+        (.Bc3, 77, "BC3 UNORM", 40.0),
+        (.Bc5, 83, "BC5 UNORM", 0.0),
+        (.Rgba8, 28, "RGBA8 UNORM", 0.0),
+        (.Bc4, 80, "BC4 UNORM", 0.0),
+    ]
+    for (target, dxgi, label, bound) in cases {
+        let bytes = encode_dds(px, 64, 64, target, true)?
+        assert bytes.len() > 148
+        assert codec_get_u32(bytes, 128) == dxgi
+        let info = modforge_parse.tex.set.parse_header(
+            bytes,
+            bytes.len(),
+            false,
+        ) ?? modforge_parse.tex.set.HeaderInfo {}
+        assert info.header_len == 148
+        assert info.width == 64 && info.height == 64
+        assert info.mips == .Some(7)
+        assert info.plain_chain
+        match info.format {
+            .Some(f) => assert f.label == label,
+            .None => assert false,
+        }
+        // Payload is exactly the declared mip chain.
+        let payload: u64 = 0
+        let mip: u32 = 0
+        while mip < 7 {
+            payload += info.mip_size(mip) ?? 0
+            mip += 1
+        }
+        assert bytes.len() == 148 + payload
+        let back = decode_dds(bytes)?
+        assert back.width == 64 && back.height == 64
+        if target == .Rgba8 {
+            assert back.pixels == px
+        } else if target == .Bc4 {
+            // Grey presentation of the red channel.
+            for i in 0..64 * 64 {
+                assert back.pixels[i * 4] == back.pixels[i * 4 + 1]
+                assert back.pixels[i * 4] == back.pixels[i * 4 + 2]
+                assert back.pixels[i * 4 + 3] == 255
+            }
+        } else if target == .Bc5 {
+            // Red+green carried, blue pinned 0, opaque.
+            assert back.pixels[2] == 0 && back.pixels[3] == 255
+            let rg: Vec<u8> = []
+            let src_rg: Vec<u8> = []
+            for i in 0..64 * 64 {
+                rg.push_bytes([
+                    back.pixels[i * 4],
+                    back.pixels[i * 4 + 1],
+                ])
+                src_rg.push_bytes([px[i * 4], px[i * 4 + 1]])
+            }
+            assert codec_mse(rg, src_rg) < 5.0
+        } else {
+            // RGB MSE (BC1 alpha is opaque/punch-through,
+            // so the source alpha ramp is not carried).
+            let rgb: Vec<u8> = []
+            let src_rgb: Vec<u8> = []
+            for i in 0..64 * 64 {
+                rgb.push_bytes(back.pixels[i * 4..i * 4 + 3])
+                src_rgb.push_bytes(px[i * 4..i * 4 + 3])
+            }
+            assert codec_mse(rgb, src_rgb) < bound
+            if target == .Bc3 {
+                // Alpha ramp is carried by BC3.
+                let alpha: Vec<u8> = []
+                let src_alpha: Vec<u8> = []
+                for i in 0..64 * 64 {
+                    alpha.push(back.pixels[i * 4 + 3])
+                    src_alpha.push(px[i * 4 + 3])
+                }
+                assert codec_mse(alpha, src_alpha) < 40.0
+            }
+        }
+        // Deterministic: same input, same bytes.
+        assert encode_dds(px, 64, 64, target, true)? == bytes
+    }
+}
+
+test "encode header shape matches rusty dds" {
+    let px = codec_gradient(8, 4)
+    let bytes = encode_dds(px, 8, 4, .Bc3, true)?
+    assert bytes[..4].eq(b"DDS ")
+    assert codec_get_u32(bytes, 4) == 124
+    // CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT|LINEARSIZE
+    assert codec_get_u32(bytes, 8) == 0xa_1007
+    assert codec_get_u32(bytes, 12) == 4
+    assert codec_get_u32(bytes, 16) == 8
+    // Linear size: mip-0 payload, 2x1 blocks of 16.
+    assert codec_get_u32(bytes, 20) == 32
+    assert codec_get_u32(bytes, 24) == 0
+    assert codec_get_u32(bytes, 28) == 4
+    assert codec_get_u32(bytes, 76) == 32
+    assert codec_get_u32(bytes, 80) == 0x4
+    assert bytes[84..88].eq(b"DX10")
+    assert codec_get_u32(bytes, 88) == 0
+    // Caps COMPLEX|TEXTURE|MIPMAP.
+    assert codec_get_u32(bytes, 108) == 0x40_1008
+    assert codec_get_u32(bytes, 112) == 0
+    assert codec_get_u32(bytes, 128) == 77
+    assert codec_get_u32(bytes, 132) == 3
+    assert codec_get_u32(bytes, 136) == 0
+    assert codec_get_u32(bytes, 140) == 1
+    assert codec_get_u32(bytes, 144) == 1
+    // No mips: count field still 1, but no MIPMAPCOUNT
+    // flag and plain TEXTURE caps.
+    let single = encode_dds(px, 8, 4, .Bc3, false)?
+    assert codec_get_u32(single, 8) == 0x8_1007
+    assert codec_get_u32(single, 28) == 1
+    assert codec_get_u32(single, 108) == 0x1000
+    assert single.len() == 148 + 32
+    // Rgba8: PITCH flag + row pitch, RGB pixel format
+    // with 32-bit count.
+    let raw = encode_dds(px, 8, 4, .Rgba8, false)?
+    assert codec_get_u32(raw, 8) == 0x100f
+    assert codec_get_u32(raw, 20) == 32
+    assert codec_get_u32(raw, 80) == 0x44
+    assert codec_get_u32(raw, 88) == 32
+    assert raw[148..] == px
+}
+
+test "encode srgb tags colour formats only" {
+    let px = codec_gradient(8, 8)
+    let cases: Vec<(Target, u32)> = [
+        (.Bc1, 72),
+        (.Bc3, 78),
+        (.Rgba8, 29),
+        (.Bc5, 83),
+        (.Bc4, 80),
+    ]
+    for (target, dxgi) in cases {
+        let bytes = encode_dds_srgb(px, 8, 8, target, true)?
+        assert codec_get_u32(bytes, 128) == dxgi
+        // sRGB twins decode to the same pixels.
+        let back = decode_dds(bytes)?
+        assert back.width == 8 && back.height == 8
+    }
+}
+
+test "encode mip chain dims and box filter" {
+    // NPOT: 13x7 -> 6x3 -> 3x1 -> 1x1, four levels.
+    let px = codec_gradient(13, 7)
+    let bytes = encode_dds(px, 13, 7, .Bc3, true)?
+    assert codec_get_u32(bytes, 28) == 4
+    let dds = modforge_parse.tex.Dds {
+        header_bytes: bytes[..148].to_vec(),
+        data: bytes[148..].to_vec(),
+    }
+    let levels = decode_dds_mips_obj(dds)?
+    assert levels.len() == 4
+    assert levels[0].width == 13 && levels[0].height == 7
+    assert levels[1].width == 6 && levels[1].height == 3
+    assert levels[2].width == 3 && levels[2].height == 1
+    assert levels[3].width == 1 && levels[3].height == 1
+    // Rgba8 mips are the exact box filter: 2x2 quad
+    // averages with (sum + 2) / 4 rounding.
+    let quad: Vec<u8> = [
+        0, 10, 20, 255, 100, 110, 120, 255,
+        200, 210, 220, 255, 255, 255, 255, 255,
+    ]
+    let raw = encode_dds(quad, 2, 2, .Rgba8, true)?
+    // (0+100+200+255+2)/4 = 139, (10+110+210+255+2)/4
+    // = 146, (20+120+220+255+2)/4 = 154.
+    assert raw[148 + 16..].eq([139, 146, 154, 255])
+    // Odd width: the last column is never a tap
+    // (3x1 -> 1x1 averages the first two pixels only).
+    let row: Vec<u8> = [
+        0, 0, 0, 255, 100, 100, 100, 255, 255, 255, 255, 255,
+    ]
+    let raw = encode_dds(row, 3, 1, .Rgba8, true)?
+    assert raw[148 + 12..].eq([50, 50, 50, 255])
+    // Degenerate axis: 1x2 -> 1x1 averages vertically.
+    let col: Vec<u8> = [0, 0, 0, 255, 101, 101, 101, 255]
+    let raw = encode_dds(col, 1, 2, .Rgba8, true)?
+    assert raw[148 + 8..].eq([51, 51, 51, 255])
+}
+
+test "encode bc7 converts and validation unchanged" {
+    let px: Vec<u8> = []
+    for _ in 0..4 * 4 * 4 {
+        px.push(255)
+    }
+    // BC7 encodes for real: DX10 container, sRGB DXGI
+    // 99, one 16-byte block, decodes back to white.
+    let bytes = encode_dds_srgb(px, 4, 4, .Bc7, false)?
+    assert bytes[..4].eq(b"DDS ")
+    assert codec_get_u32(bytes, 128) == 99
+    assert bytes.len() == 148 + 16
+    let back = decode_dds(bytes)?
+    assert back.width == 4 && back.height == 4
+    assert codec_mse(back.pixels, px) < 4.0
+    // Malformed input: the Rust messages, before any
+    // encoding happens.
+    let zero: Result<Vec<u8>, modforge_parse.tex.TexError> = try encode_dds(px, 0, 4, .Bc7, false)
+    match zero {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display() == "image has zero size",
+    }
+    let short: Result<Vec<u8>, modforge_parse.tex.TexError> = try encode_dds(px, 8, 8, .Bc7, false)
+    match short {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display()
+            == "pixel buffer is 64 bytes, expected 8x8x4",
+    }
+}
+
+test "bc6h cubemap header info and tonemap decode" {
+    // Hand-built DX10 BC6H_UF16 cubemap header (env
+    // probe shape): 4x4, 1 mip, 6 faces, one 16-byte
+    // block per face. Decodes face 0 via f32 tonemap,
+    // as Rust did; zero blocks tonemap to black.
+    let bytes = codec_header(95)
+    codec_put_u32(mut bytes, 136, 4) // TEXTURECUBE
+    codec_put_u32(mut bytes, 140, 6) // array size
+    for _ in 0..16 * 6 {
+        bytes.push(0)
+    }
+    let dds = modforge_parse.tex.Dds {
+        header_bytes: bytes[..148].to_vec(),
+        data: bytes[148..].to_vec(),
+    }
+    assert dds_info(dds).contains("BC6H UF16")
+    assert dds_info(dds).contains("6 layer(s)/face(s)")
+    let decoded: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds(bytes)
+    match decoded {
+        .Ok(rgba) => {
+            assert rgba.width == 4 && rgba.height == 4
+            assert rgba.pixels[..4].eq([0, 0, 0, 255])
+        },
+        .Err(_) => assert false,
+    }
+    let mips: Result<Vec<Rgba>, modforge_parse.tex.TexError> = try decode_dds_mips_obj(dds)
+    match mips {
+        .Ok(levels) => assert levels.len() == 1,
+        .Err(_) => assert false,
+    }
+}
+
+test "bc3 decode and mip chain" {
+    // 8x8 BC3, 2 mips: opaque white blocks (alpha
+    // endpoints 255/255, colour endpoints white/white).
+    let bytes = codec_header(77)
+    codec_put_u32(mut bytes, 12, 8)
+    codec_put_u32(mut bytes, 16, 8)
+    codec_put_u32(mut bytes, 28, 2)
+    let block: Vec<u8> = [255, 255, 0, 0, 0, 0, 0, 0,
+        255, 255, 255, 255, 0, 0, 0, 0]
+    for _ in 0..4 {
+        bytes.push_bytes(block)
+    }
+    bytes.push_bytes(block)
+    let rgba = decode_dds(bytes)?
+    assert rgba.width == 8 && rgba.height == 8
+    assert rgba.pixels[..4].eq([255, 255, 255, 255])
+    let dds = modforge_parse.tex.Dds {
+        header_bytes: bytes[..148].to_vec(),
+        data: bytes[148..].to_vec(),
+    }
+    let levels = decode_dds_mips_obj(dds)?
+    assert levels.len() == 2
+    assert levels[1].width == 4 && levels[1].height == 4
+    // Mip past the chain refuses by name.
+    let past: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds_mip_obj(dds, 2)
+    match past {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display().contains("out of range"),
+    }
+}
+
+test "unknown format and truncated payload refuse" {
+    // DXGI 2 (R32G32B32A32_FLOAT): tex.set cannot name
+    // it, so the refusal carries the format summary.
+    let bytes = codec_header(2)
+    for _ in 0..64 {
+        bytes.push(0)
+    }
+    let unknown: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds(bytes)
+    match unknown {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display().contains("unsupported format"),
+    }
+    // BC7 header, half a block of payload.
+    let bytes = codec_header(98)
+    for _ in 0..8 {
+        bytes.push(0)
+    }
+    let truncated: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds(bytes)
+    match truncated {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display().contains("truncated"),
+    }
+    // Not a DDS at all.
+    let junk: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds(b"nope")
+    assert junk is .Err(_)
+}
+
+test "tif decodes to rgba" {
+    let pixels: Vec<u8> = []
+    for _ in 0..2 * 2 {
+        pixels.push_bytes([10, 20, 30, 255])
+    }
+    let tif = image.tiff_encode(
+        image.Image { w: 2, h: 2, pixels },
+        .Rgba,
+    )?
+    let rgba = decode_raster(tif)?
+    assert rgba.width == 2 && rgba.height == 2
+    assert rgba.pixels[..4].eq([10, 20, 30, 255])
+}
+
+test "channel view isolates channels" {
+    let px: Vec<u8> = [10, 20, 30, 40, 50, 60, 70, 80]
+    assert ChannelView.Rgba.apply(px) == px
+    assert ChannelView.R.apply(px) == [10, 0, 0, 255, 50, 0, 0, 255]
+    assert ChannelView.G.apply(px) == [0, 20, 0, 255, 0, 60, 0, 255]
+    assert ChannelView.A.apply(px)
+        == [40, 40, 40, 255, 80, 80, 80, 255]
+    assert ChannelView.all().len() == 5
+    assert ChannelView.default() == .Rgba
+}
+
+test "tonemap f32 hdr and ldr" {
+    // LDR: clamp directly.
+    let ldr = tonemap_f32(1, 1, [0.0, 0.5, 1.0, 1.0])
+    assert ldr.pixels == [0, 128, 255, 255]
+    // HDR: Reinhard + gamma, no clip to white at 1.0.
+    let hdr = tonemap_f32(1, 1, [4.0, 1.0, 0.0, 1.0])
+    assert hdr.pixels[0] > hdr.pixels[1]
+    assert hdr.pixels[1] < 255
+    assert hdr.pixels[2] == 0
+}

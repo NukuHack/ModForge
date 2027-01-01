@@ -1,0 +1,396 @@
+/// Append-only log file users can attach to bug
+/// reports, ported from
+/// `crates/modforge-parse/src/log.rs` in ModForge
+/// (Rust).
+///
+/// Lives next to the user config (`modforge.log` in the
+/// config dir). One line per event: UTC timestamp,
+/// level, message. Each session starts with a header
+/// (version, OS/arch) so a pasted log says what produced
+/// it. The file is capped: past `MAX_LOG_BYTES` it is
+/// cut back to the newest `KEEP_LOG_BYTES`, so it
+/// cannot grow forever.
+///
+/// Messages are scrubbed before writing: the home
+/// directory becomes `~` and user-name path components
+/// (`/home/<name>/`, `C:\Users\<name>\`,
+/// `/Users/<name>/`) become `<user>`, so attaching the
+/// log to a bug report does not leak the account name
+/// or home layout.
+///
+/// Logging must never break the app: every failure here
+/// is swallowed. The services it needs are declared
+/// (`Fs`, `Clock`, `Env` for the home dir), so tests
+/// substitute `MemFs`/`Clock.Fixed`/`Env.Test` and get
+/// byte-exact lines.
+namespace modforge_parse.log
+
+/// Rotate (cut back) once the log grows past this.
+pub const MAX_LOG_BYTES: u64 = 1024 * 1024
+/// How much of the newest log survives a cut-back.
+pub const KEEP_LOG_BYTES: u64 = 512 * 1024
+
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+/// Hand-written name table standing in for Rust's
+/// `const_enum::VariantName` derive (Blood has no user
+/// derives); the spellings are the ones log lines use.
+pub fn LogLevel.name(level: LogLevel) -> str {
+    match level {
+        .Info => "info",
+        .Warn => "warn",
+        .Error => "error",
+    }
+}
+
+/// Handle to the log file. Cheap to construct; each
+/// append opens, writes one line and closes, so a
+/// crash loses at most the event being written and no
+/// lock is held between events.
+@derive(Eq, Show)
+pub struct LogFile {
+    pub path: std.path.OsPath,
+    pub max_bytes: u64 = MAX_LOG_BYTES,
+    pub keep_bytes: u64 = KEEP_LOG_BYTES,
+}
+
+/// The log in the app config dir, beside
+/// `userconfig.json` and `item-history.txt`.
+pub fn LogFile.in_config_dir(config_dir: std.path.OsPath) -> LogFile {
+    LogFile.at(config_dir.join_str("modforge.log"))
+}
+
+pub fn LogFile.at(move path: std.path.OsPath) -> LogFile {
+    LogFile { path }
+}
+
+pub fn LogFile.path(log: LogFile) -> std.path.OsPath {
+    log.path.clone()
+}
+
+/// Start a session: cut the file back if it is over
+/// the cap, then write the header line identifying
+/// this run.
+pub fn LogFile.session_header(
+    log: LogFile,
+    version: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    log.cut_back_if_needed()
+    log.append(
+        .Info,
+        "--- ModForge ${version} session start (${os_name()}/${arch_name()}) ---",
+    )
+}
+
+pub fn LogFile.info(
+    log: LogFile,
+    message: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    log.append(.Info, message)
+}
+
+pub fn LogFile.warn(
+    log: LogFile,
+    message: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    log.append(.Warn, message)
+}
+
+pub fn LogFile.error(
+    log: LogFile,
+    message: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    log.append(.Error, message)
+}
+
+/// Append one event. Multi-line messages keep their
+/// lines, with continuation lines indented so each
+/// event stays greppable by its timestamped first
+/// line. All I/O errors are swallowed.
+pub fn LogFile.append(
+    log: LogFile,
+    level: LogLevel,
+    message: str,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    // Enforce the cap during long sessions too, not
+    // only at session start.
+    log.cut_back_if_needed()
+    make_parent_dirs(log.path)
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(log.path, .Append, 420)
+    let fd = opened ?? return
+    let line = "${modforge_parse.util.datetime_string()} [${level.name()}] "
+    let scrubbed = scrub_paths(message, modforge_parse.paths.home_dir())
+    let parts = scrubbed.lines()
+    for i in 0..parts.len() {
+        if i > 0 {
+            line.push("\n    ")
+        }
+        line.push(parts[i])
+    }
+    line.push("\n")
+    let bytes: [u8] = line
+    // Swallowed on purpose: logging never breaks the app.
+    let _ = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// If the log is over the cap, rewrite it keeping only
+/// the newest `keep_bytes`, aligned to a line boundary.
+/// Best effort: any failure leaves the file as it was.
+priv fn LogFile.cut_back_if_needed(
+    log: LogFile,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let statted: Option<std.sys.Stat> = try std.sys.Fs.stat_os(log.path)
+    let meta = statted ?? return
+    if meta.len <= log.max_bytes {
+        return
+    }
+    // Read only the tail we might keep (plus a line of
+    // slack), so a pre-existing huge log is not loaded
+    // whole.
+    let slack = log.keep_bytes + 4096
+    let read_from = if meta.len > slack { meta.len - slack } else { 0 }
+    let tail_len = meta.len - read_from
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open_mode_os(log.path, .Read, 0)
+    let fd = opened ?? return
+    let tail = std.bytes.Bytes.new()
+    let read: Option<u64> = try std.sys.Fs.read_at(fd, read_from, tail_len, mut tail)
+    let landed = read ?? 0
+    std.sys.Fs.close_quiet(move fd)
+    if landed < tail_len {
+        return
+    }
+    let bytes = tail.view_of()
+    let start = if bytes.len() > log.keep_bytes {
+        bytes.len() - log.keep_bytes
+    } else {
+        0
+    }
+    // Align to the next line start so no half-line
+    // survives.
+    let aligned = bytes.len()
+    for i in start..bytes.len() {
+        if bytes[i] == '\n' {
+            aligned = i + 1
+            break
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(
+        "${modforge_parse.util.datetime_string()} [info] --- log cut back (was ${meta.len} bytes) ---\n",
+    )
+    out.push_bytes(bytes[aligned..])
+    // `write_os` is the durable atomic replace (sibling
+    // temp + fsync + rename), matching Rust's
+    // `write_atomic` + `replace_file` closely enough
+    // for a best-effort log rewrite.
+    let _ = try std.sys.Fs.write_os(log.path, out.into_vec())
+}
+
+/// `create_dir_all` for the log's parent, best effort.
+/// Blood's `make_dir_all` takes a `str`; the log path
+/// is lossless bytes, so walk the parents and create
+/// each, ignoring "already there" and every other
+/// failure (the open that follows reports nothing
+/// either — logging never breaks the app).
+priv fn make_parent_dirs(path: std.path.OsPath) needs { std.sys.Fs } {
+    let parents: Vec<std.path.OsPath> = []
+    let current = path.clone()
+    while current.parent() is .Some(parent_bytes) {
+        if parent_bytes.is_empty() {
+            break
+        }
+        let parent = std.path.OsPath.from_bytes(parent_bytes)
+        if parent == current {
+            break
+        }
+        parents.push(parent.clone())
+        current = parent
+    }
+    let i = parents.len()
+    while i > 0 {
+        i -= 1
+        let _ = try std.sys.Fs.create_dir_mode_os(parents[i].clone(), 493)
+    }
+}
+
+
+/// Rust `std::env::consts::OS` spelling.
+priv fn os_name() -> str {
+    match std.os.target() {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+}
+
+/// Rust `std::env::consts::ARCH` spelling for the
+/// architectures ModForge ships.
+priv fn arch_name() -> str {
+    match std.os.host_cpu() {
+        .X86_64 => "x86_64",
+        .Aarch64 => "aarch64",
+    }
+}
+
+/// Scrub home/user path components from a log message:
+/// the exact home dir (either separator) becomes `~`,
+/// and any remaining `/home/<name>/`, `/Users/<name>/`
+/// or `X:\Users\<name>\` (also forward-slash form) has
+/// the name replaced with `<user>`. Paths outside a
+/// home directory are left alone.
+pub fn scrub_paths(message: str, home: std.path.OsPath) -> str {
+    let out = message.clone()
+    let home_str = trim_separators(home.to_str_lossy())
+    if home_str.len() > 1 {
+        out = replace_home(out, home_str)
+        let flipped = flip_separators(home_str)
+        if flipped != home_str {
+            out = replace_home(out, flipped)
+        }
+    }
+    let markers = ["/home/", "/Users/", "\\Users\\", "/Users\\", "\\Users/"]
+    for marker in markers {
+        out = scrub_user_component(out, marker)
+    }
+    out
+}
+
+priv fn trim_separators(text: str) -> str {
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == '/' || text.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    text[..end].clone()
+}
+
+priv fn flip_separators(text: str) -> str {
+    let out = ""
+    let bytes: [u8] = text
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '/' {
+            out.push("\\")
+            i += 1
+        } else if b == '\\' {
+            out.push("/")
+            i += 1
+        } else {
+            let len = std.text.scalar_len(b)
+            out.push(text[i..i + len])
+            i += len
+        }
+    }
+    out
+}
+
+/// Replace `home` with `~` only at a path boundary: the
+/// old plain `replace` turned `/home/alice2/...` into
+/// `~/2/...` when home was `/home/alice` — mangling
+/// the path and still leaking that another account
+/// exists there.
+priv fn replace_home(text: str, home: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    while true {
+        let found: Option<u64> = try rest.find(home)
+        let pos = found ?? break
+        let after = rest[pos + home.len()..].clone()
+        let boundary = after.is_empty() || !is_name_char(after)
+        out.push(rest[..pos])
+        if boundary {
+            out.push("~")
+        } else {
+            out.push(home)
+        }
+        rest = after
+    }
+    out.push(rest)
+    out
+}
+
+/// Whether `text` starts with a character that would
+/// continue a user name: alphanumeric, `.`, `_` or `-`.
+priv fn is_name_char(text: str) -> bool {
+    let decoded = std.text.decode_char(text, 0)
+    let c: u32 = decoded.c
+    c == 46 || c == 95 || c == 45 || std.text.is_alphanumeric(decoded.c)
+}
+
+/// First ASCII-case-insensitive occurrence of `marker`
+/// (Windows paths arrive as `c:\users\...` as often as
+/// `C:\Users\...`; the marker list is all-ASCII, so a
+/// byte match is always on char boundaries).
+priv fn find_ignore_ascii_case(text: str, marker: str) -> Option<u64> {
+    let bytes: [u8] = text
+    let needle: [u8] = marker
+    if needle.len() > bytes.len() {
+        return .None
+    }
+    for i in 0..bytes.len() - needle.len() + 1 {
+        if std.bytes.eq_ignore_ascii_case(bytes, i, i + needle.len(), marker) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Replace the path component after each `marker`
+/// occurrence with `<user>`: the component ends at the
+/// next separator, a prose delimiter, or end of text
+/// (so a trailing `/home/bob` scrubs too, not only
+/// `/home/bob/...`). Components containing
+/// spaces/quotes are prose, not paths.
+priv fn scrub_user_component(text: str, marker: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    while find_ignore_ascii_case(rest, marker) is .Some(pos) {
+        let cut = pos + marker.len()
+        out.push(rest[..cut])
+        let after = rest[cut..].clone()
+        let end = component_end(after)
+        let component = after[..end]
+        if !component.is_empty()
+            && !std.text.eq_ignore_ascii_case(component, "<user>")
+        {
+            out.push("<user>")
+            rest = after[end..].clone()
+        } else if after.is_empty() {
+            rest = after
+            break
+        } else {
+            // No user component here; emit one char and
+            // rescan.
+            let len = std.text.scalar_len(after.byte(0))
+            out.push(after[..len])
+            rest = after[len..].clone()
+        }
+    }
+    out.push(rest)
+    out
+}
+
+/// Byte offset where a user component ends: the next
+/// separator or prose delimiter, or end of text. The
+/// delimiters are ASCII, so a byte scan never splits a
+/// character.
+priv fn component_end(after: str) -> u64 {
+    let bytes: [u8] = after
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '/' || b == '\\' || b == ' ' || b == '"'
+            || b == '\'' || b == ':' || b == ';' || b == ','
+            || b == ')' || b == '\n'
+        {
+            return i
+        }
+    }
+    bytes.len()
+}

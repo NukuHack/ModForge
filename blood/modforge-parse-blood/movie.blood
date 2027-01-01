@@ -1,0 +1,500 @@
+/// Read-only header metadata for the two binary movie
+/// families in the game data: Scaleform `.gfx` UI movies
+/// and Bink 2 `.bk2` video, ported from
+/// `crates/modforge-parse/src/movie.rs` in ModForge
+/// (Rust). Header fields only — nothing here decodes a
+/// frame, a tag stream or audio. A compressed `.gfx`
+/// (`CFX`) inflates at most the first 64 body bytes,
+/// enough for the stage rectangle / frame rate / frame
+/// count that follow the 8-byte header.
+///
+/// Format references: Adobe SWF File Format Specification
+/// (the `.gfx` header is the SWF header with `GFX`/`CFX`
+/// in place of `FWS`/`CWS`: signature, version byte,
+/// little-endian length, bit-packed RECT stage size in
+/// twips, 8.8 fixed-point frame rate, frame count) and
+/// the MultimediaWiki Bink container description (44-byte
+/// little-endian header: `KB2` + revision letter, file
+/// size minus 8, frame count, largest frame, width,
+/// height, frame-rate dividend/divider, video flags,
+/// audio track count, then per-track descriptor arrays).
+///
+/// Defensive by construction: every field read is
+/// bounds-checked, arithmetic is checked/widened, and
+/// corrupt or unknown shapes come back as named
+/// `problems`, never a trap and never silence. The
+/// truncation/flip tests pin that.
+///
+namespace modforge_parse.movie
+
+/// Prefix that covers every header field either format
+/// can carry (Bink's 256 audio descriptors are the worst
+/// case: 44 + 256×12 = 3116 bytes).
+pub const MOVIE_HEADER_BYTES: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum MovieKind {
+    Gfx,
+    Bk2,
+}
+
+/// Header metadata for one `.gfx` / `.bk2` file: display
+/// lines for the Files preview plus named problems for
+/// `--validate` (empty = header is consistent).
+@derive(Eq, Show)
+pub struct MovieMeta {
+    pub kind: MovieKind,
+    pub lines: Vec<str> = [],
+    pub problems: Vec<str> = [],
+}
+
+/// Is this inner path one of the movie families (by
+/// extension, case-insensitive)?
+pub fn is_movie_file(inner: str) -> bool {
+    modforge_parse.util.ends_with_ignore_case(inner, ".gfx") || modforge_parse.util.ends_with_ignore_case(inner, ".bk2")
+}
+
+/// Parse header metadata from a prefix (or the whole
+/// file). `total_size` is the real file size, so a
+/// declared length can be checked against it even when
+/// only a prefix was read. `None` when the name is not a
+/// movie file — a movie name with a broken header is
+/// `Some` with problems, never `None`.
+pub fn movie_metadata(name: str, bytes: [u8], total_size: u64) -> Option<MovieMeta> {
+    if modforge_parse.util.ends_with_ignore_case(name, ".gfx") {
+        .Some(gfx_metadata(bytes, total_size))
+    } else if modforge_parse.util.ends_with_ignore_case(name, ".bk2") {
+        .Some(bk2_metadata(bytes, total_size))
+    } else {
+        .None
+    }
+}
+
+priv fn u16le(bytes: [u8], offset: u64) -> Option<u16> {
+    if offset + 2 > bytes.len() {
+        return .None
+    }
+    .Some(bytes[offset].to_u16() | (bytes[offset + 1].to_u16() << 8))
+}
+
+priv fn u32le(bytes: [u8], offset: u64) -> Option<u32> {
+    if offset + 4 > bytes.len() {
+        return .None
+    }
+    .Some(
+        bytes[offset].to_u32()
+            | (bytes[offset + 1].to_u32() << 8)
+            | (bytes[offset + 2].to_u32() << 16)
+            | (bytes[offset + 3].to_u32() << 24),
+    )
+}
+
+priv fn signature(bytes: [u8]) -> str {
+    let out = ""
+    let n = if bytes.len() < 4 { bytes.len() } else { 4 }
+    for i in 0..n {
+        let b = bytes[i]
+        // ASCII graphic: 0x21..=0x7e
+        if b >= 33 && b <= 126 {
+            std.text.push_byte(mut out, b)
+        } else {
+            out.push(".")
+        }
+    }
+    out
+}
+
+priv fn duration_line(frames: u64, fps_num: u64, fps_den: u64) -> Option<str> {
+    if frames == 0 || fps_num == 0 || fps_den == 0 {
+        return .None
+    }
+    let seconds = frames.to_f64() * fps_den.to_f64() / fps_num.to_f64()
+    .Some("duration ${std.text.fmt_f64_fixed_ties_even(seconds, 2)} s")
+}
+
+/// Rust `f64` Display: integral values print without a
+/// fraction (`1920`, not Blood Show's `1920.0`); other
+/// values use the shortest round-trip form, which Blood
+/// Show already matches for the magnitudes here.
+priv fn fmt_f64_display(x: f64) -> str {
+    if x == std.f64.trunc(x) && x >= -9007199254740992.0 && x <= 9007199254740992.0 {
+        "${x.to_i64()}"
+    } else {
+        "${x}"
+    }
+}
+
+// ── Scaleform GFX ─────────────────────────────────────────────────────────
+
+/// MSB-first bit reader for the SWF RECT.
+priv struct BitReader {
+    bytes: Vec<u8>,
+    bit: u64 = 0,
+}
+
+priv fn BitReader.read(mut r: BitReader, count: u64) -> Option<u32> {
+    let value: u32 = 0
+    for _ in 0..count {
+        if r.bit / 8 >= r.bytes.len() {
+            return .None
+        }
+        let byte = r.bytes[r.bit / 8]
+        let shift = (7 - (r.bit % 8)).to_u32()
+        value = (value << 1) | ((byte.to_u32() >> shift) & 1)
+        r.bit += 1
+    }
+    .Some(value)
+}
+
+priv fn BitReader.read_signed(mut r: BitReader, count: u64) -> Option<i64> {
+    let raw = r.read(count)?
+    if count == 0 {
+        return .Some(0)
+    }
+    let sign = 1u32 << (count - 1).to_u32()
+    if raw & sign != 0 {
+        .Some(raw.to_i64() - (1i64 << count.to_i64()))
+    } else {
+        .Some(raw.to_i64())
+    }
+}
+
+priv fn gfx_metadata(bytes: [u8], total_size: u64) -> MovieMeta {
+    let lines: Vec<str> = []
+    let problems: Vec<str> = []
+    let sig_len = if bytes.len() < 3 { bytes.len() } else { 3 }
+    let sig = bytes[..sig_len]
+    let compressed = false
+    let plain_swf = false
+    if sig == b"GFX" {
+        compressed = false
+        plain_swf = false
+    } else if sig == b"CFX" {
+        compressed = true
+        plain_swf = false
+    } else if sig == b"FWS" {
+        compressed = false
+        plain_swf = true
+    } else if sig == b"CWS" {
+        compressed = true
+        plain_swf = true
+    } else if sig == b"ZWS" {
+        problems.push(
+            "LZMA-compressed SWF signature (ZWS), not Scaleform GFX/CFX; header fields past the signature are not read",
+        )
+        return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+    } else {
+        problems.push(
+            "signature \"${signature(bytes)}\" is not GFX/CFX (Scaleform) — not a .gfx movie header",
+        )
+        return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+    }
+    if bytes.len() < 8 {
+        let shown = if total_size < bytes.len() { total_size } else { bytes.len() }
+        problems.push("truncated header: ${shown} byte(s), the GFX header alone is 8")
+        return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+    }
+    let version = bytes[3]
+    let declared = (u32le(bytes, 4) ?? 0).to_u64()
+    let family = if plain_swf { "SWF-signature" } else { "Scaleform GFX" }
+    let packing = if compressed { "zlib-compressed body" } else { "uncompressed" }
+    lines.push("${family} movie (${packing}), version ${version}")
+    if plain_swf {
+        problems.push(
+            "plain SWF signature (FWS/CWS), not GFX/CFX — the game may still load it, but it was not exported as a .gfx",
+        )
+    }
+    if compressed {
+        // Declared length is the *uncompressed* size.
+        lines.push(
+            "declared uncompressed length ${modforge_parse.util.human_bytes(declared)} · file ${modforge_parse.util.human_bytes(total_size)}",
+        )
+        if declared < 8 {
+            problems.push(
+                "declared uncompressed length ${declared} is smaller than the 8-byte header",
+            )
+        }
+    } else if declared != total_size {
+        problems.push(
+            "declared length ${declared} does not match file size ${total_size} (truncated or padded?)",
+        )
+    }
+    // Body: stage RECT, frame rate, frame count. A
+    // compressed body inflates only its first bytes.
+    let body: Vec<u8> = if compressed {
+        match inflate_head(bytes[8..]) {
+            .Some(inflated) => inflated,
+            .None => {
+                problems.push(
+                    "compressed body does not inflate (zlib) — corrupt or not CFX",
+                )
+                return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+            }
+        }
+    } else {
+        bytes[8..].to_vec()
+    }
+    let reader = BitReader { bytes: move body }
+    let field_bits = match reader.read(5) {
+        .Some(n) => n.to_u64(),
+        .None => {
+            problems.push("truncated body: no stage rectangle")
+            return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+        }
+    }
+    if field_bits == 0 || field_bits > 31 {
+        problems.push(
+            "stage rectangle field width ${field_bits} bits is not a valid RECT (1–31)",
+        )
+        return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+    }
+    let xmin = reader.read_signed(field_bits)
+    let xmax = reader.read_signed(field_bits)
+    let ymin = reader.read_signed(field_bits)
+    let ymax = reader.read_signed(field_bits)
+    let (xmin, xmax, ymin, ymax) = match (xmin, xmax, ymin, ymax) {
+        (.Some(a), .Some(b), .Some(c), .Some(d)) => (a, b, c, d),
+        _ => {
+            problems.push(
+                "truncated body: stage rectangle runs past the available bytes",
+            )
+            return MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+        }
+    }
+    let width_twips = xmax - xmin
+    let height_twips = ymax - ymin
+    if width_twips <= 0 || height_twips <= 0 {
+        problems.push(
+            "stage rectangle ${xmin},${ymin}–${xmax},${ymax} twips has no area",
+        )
+    } else {
+        lines.push(
+            "stage ${fmt_f64_display(width_twips.to_f64() / 20.0)}×${fmt_f64_display(height_twips.to_f64() / 20.0)} px (${width_twips}×${height_twips} twips)",
+        )
+    }
+    let after_rect = (5 + 4 * field_bits + 7) / 8
+    match (u16le(reader.bytes, after_rect), u16le(reader.bytes, after_rect + 2)) {
+        (.Some(rate), .Some(frames)) => {
+            let fps = rate.to_f64() / 256.0
+            if rate == 0 {
+                problems.push("frame rate is 0")
+            }
+            if frames == 0 {
+                problems.push("frame count is 0")
+            }
+            let line = "${fmt_f64_display(fps)} fps · ${frames} frame(s)"
+            // Duration from the 8.8 rate without float
+            // division by a possibly-zero rate.
+            if duration_line(frames.to_u64(), rate.to_u64(), 256) is .Some(duration) {
+                line.push(" · ")
+                line.push(duration)
+            }
+            lines.push(line)
+        }
+        _ => problems.push(
+            "truncated body: frame rate / frame count run past the available bytes",
+        ),
+    }
+    MovieMeta { kind: .Gfx, lines: move lines, problems: move problems }
+}
+
+/// Inflate at most the first 64 bytes of a zlib body,
+/// mirroring Rust's `ZlibDecoder::take(64).read_to_end`:
+/// a stream that finishes cleanly, or that produces the
+/// full 64-byte head, is accepted; a stream that errors,
+/// ends early (`NeedInput`: truncated input, missing or
+/// partial Adler-32), or produces nothing is not.
+priv fn inflate_head(input: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: 64 }
+    let outcome = try std.compress.deflate.inflate_zlib_prefix_into(
+        input,
+        options,
+        mut out,
+    )
+    match outcome {
+        .Ok(.Complete { written, .. }) | .Ok(.PrefixReached { written, .. }) => {
+            if written == 0 {
+                .None
+            } else {
+                .Some(move out)
+            }
+        }
+        _ => .None,
+    }
+}
+
+// ── Bink 2 ────────────────────────────────────────────────────────────────
+
+priv const BK2_HEADER_BYTES: u64 = 44
+/// Known Bink 2 codec revisions (MultimediaWiki lists
+/// a/d/f/g/h/i; FFmpeg also accepts j/k).
+priv const BK2_REVISIONS: [u8; 8] = b"adfghijk"
+
+priv fn bk2_metadata(bytes: [u8], total_size: u64) -> MovieMeta {
+    let lines: Vec<str> = []
+    let problems: Vec<str> = []
+    if bytes.len() < 3 || bytes[..3] != b"KB2" {
+        problems.push(
+            "signature \"${signature(bytes)}\" is not KB2 (Bink 2) — not a .bk2 movie header",
+        )
+        return MovieMeta { kind: .Bk2, lines: move lines, problems: move problems }
+    }
+    if bytes.len() < BK2_HEADER_BYTES {
+        let shown = if total_size < bytes.len() { total_size } else { bytes.len() }
+        problems.push(
+            "truncated header: ${shown} byte(s), the Bink header alone is ${BK2_HEADER_BYTES}",
+        )
+        return MovieMeta { kind: .Bk2, lines: move lines, problems: move problems }
+    }
+    let revision = bytes[3]
+    let known_revision = false
+    for r in BK2_REVISIONS {
+        if r == revision {
+            known_revision = true
+        }
+    }
+    if known_revision {
+        let rev = ""
+        std.text.push_byte(mut rev, revision & 127)
+        lines.push("Bink 2 video, revision ${rev}")
+    } else {
+        lines.push("Bink 2 video")
+        problems.push(
+            "unknown Bink 2 revision byte 0x${hex2(revision)} (known: a d f g h i j k)",
+        )
+    }
+    // Header is bounds-checked above; defaults only keep
+    // the reads total, they are never reached.
+    let declared_total = field(bytes, 4) + 8
+    let frames = field(bytes, 8)
+    let largest_frame = field(bytes, 12)
+    let width = field(bytes, 20)
+    let height = field(bytes, 24)
+    let fps_num = field(bytes, 28)
+    let fps_den = field(bytes, 32)
+    let flags = field(bytes, 36)
+    let audio_tracks = field(bytes, 40)
+    if declared_total != total_size {
+        problems.push(
+            "declared length ${declared_total} (size field + 8) does not match file size ${total_size} (truncated or padded?)",
+        )
+    }
+    if width == 0 || height == 0 || width > 32767 || height > 32767 {
+        problems.push(
+            "dimensions ${width}×${height} are outside the Bink range (1–32767)",
+        )
+    } else {
+        lines.push("${width}×${height} px")
+    }
+    let scaling = (flags >> 28) & 0xF
+    let scaling_note: Option<str> = match scaling {
+        0 => .None,
+        1 => .Some("height doubled"),
+        2 => .Some("height interlaced"),
+        3 => .Some("width doubled"),
+        4 => .Some("width and height doubled"),
+        5 => .Some("width and height interlaced"),
+        other => {
+            problems.push("unknown width/height scaling flag ${other}")
+            .None
+        }
+    }
+    let flag_notes: Vec<str> = []
+    if scaling_note is .Some(note) {
+        flag_notes.push(note)
+    }
+    if flags & (1 << 20) != 0 {
+        flag_notes.push("alpha plane")
+    }
+    if flags & (1 << 17) != 0 {
+        flag_notes.push("grayscale")
+    }
+    if !flag_notes.is_empty() {
+        lines.push("flags: ${std.text.join(flag_notes, ", ")}")
+    }
+    if frames == 0 {
+        problems.push("frame count is 0")
+    }
+    if fps_num == 0 || fps_den == 0 {
+        problems.push("frame rate ${fps_num}/${fps_den} is not a rate")
+    }
+    let line = "${frames} frame(s)"
+    if fps_num > 0 && fps_den > 0 {
+        line.push(
+            " · ${fmt_f64_display(fps_num.to_f64() / fps_den.to_f64())} fps (${fps_num}/${fps_den})",
+        )
+        if duration_line(frames, fps_num, fps_den) is .Some(duration) {
+            line.push(" · ")
+            line.push(duration)
+        }
+    }
+    lines.push(line)
+    if largest_frame > total_size {
+        problems.push(
+            "largest frame size ${largest_frame} exceeds the whole file (${total_size})",
+        )
+    } else if largest_frame > 0 {
+        lines.push("largest frame ${modforge_parse.util.human_bytes(largest_frame)}")
+    }
+    if audio_tracks > 256 {
+        problems.push(
+            "audio track count ${audio_tracks} exceeds the Bink maximum (256)",
+        )
+        return MovieMeta { kind: .Bk2, lines: move lines, problems: move problems }
+    }
+    // Descriptor arrays follow the header, grouped: per
+    // track (unknown u16, channels u16), then (sample
+    // rate u16, flags u16), then track id u32 — 12 bytes
+    // per track in total. The frame index (frames+1 u32
+    // offsets) follows them.
+    let tracks = audio_tracks
+    let descriptors_end = BK2_HEADER_BYTES + tracks * 12
+    let index_end = descriptors_end + (frames + 1) * 4
+    if index_end > total_size {
+        problems.push(
+            "header + ${tracks} audio descriptor(s) + frame index need ${index_end} bytes, file is ${total_size} (truncated?)",
+        )
+    }
+    if tracks == 0 {
+        lines.push("no audio tracks")
+    } else if bytes.len() >= descriptors_end {
+        let track_lines: Vec<str> = []
+        for i in 0..tracks {
+            let channels = u16le(bytes, BK2_HEADER_BYTES + i * 4 + 2) ?? 0
+            let rate_offset = BK2_HEADER_BYTES + tracks * 4 + i * 4
+            let rate = u16le(bytes, rate_offset) ?? 0
+            let track_flags = u16le(bytes, rate_offset + 2) ?? 0
+            let parts: Vec<str> = ["${rate} Hz"]
+            if track_flags & (1 << 13) != 0 || channels == 2 {
+                parts.push("stereo")
+            } else if channels == 1 {
+                parts.push("mono")
+            }
+            parts.push(
+                if track_flags & (1 << 12) != 0 {
+                    "Bink Audio DCT"
+                } else {
+                    "Bink Audio FFT"
+                },
+            )
+            track_lines.push(std.text.join(parts, " "))
+        }
+        lines.push("${tracks} audio track(s): ${std.text.join(track_lines, "; ")}")
+    } else {
+        lines.push("${tracks} audio track(s) (descriptors past the read prefix)")
+    }
+    MovieMeta { kind: .Bk2, lines: move lines, problems: move problems }
+}
+
+priv fn field(bytes: [u8], offset: u64) -> u64 {
+    (u32le(bytes, offset) ?? 0).to_u64()
+}
+
+priv fn hex2(b: u8) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let out = ""
+    std.text.push_byte(mut out, digits[(b >> 4).to_u64()] & 127)
+    std.text.push_byte(mut out, digits[(b & 15).to_u64()] & 127)
+    out
+}

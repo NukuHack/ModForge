@@ -1,0 +1,53 @@
+/// Parity tests for the Blood port of `tex/mod.rs`
+/// (`run` dispatch), mirroring
+/// `crates/modforge-parse/src/tex/run_tests.rs`.
+namespace modforge_parse.tex
+
+test "missing input is an error" {
+    provide { std.sys.Host } {
+        let opts = modforge_parse.tex.convert.Options.default()
+        let result: Result<TexOutcome, TexError> = try run(
+            .Exporter,
+            "/no/such/texture.dds",
+            .None,
+            mut opts,
+            false,
+        )
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                .contains("not a file or a directory"),
+        }
+    }
+}
+
+test "folder dispatches to batch" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-run-batch")?
+        defer dir.close_quiet()
+        // Empty folder: batch runs and reports no
+        // inputs, proving dir-vs-file dispatch without a
+        // real texture.
+        let opts = modforge_parse.tex.convert.Options.default()
+        let result: Result<TexOutcome, TexError> = try run(
+            .Exporter,
+            dir.path(),
+            .None,
+            mut opts,
+            false,
+        )
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                .contains("No .dds files found"),
+        }
+    }
+}
+
+test "tex error display shapes" {
+    assert TexError.msg("boom").display() == "boom"
+    assert TexError.Dds { message: "bad" }.display()
+        == "DDS error: bad"
+    assert TexError.Tiff { message: "bad" }.display()
+        == "TIFF error: bad"
+}

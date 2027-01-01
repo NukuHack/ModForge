@@ -1,0 +1,206 @@
+/// Parity tests for pak merging. Cases mirror
+/// `crates/modforge-parse/src/pak/merge_tests.rs`;
+/// `MemFs` replaces the temp dir, and the progress sink
+/// is the inline closure the port uses in place of
+/// Rust's `Arc<dyn Fn>` (see `pak.blood` header).
+namespace modforge_parse.pak
+
+test "merge conflicts need resolution" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let a = "/merge/a.pak"
+        let b = "/merge/b.pak"
+        write_pak(a, [
+            ("Libs/Tables/perk.xml", std.bytes.of_str("from-a")),
+            ("shared.txt", std.bytes.of_str("same")),
+            ("only-a.txt", std.bytes.of_str("a")),
+        ])?
+        write_pak(b, [
+            ("libs/tables/PERK.xml", std.bytes.of_str("from-b")),
+            ("shared.txt", std.bytes.of_str("same")),
+            ("only-b.txt", std.bytes.of_str("b")),
+        ])?
+        let plan = plan_merge([a.clone(), b.clone()])?
+        assert plan.conflicts().len() == 1
+        assert plan.identical_duplicates() == 1
+        let dest = "/merge/merged.pak"
+        // unresolved -> error, no silent pick
+        let unresolved: Option<MergeReport> = try execute_merge(plan, Map.new(), dest)
+        assert unresolved is .None
+        assert !modforge_parse.util.path_exists(dest)
+        let choices: Map<str, u64> = Map.new()
+        choices.insert("libs/tables/perk.xml", 1)
+        let report = execute_merge(plan, choices, dest)?
+        assert report.entries == 4
+        assert report.conflicts_resolved == 1
+        let entries = read_entries(dest)?
+        let perk_data: Option<Vec<u8>> = .None
+        for entry in entries {
+            if std.text.eq_ignore_ascii_case(entry.name, "libs/tables/perk.xml") {
+                perk_data = .Some(entry.data.clone())
+            }
+        }
+        assert perk_data == .Some(std.bytes.of_str("from-b"))
+    }
+}
+
+test "merge execute revalidates plan" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let a = "/merge-revalidate/a.pak"
+        let b = "/merge-revalidate/b.pak"
+        write_pak(a, [("x.txt", std.bytes.of_str("from-a"))])?
+        write_pak(b, [("x.txt", std.bytes.of_str("from-b"))])?
+        let plan = plan_merge([a.clone(), b.clone()])?
+        let dest = "/merge-revalidate/merged.pak"
+        // Winner that is not a candidate: error, not
+        // panic/drop.
+        let bad: Map<str, u64> = Map.new()
+        bad.insert("x.txt", 9)
+        let bad_result: Option<MergeReport> = try execute_merge(plan, bad, dest)
+        assert bad_result is .None
+        assert !modforge_parse.util.path_exists(dest)
+        // Source mutated after planning: error, no dest.
+        write_pak(b, [("x.txt", std.bytes.of_str("tampered!"))])?
+        let choice: Map<str, u64> = Map.new()
+        choice.insert("x.txt", 1)
+        let mutated: Option<MergeReport> =
+            try execute_merge(plan, choice, dest)
+        assert mutated is .None
+        assert !modforge_parse.util.path_exists(dest)
+        // Entry vanished after planning: error, no dest.
+        write_pak(b, [("y.txt", std.bytes.of_str("other"))])?
+        let vanished: Option<MergeReport> = try execute_merge(plan, choice, dest)
+        assert vanished is .None
+        assert !modforge_parse.util.path_exists(dest)
+    }
+}
+
+test "merge custom text ships verbatim" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let a = "/merge-custom/a.pak"
+        let b = "/merge-custom/b.pak"
+        write_pak(a, [("Scripts/x.lua", std.bytes.of_str("from-a"))])?
+        write_pak(b, [("scripts/X.lua", std.bytes.of_str("from-b"))])?
+        let plan = plan_merge([a.clone(), b.clone()])?
+        let dest = "/merge-custom/merged.pak"
+        // Manual text resolves the conflict without a pick.
+        let custom: Map<str, str> = Map.new()
+        custom.insert("scripts/x.lua", "-- glue\nfrom-a + from-b\n")
+        let report = execute_merge_custom(plan, Map.new(), custom, dest)?
+        assert report.entries == 1
+        assert report.conflicts_resolved == 1
+        let entries = read_entries(dest)?
+        assert entries[0].name == "Scripts/x.lua"
+        assert entries[0].data == std.bytes.of_str("-- glue\nfrom-a + from-b\n")
+        // Custom text for an unknown entry errors, not
+        // dropped.
+        let bad: Map<str, str> = Map.new()
+        bad.insert("nope.lua", "x")
+        let bad_result: Option<MergeReport> =
+            try execute_merge_custom(plan, Map.new(), bad, dest)
+        assert bad_result is .None
+    }
+}
+
+test "plan merge streaming verdicts match strict read" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        // Zero-size and duplicate-name entries: both
+        // candidates recorded, identical content is not a
+        // conflict. (Rust built this fixture with the zip
+        // crate's stored writer; here the port's own
+        // deterministic builder writes it directly, since
+        // `write_pak` rightly refuses case-duplicates.)
+        let dup = "/merge-streaming/dup.pak"
+        let dup_bytes = build_pak_bytes([
+            ("empty.txt", []),
+            ("same.txt", std.bytes.of_str("same")),
+            ("SAME.txt", std.bytes.of_str("same")),
+        ])
+        write_bytes(dup, dup_bytes)?
+        let plan = plan_merge([dup.clone()])?
+        assert plan.entries.len() == 2
+        assert (plan.candidates("same.txt") ?? []).len() == 2
+        assert plan.conflicts().is_empty()
+        assert plan.identical_duplicates() == 1
+        // A corrupt entry fails planning with the strict
+        // read's verdict instead of being skipped or
+        // hashed partially.
+        let corrupt = "/merge-streaming/corrupt.pak"
+        write_pak(corrupt, [
+            ("audio/voice.ogg", std.bytes.of_str("VOICEDATA-0123456789")),
+        ])?
+        let bytes = read_bytes(corrupt)?
+        let at = find_bytes(bytes, b"VOICEDATA") ?? 0
+        assert at > 0
+        bytes[at] ^= 0xff
+        write_bytes(corrupt, bytes)?
+        let strict: Result<Vec<PakEntry>, PakError> = try read_entries(corrupt)
+        let planned: Result<MergePlan, PakError> = try plan_merge([corrupt.clone()])
+        let strict_text = match strict {
+            .Ok(_) => "",
+            .Err(e) => PakError.display(e),
+        }
+        let planned_text = match planned {
+            .Ok(_) => "",
+            .Err(e) => PakError.display(e),
+        }
+        assert planned_text == strict_text
+        assert !planned_text.is_empty()
+    }
+}
+
+test "merge progress and cancel" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let a = "/merge-progress/a.pak"
+        let b = "/merge-progress/b.pak"
+        write_pak(a, [("x.txt", std.bytes.of_str("a"))])?
+        write_pak(b, [("y.txt", std.bytes.of_str("b"))])?
+        // Cancel during analyze: named, nothing written.
+        let cancelled: Result<MergePlan, PakError> =
+            try plan_merge_progress([a.clone(), b.clone()], { _, _, _ => false })
+        let cancel_text = match cancelled {
+            .Ok(_) => "",
+            .Err(e) => PakError.display(e),
+        }
+        assert cancel_text.contains("cancelled")
+        // Progress reports phases; cancel during execute
+        // leaves no destination pak.
+        let seen: Vec<(str, u64, u64)> = []
+        let plan = plan_merge_progress([a.clone(), b.clone()], { phase, done, total =>
+            seen.push((phase.clone(), done, total))
+            true
+        })?
+        let dest = "/merge-progress/merged.pak"
+        let cancelled_execute: Result<MergeReport, PakError> =
+            try execute_merge_custom_progress(
+                plan,
+                Map.new(),
+                Map.new(),
+                dest,
+                { _, _, _ => false },
+            )
+        let execute_text = match cancelled_execute {
+            .Ok(_) => "",
+            .Err(e) => PakError.display(e),
+        }
+        assert execute_text.contains("cancelled")
+        assert !modforge_parse.util.path_exists(dest)
+        let report = execute_merge_custom_progress(
+            plan,
+            Map.new(),
+            Map.new(),
+            dest,
+            { phase, done, total =>
+                seen.push((phase.clone(), done, total))
+                true
+            },
+        )?
+        assert report.entries == 2
+        let saw_writing = false
+        for (phase, _, _) in seen {
+            if phase == "Writing merged pak" {
+                saw_writing = true
+            }
+        }
+        assert saw_writing
+    }
+}

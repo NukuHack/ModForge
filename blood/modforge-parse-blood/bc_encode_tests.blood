@@ -1,0 +1,490 @@
+/// Tests for the BC encoders: round-trip through the
+/// bc.blood decoder (itself verified against bcdec_rs
+/// vectors), exactness where the format allows it,
+/// MSE bounds on gradient/photo-ish/noise content
+/// (roughly 2x the measured MSE, so a quality
+/// regression trips them), determinism, edge sizes
+/// and refusals.
+namespace modforge_parse.tex.bc_encode
+
+priv fn enc(
+    format: modforge_parse.tex.bc.Format,
+    px: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let got = try encode(format, px, width, height)
+    match got {
+        .Ok(data) => data,
+        .Err(_) => {
+            assert false
+            []
+        },
+    }
+}
+
+priv fn round_trip(
+    format: modforge_parse.tex.bc.Format,
+    px: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let data = enc(format, px, width, height)
+    assert data.len()
+        == modforge_parse.tex.bc.required_len(format, width, height)
+    let back = try modforge_parse.tex.bc.decode(format, data, width, height)
+    match back {
+        .Ok(decoded) => decoded,
+        .Err(_) => {
+            assert false
+            []
+        },
+    }
+}
+
+priv fn solid(width: u64, height: u64, rgba: Vec<u8>) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(width * height * 4, 0)
+    for i in 0..width * height {
+        for k in 0..4 {
+            px[i * 4 + k] = rgba[k]
+        }
+    }
+    px
+}
+
+/// Mean squared error over the first `channels`
+/// channels.
+priv fn mse(a: [u8], b: [u8], channels: u64) -> f64 {
+    let sum: u64 = 0
+    let n = a.len() / 4
+    for i in 0..n {
+        for k in 0..channels {
+            let d = a[i * 4 + k].to_i64() - b[i * 4 + k].to_i64()
+            sum += (d * d).to_u64()
+        }
+    }
+    sum.to_f64() / (n * channels).to_f64()
+}
+
+priv fn gradient(width: u64, height: u64, alpha_ramp: bool) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(width * height * 4, 0)
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4
+            px[at] = (x * 255 / (width - 1)).to_u8()
+            px[at + 1] = (y * 255 / (height - 1)).to_u8()
+            px[at + 2] = ((x + y) * 255 / (width + height - 2)).to_u8()
+            px[at + 3] = if alpha_ramp {
+                (255 - x * 255 / (width - 1)).to_u8()
+            } else {
+                255
+            }
+        }
+    }
+    px
+}
+
+priv fn tri(v: u64, period: u64) -> i64 {
+    let m = v % (period * 2)
+    if m < period { m.to_i64() } else { (period * 2 - m).to_i64() }
+}
+
+priv fn clamp8(v: i64) -> u8 {
+    if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() }
+}
+
+/// Smooth photo-ish content: overlapping triangle-wave
+/// blobs at a few scales.
+priv fn photo(width: u64, height: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(width * height * 4, 0)
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4
+            let a = tri(x * 3 + y, 97)
+            let b = tri(y * 5 + x / 2, 61)
+            let c = tri((x + y) * 2, 131)
+            px[at] = clamp8(40 + a * 2 + c / 3)
+            px[at + 1] = clamp8(30 + b * 2 + a / 4)
+            px[at + 2] = clamp8(60 + c + b / 2)
+            px[at + 3] = 255
+        }
+    }
+    px
+}
+
+priv fn noise(width: u64, height: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(width * height * 4, 0)
+    let state: u64 = 0x12345678
+    for i in 0..width * height {
+        for k in 0..3 {
+            state = (state * 1664525 + 1013904223) % 2147483648
+            px[i * 4 + k] = (state >> 16 & 0xff).to_u8()
+        }
+        px[i * 4 + 3] = 255
+    }
+    px
+}
+
+test "bc1 solid colours" {
+    // 565-representable colours are exact.
+    let red = round_trip(.Bc1, solid(8, 8, [255, 0, 0, 255]), 8, 8)
+    assert red == solid(8, 8, [255, 0, 0, 255])
+    let black = round_trip(.Bc1, solid(4, 4, [0, 0, 0, 255]), 4, 4)
+    assert black == solid(4, 4, [0, 0, 0, 255])
+    let white = round_trip(.Bc1, solid(4, 4, [255, 255, 255, 255]), 4, 4)
+    assert white == solid(4, 4, [255, 255, 255, 255])
+    // Mid grey is not 565-exact; within one 565 step.
+    let grey = round_trip(.Bc1, solid(8, 8, [128, 128, 128, 255]), 8, 8)
+    assert mse(solid(8, 8, [128, 128, 128, 255]), grey, 3) <= 16.0
+    assert grey[3] == 255
+}
+
+test "bc1 punch-through alpha" {
+    // Left half transparent (junk RGB), right half red.
+    let px: Vec<u8> = Vec.filled(8 * 4 * 4, 0)
+    for y in 0..4 {
+        for x in 0..8 {
+            let at = (y * 8 + x) * 4
+            if x < 4 {
+                px[at] = 0
+                px[at + 1] = 255
+                px[at + 2] = 0
+                px[at + 3] = 0
+            } else {
+                px[at] = 255
+                px[at + 3] = 255
+            }
+        }
+    }
+    let back = round_trip(.Bc1, px, 8, 4)
+    for y in 0..4 {
+        for x in 0..8 {
+            let at = (y * 8 + x) * 4
+            if x < 4 {
+                assert back[at + 3] == 0
+            } else {
+                assert back[at] == 255
+                assert back[at + 1] == 0
+                assert back[at + 3] == 255
+            }
+        }
+    }
+    // Fully transparent block.
+    let clear = round_trip(.Bc1, solid(4, 4, [10, 20, 30, 0]), 4, 4)
+    assert clear == solid(4, 4, [0, 0, 0, 0])
+    // Alpha at the 128 threshold counts as opaque.
+    let half = round_trip(.Bc1, solid(4, 4, [255, 0, 0, 128]), 4, 4)
+    assert half[3] == 255
+}
+
+test "bc1 gradient and photo quality" {
+    let grad = gradient(64, 64, false)
+    let back = round_trip(.Bc1, grad, 64, 64)
+    // Measured MSE ~8.7 (PSNR ~38.8 dB) on the opaque
+    // gradient.
+    assert mse(grad, back, 3) < 14.0
+    let img = photo(256, 256)
+    let back_photo = round_trip(.Bc1, img, 256, 256)
+    // Measured MSE ~18.3 (PSNR ~35.5 dB).
+    assert mse(img, back_photo, 3) < 37.0
+    let nz = noise(64, 64)
+    let back_noise = round_trip(.Bc1, nz, 64, 64)
+    // Random noise is BC1's worst case; measured
+    // MSE ~2739 (PSNR ~13.8 dB). Bound is a sanity
+    // ceiling, not a quality target.
+    assert mse(nz, back_noise, 3) < 4000.0
+}
+
+test "bc3 gradient quality with alpha" {
+    let grad = gradient(64, 64, true)
+    let back = round_trip(.Bc3, grad, 64, 64)
+    // Measured RGBA MSE ~6.6 (PSNR ~40 dB).
+    assert mse(grad, back, 4) < 14.0
+    let img = photo(256, 256)
+    let back_photo = round_trip(.Bc3, img, 256, 256)
+    // Measured MSE ~13.7 (PSNR ~36.8 dB).
+    assert mse(img, back_photo, 4) < 28.0
+    // Solid colour + solid alpha are exact.
+    let solid_back = round_trip(.Bc3, solid(8, 8, [255, 0, 0, 77]), 8, 8)
+    assert solid_back == solid(8, 8, [255, 0, 0, 77])
+}
+
+test "bc2 explicit alpha" {
+    let grad = gradient(64, 64, true)
+    let back = round_trip(.Bc2, grad, 64, 64)
+    // 4-bit alpha caps quality; measured MSE ~12.5.
+    assert mse(grad, back, 4) < 26.0
+    // Alpha lands on a multiple of 17 within half a
+    // step of the input.
+    for i in 0..64 * 64 {
+        let a = back[i * 4 + 3].to_i64()
+        assert a % 17 == 0
+        let d = a - grad[i * 4 + 3].to_i64()
+        assert d >= -9 && d <= 9
+    }
+}
+
+test "bc4 channel quality and extremes" {
+    let grad = gradient(64, 64, false)
+    let back = round_trip(.Bc4Unorm, grad, 64, 64)
+    // Measured MSE ~0.44 (PSNR ~51.7 dB). Decoder
+    // presents grey, so compare the red channel.
+    assert mse(grad, back, 1) < 1.0
+    assert back[0] == back[1] && back[1] == back[2]
+    assert back[3] == 255
+    // Solid is exact, including the extremes.
+    for v in [0u8, 1, 77, 128, 254, 255] {
+        let solid_back = round_trip(
+            .Bc4Unorm,
+            solid(4, 4, [v, v, v, 255]),
+            4,
+            4,
+        )
+        assert solid_back == solid(4, 4, [v, v, v, 255])
+    }
+    // 0/255 checkerboard: the 6-level shape's explicit
+    // extremes make it exact.
+    let px: Vec<u8> = Vec.filled(16 * 16 * 4, 0)
+    for y in 0..16 {
+        for x in 0..16 {
+            let v: u64 = if (x + y) % 2 == 0 { 0 } else { 255 }
+            let at = (y * 16 + x) * 4
+            px[at] = v.to_u8()
+            px[at + 1] = v.to_u8()
+            px[at + 2] = v.to_u8()
+            px[at + 3] = 255
+        }
+    }
+    assert round_trip(.Bc4Unorm, px, 16, 16) == px
+}
+
+test "bc5 two channels" {
+    let grad = gradient(64, 64, false)
+    let back = round_trip(.Bc5Unorm, grad, 64, 64)
+    assert mse(grad, back, 2) < 1.0
+    assert back[2] == 0
+    assert back[3] == 255
+    let solid_back = round_trip(.Bc5Unorm, solid(8, 8, [200, 30, 0, 255]), 8, 8)
+    assert solid_back == solid(8, 8, [200, 30, 0, 255])
+}
+
+test "snorm round-trip and endpoint codes" {
+    let grad = gradient(64, 64, false)
+    let back = round_trip(.Bc5Snorm, grad, 64, 64)
+    // Measured MSE ~0.28 (PSNR ~53.6 dB).
+    assert mse(grad, back, 2) < 1.0
+    assert back[2] == 128
+    // Neutral normal (128, 128) stays neutral.
+    let neutral = round_trip(.Bc5Snorm, solid(4, 4, [128, 128, 128, 255]), 4, 4)
+    assert neutral[0] >= 127 && neutral[0] <= 129
+    assert neutral[1] >= 127 && neutral[1] <= 129
+    assert neutral[2] == 128
+    // Extreme presented values never emit the unused
+    // -128 endpoint code (byte 0x80).
+    let data = enc(.Bc5Snorm, gradient(64, 64, false), 64, 64)
+    let blocks = data.len() / 16
+    for b in 0..blocks {
+        assert data[b * 16] != 0x80
+        assert data[b * 16 + 1] != 0x80
+        assert data[b * 16 + 8] != 0x80
+        assert data[b * 16 + 9] != 0x80
+    }
+    // BC4 SNORM uses red, green/blue pinned at 128.
+    let back4 = round_trip(.Bc4Snorm, grad, 64, 64)
+    assert mse(grad, back4, 1) < 1.0
+    assert back4[1] == 128 && back4[2] == 128
+}
+
+test "deterministic output" {
+    let img = photo(128, 128)
+    for format in [
+        modforge_parse.tex.bc.Format.Bc1,
+        .Bc2,
+        .Bc3,
+        .Bc4Unorm,
+        .Bc4Snorm,
+        .Bc5Unorm,
+        .Bc5Snorm,
+        .Bc7,
+    ] {
+        assert enc(format, img, 128, 128) == enc(format, img, 128, 128)
+    }
+}
+
+test "edge sizes" {
+    for format in [
+        modforge_parse.tex.bc.Format.Bc1,
+        .Bc2,
+        .Bc3,
+        .Bc4Unorm,
+        .Bc5Unorm,
+        .Bc7,
+    ] {
+        // 1x1, non-multiple-of-4, and a prime-ish size.
+        let one = round_trip(format, solid(1, 1, [255, 0, 0, 255]), 1, 1)
+        assert one.len() == 4
+        assert one[0] == 255 && one[3] == 255
+        let odd = round_trip(format, gradient(5, 3, true), 5, 3)
+        assert odd.len() == 5 * 3 * 4
+        let prime_img = gradient(37, 23, false)
+        let prime = round_trip(format, prime_img, 37, 23)
+        assert prime.len() == 37 * 23 * 4
+    }
+    // Colour formats stay accurate at odd sizes too
+    // (BC4/BC5 present grey / zero blue by design, so
+    // they are not in this comparison).
+    let prime_img = gradient(37, 23, false)
+    assert mse(prime_img, round_trip(.Bc1, prime_img, 37, 23), 3) < 60.0
+    assert mse(prime_img, round_trip(.Bc3, prime_img, 37, 23), 3) < 60.0
+}
+
+test "encode refusals" {
+    let zero = try encode(.Bc1, [], 0, 4)
+    match zero {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == EncodeError.ZeroSize,
+    }
+    let short = try encode(.Bc3, [0, 0, 0], 4, 4)
+    match short {
+        .Ok(_) => assert false,
+        .Err(e) => assert e
+            == EncodeError.BadBuffer { expected: 64, got: 3 },
+    }
+}
+
+/// Mode of each encoded BC7 block (position of the
+/// first set bit), for mode-selection assertions.
+priv fn bc7_modes(data: [u8]) -> Vec<u64> {
+    let modes: Vec<u64> = []
+    for b in 0..data.len() / 16 {
+        let mode: u64 = 8
+        for bit in 0..8 {
+            if mode == 8
+                && data[b * 16 + bit / 8].to_u64() >> (bit % 8) & 1 == 1
+            {
+                mode = bit
+            }
+        }
+        modes.push(mode)
+    }
+    modes
+}
+
+priv fn count_mode(modes: Vec<u64>, want: u64) -> u64 {
+    let n: u64 = 0
+    for m in modes {
+        if m == want {
+            n += 1
+        }
+    }
+    n
+}
+
+test "bc7 solid colours" {
+    // Endpoint-representable solids are exact, alpha
+    // included.
+    assert round_trip(.Bc7, solid(8, 8, [255, 0, 0, 255]), 8, 8)
+        == solid(8, 8, [255, 0, 0, 255])
+    assert round_trip(.Bc7, solid(8, 8, [0, 0, 0, 255]), 8, 8)
+        == solid(8, 8, [0, 0, 0, 255])
+    assert round_trip(.Bc7, solid(8, 8, [255, 255, 255, 255]), 8, 8)
+        == solid(8, 8, [255, 255, 255, 255])
+    assert round_trip(.Bc7, solid(8, 8, [255, 0, 0, 0]), 8, 8)
+        == solid(8, 8, [255, 0, 0, 0])
+    assert round_trip(.Bc7, solid(8, 8, [0, 255, 0, 128]), 8, 8)
+        == solid(8, 8, [0, 255, 0, 128])
+    // Mid grey: within a level or two on every channel.
+    let grey = round_trip(.Bc7, solid(8, 8, [128, 128, 128, 128]), 8, 8)
+    assert mse(solid(8, 8, [128, 128, 128, 128]), grey, 4) <= 4.0
+}
+
+test "bc7 gradient and photo quality" {
+    let grad = gradient(64, 64, false)
+    let back = round_trip(.Bc7, grad, 64, 64)
+    // Measured MSE ~2.3 (PSNR ~44.5 dB); BC3 ~6.5.
+    assert mse(grad, back, 4) < 4.0
+    assert mse(grad, back, 4)
+        < mse(grad, round_trip(.Bc3, grad, 64, 64), 4)
+    let img = photo(256, 256)
+    let back_photo = round_trip(.Bc7, img, 256, 256)
+    // Measured MSE ~5.6 (PSNR ~40.7 dB); BC3 ~13.7
+    // (PSNR ~36.8 dB) on the same content.
+    assert mse(img, back_photo, 4) < 9.0
+    assert mse(img, back_photo, 4)
+        < mse(img, round_trip(.Bc3, img, 256, 256), 4)
+    let nz = noise(64, 64)
+    let back_noise = round_trip(.Bc7, nz, 64, 64)
+    // Measured MSE ~1299 (PSNR ~17.0 dB); BC3 ~2054.
+    assert mse(nz, back_noise, 4) < 2000.0
+}
+
+test "bc7 alpha gradient" {
+    let grad = gradient(64, 64, true)
+    let back = round_trip(.Bc7, grad, 64, 64)
+    // Measured MSE ~4.9 (PSNR ~41.2 dB); BC3 ~6.6.
+    assert mse(grad, back, 4) < 8.0
+    assert mse(grad, back, 4)
+        < mse(grad, round_trip(.Bc3, grad, 64, 64), 4)
+}
+
+test "bc7 partition content" {
+    // Two flat colours with a sharp vertical edge
+    // inside every block column pair: partition modes
+    // should make this near-exact where mode 6's single
+    // line cannot.
+    let px: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    for y in 0..64 {
+        for x in 0..64 {
+            let at = (y * 64 + x) * 4
+            if x % 4 < 2 {
+                px[at] = 220
+                px[at + 1] = 30
+                px[at + 2] = 40
+            } else {
+                px[at] = 20
+                px[at + 1] = 60
+                px[at + 2] = 230
+            }
+            px[at + 3] = 255
+        }
+    }
+    let back = round_trip(.Bc7, px, 64, 64)
+    assert mse(px, back, 4) < 4.0
+    let modes = bc7_modes(enc(.Bc7, px, 64, 64))
+    assert count_mode(modes, 1) + count_mode(modes, 3) > 0
+    // Diagonal two-tone: same expectation, looser bound
+    // (the exact diagonal is not a partition shape).
+    let diag: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    for y in 0..64 {
+        for x in 0..64 {
+            let at = (y * 64 + x) * 4
+            if x > y {
+                diag[at] = 240
+                diag[at + 1] = 200
+                diag[at + 2] = 20
+            } else {
+                diag[at] = 30
+                diag[at + 1] = 40
+                diag[at + 2] = 180
+            }
+            diag[at + 3] = 255
+        }
+    }
+    assert mse(diag, round_trip(.Bc7, diag, 64, 64), 4) < 60.0
+    // Alpha partition: opaque red against transparent
+    // blue, edge inside the block.
+    let alpha_px: Vec<u8> = Vec.filled(64 * 64 * 4, 0)
+    for y in 0..64 {
+        for x in 0..64 {
+            let at = (y * 64 + x) * 4
+            if x % 4 < 2 {
+                alpha_px[at] = 255
+                alpha_px[at + 3] = 255
+            } else {
+                alpha_px[at + 2] = 255
+                alpha_px[at + 3] = 0
+            }
+        }
+    }
+    assert mse(alpha_px, round_trip(.Bc7, alpha_px, 64, 64), 4) < 4.0
+}

@@ -1,0 +1,149 @@
+/// Parity tests for the Blood port of `skin.rs`, mirroring
+/// `crates/modforge-parse/src/skin/tests.rs` in ModForge.
+namespace modforge_parse.skin
+
+priv fn push_i16_le(mut out: Vec<u8>, value: i16) {
+    out.push_u16_le((value.to_i64() & 0xFFFF).to_u16())
+}
+
+priv fn push_i32_le(mut out: Vec<u8>, value: i32) {
+    out.push_u32_le((value.to_i64() & 0xFFFF_FFFF).to_u32())
+}
+
+priv fn synthetic_skin(with_colors: bool) -> Vec<u8> {
+    // mesh chunk: 44+ bytes, vertex count at 8, colors id at 40
+    let mesh = Vec.zeroed_u8(48)
+    put_i32_le(mut mesh, 8, 3)
+    if with_colors {
+        put_i32_le(mut mesh, 40, 2)
+    }
+    let chunks: Vec<(i16, i16, i32, Vec<u8>)> = []
+    chunks.push((CHUNK_MESH, 0x800, 1, mesh))
+    if with_colors {
+        let colors = Vec.zeroed_u8(24)
+        for rgb in [0x0011_2233u32, 0x0044_5566, 0x0077_8899] {
+            colors.push_u32_le(rgb | 0xFF00_0000)
+        }
+        chunks.push((CHUNK_COLORS, 0x800, 2, colors))
+    }
+    let offset = 16 + chunks.len() * 16
+    let out: Vec<u8> = []
+    out.push_u32_le(MAGIC)
+    push_i32_le(mut out, VERSION)
+    push_i32_le(mut out, chunks.len().to_i32())
+    push_i32_le(mut out, 16)
+    for (ty, ver, id, data) in chunks {
+        push_i16_le(mut out, ty)
+        push_i16_le(mut out, ver)
+        push_i32_le(mut out, id)
+        push_i32_le(mut out, data.len().to_i32())
+        push_i32_le(mut out, offset.to_i32())
+        offset += data.len()
+    }
+    for (_, _, _, data) in chunks {
+        out.push_bytes(data.view_of())
+    }
+    out
+}
+
+priv fn expect_parse_error(data: [u8]) {
+    let result: Result<SkinFile, SkinError> = try SkinFile.parse(data)
+    match result {
+        .Err(_) => {}
+        .Ok(_) => assert false
+    }
+}
+
+test "patch existing colors preserves rgb" {
+    let skin = SkinFile.parse(synthetic_skin(true).view_of())?
+    assert skin.hiding_groups() == .Some(0xFF)
+    skin.patch_hiding_groups(0xFE)?
+    let reparsed = SkinFile.parse(skin.to_bytes().view_of())?
+    assert reparsed.hiding_groups() == .Some(0xFE)
+    let colors = reparsed.chunks[1].data.view_of()
+    assert read_u32(colors, 24)? == 0xFE11_2233
+    assert read_u32(colors, 32)? == 0xFE77_8899
+}
+
+test "generates colors chunk when missing" {
+    let skin = SkinFile.parse(synthetic_skin(false).view_of())?
+    assert skin.hiding_groups() == .None
+    skin.patch_hiding_groups(0xFA)?
+    let reparsed = SkinFile.parse(skin.to_bytes().view_of())?
+    assert reparsed.hiding_groups() == .Some(0xFA)
+    assert reparsed.chunks.len() == 2
+    let colors = reparsed.chunks[1].data.view_of()
+    assert read_u32(colors, 24)? == 0xFAFF_FFFF
+    // patching again reuses the generated chunk
+    reparsed.patch_hiding_groups(0x00)?
+    assert reparsed.chunks.len() == 2
+    assert reparsed.hiding_groups() == .Some(0x00)
+}
+
+test "rejects garbage" {
+    expect_parse_error(b"nope")
+    expect_parse_error(Vec.zeroed_u8(64).view_of())
+}
+
+test "rejects overlapping and duplicate chunks" {
+    // Payload aliasing the mesh chunk: re-save would
+    // clobber one with the other.
+    let bytes = synthetic_skin(true)
+    // Second chunk table entry (at 32): point its payload
+    // at the mesh payload (offset field at 32+12).
+    let mesh_offset = read_i32(bytes.view_of(), 16 + 12)?
+    put_i32_le(mut bytes, 44, mesh_offset)
+    expect_parse_error(bytes.view_of())
+    // Duplicate chunk id: colors reference ambiguous.
+    let bytes = synthetic_skin(true)
+    put_i32_le(mut bytes, 36, 1)
+    expect_parse_error(bytes.view_of())
+    // Payload inside the chunk table region.
+    let bytes = synthetic_skin(false)
+    put_i32_le(mut bytes, 28, 16)
+    expect_parse_error(bytes.view_of())
+}
+
+test "group alpha round trip" {
+    assert groups_to_alpha(
+        [true, false, false, false, false, false, false, false],
+    ) == 0xFE
+    assert groups_to_alpha([false; 8]) == 0xFF
+    assert groups_to_alpha([true; 8]) == 0x00
+    for alpha in [0x00u8, 0xFE, 0xFA, 0x55, 0xFF] {
+        assert groups_to_alpha(alpha_to_groups(alpha)) == alpha
+    }
+}
+
+test "error messages match the Rust strings" {
+    assert SkinError.message(.Truncated) == "skin file truncated"
+    assert SkinError.message(.IncorrectFormat) ==
+        "incorrect file format (not a .skin file)"
+    assert SkinError.message(.IncorrectVersion) ==
+        "incorrect .skin file version"
+    assert SkinError.message(.CorruptChunkTable) ==
+        "corrupt .skin chunk table"
+    assert SkinError.message(.MeshChunkMissing) ==
+        "could not find mesh chunk"
+    assert SkinError.message(.ColorsChunkMissing) ==
+        "colors chunk referenced but missing"
+    assert SkinError.message(.VertexCountTooLarge) ==
+        "mesh vertex count too large"
+}
+
+test "round trip is byte stable and missing colors errors by name" {
+    let original = synthetic_skin(true)
+    let skin = SkinFile.parse(original.view_of())?
+    assert skin.to_bytes() == original
+    // Mesh references colors id 9, which no chunk has.
+    let bytes = synthetic_skin(true)
+    let mesh_offset = read_i32(bytes.view_of(), 28)?
+    put_i32_le(mut bytes, mesh_offset.to_u64() + 40, 9)
+    let skin = SkinFile.parse(bytes.view_of())?
+    assert skin.hiding_groups() == .None
+    let result: Result<(), SkinError> = try skin.patch_hiding_groups(0xFE)
+    match result {
+        .Err(e) => assert e == .ColorsChunkMissing
+        .Ok(_) => assert false
+    }
+}

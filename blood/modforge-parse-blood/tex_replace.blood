@@ -1,0 +1,506 @@
+/// Replace/import a texture in place, ported from
+/// `crates/modforge-parse/src/tex/replace.rs` in
+/// ModForge (Rust): encode first, plan every
+/// write/overwrite/removal/backup by exact path, and
+/// only then touch disk. The Browser Textures confirm
+/// modal renders `ReplacePlan.describe`; cancelling
+/// drops the encoded bytes and changes nothing.
+///
+/// Safety rules (never silent loss):
+/// * existing set members at the destination that the
+///   new set does not rewrite are named removals (stale
+///   parts), never quietly left to shadow the new
+///   chain;
+/// * every overwritten/removed file is copied to the
+///   backup dir first — a failed backup aborts before
+///   any write;
+/// * case-variant existing members (`X.DDS.1` for
+///   `x.dds`) are rewritten at their existing path, so
+///   a case-sensitive filesystem never grows a
+///   duplicate set;
+/// * symlink/directory targets refuse the whole plan.
+///
+/// BLOCKED: only the encode step (`plan_replace` ->
+/// `tex.convert.encode_import` -> DDS encode seam).
+/// Everything else — destination validation, existing
+/// member scan, write/overwrite/removal planning,
+/// `describe`, and `apply_replace` with its backup
+/// discipline — is ported and tested: the planning
+/// half is split out as `plan_from_encoded` so tests
+/// (and a future codec) feed it encoded files directly,
+/// exactly the seam Rust's `encode_import` return type
+/// already defined.
+namespace modforge_parse.tex.replace
+
+/// Output shape for a replace: match the existing set
+/// (split when it ships mip parts, combined when it is
+/// one `.dds`), or force either.
+@derive(Copy, Eq, Show)
+pub enum SetShape {
+    MatchExisting,
+    Split,
+    Combined,
+}
+
+/// Rust's `Default` impl.
+pub fn SetShape.default() -> SetShape {
+    .MatchExisting
+}
+
+/// Resolve to "write split parts" given whether the
+/// existing set ships colour mip parts.
+pub fn SetShape.is_split(shape: SetShape, existing_split: bool) -> bool {
+    match shape {
+        .MatchExisting => existing_split,
+        .Split => true,
+        .Combined => false,
+    }
+}
+
+/// A fully encoded replace, ready to confirm and apply.
+@derive(Eq, Show)
+pub struct ReplacePlan {
+    pub input: str = "",
+    /// Destination main file (`…/x.dds`).
+    pub dest_base: str = "",
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub profile: modforge_parse.image.FormatProfile = .Unknown,
+    pub profile_manual: bool = false,
+    pub target_label: str = "",
+    pub split: bool = false,
+    /// `(path, bytes)` to write, main first.
+    pub writes: Vec<(str, Vec<u8>)> = [],
+    /// Existing files the writes overwrite (subset of
+    /// writes).
+    pub overwrites: Vec<str> = [],
+    /// Existing stale files to remove after the writes.
+    pub removals: Vec<str> = [],
+    /// Where overwritten/removed originals are copied
+    /// first.
+    pub backup_dir: str = "",
+    pub warnings: Vec<str> = [],
+}
+
+/// Outcome of `apply_replace`.
+@derive(Eq, Show)
+pub struct ReplaceOutcome {
+    pub written: Vec<str> = [],
+    pub removed: Vec<str> = [],
+    /// Actual backup dir used (`.None` when nothing
+    /// existed to back up); may be a suffixed sibling of
+    /// the planned dir if that was taken between plan
+    /// and apply.
+    pub backup_dir: Option<str> = .None,
+}
+
+/// Existing set members beside `dest_base`: files in
+/// its folder whose name is the same set base
+/// (case-insensitive) plus a part suffix. Sorted for
+/// deterministic reports.
+priv fn existing_members(dest_base: str) -> Vec<str>
+    needs { std.sys.Fs }
+{
+    let parent = modforge_parse.tex.parent_of(dest_base) ?? return []
+    let base_name = modforge_parse.tex.file_name_of(dest_base)
+        ?? return []
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(if parent.is_empty() { "." } else { parent })
+    let entries = listing ?? return []
+    let out: Vec<str> = []
+    for entry in entries {
+        let classified = modforge_parse.tex.set.part_kind(entry.name)
+        if classified is .Some((base, _kind))
+            && std.text.eq_ignore_ascii_case(base, base_name)
+        {
+            out.push(modforge_parse.tex.join_path(parent, entry.name))
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Inputs to `plan_replace`.
+@derive(Eq, Show)
+pub struct ReplaceRequest {
+    pub input: str = "",
+    /// Destination main file (`…/x.dds`).
+    pub dest_base: str = "",
+    /// Current set ships colour mip parts (shape
+    /// matching).
+    pub existing_split: bool = false,
+    pub shape: SetShape = .MatchExisting,
+    /// Manual profile override (`.None` = destination
+    /// suffix).
+    pub profile: Option<modforge_parse.image.FormatProfile> = .None,
+    pub separate_gloss: bool = false,
+    pub backup_dir: str = "",
+    /// Further existing files the replace supersedes
+    /// (e.g. the `.tif` a DDS set replaces).
+    pub extra_removals: Vec<str> = [],
+}
+
+/// Encode the request's input and plan its replace.
+/// Nothing is written here. (Refuses inside
+/// `encode_import` until the codec lands.)
+pub fn plan_replace(request: ReplaceRequest) -> ReplacePlan
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let dest_name = modforge_parse.tex.file_name_of(request.dest_base)
+        ?? ""
+    validate_destination(request, dest_name)?
+    let split = request.shape.is_split(request.existing_split)
+    let opts = modforge_parse.tex.convert.Options {
+        save_raw_dds: !split,
+        separate_gloss: request.separate_gloss,
+        profile: request.profile,
+        ..modforge_parse.tex.convert.Options.default()
+    }
+    let encoded = modforge_parse.tex.convert.encode_import(
+        request.input,
+        opts,
+        dest_name,
+    )?
+    plan_from_encoded(request, split, encoded)?
+}
+
+priv fn validate_destination(
+    request: ReplaceRequest,
+    dest_name: str,
+) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let classified = modforge_parse.tex.set.part_kind(dest_name)
+    let is_main = match classified {
+        .Some((_base, kind)) => kind == .Main,
+        .None => false,
+    }
+    if !is_main {
+        fail modforge_parse.tex.TexError.msg(
+            "replace destination ${dest_name} is not a main .dds file",
+        )
+    }
+    if modforge_parse.util.same_path(request.dest_base, request.input) {
+        fail modforge_parse.tex.TexError.msg(
+            "input image is the destination texture; refusing to overwrite it",
+        )
+    }
+}
+
+/// The planning half of `plan_replace`, split at the
+/// `EncodedImport` seam (see module docs): name every
+/// write/overwrite/removal by exact path. Nothing is
+/// written here.
+pub fn plan_from_encoded(
+    request: ReplaceRequest,
+    split: bool,
+    move encoded: modforge_parse.tex.convert.EncodedImport,
+) -> ReplacePlan
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let dest_name = modforge_parse.tex.file_name_of(request.dest_base)
+        ?? ""
+    validate_destination(request, dest_name)?
+    let existing = existing_members(request.dest_base)
+    let writes: Vec<(str, Vec<u8>)> = []
+    for file_index in 0..encoded.files.len() {
+        let suffix = encoded.files[file_index].0.clone()
+        let bytes = encoded.files[file_index].1.clone()
+        // Existing path per suffix (case-insensitive),
+        // so a case-variant member is rewritten in
+        // place.
+        let path = existing_for(existing, suffix)
+            ?? modforge_parse.tex.kcd.suffixed(
+                request.dest_base,
+                suffix,
+            )
+        if modforge_parse.util.same_path(path, request.input) {
+            fail modforge_parse.tex.TexError.msg(
+                "input image is one of the destination files; refusing to overwrite it",
+            )
+        }
+        writes.push((path, bytes))
+    }
+    let overwrites: Vec<str> = []
+    for (path, _bytes) in writes {
+        if modforge_parse.tex.stat_opt(path) is .Some(_) {
+            overwrites.push(path.clone())
+        }
+    }
+    let removals: Vec<str> = []
+    for path in existing {
+        if modforge_parse.tex.stat_opt(path) is .Some(_)
+            && !is_write(writes, path)
+        {
+            removals.push(path.clone())
+        }
+    }
+    for path in request.extra_removals {
+        if modforge_parse.tex.stat_opt(path) is .Some(_)
+            && !is_write(writes, path)
+        {
+            removals.push(path.clone())
+        }
+    }
+    removals.sort()
+    dedup_sorted(mut removals)
+    // Refuse symlink/directory targets up front:
+    // writing or removing through them is never what
+    // replace means.
+    for path in overwrites {
+        refuse_bad_target(path)?
+    }
+    for path in removals {
+        refuse_bad_target(path)?
+    }
+    ReplacePlan {
+        input: request.input.clone(),
+        dest_base: request.dest_base.clone(),
+        width: encoded.width,
+        height: encoded.height,
+        profile: encoded.profile,
+        profile_manual: encoded.profile_manual,
+        target_label: encoded.target_label.clone(),
+        split,
+        writes,
+        overwrites,
+        removals,
+        backup_dir: request.backup_dir.clone(),
+        warnings: encoded.warnings.clone(),
+    }
+}
+
+priv fn existing_for(existing: [str], suffix: str) -> Option<str> {
+    for path in existing {
+        let name = modforge_parse.tex.file_name_of(path) ?? continue
+        let classified = modforge_parse.tex.set.part_kind(name)
+        if classified is .Some((_base, kind))
+            && std.text.eq_ignore_ascii_case(kind.suffix(), suffix)
+        {
+            return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+priv fn is_write(writes: [(str, Vec<u8>)], path: str) -> bool
+    needs { std.sys.Fs }
+{
+    for (write_path, _bytes) in writes {
+        if modforge_parse.util.same_path(write_path, path) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn dedup_sorted(mut values: Vec<str>) {
+    let i: u64 = 1
+    while i < values.len() {
+        if values[i] == values[i - 1] {
+            let _removed: Option<str> = try values.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn refuse_bad_target(path: str) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let meta = modforge_parse.tex.stat_opt(path) ?? fail modforge_parse.tex.TexError.msg(
+            "cannot stat ${path}; refusing to replace through it",
+        )
+    if meta.kind == .Symlink || meta.kind != .File {
+        fail modforge_parse.tex.TexError.msg(
+            "${path} is a ${target_kind_name(meta.kind == .Symlink)}; refusing to replace through it",
+        )
+    }
+}
+
+/// Confirm-modal body: exact files, no summaries that
+/// hide a path. Sizes are the new bytes for writes.
+pub fn ReplacePlan.describe(plan: ReplacePlan) -> str
+    needs { std.sys.Fs }
+{
+    let out = "Replace ${plan.dest_base} with ${plan.input} (${plan.width}×${plan.height}, ${plan.profile.display_name()} profile${manual_suffix(plan.profile_manual)}, ${plan.target_label}, ${shape_name(plan.split)}).\n\nWrite:\n"
+    for (path, bytes) in plan.writes {
+        let mark = if is_overwrite(plan, path) {
+            ", overwrite"
+        } else {
+            ", new"
+        }
+        out.push(
+            "  ${path} (${modforge_parse.util.human_bytes(bytes.len())}${mark})\n",
+        )
+    }
+    if !plan.removals.is_empty() {
+        out.push("\nRemove stale file(s) the new set does not rewrite:\n")
+        for path in plan.removals {
+            out.push("  ${path}\n")
+        }
+    }
+    if plan.overwrites.is_empty() && plan.removals.is_empty() {
+        out.push("\nNothing existing is overwritten or removed.\n")
+    } else {
+        out.push(
+            "\nOriginals are backed up to ${plan.backup_dir} first.",
+        )
+    }
+    for warning in plan.warnings {
+        out.push("\n⚠ ${warning}")
+    }
+    out
+}
+
+priv fn is_overwrite(plan: ReplacePlan, path: str) -> bool
+    needs { std.sys.Fs }
+{
+    for overwrite in plan.overwrites {
+        if modforge_parse.util.same_path(overwrite, path) {
+            return true
+        }
+    }
+    false
+}
+
+/// Unique sibling of `dir` when it already exists (a
+/// backup dir is never merged into an earlier one).
+priv fn unique_dir(dir: str) -> str needs { std.sys.Fs } {
+    if !modforge_parse.tex.path_exists(dir) {
+        return dir.clone()
+    }
+    let name = modforge_parse.tex.file_name_of(dir) ?? ""
+    let n: u64 = 2
+    loop {
+        let candidate = modforge_parse.tex.with_file_name(
+            dir,
+            "${name}-${n}",
+        )
+        if !modforge_parse.tex.path_exists(candidate) {
+            return candidate
+        }
+        n += 1
+    }
+}
+
+/// Apply a confirmed plan: back up, write (each
+/// atomic), then remove stale files. A backup failure
+/// aborts before any write; a removal failure is
+/// reported with the writes already in place and the
+/// backup location named.
+pub fn apply_replace(plan: ReplacePlan) -> ReplaceOutcome
+    needs { std.sys.Fs, std.sys.Random }
+    fails { modforge_parse.tex.TexError }
+{
+    // Re-check targets: the folder may have changed
+    // behind the confirm modal.
+    for path in plan.overwrites {
+        recheck_target(path)?
+    }
+    for path in plan.removals {
+        recheck_target(path)?
+    }
+    let to_backup: Vec<str> = []
+    for path in plan.overwrites {
+        if modforge_parse.tex.is_file(path) {
+            to_backup.push(path.clone())
+        }
+    }
+    for path in plan.removals {
+        if modforge_parse.tex.is_file(path) {
+            to_backup.push(path.clone())
+        }
+    }
+    let backup_dir: Option<str> = if to_backup.is_empty() {
+        .None
+    } else {
+        let dir = unique_dir(plan.backup_dir)
+        make_dir_all(dir)?
+        for path in to_backup {
+            let name = modforge_parse.tex.file_name_of(path) ?? ""
+            let target = modforge_parse.tex.join_path(dir, name)
+            let copied: Result<u64, std.sys.IoError> = try std.sys.Fs.copy_file(path, target)
+            if copied is .Err(e) {
+                fail modforge_parse.tex.TexError.msg(
+                    "backup of ${path} failed (${modforge_parse.tex.io_display(e)}); nothing was written",
+                )
+            }
+        }
+        .Some(dir)
+    }
+    if modforge_parse.tex.parent_of(plan.dest_base) is .Some(parent)
+        && !parent.is_empty()
+    {
+        make_dir_all(parent)?
+    }
+    let written: Vec<str> = []
+    for (path, bytes) in plan.writes {
+        let result: Result<(), modforge_parse.tex.TexError> = try modforge_parse.tex.write_atomic(path, bytes)
+        match result {
+            .Ok(_) => written.push(path.clone()),
+            .Err(e) => fail modforge_parse.tex.TexError.msg(
+                "write ${path}: ${e.display()}",
+            ),
+        }
+    }
+    let removed: Vec<str> = []
+    for path in plan.removals {
+        let result: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+        match result {
+            .Ok(_) => removed.push(path.clone()),
+            .Err(e) => {
+                if e.kind != .NotFound {
+                    let backup_note = match backup_dir {
+                        .Some(dir) =>
+                            "; originals are in ${dir}",
+                        .None => "",
+                    }
+                    fail modforge_parse.tex.TexError.msg(
+                        "new texture written, but stale ${path} could not be removed (${modforge_parse.tex.io_display(e)}); remove it manually or it may shadow the new set${backup_note}",
+                    )
+                }
+            },
+        }
+    }
+    ReplaceOutcome { written, removed, backup_dir }
+}
+
+priv fn recheck_target(path: str) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    if modforge_parse.tex.stat_opt(path) is .Some(meta)
+        && (meta.kind == .Symlink || meta.kind != .File)
+    {
+        fail modforge_parse.tex.TexError.msg(
+            "${path} changed since the plan was made; nothing was written",
+        )
+    }
+}
+
+priv fn make_dir_all(dir: str) -> ()
+    needs { std.sys.Fs }
+    fails { modforge_parse.tex.TexError }
+{
+    let result: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(dir)
+    match result {
+        .Ok(_) => {},
+        .Err(e) => fail modforge_parse.tex.TexError.Io { error: e },
+    }
+}
+
+priv fn target_kind_name(is_symlink: bool) -> str {
+    if is_symlink { "symlink" } else { "directory" }
+}
+
+priv fn manual_suffix(manual: bool) -> str {
+    if manual { ", manual" } else { ", by suffix" }
+}
+
+priv fn shape_name(split: bool) -> str {
+    if split { "split set" } else { "combined DDS" }
+}

@@ -1,0 +1,570 @@
+/// C ABI surface for the Blood port of `modforge-parse`,
+/// so the Rust side of ModForge can call it. Coarse
+/// slices only: bytes in, scalar / caller-buffer /
+/// callback out. No Blood `str`/`Vec` crosses the
+/// boundary, and nothing Blood allocated is returned by
+/// pointer — outputs are copied into caller memory or
+/// handed to the callback for the duration of that one
+/// callback call only (copy them if you keep them).
+///
+/// ## Shared conventions
+///
+/// - Every export is `mf_*`. Slice inputs are
+///   `(const uint8_t *ptr, size_t len)`; a null pointer
+///   is only valid with `len == 0`.
+/// - The one callback shape is
+///   `void visit(void *context, uint32_t kind,
+///   uint64_t value, const uint8_t *ptr, size_t len)`.
+///   `kind`/`value` meanings are per-function below.
+///   The callback may re-enter any `mf_*` export.
+/// - Caller-buffer outputs (`mf_cfg_render`,
+///   `mf_pak_read_entry`, `mf_dds_decode`) return the
+///   full needed length
+///   as `int64_t` and copy `min(needed, out_len)` bytes,
+///   so call once with `out_len == 0` to size, again to
+///   fill. Negative returns are errors (per-function).
+/// - Text inputs that must be UTF-8 return code 2 on
+///   invalid UTF-8 (Rust's `&str` could never hold it);
+///   cfg inputs are the exception — they lossy-decode,
+///   exactly like the Rust original.
+/// - Traps: a Blood trap inside an export returns a zero
+///   result instead of killing the host. After every
+///   call, check `blood_last_trap_code()` on the same
+///   thread before trusting the result; the next call
+///   overwrites it. (The Rust host proof wraps this.)
+/// - Any thread may call, concurrently. No init call.
+///
+/// ## Functions
+///
+/// `mf_classify_mod_id(text) -> u32`
+///   0 = Preferred, 1 = Digits, 2 = Invalid (incl.
+///   non-UTF-8).
+///
+/// `mf_parse_mod_order(text, visit, context) -> u32`
+///   kind 0 = entry, kind 1 = warning (value unused),
+///   all entries first, then all warnings — the Rust
+///   `ModOrder` struct has the same separation.
+///   Returns 0, or 2 on non-UTF-8.
+///
+/// `mf_cfg_render(text, out) -> i64`
+///   The bytes a save would write for an unedited
+///   document: original bytes byte-for-byte, except
+///   invalid `//`/`#` comment markers surgically
+///   rewritten to `;`. Needed-length return as above;
+///   -1 if rendering is refused (cannot happen for an
+///   unedited document today; kept for symmetry with
+///   the edited-save refusal in `CfgDocument`).
+///
+/// `mf_cfg_check(text, visit, context) -> u64`
+///   kind 0 = syntax problem, kind 1 = invalid-comment
+///   warning (value unused). Returns the total count.
+///   Lossy-decodes like the Rust original, so legacy
+///   codepage comments still check.
+///
+/// `mf_tbl_inspect(data, out_slots, visit, context) -> u32`
+///   `out_slots` is a caller `uint64_t[8]` (shorter is
+///   allowed; missing slots are skipped):
+///   [0] format version, [1] schema hash,
+///   [2] table version, [3] row count,
+///   [4] row size (UINT64_MAX when there are no rows),
+///   [5] string count, [6] duplicate strings,
+///   [7] error detail (see below; 0 on success).
+///   On success each string-table entry is visited as
+///   kind 0 with value = its index. On failure the
+///   human-readable error is visited once as kind 1
+///   with value = the return code, and slot [7] holds
+///   the variant's main number (length / version /
+///   claimed count or bytes / row bytes / blob offset).
+///   Return: 0 ok, 1 Empty, 2 TooShort,
+///   3 UnsupportedVersion, 4 StringBlobOverruns,
+///   5 RowRegionMismatch, 6 StringBlobUnterminated,
+///   7 StringCountMismatch, 8 StringNotUtf8.
+///
+/// `mf_pak_list(path, visit, context) -> u32`
+///   Entry names + uncompressed sizes from the central
+///   directory only, nothing decompressed: kind 0,
+///   value = uncompressed size, bytes = inner path
+///   (`/`-normalized). On failure kind 1 carries the
+///   error message once. Returns 0 ok, 1 pak/IO error,
+///   2 non-UTF-8 path. Reads the host filesystem.
+///
+/// `mf_pak_read_entry(path, inner, out) -> i64`
+///   One entry's decompressed bytes (inner path matched
+///   case-insensitively, `\` normalized).
+///   Needed-length return as above; -1 = no such
+///   entry, -2 = non-UTF-8 path/inner, -3 = pak/IO
+///   error. Reads the host filesystem.
+///
+/// `mf_dds_info(data, out_slots, visit, context) -> u32`
+///   Header facts only, nothing decoded. `out_slots`
+///   is a caller `uint64_t[8]` (shorter allowed):
+///   [0] width, [1] height, [2] declared mip count
+///   (1 when the header claims none), [3] sRGB (0/1),
+///   [4] has alpha (0/1), [5] BC generation 1..=7
+///   (0 = uncompressed or unknown format),
+///   [6] header length in bytes, [7] plain mip chain
+///   (0/1; 0 = cubemap/array/volume/pitch-padded).
+///   On success the format label (`BC3 sRGB`,
+///   `BC5 UNORM`, `RGBA8`, `unknown format`, …) is
+///   visited once as kind 0. On failure the error is
+///   visited once as kind 1. Returns 0 ok,
+///   1 invalid DDS header.
+///
+/// `mf_dds_decode(data, mip, out, out_dims, visit,
+///   context) -> i64`
+///   One mip level (layer 0, face 0) decoded to
+///   tightly packed RGBA8: BC1–BC7 and uncompressed
+///   layouts directly, BC6H through f32 + tonemap,
+///   exactly `tex.codec.decode_dds_mip_obj`.
+///   Needed-length return as above; `out_dims` is a
+///   caller `uint64_t[2]` receiving the mip's width
+///   and height on success (shorter allowed). On
+///   failure the error message is visited once as
+///   kind 1 and the return is -1. The sizing call
+///   decodes too (there is no cheaper size query
+///   that also validates the payload), so budget
+///   two decodes or pass a `width*height*4` buffer
+///   sized from `mf_dds_info` in one call.
+///
+/// `mf_archive_list(path, visit, context) -> u32`
+///   Entry census of a mod archive, format sniffed
+///   by magic bytes exactly like `archive` install:
+///   zip, tar, tar.gz/gz, 7z. Kind 0 per entry,
+///   value = declared uncompressed size, bytes =
+///   entry name as stored (`/`-separated). Every
+///   entry is listed, directories, symlinks and 7z
+///   anti items included — filtering is the
+///   caller's, as with `mf_pak_list`. Nothing is
+///   extracted; zip/7z read the central directory /
+///   header only, tar walks headers, tar.gz
+///   decompresses in memory under the same expanded
+///   cap as install. A plain `.gz` lists its single
+///   file under the archive stem name. On failure
+///   kind 1 carries the error message once.
+///   Returns 0 ok, 1 archive/IO error, 2 non-UTF-8
+///   path, 3 unsupported format (RAR — no decoder —
+///   or unrecognized magic). Reads the host
+///   filesystem, whole archive in memory. An
+///   AES-256-encrypted 7z header refuses here (code
+///   1, message naming AES-256); use
+///   `mf_archive_list_password` for those.
+///
+/// `mf_archive_list_password(path, password, visit,
+///     context) -> u32`
+///   `mf_archive_list` with a UTF-8 password for
+///   AES-256-encrypted 7z archives (only an encrypted
+///   header needs it to list). An empty password is
+///   no password. Returns 2 on a non-UTF-8 path or
+///   password; other codes as `mf_archive_list`.
+namespace modforge_parse.ffi
+
+priv extern service Visitor {
+    @indirect fn item(
+        f: u64,
+        context: Option<std.ffi.MutPtr<()>>,
+        kind: u32,
+        value: u64,
+        bytes: [u8],
+    )
+}
+
+priv fn emit(
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+    kind: u32,
+    value: u64,
+    bytes: [u8],
+) needs { Visitor, std.Unsafe } {
+    Visitor.item(std.ffi.CFn.raw(visit), context, kind, value, bytes)
+}
+
+priv fn emit_text(
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+    kind: u32,
+    value: u64,
+    text: str,
+) needs { Visitor, std.Unsafe } {
+    let bytes: [u8] = text
+    emit(visit, context, kind, value, bytes)
+}
+
+// ── mods ────────────────────────────────────────────────────────────────
+
+@export("mf_classify_mod_id")
+pub fn classify_mod_id(text: [u8]) -> u32 {
+    let id = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return 2 }
+    match modforge_parse.mods.classify_mod_id(id) {
+        .Preferred => 0,
+        .Digits => 1,
+        .Invalid => 2,
+    }
+}
+
+@export("mf_parse_mod_order")
+pub fn parse_mod_order(text: [u8], visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>, context: Option<std.ffi.MutPtr<()>>) -> u32 {
+    let source = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return 2 }
+    let parsed = modforge_parse.mods.parse_mod_order(source)
+    provide { std.Unsafe } {
+        provide { Visitor } {
+            for entry in parsed.entries {
+                emit_text(visit, context, 0, 0, entry)
+            }
+            for warning in parsed.warnings {
+                emit_text(visit, context, 1, 0, warning)
+            }
+        }
+    }
+    0
+}
+
+// ── cfg ─────────────────────────────────────────────────────────────────
+
+@export("mf_cfg_render")
+pub fn cfg_render(text: [u8], mut out: [u8]) -> i64 {
+    let doc = modforge_parse.cfg.CfgDocument.parse_bytes(text)
+    let rendered = doc.render_bytes() catch {
+        modforge_parse.cfg.CfgError.Message { .. } => return -1
+    }
+    let _ = std.slice.copy_bytes(mut out, rendered)
+    rendered.len().to_i64()
+}
+
+@export("mf_cfg_check")
+pub fn cfg_check(text: [u8], visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>, context: Option<std.ffi.MutPtr<()>>) -> u64 {
+    let source = std.text.from_utf8_lossy(text)
+    let problems = modforge_parse.cfg.syntax_problems(source)
+    let warnings = modforge_parse.cfg.invalid_comment_warnings(source)
+    provide { std.Unsafe } {
+        provide { Visitor } {
+            for problem in problems {
+                emit_text(visit, context, 0, 0, problem)
+            }
+            for warning in warnings {
+                emit_text(visit, context, 1, 0, warning)
+            }
+        }
+    }
+    problems.len() + warnings.len()
+}
+
+// ── tbl ─────────────────────────────────────────────────────────────────
+
+priv fn set_slot(mut slots: [u64], index: u64, value: u64) {
+    if index < slots.len() {
+        slots[index] = value
+    }
+}
+
+@export("mf_tbl_inspect")
+pub fn tbl_inspect(
+    data: [u8],
+    mut out_slots: [u64],
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> u32 {
+    let result: Result<modforge_parse.tbl.TblInfo, modforge_parse.tbl.TblError> =
+        try modforge_parse.tbl.inspect_tbl(data)
+    match result {
+        .Ok(info) => {
+            set_slot(mut out_slots, 0, info.version.to_u64())
+            set_slot(mut out_slots, 1, info.schema_hash)
+            set_slot(mut out_slots, 2, info.table_version.to_u64())
+            set_slot(mut out_slots, 3, info.row_count.to_u64())
+            set_slot(mut out_slots, 4, info.row_size ?? 18446744073709551615)
+            set_slot(mut out_slots, 5, info.strings.len())
+            set_slot(mut out_slots, 6, info.duplicate_strings)
+            set_slot(mut out_slots, 7, 0)
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    for index in 0..info.strings.len() {
+                        emit_text(visit, context, 0, index, info.strings[index])
+                    }
+                }
+            }
+            0
+        },
+        .Err(error) => {
+            let (code, detail) = match error {
+                .Empty => (1u32, 0u64),
+                .TooShort { len } => (2u32, len),
+                .UnsupportedVersion { version } => (3u32, version.to_u64()),
+                .StringBlobOverruns { claimed, .. } => (4u32, claimed.to_u64()),
+                .RowRegionMismatch { row_bytes, .. } => (5u32, row_bytes),
+                .StringBlobUnterminated => (6u32, 0u64),
+                .StringCountMismatch { claimed, .. } => (7u32, claimed.to_u64()),
+                .StringNotUtf8 { offset } => (8u32, offset),
+            }
+            set_slot(mut out_slots, 7, detail)
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    emit_text(
+                        visit,
+                        context,
+                        1,
+                        code.to_u64(),
+                        modforge_parse.tbl.TblError.describe(error),
+                    )
+                }
+            }
+            code
+        },
+    }
+}
+
+// ── pak ─────────────────────────────────────────────────────────────────
+
+@export("mf_pak_list")
+pub fn pak_list(path: [u8], visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>, context: Option<std.ffi.MutPtr<()>>) -> u32 {
+    let path_text = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 2 }
+    let result: Result<Vec<(str, u64)>, modforge_parse.pak.PakError> = provide { std.sys.Host } {
+        try modforge_parse.pak.entry_index(path_text)
+    }
+    match result {
+        .Ok(entries) => {
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    for (name, size) in entries {
+                        emit_text(visit, context, 0, size, name)
+                    }
+                }
+            }
+            0
+        },
+        .Err(error) => {
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    emit_text(
+                        visit,
+                        context,
+                        1,
+                        0,
+                        modforge_parse.pak.PakError.display(error),
+                    )
+                }
+            }
+            1
+        },
+    }
+}
+
+@export("mf_pak_read_entry")
+pub fn pak_read_entry(path: [u8], inner: [u8], mut out: [u8]) -> i64 {
+    let path_text = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return -2 }
+    let inner_text = std.text.from_utf8_slice(inner) catch { std.Malformed { .. } => return -2 }
+    let result: Result<Option<Vec<u8>>, modforge_parse.pak.PakError> =
+        provide { std.sys.Host } {
+            try modforge_parse.pak.read_entry(path_text, inner_text)
+        }
+    match result {
+        .Ok(.Some(data)) => {
+            let _ = std.slice.copy_bytes(mut out, data)
+            data.len().to_i64()
+        },
+        .Ok(.None) => -1,
+        .Err(_) => -3,
+    }
+}
+
+// ── tex (DDS) ───────────────────────────────────────────────────────────
+
+/// Split a whole DDS file into header + payload the
+/// way `tex.codec.decode_dds` does; `.None` is its
+/// "invalid DDS header" refusal (oversize included).
+priv fn dds_split(data: [u8]) -> Option<modforge_parse.tex.Dds> {
+    if data.len() > modforge_parse.tex.codec.MAX_DDS_BYTES + 148 {
+        return .None
+    }
+    let info = modforge_parse.tex.set.parse_header(
+        data,
+        data.len(),
+        false,
+    ) ?? return .None
+    if data.len() < info.header_len {
+        return .None
+    }
+    .Some(modforge_parse.tex.Dds {
+        header_bytes: data[..info.header_len].to_vec(),
+        data: data[info.header_len..].to_vec(),
+    })
+}
+
+priv fn emit_error(
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+    message: str,
+) needs { Visitor, std.Unsafe } {
+    emit_text(visit, context, 1, 0, message)
+}
+
+
+@export("mf_dds_info")
+pub fn dds_info(
+    data: [u8],
+    mut out_slots: [u64],
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> u32 {
+    let info = match modforge_parse.tex.set.parse_header(
+        data,
+        data.len(),
+        false,
+    ) {
+        .Some(info) => info,
+        .None => {
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    emit_error(visit, context, "invalid DDS header")
+                }
+            }
+            return 1
+        },
+    }
+    let mips = info.mips ?? 1
+    set_slot(mut out_slots, 0, info.width.to_u64())
+    set_slot(mut out_slots, 1, info.height.to_u64())
+    set_slot(
+        mut out_slots,
+        2,
+        if mips < 1 { 1 } else { mips.to_u64() },
+    )
+    let (label, srgb, has_alpha, bc) = match info.format {
+        .Some(format) => (
+            format.label.clone(),
+            format.srgb,
+            format.has_alpha,
+            format.bc ?? 0,
+        ),
+        .None => ("unknown format", false, false, 0u8),
+    }
+    set_slot(mut out_slots, 3, if srgb { 1 } else { 0 })
+    set_slot(mut out_slots, 4, if has_alpha { 1 } else { 0 })
+    set_slot(mut out_slots, 5, bc.to_u64())
+    set_slot(mut out_slots, 6, info.header_len)
+    set_slot(
+        mut out_slots,
+        7,
+        if info.plain_chain { 1 } else { 0 },
+    )
+    provide { std.Unsafe } {
+        provide { Visitor } {
+            emit_text(visit, context, 0, 0, label)
+        }
+    }
+    0
+}
+
+@export("mf_dds_decode")
+pub fn dds_decode(
+    data: [u8],
+    mip: u32,
+    mut out: [u8],
+    mut out_dims: [u64],
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> i64 {
+    let dds = match dds_split(data) {
+        .Some(dds) => dds,
+        .None => {
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    emit_error(
+                visit,
+                context,
+                "DDS error: invalid DDS header",
+            )
+                }
+            }
+            return -1
+        },
+    }
+    let result: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try modforge_parse.tex.codec.decode_dds_mip_obj(dds, mip)
+    match result {
+        .Ok(rgba) => {
+            set_slot(mut out_dims, 0, rgba.width.to_u64())
+            set_slot(mut out_dims, 1, rgba.height.to_u64())
+            let _ = std.slice.copy_bytes(mut out, rgba.pixels)
+            rgba.pixels.len().to_i64()
+        },
+        .Err(error) => {
+            provide { std.Unsafe } {
+                provide { Visitor } {
+                    emit_error(
+                visit,
+                context,
+                modforge_parse.tex.TexError.display(error),
+            )
+                }
+            }
+            -1
+        },
+    }
+}
+
+// ── archive ─────────────────────────────────────────────────────────────
+
+@export("mf_archive_list")
+pub fn archive_list(
+    path: [u8],
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> u32 {
+    provide { std.sys.Host, std.Unsafe, Visitor } {
+        archive_list_impl(path, "", visit, context)
+    }
+}
+
+@export("mf_archive_list_password")
+pub fn archive_list_password(
+    path: [u8],
+    password: [u8],
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> u32 {
+    let password_text = std.text.from_utf8_slice(password) catch {
+        std.Malformed { .. } => return 2
+    }
+    provide { std.sys.Host, std.Unsafe, Visitor } {
+        archive_list_impl(path, password_text, visit, context)
+    }
+}
+
+priv fn archive_list_impl(
+    path: [u8],
+    password: str,
+    visit: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, u32, u64, [u8])>,
+    context: Option<std.ffi.MutPtr<()>>,
+) -> u32 needs { std.sys.Fs, std.Unsafe, Visitor } {
+    let path_text = std.text.from_utf8_slice(path) catch {
+        std.Malformed { .. } => return 2
+    }
+    let listed: Result<
+        Vec<(str, u64)>,
+        modforge_parse.archive.ArchiveError,
+    > = try modforge_parse.archive.list_entries_with_password(
+        path_text,
+        password,
+    )
+    match listed {
+        .Ok(entries) => {
+            for (name, size) in entries {
+                emit_text(visit, context, 0, size, name)
+            }
+            0
+        },
+        .Err(error) => {
+            emit_error(
+                visit,
+                context,
+                modforge_parse.archive.ArchiveError.display(error),
+            )
+            match error {
+                .Unsupported { .. } => 3,
+                _ => 1,
+            }
+        },
+    }
+}

@@ -1,0 +1,640 @@
+/// STORM script model, parser and serializer, ported from
+/// `crates/modforge-parse/src/storm.rs` in ModForge (Rust).
+///
+/// Round-trip stage 4: a storm parsed from source bytes
+/// carries a `TypedTrivia` backing (the real trivia tree,
+/// `modforge_parse.xml.trivia`) when its typed projection
+/// accounts for the document, so an edited serialize
+/// patches into the original bytes — attribute values,
+/// inserted/removed/reordered nodes and text edits alike,
+/// with comments, layout, declaration/doctype and encoding
+/// preserved and unedited byte-identical — and
+/// forgiving-loader-only shapes (empty sections the model
+/// drops, section-tag casing variants, mixed
+/// `<conditions>`+`<selectors>`) fall back to the
+/// canonical serializer, exactly like Rust's
+/// `trivia_render` returning `None`.
+namespace modforge_parse.storm
+
+@derive(Eq, Show)
+pub struct StormRule {
+    pub attrs: Vec<(str, str)> = [],
+    pub selectors: Vec<modforge_parse.xml.XmlNode> = [],
+    pub operations: Vec<modforge_parse.xml.XmlNode> = [],
+    /// Rule children that are neither selectors/conditions nor
+    /// operations, kept verbatim so a load/edit/export round
+    /// trip cannot drop them.
+    pub extra: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `.None` when the attribute is absent (distinct from
+/// present but empty, which the file can also say).
+pub fn StormRule.attr(rule: StormRule, key: str) -> Option<str> {
+    modforge_parse.xml.attr_in(rule.attrs, key)
+}
+
+pub fn StormRule.name(rule: StormRule) -> Option<str> {
+    rule.attr("name")
+}
+
+pub fn StormRule.comment(rule: StormRule) -> Option<str> {
+    rule.attr("comment")
+}
+
+pub fn StormRule.set_attr(mut rule: StormRule, key: str, value: str) {
+    modforge_parse.xml.set_attr_in(mut rule.attrs, key, value)
+}
+
+/// Unmodelled STORM content preserved across a
+/// load/edit/export round trip.
+@derive(Eq, Show)
+pub struct StormExtras {
+    /// Root attributes other than `category`.
+    pub attrs: Vec<(str, str)> = [],
+    /// Unknown root sections (emitted after the known sections).
+    pub sections: Vec<modforge_parse.xml.XmlNode> = [],
+    /// Unknown children of the known sections, kept inside them.
+    pub common: Vec<modforge_parse.xml.XmlNode> = [],
+    pub tasks: Vec<modforge_parse.xml.XmlNode> = [],
+    pub rules: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+pub struct Storm {
+    pub category: Option<str> = .None,
+    pub common_sources: Vec<str> = [],
+    pub custom_selectors: Vec<modforge_parse.xml.XmlNode> = [],
+    pub custom_operations: Vec<modforge_parse.xml.XmlNode> = [],
+    pub tasks: Vec<modforge_parse.xml.XmlNode> = [],
+    pub rules: Vec<StormRule> = [],
+    /// Everything the model does not understand, kept
+    /// verbatim so export cannot silently drop it. (Rust
+    /// boxes this; Blood has no per-item size concern here.)
+    pub extra: StormExtras = StormExtras {},
+    /// Rules used `<conditions>` (not `<selectors>`) in the
+    /// source: the typed projection keeps that tag so trivia
+    /// sync does not rename the section.
+    conditions_tag: bool = false,
+    /// Trivia backing for in-place edited renders
+    /// (Rust boxes it; Blood value semantics need no box).
+    backing: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Rust `PartialEq for Storm`: everything but the backing.
+impl std.Eq for Storm {
+    fn eq(a: Self, b: Self) -> bool {
+        a.category == b.category &&
+            a.common_sources == b.common_sources &&
+            a.custom_selectors == b.custom_selectors &&
+            a.custom_operations == b.custom_operations &&
+            a.tasks == b.tasks &&
+            a.rules == b.rules &&
+            a.extra == b.extra &&
+            a.conditions_tag == b.conditions_tag
+    }
+}
+
+pub fn Storm.new() -> Storm {
+    Storm {}
+}
+
+/// Malformed input -> empty Storm (never an error, like Java).
+pub fn Storm.parse_bytes(bytes: [u8]) -> Storm {
+    let storm = match modforge_parse.xml.parse(bytes) {
+        .Some(root) => Storm.from_root_owned(move root),
+        .None => Storm {},
+    }
+    storm.attach_trivia_bytes(bytes)
+    storm
+}
+
+/// Attach the trivia backing for source `bytes` this
+/// model was parsed from (load paths that parsed the
+/// root themselves). No-op when the projection does not
+/// account for the document: canonical fallback.
+pub fn Storm.attach_trivia_bytes(mut s: Storm, bytes: [u8]) {
+    if s.backing is .None {
+        s.backing = modforge_parse.xml.trivia.TypedTrivia.parse_bytes(
+            bytes,
+            s.to_node(),
+        )
+    }
+}
+
+/// `attach_trivia_bytes` for text-editor source text.
+pub fn Storm.attach_trivia_str(mut s: Storm, text: str) {
+    if s.backing is .None {
+        s.backing = modforge_parse.xml.trivia.TypedTrivia.parse_str(
+            text,
+            s.to_node(),
+        )
+    }
+}
+
+pub fn Storm.preserves_trivia(s: Storm) -> bool {
+    s.backing is .Some(_)
+}
+
+/// Typed projection in document shape (sections,
+/// `<source path>` children, conditions/selectors tag as
+/// authored): the baseline diff sync patches.
+pub fn Storm.to_node(s: Storm) -> modforge_parse.xml.XmlNode {
+    let root = modforge_parse.xml.XmlNode.new("storm")
+    if s.category is .Some(category) {
+        root.set_attr("category", category)
+    }
+    for (name, value) in s.extra.attrs {
+        if name != "category" && root.attr(name) is .None {
+            root.attrs.push((name.clone(), value.clone()))
+        }
+    }
+    if !s.common_sources.is_empty() || !s.extra.common.is_empty() {
+        let children: Vec<modforge_parse.xml.XmlNode> = []
+        for path in s.common_sources {
+            children.push(source_node(path))
+        }
+        for node in s.extra.common {
+            children.push(node.clone())
+        }
+        root.children.push(section_node("common", move children))
+    }
+    if !s.tasks.is_empty() || !s.extra.tasks.is_empty() {
+        let children: Vec<modforge_parse.xml.XmlNode> = []
+        for task in s.tasks {
+            children.push(task_projection(task))
+        }
+        for node in s.extra.tasks {
+            children.push(node.clone())
+        }
+        root.children.push(section_node("tasks", move children))
+    }
+    if !s.custom_selectors.is_empty() {
+        root.children.push(section_node(
+            "customSelectors",
+            s.custom_selectors.clone(),
+        ))
+    }
+    if !s.custom_operations.is_empty() {
+        root.children.push(section_node(
+            "customOperations",
+            s.custom_operations.clone(),
+        ))
+    }
+    if !s.rules.is_empty() || !s.extra.rules.is_empty() {
+        let children: Vec<modforge_parse.xml.XmlNode> = []
+        for rule in s.rules {
+            let node = modforge_parse.xml.XmlNode.new("rule")
+            node.attrs = rule.attrs.clone()
+            if !rule.selectors.is_empty() {
+                node.children.push(section_node(
+                    if s.conditions_tag { "conditions" } else { "selectors" },
+                    rule.selectors.clone(),
+                ))
+            }
+            if !rule.operations.is_empty() {
+                node.children.push(section_node(
+                    "operations",
+                    rule.operations.clone(),
+                ))
+            }
+            for node_extra in rule.extra {
+                node.children.push(node_extra.clone())
+            }
+            children.push(move node)
+        }
+        for node in s.extra.rules {
+            children.push(node.clone())
+        }
+        root.children.push(section_node("rules", move children))
+    }
+    for node in s.extra.sections {
+        root.children.push(node.clone())
+    }
+    root
+}
+
+/// The trivia-patched document bytes, when a backing
+/// carries and verifies; `.None` = canonical body (export
+/// adds its header). Distinct from `preserves_trivia`: a
+/// merged storm can carry a backing whose render no
+/// longer verifies.
+pub fn Storm.trivia_document_bytes(s: Storm) -> Option<Vec<u8>> {
+    if s.backing_render() is .Some((_, bytes)) {
+        .Some(bytes)
+    } else {
+        .None
+    }
+}
+
+priv fn Storm.backing_render(s: Storm) -> Option<(str, Vec<u8>)> {
+    if s.backing is .Some(backing) {
+        // `render` takes `mut` for its cache (Rust caches
+        // behind a Mutex); render on a local copy — the
+        // result is identical, the cache just does not
+        // persist across serialize calls.
+        let local = backing.clone()
+        return local.render(s.to_node(), verify_render)
+    }
+    .None
+}
+
+/// Trivia-render verification (Rust: the patched text
+/// reparses to this model). Blood verify functions
+/// cannot capture the model, so it compares the
+/// reparsed model's typed projection against `current`
+/// — the projection is a deterministic function of the
+/// model, and the rendered text is what is being
+/// verified.
+priv fn verify_render(
+    text: str,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    match modforge_parse.xml.parse_str(text) {
+        .Some(root) => Storm.from_root_owned(move root).to_node() == current,
+        .None => false,
+    }
+}
+
+/// Text-editor parse: detailed errors (line/column),
+/// wrong-root named, lossy shapes as warnings. Unlike
+/// `parse_bytes` malformed text is an error, never an
+/// empty storm.
+pub fn Storm.parse_str_detailed(
+    text: str,
+) -> (Storm, Vec<str>) fails { modforge_parse.xml.XmlParseError } {
+    let (storm, warnings) =
+        modforge_parse.xml.parse_typed_detailed_owned(
+            text,
+            "storm",
+            { move root =>
+                if std.text.eq_ignore_ascii_case(root.tag, "storm") {
+                    .Some(Storm.from_root_owned(move root))
+                } else {
+                    .None
+                }
+            },
+        )?
+    storm.attach_trivia_str(text)
+    if storm.preserves_trivia() {
+        // Comments/layout/encoding patch back into the
+        // original text; only the root-text blind spot is
+        // preserved too (diff sync never touches it), so
+        // no shape warning remains.
+        warnings.clear()
+    }
+    (storm, warnings)
+}
+
+/// Build from an already-parsed XML root (clones it;
+/// prefer `from_root_owned` when the root is freshly
+/// parsed and disposable).
+pub fn Storm.from_root(root: modforge_parse.xml.XmlNode) -> Storm {
+    Storm.from_root_owned(move root.clone())
+}
+
+/// Build consuming an already-parsed XML root: sections,
+/// rules and unknown subtrees move into the model instead
+/// of cloning. Moved subtrees are cleaned (layout
+/// whitespace trimmed): the trivia projection is the
+/// cleaned tree, and canonical reparse must equal the
+/// model.
+pub fn Storm.from_root_owned(move root: modforge_parse.xml.XmlNode) -> Storm {
+    let storm = Storm {}
+    let seen_category = false
+    for (name, value) in move root.attrs {
+        if name == "category" {
+            if !seen_category {
+                seen_category = true
+                let trimmed = value.trim()
+                if !trimmed.is_empty() {
+                    storm.category = .Some(trimmed.clone())
+                }
+            }
+        } else {
+            storm.extra.attrs.push((move name, move value))
+        }
+    }
+    for section in move root.children {
+        if std.text.eq_ignore_ascii_case(section.tag, "common") {
+            for src in move section.children {
+                if std.text.eq_ignore_ascii_case(src.tag, "source") {
+                    let path = modforge_parse.xml.attr_in(src.attrs, "path") ??
+                        src.text.trim().clone()
+                    if !path.is_empty() {
+                        storm.common_sources.push(path)
+                    }
+                } else {
+                    storm.extra.common.push(modforge_parse.xml.clean_node_owned(move src))
+                }
+            }
+        } else if std.text.eq_ignore_ascii_case(section.tag, "tasks") {
+            for task in move section.children {
+                if !std.text.eq_ignore_ascii_case(task.tag, "task") {
+                    storm.extra.tasks.push(modforge_parse.xml.clean_node_owned(move task))
+                    continue
+                }
+                storm.tasks.push(task_from_node(move task))
+            }
+        } else if std.text.eq_ignore_ascii_case(section.tag, "customselectors") {
+            // Full subtrees, not shallow: nested
+            // children/text of a custom selector/operation
+            // definition must survive export.
+            for child in move section.children {
+                storm.custom_selectors.push(modforge_parse.xml.clean_node_owned(move child))
+            }
+        } else if std.text.eq_ignore_ascii_case(section.tag, "customoperations") {
+            for child in move section.children {
+                storm.custom_operations.push(modforge_parse.xml.clean_node_owned(move child))
+            }
+        } else if std.text.eq_ignore_ascii_case(section.tag, "rules") {
+            for rule_node in move section.children {
+                if !std.text.eq_ignore_ascii_case(rule_node.tag, "rule") {
+                    storm.extra.rules.push(modforge_parse.xml.clean_node_owned(move rule_node))
+                    continue
+                }
+                let rule = StormRule { attrs: rule_node.attrs.clone() }
+                for part in move rule_node.children {
+                    if std.text.eq_ignore_ascii_case(part.tag, "selectors") ||
+                        std.text.eq_ignore_ascii_case(part.tag, "conditions") {
+                        if std.text.eq_ignore_ascii_case(part.tag, "conditions") {
+                            storm.conditions_tag = true
+                        }
+                        for child in move part.children {
+                            rule.selectors.push(modforge_parse.xml.clean_node_owned(move child))
+                        }
+                    } else if std.text.eq_ignore_ascii_case(part.tag, "operations") {
+                        for child in move part.children {
+                            rule.operations.push(modforge_parse.xml.clean_node_owned(move child))
+                        }
+                    } else {
+                        rule.extra.push(modforge_parse.xml.clean_node_owned(move part))
+                    }
+                }
+                storm.rules.push(move rule)
+            }
+        } else {
+            storm.extra.sections.push(modforge_parse.xml.clean_node_owned(move section))
+        }
+    }
+    storm
+}
+
+/// Document body without XML header/DOCTYPE (export adds
+/// those) — or, with a trivia backing, the original
+/// document patched in place, header and all exactly as
+/// authored.
+pub fn Storm.serialize(s: Storm) -> str {
+    if s.backing_render() is .Some((text, _)) {
+        return text
+    }
+    s.serialize_canonical()
+}
+
+/// `serialize` as bytes in the original encoding when
+/// trivia carries.
+pub fn Storm.serialize_bytes(s: Storm) -> Vec<u8> {
+    if s.backing_render() is .Some((_, bytes)) {
+        return bytes
+    }
+    let text = s.serialize_canonical()
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+priv fn Storm.serialize_canonical(s: Storm) -> str {
+    // Render directly, no intermediate XML tree
+    // deep-cloning every rule; sections emit only when
+    // they have modelled or preserved children, extras
+    // after the modelled ones. (Rust reserves capacity
+    // via serialize_estimate; Blood strings grow.)
+    let w = modforge_parse.xml.XmlWriter.space("")
+    let root_attrs: Vec<(str, str)> = []
+    if s.category is .Some(category) {
+        root_attrs.push(("category", category.clone()))
+    }
+    for (name, value) in s.extra.attrs {
+        if name == "category" {
+            continue
+        }
+        // set_attr: replace in place, keep position.
+        let replaced = false
+        for i in 0..root_attrs.len() {
+            if root_attrs[i].0 == name {
+                root_attrs[i] = (name.clone(), value.clone())
+                replaced = true
+            }
+        }
+        if !replaced {
+            root_attrs.push((name.clone(), value.clone()))
+        }
+    }
+    let has_common = !s.common_sources.is_empty() || !s.extra.common.is_empty()
+    let has_tasks = !s.tasks.is_empty() || !s.extra.tasks.is_empty()
+    let has_custom_selectors = !s.custom_selectors.is_empty()
+    let has_custom_operations = !s.custom_operations.is_empty()
+    let has_rules = !s.rules.is_empty() || !s.extra.rules.is_empty()
+    let has_sections = has_common || has_tasks || has_custom_selectors ||
+        has_custom_operations || has_rules || !s.extra.sections.is_empty()
+    if !write_open(mut w, 0, "storm", root_attrs, has_sections) {
+        return w.out
+    }
+    if has_common {
+        write_open(mut w, 1, "common", [], true)
+        for path in s.common_sources {
+            write_open(mut w, 2, "source", [("path", path.clone())], false)
+            w.newline()
+        }
+        w.nodes(s.extra.common, 2)
+        write_close(mut w, 1, "common")
+        w.newline()
+    }
+    if has_tasks {
+        write_open(mut w, 1, "tasks", [], true)
+        for task in s.tasks {
+            render_task(mut w, task, 2)
+            w.newline()
+        }
+        w.nodes(s.extra.tasks, 2)
+        write_close(mut w, 1, "tasks")
+        w.newline()
+    }
+    if has_custom_selectors {
+        write_open(mut w, 1, "customSelectors", [], true)
+        w.nodes(s.custom_selectors, 2)
+        write_close(mut w, 1, "customSelectors")
+        w.newline()
+    }
+    if has_custom_operations {
+        write_open(mut w, 1, "customOperations", [], true)
+        w.nodes(s.custom_operations, 2)
+        write_close(mut w, 1, "customOperations")
+        w.newline()
+    }
+    if has_rules {
+        write_open(mut w, 1, "rules", [], true)
+        for rule in s.rules {
+            write_open(mut w, 2, "rule", rule.attrs, true)
+            write_rule_part(mut w, "selectors", rule.selectors)
+            write_rule_part(mut w, "operations", rule.operations)
+            w.nodes(rule.extra, 3)
+            write_close(mut w, 2, "rule")
+            w.newline()
+        }
+        w.nodes(s.extra.rules, 2)
+        write_close(mut w, 1, "rules")
+        w.newline()
+    }
+    w.nodes(s.extra.sections, 1)
+    write_close(mut w, 0, "storm")
+    w.out
+}
+
+priv fn section_node(tag: str, move children: Vec<modforge_parse.xml.XmlNode>) -> modforge_parse.xml.XmlNode {
+    modforge_parse.xml.XmlNode { tag: tag.clone(), children }
+}
+
+priv fn source_node(path: str) -> modforge_parse.xml.XmlNode {
+    let node = modforge_parse.xml.XmlNode.new("source")
+    node.set_attr("path", path)
+    node
+}
+
+/// One task's projection: `sources` attribute expanded into
+/// `<source path>` children first, then preserved children.
+priv fn task_projection(task: modforge_parse.xml.XmlNode) -> modforge_parse.xml.XmlNode {
+    let node = modforge_parse.xml.XmlNode.new(if task.tag.is_empty() { "task" } else { task.tag.clone() })
+    for (name, value) in task.attrs {
+        if name != "sources" {
+            node.attrs.push((name.clone(), value.clone()))
+        }
+    }
+    if task.attr("sources") is .Some(sources) {
+        for path in sources.split(",") {
+            let trimmed = path.trim()
+            if !trimmed.is_empty() {
+                node.children.push(source_node(trimmed.clone()))
+            }
+        }
+    }
+    for child in task.children {
+        node.children.push(child.clone())
+    }
+    node
+}
+
+/// One `<task>` into the model: `<source>` children join
+/// into the `sources` attribute (a present-but-empty `path`
+/// still counts as a source, preserving leading/doubled
+/// commas), non-source children ride along verbatim.
+priv fn task_from_node(move task: modforge_parse.xml.XmlNode) -> modforge_parse.xml.XmlNode {
+    let node = modforge_parse.xml.XmlNode {
+        tag: task.tag.clone(),
+        attrs: task.attrs.clone(),
+    }
+    let sources = ""
+    let first = true
+    for child in move task.children {
+        if !std.text.eq_ignore_ascii_case(child.tag, "source") {
+            node.children.push(modforge_parse.xml.clean_node_owned(move child))
+            continue
+        }
+        let path: Option<str> = if child.attr("path") is .Some(value) {
+            .Some(value)
+        } else {
+            let trimmed = child.text.trim()
+            if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+        }
+        if path is .Some(value) {
+            if !first {
+                sources.push(",")
+            }
+            first = false
+            sources.push(value)
+        }
+    }
+    if !first {
+        node.set_attr("sources", sources)
+    }
+    node
+}
+
+/// Indented open tag (2-space writer rules, text always
+/// blank for STORM structure). Returns false when the
+/// element self-closed as a leaf.
+priv fn write_open(
+    mut w: modforge_parse.xml.XmlWriter,
+    depth: u64,
+    tag: str,
+    attrs: Vec<(str, str)>,
+    has_children: bool,
+) -> bool {
+    for _ in 0..depth {
+        w.out.push("  ")
+    }
+    w.out.push("<")
+    w.out.push(tag)
+    for (name, value) in attrs {
+        if name.starts_with("_") {
+            continue
+        }
+        w.out.push(" ")
+        w.out.push(name)
+        w.out.push("=\"")
+        modforge_parse.xml.escape_xml_into(mut w.out, value)
+        w.out.push("\"")
+    }
+    if !has_children {
+        w.out.push(" />")
+        return false
+    }
+    w.out.push(">\n")
+    true
+}
+
+priv fn write_close(mut w: modforge_parse.xml.XmlWriter, depth: u64, tag: str) {
+    for _ in 0..depth {
+        w.out.push("  ")
+    }
+    w.out.push("</")
+    w.out.push(tag)
+    w.out.push(">")
+}
+
+/// `<selectors>`/`<operations>` inside a rule: always
+/// emitted canonically, self-closing when empty.
+priv fn write_rule_part(mut w: modforge_parse.xml.XmlWriter, tag: str, nodes: Vec<modforge_parse.xml.XmlNode>) {
+    if write_open(mut w, 3, tag, [], !nodes.is_empty()) {
+        w.nodes(nodes, 4)
+        write_close(mut w, 3, tag)
+    }
+    w.newline()
+}
+
+/// One task with its `sources` attribute expanded into
+/// `<source path>` children first, then preserved children.
+priv fn render_task(mut w: modforge_parse.xml.XmlWriter, task: modforge_parse.xml.XmlNode, depth: u64) {
+    let tag = if task.tag.is_empty() { "task" } else { task.tag.clone() }
+    let attrs: Vec<(str, str)> = []
+    for (name, value) in task.attrs {
+        if name != "sources" {
+            attrs.push((name.clone(), value.clone()))
+        }
+    }
+    let paths: Vec<str> = []
+    if task.attr("sources") is .Some(sources) {
+        for path in sources.split(",") {
+            let trimmed = path.trim()
+            if !trimmed.is_empty() {
+                paths.push(trimmed.clone())
+            }
+        }
+    }
+    if !write_open(mut w, depth, tag, attrs, !paths.is_empty() || !task.children.is_empty()) {
+        return
+    }
+    for path in paths {
+        write_open(mut w, depth + 1, "source", [("path", path.clone())], false)
+        w.newline()
+    }
+    w.nodes(task.children, depth + 1)
+    write_close(mut w, depth, tag)
+}

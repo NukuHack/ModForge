@@ -1,0 +1,993 @@
+/// Typed split-DDS set unit, ported from
+/// `crates/modforge-parse/src/tex/set.rs` in ModForge
+/// (Rust): part classification, header / format
+/// detection, set diagnosis (missing / extra / inert /
+/// orphan parts, mip-size arithmetic) and disassembly
+/// into split parts. One home for the facts the Browser
+/// Textures preview, `tex info`, `--validate` and the
+/// importer each used to re-derive from names alone —
+/// membership and format come from name **and** header
+/// here.
+///
+/// Diagnosis is warn-don't-block: a partial override of a
+/// vanilla texture (main without parts, parts without a
+/// main, no alpha companion) looks exactly like a broken
+/// set, so `OrphanPolicy.PartialOverrideOk` (the
+/// validator) stays silent on orphans while the preview /
+/// CLI, which look at one chosen set, report them.
+///
+/// This is the real home of `part_kind`/`PartKind`;
+/// `files.blood` carries a seam copy with identical
+/// semantics that should be deleted in favour of this
+/// one when the slices merge.
+///
+/// Differences from the Rust original:
+/// - Mip sizes are saturating `u64` where Rust used
+///   `u128` (Blood has no 128-bit ints). Only a header
+///   claiming near-2^32 dimensions in an uncompressed
+///   format can saturate, and every comparison the
+///   diagnosis makes (tail equality, part size) then
+///   still refuses to bless the set.
+/// - `split_parts` derives mip sizes from this module's
+///   own header parse + texel math instead of
+///   `rusty_dds` surface queries. Plain mip chains (the
+///   only shape KCD ships, and the only shape
+///   `encode_import` produces) split byte-identically;
+///   cubemap/array/volume/pitch-padded or
+///   unknown-format DDS, which `rusty_dds` could size,
+///   refuse with a named error instead.
+namespace modforge_parse.tex.set
+
+/// Which member of a split set a name is.
+@derive(Copy, Eq, Show)
+pub enum PartKind {
+    /// `x.dds` — header + smallest mips.
+    Main,
+    /// `x.dds.a` — alpha/gloss companion, magic-trimmed header.
+    AlphaMain,
+    /// `x.dds.N` — colour mip part (`.1` = next larger than main).
+    Colour(u32),
+    /// `x.dds.Na` — alpha mip part.
+    Alpha(u32),
+    /// `.0`, `.01`, `.64+`: no loader ever picks these up.
+    Inert { alpha: bool },
+}
+
+/// Suffix appended to the base (`x.dds`) name.
+pub fn PartKind.suffix(kind: PartKind) -> str {
+    match kind {
+        .Main => "",
+        .AlphaMain => ".a",
+        .Colour(n) => ".${n}",
+        .Alpha(n) => ".${n}a",
+        .Inert { alpha } => if alpha { ".0a" } else { ".0" },
+    }
+}
+
+pub fn PartKind.is_alpha(kind: PartKind) -> bool {
+    match kind {
+        .AlphaMain | .Alpha(_) | .Inert { alpha: true } => true,
+        _ => false,
+    }
+}
+
+/// Sort rank for display/assembly listings: main first,
+/// then colour parts ascending, alpha main, alpha parts,
+/// inert last.
+pub fn PartKind.rank(kind: PartKind) -> (u64, u64) {
+    match kind {
+        .Main => (0, 0),
+        .Colour(n) => (1, n.to_u64()),
+        .AlphaMain => (2, 0),
+        .Alpha(n) => (3, n.to_u64()),
+        .Inert { .. } => (4, 0),
+    }
+}
+
+/// The `x.dds` base of a split-set member name, or
+/// `.None` for non-DDS names (Rust
+/// `files::split_dds_base_ref`, borrowed; Blood returns
+/// an owned clone of the slice).
+pub fn split_dds_base(inner: str) -> Option<str> {
+    if modforge_parse.util.ends_with_ignore_case(inner, ".dds") {
+        return .Some(inner.clone())
+    }
+    // Parse the part suffix from the end (`.a`, `.12`,
+    // `.12a`): O(suffix), not a scan of the whole path,
+    // and ASCII-only slicing cannot mis-slice a
+    // length-changing lowercase.
+    let bytes: [u8] = inner
+    let end = bytes.len()
+    let alpha = end > 0 && (bytes[end - 1] == 'a' || bytes[end - 1] == 'A')
+    if alpha {
+        end -= 1
+    }
+    let digits_end = end
+    while end > 0 && bytes[end - 1] >= '0' && bytes[end - 1] <= '9' {
+        end -= 1
+    }
+    if digits_end == end && !alpha {
+        return .None
+    }
+    if end < 5 || !std.bytes.eq_ignore_ascii_case(bytes, end - 5, end, ".dds.") {
+        return .None
+    }
+    .Some(inner[..end - 1].clone())
+}
+
+/// Classify `inner` as a split-set member: `(base, kind)`
+/// with the base's original casing (`x.dds`), or `.None`
+/// for non-DDS names.
+pub fn part_kind(inner: str) -> Option<(str, PartKind)> {
+    let base = split_dds_base(inner) ?? return .None
+    let suffix = inner[base.len()..]
+    let kind = if suffix.is_empty() {
+        PartKind.Main
+    } else if std.text.eq_ignore_ascii_case(suffix, ".a") {
+        PartKind.AlphaMain
+    } else {
+        let alpha = suffix.ends_with("a") || suffix.ends_with("A")
+        let digits = if alpha {
+            suffix[1..suffix.len() - 1]
+        } else {
+            suffix[1..]
+        }
+        let parsed: Option<u64> = try std.text.parse_u64(digits)
+        match parsed {
+            .Some(n) if n >= 1 && n <= 63 && !digits.starts_with("0") => {
+                if alpha {
+                    PartKind.Alpha(n.to_u32())
+                } else {
+                    PartKind.Colour(n.to_u32())
+                }
+            },
+            _ => PartKind.Inert { alpha },
+        }
+    }
+    .Some((base, kind))
+}
+
+/// Bytes per 4x4 block (BC formats) or per pixel
+/// (uncompressed) — the only format fact mip sizes need.
+@derive(Copy, Eq, Show)
+pub enum TexelSize {
+    Block(u64),
+    Pixel(u64),
+}
+
+/// Detected pixel format from the header (never the name).
+@derive(Eq, Show)
+pub struct DdsFormat {
+    /// Display label: `BC7 sRGB`, `BC5 UNORM`, `RGBA8`, …
+    pub label: str = "",
+    /// BC generation 1..=7 when block-compressed.
+    pub bc: Option<u8> = .None,
+    pub srgb: bool = false,
+    /// The format carries an alpha channel (BC1: 1-bit).
+    pub has_alpha: bool = false,
+    pub texel: Option<TexelSize> = .None,
+}
+
+/// Parsed main/alpha header facts.
+@derive(Eq, Show)
+pub struct HeaderInfo {
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    /// Declared mip count, only when DDSD_MIPMAPCOUNT
+    /// claims one (otherwise the field is unused).
+    pub mips: Option<u32> = .None,
+    pub format: Option<DdsFormat> = .None,
+    /// Header bytes as stored (alpha companion: magic trimmed).
+    pub header_len: u64 = 0,
+    /// Cubemap/array/volume/pitch-padded: payload layout
+    /// is not one plain mip chain, so size math must not
+    /// judge it.
+    pub plain_chain: bool = false,
+    /// Novel/odd-but-legal header notes for preview/info
+    /// (NPOT, short chain, cubemap, unknown format, …).
+    /// Never validation warnings by themselves.
+    pub notes: Vec<str> = [],
+}
+
+/// Levels in a full chain down to 1x1.
+pub fn HeaderInfo.full_mips(info: HeaderInfo) -> u32 {
+    full_mips_of(info.width, info.height)
+}
+
+priv fn full_mips_of(width: u32, height: u32) -> u32 {
+    let max_dim = if width > height { width } else { height }
+    32 - leading_zeros_u32(max_dim)
+}
+
+priv fn leading_zeros_u32(n: u32) -> u32 {
+    let zeros: u32 = 0
+    let bit: u32 = 1 << 31
+    while bit != 0 && n & bit == 0 {
+        zeros += 1
+        bit >>= 1
+    }
+    zeros
+}
+
+/// Byte size of mip `i` (0 = largest), when the format's
+/// texel size is known. Saturating (see module docs).
+pub fn HeaderInfo.mip_size(info: HeaderInfo, i: u32) -> Option<u64> {
+    let format = info.format ?? return .None
+    let texel = format.texel ?? return .None
+    let w = mip_dim(info.width, i).to_u64()
+    let h = mip_dim(info.height, i).to_u64()
+    .Some(match texel {
+        .Block(b) => sat_mul(sat_mul(div_ceil(w, 4), div_ceil(h, 4)), b),
+        .Pixel(b) => sat_mul(sat_mul(w, h), b),
+    })
+}
+
+/// Dimensions of mip `i`, floored at 1x1.
+pub fn mip_dim(dim: u32, i: u32) -> u32 {
+    if i >= 32 {
+        1
+    } else {
+        let shifted = dim >> i
+        if shifted < 1 { 1 } else { shifted }
+    }
+}
+
+priv fn div_ceil(a: u64, b: u64) -> u64 {
+    (a + b - 1) / b
+}
+
+priv fn sat_mul(a: u64, b: u64) -> u64 {
+    if a != 0 && b > std.u64.MAX / a {
+        std.u64.MAX
+    } else {
+        a * b
+    }
+}
+
+priv fn sat_add(a: u64, b: u64) -> u64 {
+    if b > std.u64.MAX - a { std.u64.MAX } else { a + b }
+}
+
+/// How many split parts a main file of `main_size` bytes
+/// implies: the main payload must be the tail of the
+/// declared chain, the larger mips ship as `.1..N`.
+/// `.None` = cannot judge (unknown format / not a plain
+/// chain / payload matches no tail).
+pub fn HeaderInfo.expected_parts(info: HeaderInfo, main_size: u64) -> Option<u32> {
+    let mips = info.mips ?? return .None
+    if !info.plain_chain || main_size < info.header_len {
+        return .None
+    }
+    let tail = main_size - info.header_len
+    if tail == 0 {
+        return .Some(mips)
+    }
+    let suffix: u64 = 0
+    let i = mips
+    while i > 0 {
+        i -= 1
+        let size = info.mip_size(i) ?? return .None
+        suffix = sat_add(suffix, size)
+        if suffix == tail {
+            return .Some(i)
+        }
+        if suffix > tail {
+            return .None
+        }
+    }
+    .None
+}
+
+/// Magic (4) + DDS_HEADER (124); a DX10 header adds 20 more.
+pub const DDS_HEADER_BYTES: u64 = 128
+pub const DDS_DX10_HEADER_BYTES: u64 = 148
+/// Alpha companion header: the 124-byte DDS header
+/// without the 4-byte magic (144 with the DX10 extension).
+pub const ALPHA_HEADER_BYTES: u64 = 124
+pub const ALPHA_PREFIX_BYTES: u64 = 144
+
+priv fn u32_at(bytes: [u8], off: u64) -> u32 {
+    bytes[off].to_u32()
+        | bytes[off + 1].to_u32() << 8
+        | bytes[off + 2].to_u32() << 16
+        | bytes[off + 3].to_u32() << 24
+}
+
+/// Problems in a main `.dds` header, joined; `.None` =
+/// nothing to flag. `bytes` is the first
+/// `DDS_DX10_HEADER_BYTES` bytes (or the whole file when
+/// shorter — under a header is the truncated check's
+/// call, reported by name+size, so this stays silent
+/// there), `total_size` the entry's full size. Only
+/// shapes that cannot be a texture are flagged — magic,
+/// the two fixed header sizes, zero dimensions, a mip
+/// count larger than the dimensions can hold (or zero
+/// while the mip flag claims one), a FourCC pixel format
+/// with no FourCC, a DX10 FourCC whose extension header
+/// is cut off or names no format. NPOT dimensions and
+/// unusual formats are the mod's business (UI textures
+/// are legitimately NPOT).
+pub fn header_problems(bytes: [u8], total_size: u64) -> Option<str> {
+    if bytes.len() < DDS_HEADER_BYTES {
+        return .None
+    }
+    let problems: Vec<str> = []
+    if !bytes[..4].eq(b"DDS ") {
+        problems.push("bad magic (not \"DDS \")")
+    }
+    if u32_at(bytes, 4) != 124 {
+        problems.push("header size ${u32_at(bytes, 4)} (want 124)")
+    }
+    let height = u32_at(bytes, 12)
+    let width = u32_at(bytes, 16)
+    if width == 0 || height == 0 {
+        problems.push("zero dimension (${width}x${height})")
+    } else if u32_at(bytes, 8) & 0x2_0000 != 0 {
+        // DDSD_MIPMAPCOUNT: only then is dwMipMapCount
+        // meaningful — without the flag the field is
+        // unused and writers leave anything in it.
+        let max_mips = full_mips_of(width, height)
+        let mips = u32_at(bytes, 28)
+        if mips > max_mips {
+            problems.push(
+                "mip count ${mips} exceeds the ${max_mips} levels ${width}x${height} can hold",
+            )
+        } else if mips == 0 {
+            problems.push("mip flag set but mip count is 0")
+        }
+    }
+    if u32_at(bytes, 76) != 32 {
+        problems.push("pixel-format size ${u32_at(bytes, 76)} (want 32)")
+    }
+    let four_cc = bytes[84..88]
+    // DDPF_FOURCC gates the field: without it those bytes
+    // are the RGB bit count/masks union, not a FourCC.
+    let has_four_cc = u32_at(bytes, 80) & 0x4 != 0
+    if has_four_cc && four_cc.eq([0, 0, 0, 0]) {
+        problems.push("FourCC pixel format with no FourCC")
+    }
+    if has_four_cc && four_cc.eq(b"DX10") {
+        if total_size < DDS_DX10_HEADER_BYTES {
+            problems.push(
+                "DX10 header cut off (${total_size} bytes, want at least ${DDS_DX10_HEADER_BYTES})",
+            )
+        } else if bytes.len() >= 132 && u32_at(bytes, 128) == 0 {
+            problems.push("DX10 header names no DXGI format")
+        }
+    }
+    if problems.is_empty() {
+        .None
+    } else {
+        .Some(std.text.join(problems, "; "))
+    }
+}
+
+priv fn dxgi_format(id: u32) -> Option<DdsFormat> {
+    let row: Option<(str, Option<u8>, bool, bool, TexelSize)> = match id {
+        28 => .Some(("RGBA8 UNORM", .None, false, true, .Pixel(4))),
+        29 => .Some(("RGBA8 sRGB", .None, true, true, .Pixel(4))),
+        61 => .Some(("R8 UNORM", .None, false, false, .Pixel(1))),
+        71 => .Some(("BC1 UNORM", .Some(1), false, true, .Block(8))),
+        72 => .Some(("BC1 sRGB", .Some(1), true, true, .Block(8))),
+        74 => .Some(("BC2 UNORM", .Some(2), false, true, .Block(16))),
+        75 => .Some(("BC2 sRGB", .Some(2), true, true, .Block(16))),
+        77 => .Some(("BC3 UNORM", .Some(3), false, true, .Block(16))),
+        78 => .Some(("BC3 sRGB", .Some(3), true, true, .Block(16))),
+        80 => .Some(("BC4 UNORM", .Some(4), false, false, .Block(8))),
+        81 => .Some(("BC4 SNORM", .Some(4), false, false, .Block(8))),
+        83 => .Some(("BC5 UNORM", .Some(5), false, false, .Block(16))),
+        84 => .Some(("BC5 SNORM", .Some(5), false, false, .Block(16))),
+        95 => .Some(("BC6H UF16", .Some(6), false, false, .Block(16))),
+        96 => .Some(("BC6H SF16", .Some(6), false, false, .Block(16))),
+        98 => .Some(("BC7 UNORM", .Some(7), false, true, .Block(16))),
+        99 => .Some(("BC7 sRGB", .Some(7), true, true, .Block(16))),
+        _ => .None,
+    }
+    match row {
+        .Some((label, bc, srgb, has_alpha, texel)) => .Some(DdsFormat {
+            label,
+            bc,
+            srgb,
+            has_alpha,
+            texel: .Some(texel),
+        }),
+        .None => .None,
+    }
+}
+
+priv fn fourcc_format(four_cc: [u8]) -> Option<DdsFormat> {
+    let row: Option<(str, u8, bool, TexelSize)> =
+        if four_cc.eq(b"DXT1") {
+            .Some(("BC1 (DXT1)", 1, true, .Block(8)))
+        } else if four_cc.eq(b"DXT2") || four_cc.eq(b"DXT3") {
+            .Some(("BC2 (DXT3)", 2, true, .Block(16)))
+        } else if four_cc.eq(b"DXT4") || four_cc.eq(b"DXT5") {
+            .Some(("BC3 (DXT5)", 3, true, .Block(16)))
+        } else if four_cc.eq(b"ATI1") || four_cc.eq(b"BC4U") {
+            .Some(("BC4 UNORM", 4, false, .Block(8)))
+        } else if four_cc.eq(b"BC4S") {
+            .Some(("BC4 SNORM", 4, false, .Block(8)))
+        } else if four_cc.eq(b"ATI2") || four_cc.eq(b"BC5U") {
+            .Some(("BC5 UNORM", 5, false, .Block(16)))
+        } else if four_cc.eq(b"BC5S") {
+            .Some(("BC5 SNORM", 5, false, .Block(16)))
+        } else {
+            .None
+        }
+    match row {
+        // Legacy FourCC carries no sRGB tag; the game may
+        // still sample it as sRGB by material slot.
+        .Some((label, bc, has_alpha, texel)) => .Some(DdsFormat {
+            label,
+            bc: .Some(bc),
+            srgb: false,
+            has_alpha,
+            texel: .Some(texel),
+        }),
+        .None => .None,
+    }
+}
+
+/// Parse a main (magic present) or alpha (magic trimmed)
+/// header prefix. `.None` = the header already earned an
+/// invalid/truncated finding; set math stays silent then.
+pub fn parse_header(
+    bytes_in: [u8],
+    total_size: u64,
+    trimmed_magic: bool,
+) -> Option<HeaderInfo> {
+    let owned: Vec<u8> = []
+    let bytes: [u8] = if trimmed_magic {
+        owned.push_bytes(b"DDS ")
+        owned.push_bytes(bytes_in)
+        owned
+    } else {
+        bytes_in
+    }
+    let total = total_size + if trimmed_magic { 4 } else { 0 }
+    if header_problems(bytes, total) is .Some(_) || bytes.len() < 128 {
+        return .None
+    }
+    let flags = u32_at(bytes, 8)
+    let pf_flags = u32_at(bytes, 80)
+    let four_cc = bytes[84..88]
+    let dx10 = pf_flags & 0x4 != 0 && four_cc.eq(b"DX10")
+    let format: Option<DdsFormat> = if dx10 && bytes.len() >= 132 {
+        dxgi_format(u32_at(bytes, 128))
+    } else if pf_flags & 0x4 != 0 {
+        fourcc_format(four_cc)
+    } else {
+        // Uncompressed: bit count is the union member here.
+        let bits = u32_at(bytes, 88)
+        let texel: Option<TexelSize> = match bits {
+            8 => .Some(.Pixel(1)),
+            16 => .Some(.Pixel(2)),
+            24 => .Some(.Pixel(3)),
+            32 => .Some(.Pixel(4)),
+            _ => .None,
+        }
+        match texel {
+            .Some(t) => .Some(DdsFormat {
+                label: "uncompressed ${bits}-bit",
+                bc: .None,
+                srgb: false,
+                has_alpha: pf_flags & 0x1 != 0,
+                texel: .Some(t),
+            }),
+            .None => .None,
+        }
+    }
+    let width = u32_at(bytes, 16)
+    let height = u32_at(bytes, 12)
+    let pitch_padded = flags & 0x8 != 0 && match format {
+        .Some(f) => match f.texel {
+            .Some(.Pixel(bpp)) =>
+                u32_at(bytes, 20).to_u64() > width.to_u64() * bpp,
+            _ => false,
+        },
+        .None => false,
+    }
+    let cube_or_volume = u32_at(bytes, 112) & 0x20_0200 != 0
+        || flags & 0x80_0000 != 0
+    let dx10_array = dx10
+        && bytes.len() >= 144
+        && (u32_at(bytes, 132) != 3
+            || u32_at(bytes, 136) & 0x4 != 0
+            || u32_at(bytes, 140) > 1)
+    let mips: Option<u32> =
+        if flags & 0x2_0000 != 0 { .Some(u32_at(bytes, 28)) } else { .None }
+    let info = HeaderInfo {
+        width,
+        height,
+        mips,
+        format,
+        header_len: (if dx10 { 148 } else { 128 })
+            - if trimmed_magic { 4 } else { 0 },
+        plain_chain: !pitch_padded && !cube_or_volume && !dx10_array,
+        notes: [],
+    }
+    let notes: Vec<str> = []
+    if info.format is .None {
+        notes.push("unknown pixel format (size math skipped)")
+    }
+    if !is_power_of_two(width) || !is_power_of_two(height) {
+        notes.push("non-power-of-two dimensions ${width}x${height}")
+    }
+    match mips {
+        .None =>
+            notes.push("no mip-count flag (single level assumed)"),
+        .Some(m) if m < HeaderInfo.full_mips(info) => {
+            notes.push(
+                "mip chain stops at ${m} of ${HeaderInfo.full_mips(info)} levels (not down to 1x1)",
+            )
+        },
+        _ => {},
+    }
+    if cube_or_volume || dx10_array {
+        notes.push("cubemap/array/volume layout (not a plain mip chain)")
+    }
+    if pitch_padded {
+        notes.push("pitch-padded rows (not a plain mip chain)")
+    }
+    info.notes = notes
+    .Some(info)
+}
+
+priv fn is_power_of_two(n: u32) -> bool {
+    n != 0 && n & (n - 1) == 0
+}
+
+/// One chain (colour or alpha) as shipped: names + sizes,
+/// plus the main header when it could be read.
+@derive(Eq, Show)
+pub struct ChainInput {
+    pub main_size: Option<u64> = .None,
+    pub header: Option<HeaderInfo> = .None,
+    /// Header present but invalid/unreadable: already
+    /// reported, set math suppressed.
+    pub header_bad: bool = false,
+    /// Part number -> shipped size, ascending by number
+    /// (Rust `BTreeMap`; Blood `Map` keeps insertion
+    /// order, and `chains_from_members` inserts in member
+    /// order — `diagnose` sorts before judging, so the
+    /// problem order matches Rust either way).
+    pub parts: Map<u32, u64> = Map.new(),
+    /// Inert suffixes as written (`.0`, `.01`, …).
+    pub inert: Vec<str> = [],
+}
+
+/// Rust's `Default` impl.
+pub fn ChainInput.default() -> ChainInput {
+    ChainInput {}
+}
+
+/// Whether parts without a main are diagnosed. A mod
+/// shipping only some parts of a vanilla texture is a
+/// legitimate partial override; one chosen set in the
+/// preview/CLI has no such excuse to stay silent.
+@derive(Copy, Eq, Show)
+pub enum OrphanPolicy {
+    PartialOverrideOk,
+    Report,
+}
+
+/// One diagnosed set problem. `display` is the exact
+/// wording the validator has always shown.
+@derive(Eq, Show)
+pub enum SetProblem {
+    InertPart { alpha: bool, suffix: str },
+    TailMismatch {
+        alpha: bool,
+        tail: u64,
+        wants: Vec<u64>,
+        more: bool,
+    },
+    ExtraPart { alpha: bool, n: u32, mips: u32 },
+    WrongPartSize {
+        alpha: bool,
+        n: u32,
+        size: u64,
+        want: u64,
+        width: u32,
+        height: u32,
+    },
+    MissingParts { alpha: bool, missing: Vec<u32> },
+    AlphaTooShort { size: u64 },
+    AlphaHeaderInvalid,
+    AlphaDimensionMismatch {
+        alpha_width: u32,
+        alpha_height: u32,
+        width: u32,
+        height: u32,
+    },
+    /// Parts shipped with no main to hold the header.
+    OrphanParts { alpha: bool, parts: Vec<u32> },
+    /// Alpha parts/companion with no colour main at all.
+    AlphaWithoutColour,
+}
+
+pub fn SetProblem.display(problem: SetProblem) -> str {
+    match problem {
+        .InertPart { alpha, suffix } =>
+            "${label(alpha)}part ${suffix} is never loaded (parts are .1, .2, …${a(alpha)})",
+        .TailMismatch { alpha, tail, wants, more } => {
+            let listed: Vec<str> = []
+            for want in wants {
+                listed.push("${want}")
+            }
+            "${label(alpha)}main payload is ${tail} bytes, matching no mip-chain tail (want ${std.text.join(listed, ", ")}${more_suffix(more)})"
+        },
+        .ExtraPart { alpha, n, mips } =>
+            "${label(alpha)}part .${n}${a(alpha)} shipped but the ${mips}-mip chain has no slot for it",
+        .WrongPartSize { alpha, n, size, want, width, height } =>
+            "${label(alpha)}part .${n}${a(alpha)} is ${size} bytes, want ${want} for its ${width}x${height} mip",
+        .MissingParts { alpha, missing } => {
+            let listed: Vec<str> = []
+            for i in 0..missing.len() {
+                if i < 8 {
+                    listed.push(".${missing[i]}${a(alpha)}")
+                }
+            }
+            let rest = if missing.len() > 8 {
+                " and ${missing.len() - 8} more"
+            } else {
+                ""
+            }
+            "missing ${label(alpha)}part(s) ${std.text.join(listed, ", ")}${rest}"
+        },
+        .AlphaTooShort { size } =>
+            "alpha companion .a is ${size} bytes, shorter than its ${ALPHA_HEADER_BYTES}-byte header",
+        .AlphaHeaderInvalid => "alpha companion header is invalid",
+        .AlphaDimensionMismatch { alpha_width, alpha_height, width, height } =>
+            "alpha companion is ${alpha_width}x${alpha_height}, colour main is ${width}x${height}",
+        .OrphanParts { alpha, parts } => {
+            let listed: Vec<str> = []
+            for n in parts {
+                listed.push(".${n}${a(alpha)}")
+            }
+            "${label(alpha)}part(s) ${std.text.join(listed, ", ")} shipped without a main ${main_name(alpha)} to hold the header"
+        },
+        .AlphaWithoutColour =>
+            "alpha companion shipped without a colour main .dds",
+    }
+}
+
+priv fn a(alpha: bool) -> str {
+    if alpha { "a" } else { "" }
+}
+
+priv fn label(alpha: bool) -> str {
+    if alpha { "alpha " } else { "" }
+}
+
+priv fn more_suffix(more: bool) -> str {
+    if more { ", …" } else { "" }
+}
+
+priv fn main_name(alpha: bool) -> str {
+    if alpha { ".dds.a" } else { ".dds" }
+}
+
+/// Diagnose one split set. `supplied` lists `(alpha, n)`
+/// parts another origin (loose vs pak, base game)
+/// supplies, suppressing their missing-part problem
+/// (Rust took a `&dyn Fn(bool, u32) -> bool`; Blood has
+/// no stored capturing closures, so the supplied set is
+/// data). Missing parts warn only when this set ships at
+/// least one part of that chain (a set with a hole).
+pub fn diagnose_set(
+    colour: ChainInput,
+    alpha: ChainInput,
+    orphans: OrphanPolicy,
+    supplied: [(bool, u32)],
+) -> Vec<SetProblem> {
+    let problems = chain_problems(colour, false, supplied)
+    let alpha_found = alpha_problems(colour, alpha, supplied)
+    for i in 0..alpha_found.len() {
+        problems.push(alpha_found[i].clone())
+    }
+    if orphans == .Report {
+        if colour.main_size is .None && !colour.parts.is_empty() {
+            problems.push(.OrphanParts {
+                alpha: false,
+                parts: sorted_part_numbers(colour.parts),
+            })
+        }
+        if alpha.main_size is .None && !alpha.parts.is_empty() {
+            problems.push(.OrphanParts {
+                alpha: true,
+                parts: sorted_part_numbers(alpha.parts),
+            })
+        }
+        if colour.main_size is .None
+            && colour.parts.is_empty()
+            && (alpha.main_size is .Some(_) || !alpha.parts.is_empty())
+        {
+            problems.push(.AlphaWithoutColour)
+        }
+    }
+    problems
+}
+
+priv fn sorted_part_numbers(parts: Map<u32, u64>) -> Vec<u32> {
+    let numbers: Vec<u32> = []
+    for n in parts.keys() {
+        numbers.push(n)
+    }
+    numbers.sort()
+    numbers
+}
+
+priv fn is_supplied(supplied: [(bool, u32)], alpha: bool, n: u32) -> bool {
+    for (supplied_alpha, supplied_n) in supplied {
+        if supplied_alpha == alpha && supplied_n == n {
+            return true
+        }
+    }
+    false
+}
+
+priv fn alpha_problems(
+    colour: ChainInput,
+    alpha: ChainInput,
+    supplied: [(bool, u32)],
+) -> Vec<SetProblem> {
+    let size = alpha.main_size ?? return []
+    let problems: Vec<SetProblem> = []
+    if size < ALPHA_HEADER_BYTES {
+        problems.push(.AlphaTooShort { size })
+        return problems
+    }
+    if alpha.header_bad {
+        problems.push(.AlphaHeaderInvalid)
+        return problems
+    }
+    if alpha.header is .Some(a) && colour.header is .Some(c)
+        && (a.width != c.width || a.height != c.height)
+    {
+        problems.push(.AlphaDimensionMismatch {
+            alpha_width: a.width,
+            alpha_height: a.height,
+            width: c.width,
+            height: c.height,
+        })
+    }
+    let chain_found = chain_problems(alpha, true, supplied)
+    for i in 0..chain_found.len() {
+        problems.push(chain_found[i].clone())
+    }
+    problems
+}
+
+/// Internal arithmetic of one chain (colour or alpha).
+priv fn chain_problems(
+    chain: ChainInput,
+    alpha: bool,
+    supplied: [(bool, u32)],
+) -> Vec<SetProblem> {
+    let problems: Vec<SetProblem> = []
+    if chain.main_size is .Some(_) {
+        for inert in chain.inert {
+            problems.push(.InertPart { alpha, suffix: inert.clone() })
+        }
+    }
+    let main_size = chain.main_size ?? return problems
+    let header = chain.header ?? return problems
+    let mips = header.mips ?? return problems
+    if !header.plain_chain || main_size < header.header_len {
+        return problems
+    }
+    // Suffix sums: payload of the smallest k mips,
+    // k = 0..=mips.
+    let suffix: Vec<u64> = [0]
+    let i = mips
+    while i > 0 {
+        i -= 1
+        let size = header.mip_size(i) ?? return problems
+        suffix.push(sat_add(suffix[suffix.len() - 1], size))
+    }
+    let tail = main_size - header.header_len
+    let k_found: Option<u64> = .None
+    for idx in 0..suffix.len() {
+        if suffix[idx] == tail {
+            k_found = .Some(idx)
+            break
+        }
+    }
+    let k = k_found ?? {
+        let wants: Vec<u64> = []
+        for idx in 0..suffix.len() {
+            if idx < 9 {
+                wants.push(suffix[idx])
+            }
+        }
+        problems.push(.TailMismatch {
+            alpha,
+            tail,
+            wants,
+            more: suffix.len() > 9,
+        })
+        return problems
+    }
+    let expected_parts = mips - k.to_u32()
+    for n in sorted_part_numbers(chain.parts) {
+        let size = part_size(chain, n) ?? 0
+        if n > expected_parts {
+            problems.push(.ExtraPart { alpha, n, mips })
+        } else {
+            let mip = expected_parts - n
+            let want = header.mip_size(mip) ?? 0
+            if size != want {
+                problems.push(.WrongPartSize {
+                    alpha,
+                    n,
+                    size,
+                    want,
+                    width: mip_dim(header.width, mip),
+                    height: mip_dim(header.height, mip),
+                })
+            }
+        }
+    }
+    if !chain.parts.is_empty() {
+        let missing: Vec<u32> = []
+        for n in 1..=expected_parts {
+            if part_size(chain, n) is .None && !is_supplied(supplied, alpha, n) {
+                missing.push(n)
+            }
+        }
+        if !missing.is_empty() {
+            problems.push(.MissingParts { alpha, missing })
+        }
+    }
+    problems
+}
+
+/// Build the two chain inputs from `(inner, size)`
+/// members plus optional main/alpha header prefixes —
+/// the shape preview/CLI diagnosis starts from. Members
+/// of other sets / non-DDS names are ignored; duplicate
+/// parts keep the first size (callers that must detect
+/// ambiguity, like the validator, track it themselves).
+pub fn chains_from_members(
+    members: [(str, u64)],
+    colour_header: Option<([u8], u64)>,
+    alpha_header: Option<([u8], u64)>,
+) -> (ChainInput, ChainInput) {
+    let colour = ChainInput.default()
+    let alpha = ChainInput.default()
+    for (inner, size) in members {
+        let classified = part_kind(inner)
+        if classified is .None {
+            continue
+        }
+        let (base, kind) = classified ?? ("", PartKind.Main)
+        let suffix = inner[base.len()..].clone()
+        match kind {
+            .Main => {
+                if colour.main_size is .None {
+                    colour.main_size = .Some(size)
+                }
+            },
+            .AlphaMain => {
+                if alpha.main_size is .None {
+                    alpha.main_size = .Some(size)
+                }
+            },
+            .Colour(n) => {
+                if part_size(colour, n) is .None {
+                    colour.parts.insert(n, size)
+                }
+            },
+            .Alpha(n) => {
+                if part_size(alpha, n) is .None {
+                    alpha.parts.insert(n, size)
+                }
+            },
+            .Inert { alpha: is_alpha } => {
+                if is_alpha {
+                    alpha.inert.push(suffix)
+                } else {
+                    colour.inert.push(suffix)
+                }
+            },
+        }
+    }
+    if colour_header is .Some((bytes, total)) {
+        match parse_header(bytes, total, false) {
+            .Some(info) => colour.header = .Some(info),
+            .None => colour.header_bad = true,
+        }
+    }
+    if alpha_header is .Some((bytes, total)) {
+        match parse_header(bytes, total, true) {
+            .Some(info) => alpha.header = .Some(info),
+            .None => alpha.header_bad = true,
+        }
+    }
+    (colour, alpha)
+}
+
+/// Disassemble a complete DDS into KCD split parts:
+/// `(suffix, bytes)` with the main first (`""`, or
+/// `".a"` with the magic trimmed for the alpha
+/// companion), then `.1`, `.2`, … larger mips. Header +
+/// smallest mips (max dimension ≤ 64) stay in the main
+/// file, as the game ships them. Pure: the importer
+/// writes these, tests and replace-in-place plan with
+/// them. (Mip sizes from this module's header math; see
+/// module docs for the non-plain-chain refusal.)
+pub fn split_parts(
+    bytes: [u8],
+    alpha: bool,
+) -> Vec<(str, Vec<u8>)> fails { modforge_parse.tex.TexError } {
+    let header = parse_header(bytes, bytes.len(), false) ?? fail modforge_parse.tex.TexError.msg(
+            "not a DDS file (bad magic or truncated header)",
+        )
+    if !header.plain_chain {
+        fail modforge_parse.tex.TexError.msg(
+            "cannot split a cubemap/array/volume or pitch-padded DDS into KCD parts",
+        )
+    }
+    let hl = modforge_parse.tex.kcd.header_len(bytes)?
+    let mips = header.mips ?? 1
+    let mips = if mips < 1 { 1 } else { mips }
+    let sizes: Vec<u64> = []
+    let total: u64 = 0
+    for m in 0..mips {
+        let size = header.mip_size(m) ?? fail modforge_parse.tex.TexError.msg(
+                "cannot split a DDS with an unknown pixel format into KCD parts",
+            )
+        sizes.push(size)
+        total = sat_add(total, size)
+    }
+    if total != bytes.len() - hl {
+        fail modforge_parse.tex.TexError.msg(
+            "encoded DDS payload size mismatch",
+        )
+    }
+    // First mip that goes into the main file.
+    let first_small = mips - 1
+    for m in 0..mips {
+        let w = mip_dim(header.width, m)
+        let h = mip_dim(header.height, m)
+        if (if w > h { w } else { h }) <= 64 {
+            first_small = m
+            break
+        }
+    }
+    let suffix = if alpha { "a" } else { "" }
+    let data = bytes[hl..]
+    let tail = data[mip_offset(sizes, first_small)..]
+    let main: Vec<u8> = []
+    // Companion header has no DDS magic.
+    main.push_bytes(bytes[if alpha { 4 } else { 0 }..hl])
+    main.push_bytes(tail)
+    let out: Vec<(str, Vec<u8>)> = [
+        (if alpha { ".a" } else { "" }, move main),
+    ]
+    let part: u64 = 0
+    let m = first_small
+    while m > 0 {
+        m -= 1
+        part += 1
+        out.push((
+            ".${part}${suffix}",
+            data[mip_offset(sizes, m)..mip_offset(sizes, m + 1)].to_vec(),
+        ))
+    }
+    out
+}
+
+priv fn part_size(chain: ChainInput, n: u32) -> Option<u64> {
+    let size: Option<u64> = try chain.parts.get(n)
+    size
+}
+
+priv fn mip_offset(sizes: [u64], m: u32) -> u64 {
+    let sum: u64 = 0
+    for i in 0..m {
+        sum += sizes[i.to_u64()]
+    }
+    sum
+}

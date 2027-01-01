@@ -1,0 +1,2556 @@
+/// PAK files are plain ZIP archives, ported from
+/// `crates/modforge-parse/src/pak.rs` in ModForge (Rust).
+/// Writing: deflate level 9, empty comment, entry time
+/// clamped to the ZIP epoch, `/` separators, entries
+/// sorted by name (Java used filesystem walk order;
+/// sorted is deterministic and the game does not care).
+///
+/// Container implementation: an own central-directory
+/// reader over the archive bytes, not `pkg/zip`. Reasons,
+/// verified against `pkg/zip`'s README: it refuses
+/// duplicate entry names and (by default) backslash /
+/// unsafe names on read, while ModForge must read shipped
+/// paks carrying all three and decide per caller what is
+/// skipped, warned about, or fatal. The reader here
+/// mirrors the Rust `zip` crate's observable behavior as
+/// `pak.rs` uses it: central directory scanned first
+/// (names/sizes only), entry payloads inflated on demand,
+/// per-entry failures reported without poisoning the pak,
+/// duplicate names kept, `\` normalized to `/` by the
+/// caller-facing layer, CRC-32 verified on full reads.
+/// The archive is opened through `Fs.mmap_ro_os` where
+/// the layer supports it (falling back to a whole-file
+/// read, e.g. on `MemFs`), so scanning a base-game pak
+/// does not copy it into RAM; only wanted entries are
+/// inflated. Writing builds the pak in memory and then
+/// does the Rust writer's temp-file + read-back-verify +
+/// atomic-replace dance (see `write_pak_inner` for the
+/// streaming difference).
+///
+/// Paths are `str`, not Rust's `PathBuf`: non-UTF-8
+/// on-disk names cannot be addressed by this slice yet
+/// (inner pak names are `str` in Rust too — the `zip`
+/// crate's `name()` errors on non-UTF-8, and `pak.rs`
+/// skips or propagates that per caller, mirrored here).
+///
+/// Progress: Rust's `PakProgressSink`
+/// (`Arc<dyn Fn(&str, usize, usize) -> bool>`, stored and
+/// shared across threads) becomes an inline closure
+/// parameter `|str, u64, u64| -> bool` on the
+/// `_progress` variants. It captures caller state
+/// directly, runs on the calling thread, and returning
+/// `false` cancels at that checkpoint with the same
+/// `Cancelled` detail text. It cannot be stored or
+/// shared the way the `Arc` could; callers that need
+/// that wrap their own state.
+///
+/// Shared helpers live in their home modules:
+/// `Fingerprint`/`fnv1a`, case folding, `join_path`,
+/// `source_location` and the disk-space precheck in
+/// `util`; `canonical_inner_path` and `child_dirs_ci`
+/// in `paths` (language identity in `language`).
+/// Two deliberate local forms remain, both because this
+/// module's API rows carry no `Random` service (adding
+/// it would ripple through every caller and test
+/// provide-block): `write_atomic` is `Fs.write_atomic`
+/// plus parent creation, and `replace_file` names its
+/// aside from `Fs.temp_seed` instead of a random string.
+/// Their observable behavior matches `util`'s; the
+/// temp-name entropy source is the difference.
+namespace modforge_parse.pak
+
+/// Failure vocabulary for this module, mirroring the
+/// `error::Error` variants `pak.rs` produces. Display
+/// text matches the Rust `Display` impl; `Io` renders
+/// kind+path (Blood's `IoError` does not retain the OS
+/// error string Rust printed) and `Zip` carries the
+/// message text the Rust `zip` crate would have shown.
+@derive(Eq, Show)
+pub enum PakError {
+    Io { error: std.sys.IoError },
+    Msg { message: str },
+    Zip { message: str },
+    UnsafePath { name: str },
+    LimitExceeded { detail: str },
+    Cancelled { detail: str },
+    /// Free-space precheck failed (Rust `Error::DiskSpace`).
+    DiskSpace { what: str, needed: u64, free: u64, path: str },
+}
+
+pub fn PakError.display(e: PakError) -> str {
+    match e {
+        .Io { error } => "io error (${error.kind}) at ${error.path}",
+        .Msg { message } => message.clone(),
+        .Zip { message } => message.clone(),
+        .UnsafePath { name } => "Blocked unsafe entry: ${name}",
+        .LimitExceeded { detail } => detail.clone(),
+        .Cancelled { detail } => detail.clone(),
+        .DiskSpace { what, needed, free, path } =>
+            "Not enough disk space for ${what}: needs ${modforge_parse.util.human_bytes(needed)}, only ${modforge_parse.util.human_bytes(free)} free on ${path}",
+    }
+}
+
+pub fn PakError.is_cancelled(e: PakError) -> bool {
+    e is .Cancelled { .. }
+}
+
+priv fn msg(move message: str) -> PakError {
+    .Msg { message }
+}
+
+priv fn zip_err(move message: str) -> PakError {
+    .Zip { message }
+}
+
+// ── ZIP container reader ──────────────────────────────────────────────
+//
+// Central-directory-first, like the Rust `zip` crate as
+// `pak.rs` uses it: opening parses only the directory
+// (names, sizes, offsets); payloads inflate on demand.
+
+priv const MAX_PAK_ENTRIES: u64 = 200000
+priv const MAX_PAK_ENTRY_BYTES: u64 = 512 * 1024 * 1024
+priv const MAX_PAK_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024
+
+/// One central-directory record. `name` is `None` when
+/// the raw name is not valid UTF-8 (Rust `entry.name()`
+/// errors there; callers skip or propagate per API).
+priv struct CentralEntry {
+    name: Option<str>,
+    is_dir: bool,
+    method: u16,
+    flags: u16,
+    crc32: u32,
+    compressed_size: u64,
+    size: u64,
+    local_offset: u64,
+}
+
+/// An opened pak: the archive bytes (memory-mapped where
+/// supported) plus its parsed central directory.
+/// `archive_offset` is what local-header offsets are
+/// relative to (non-zero for archives with a prepended
+/// stub, as the `zip` crate allows).
+priv struct PakArchive {
+    map: std.ReadMap,
+    entries: Vec<CentralEntry>,
+    archive_offset: u64,
+}
+
+priv fn read_u16(bytes: [u8], at: u64) -> u16 {
+    bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)
+}
+
+priv fn read_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+priv fn read_u64(bytes: [u8], at: u64) -> u64 {
+    read_u32(bytes, at).to_u64() | (read_u32(bytes, at + 4).to_u64() << 32)
+}
+
+/// Open and parse the central directory. `capped` applies
+/// the `MAX_PAK_ENTRIES` scan cap (`open_pak` in Rust);
+/// `entry_names`/`verify_pak` open uncapped, as Rust does.
+priv fn open_archive(
+    path: str,
+    capped: bool,
+) -> PakArchive needs { std.sys.Fs } fails { PakError } {
+    let map = open_bytes(path)?
+    let parsed: Result<(Vec<CentralEntry>, u64), PakError> =
+        try parse_central_directory(map.view_of())
+    let (entries, archive_offset) = match parsed {
+        .Ok(pair) => pair,
+        .Err(e) => {
+            let _ = try std.ReadMap.close(move map)
+            fail e
+        }
+    }
+    if capped && entries.len() > MAX_PAK_ENTRIES {
+        let _ = try std.ReadMap.close(move map)
+        fail PakError.LimitExceeded { detail: "pak has too many entries" }
+    }
+    PakArchive { map, entries, archive_offset }
+}
+
+priv fn close_archive(move archive: PakArchive) {
+    let _ = try std.ReadMap.close(move archive.map)
+}
+
+/// Archive bytes via mmap, falling back to a whole-file
+/// read on layers without mmap (`MemFs`). A missing or
+/// unreadable file fails from the read, as Rust's
+/// `File::open` failure did.
+priv fn open_bytes(path: str) -> std.ReadMap needs { std.sys.Fs } fails { PakError } {
+    let mapped: Option<std.ReadMap> =
+        try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))
+    match move mapped {
+        .Some(map) => map,
+        .None => {
+            let data = std.sys.Fs.read(path) catch { e => fail PakError.Io { error: e } }
+            std.ReadMap.from_vec(data)
+        }
+    }
+}
+
+/// Locate the end-of-central-directory record (searching
+/// the last 64 KiB + 22 bytes, comment included), follow
+/// ZIP64 records when present, and parse every central
+/// header. Returns the entries and the archive offset.
+priv fn parse_central_directory(
+    bytes: [u8],
+) -> (Vec<CentralEntry>, u64) fails { PakError } {
+    let len = bytes.len()
+    if len < 22 {
+        fail zip_err("invalid Zip archive: archive is too small")
+    }
+    let search = if len > 22 + 65535 { len - 22 - 65535 } else { 0 }
+    let eocd = find_eocd(bytes, search) ?? fail zip_err(
+        "invalid Zip archive: could not find EOCD",
+    )
+    let disk = read_u16(bytes, eocd + 4)
+    let cd_disk = read_u16(bytes, eocd + 6)
+    let count_here = read_u16(bytes, eocd + 8).to_u64()
+    let count = read_u16(bytes, eocd + 10).to_u64()
+    let cd_size = read_u32(bytes, eocd + 12).to_u64()
+    let cd_offset = read_u32(bytes, eocd + 16).to_u64()
+    let (count, cd_size, cd_offset) = if count == 0xffff || cd_size == 0xffffffff
+        || cd_offset == 0xffffffff
+    {
+        parse_zip64_eocd(bytes, eocd)?
+    } else {
+        if disk != 0 || cd_disk != 0 || count_here != count {
+            fail zip_err("unsupported Zip archive: multi-disk archives are not supported")
+        }
+        (count, cd_size, cd_offset)
+    }
+    // The directory must end where the EOCD (or ZIP64
+    // locator) begins, modulo a prepended stub: the
+    // `zip` crate derives the archive offset the same way.
+    let cd_end = if eocd >= 20 && read_u32(bytes, eocd - 20) == 0x07064b50 {
+        eocd - 20
+    } else {
+        eocd
+    }
+    if cd_offset + cd_size > cd_end {
+        fail zip_err("invalid Zip archive: central directory overruns the archive")
+    }
+    let archive_offset = cd_end - cd_size - cd_offset
+    let entries: Vec<CentralEntry> = []
+    let at = archive_offset + cd_offset
+    for _ in 0..count {
+        if at + 46 > len || read_u32(bytes, at) != 0x02014b50 {
+            fail zip_err("invalid Zip archive: invalid central directory header")
+        }
+        let flags = read_u16(bytes, at + 8)
+        let method = read_u16(bytes, at + 10)
+        let crc32 = read_u32(bytes, at + 16)
+        let compressed_size = read_u32(bytes, at + 20).to_u64()
+        let size = read_u32(bytes, at + 24).to_u64()
+        let name_len = read_u16(bytes, at + 28).to_u64()
+        let extra_len = read_u16(bytes, at + 30).to_u64()
+        let comment_len = read_u16(bytes, at + 32).to_u64()
+        let disk_start = read_u16(bytes, at + 34)
+        let local_offset = read_u32(bytes, at + 42).to_u64()
+        if disk_start != 0 {
+            fail zip_err("unsupported Zip archive: multi-disk archives are not supported")
+        }
+        let name_start = at + 46
+        let extra_start = name_start + name_len
+        let record_end = extra_start + extra_len + comment_len
+        if record_end > len {
+            fail zip_err("invalid Zip archive: central directory entry overruns the archive")
+        }
+        let (size, compressed_size, local_offset) = zip64_sizes(
+            bytes,
+            extra_start,
+            extra_len,
+            size,
+            compressed_size,
+            local_offset,
+        )
+        let raw_name = bytes[name_start..extra_start]
+        let name: Option<str> = try std.text.from_utf8_slice(raw_name)
+        let is_dir = raw_name.len() > 0 && raw_name[raw_name.len() - 1] == '/'
+        entries.push(CentralEntry {
+            name,
+            is_dir,
+            method,
+            flags,
+            crc32,
+            compressed_size,
+            size,
+            local_offset,
+        })
+        at = record_end
+    }
+    (entries, archive_offset)
+}
+
+/// Last EOCD signature whose comment length lands exactly
+/// on EOF, scanning backwards from the end like the
+/// `zip` crate. Trailing junk after the EOCD is refused,
+/// as there.
+priv fn find_eocd(bytes: [u8], search_from: u64) -> Option<u64> {
+    let len = bytes.len()
+    let at = len - 22
+    while true {
+        if read_u32(bytes, at) == 0x06054b50
+            && at + 22 + read_u16(bytes, at + 20).to_u64() == len
+        {
+            return .Some(at)
+        }
+        if at == search_from {
+            return .None
+        }
+        at -= 1
+    }
+    .None
+}
+
+/// ZIP64 end-of-central-directory via its locator, which
+/// sits immediately before the classic EOCD.
+priv fn parse_zip64_eocd(
+    bytes: [u8],
+    eocd: u64,
+) -> (u64, u64, u64) fails { PakError } {
+    if eocd < 20 || read_u32(bytes, eocd - 20) != 0x07064b50 {
+        fail zip_err("invalid Zip archive: ZIP64 locator not found")
+    }
+    let locator = eocd - 20
+    if read_u32(bytes, locator + 4) != 0 || read_u32(bytes, locator + 16) != 1 {
+        fail zip_err("unsupported Zip archive: multi-disk archives are not supported")
+    }
+    let record = read_u64(bytes, locator + 8)
+    if record + 56 > bytes.len() || read_u32(bytes, record) != 0x06064b50 {
+        fail zip_err("invalid Zip archive: ZIP64 end of central directory not found")
+    }
+    if read_u32(bytes, record + 16) != 0 || read_u32(bytes, record + 20) != 0 {
+        fail zip_err("unsupported Zip archive: multi-disk archives are not supported")
+    }
+    let count = read_u64(bytes, record + 32)
+    let cd_size = read_u64(bytes, record + 40)
+    let cd_offset = read_u64(bytes, record + 48)
+    (count, cd_size, cd_offset)
+}
+
+/// ZIP64 extra field (0x0001): 8-byte replacements, in
+/// order, for each central field holding its sentinel.
+priv fn zip64_sizes(
+    bytes: [u8],
+    extra_start: u64,
+    extra_len: u64,
+    size: u64,
+    compressed_size: u64,
+    local_offset: u64,
+) -> (u64, u64, u64) {
+    let resolved_size = size
+    let resolved_compressed = compressed_size
+    let resolved_offset = local_offset
+    let at = extra_start
+    let end = extra_start + extra_len
+    while at + 4 <= end {
+        let tag = read_u16(bytes, at)
+        let field_len = read_u16(bytes, at + 2).to_u64()
+        let field = at + 4
+        if field + field_len > end {
+            break
+        }
+        if tag == 0x0001 {
+            let cursor = field
+            let field_end = field + field_len
+            if resolved_size == 0xffffffff && cursor + 8 <= field_end {
+                resolved_size = read_u64(bytes, cursor)
+                cursor += 8
+            }
+            if resolved_compressed == 0xffffffff && cursor + 8 <= field_end {
+                resolved_compressed = read_u64(bytes, cursor)
+                cursor += 8
+            }
+            if resolved_offset == 0xffffffff && cursor + 8 <= field_end {
+                resolved_offset = read_u64(bytes, cursor)
+            }
+            break
+        }
+        at = field + field_len
+    }
+    (resolved_size, resolved_compressed, resolved_offset)
+}
+
+/// Compressed payload slice for one entry, resolving its
+/// local header (the seek `by_index` does in Rust; the
+/// central-directory scan never pays it).
+priv fn entry_payload(
+    archive: PakArchive,
+    entry: CentralEntry,
+) -> [u8] fails { PakError } {
+    let bytes = archive.map.view_of()
+    let at = archive.archive_offset + entry.local_offset
+    if at + 30 > bytes.len() || read_u32(bytes, at) != 0x04034b50 {
+        fail zip_err("invalid Zip archive: invalid local file header")
+    }
+    let name_len = read_u16(bytes, at + 26).to_u64()
+    let extra_len = read_u16(bytes, at + 28).to_u64()
+    let start = at + 30 + name_len + extra_len
+    if start + entry.compressed_size > bytes.len() {
+        fail zip_err("invalid Zip archive: entry data overruns the archive")
+    }
+    bytes[start..start + entry.compressed_size]
+}
+
+/// Read one entry's bytes, capped. `None` = over the cap
+/// (the caller words the error / skip); zero-size entries
+/// never touch the deflate stream (some shipped ones are
+/// incomplete). With `limit`, returns the first `limit`
+/// bytes without CRC verification, like Rust's
+/// `take(limit)` read; without, the whole entry with
+/// size + CRC-32 verified, like reading the `zip` crate's
+/// entry reader to EOF.
+priv fn read_capped(
+    archive: PakArchive,
+    entry: CentralEntry,
+    limit: Option<u64>,
+) -> Option<Vec<u8>> fails { PakError } {
+    if entry.size == 0 {
+        return .Some([])
+    }
+    if limit is .None && entry.size > MAX_PAK_ENTRY_BYTES {
+        return .None
+    }
+    if entry.flags & 1 != 0 {
+        fail zip_err("unsupported Zip archive: password required to extract file")
+    }
+    let payload = entry_payload(archive, entry)?
+    let want = match limit {
+        .Some(cap) => cap,
+        .None => MAX_PAK_ENTRY_BYTES + 1,
+    }
+    let data = match entry.method {
+        0 => {
+            let take = if payload.len() < want { payload.len() } else { want }
+            payload[..take].to_vec()
+        }
+        8 => inflate_capped(payload, want, limit is .Some(_))?,
+        _ => fail zip_err("unsupported Zip archive: compression method not supported"),
+    }
+    if limit is .Some(_) {
+        return .Some(data)
+    }
+    if data.len() > MAX_PAK_ENTRY_BYTES {
+        return .None
+    }
+    if data.len() != entry.size {
+        fail zip_err("invalid Zip archive: entry size does not match its header")
+    }
+    if std.hash.crc32(data) != entry.crc32 {
+        fail zip_err("invalid Zip archive: CRC32 check failed")
+    }
+    .Some(data)
+}
+
+/// Inflate at most `want` bytes. A prefix read that hits
+/// its cap mid-stream is success; a stream that ends
+/// before the cap (or before completing, on a full read)
+/// is the truncated-archive error Rust's reader raises.
+priv fn inflate_capped(
+    payload: [u8],
+    want: u64,
+    prefix: bool,
+) -> Vec<u8> fails { PakError } {
+    let out: Vec<u8> = []
+    let options = std.compress.deflate.Options {
+        max_out: want,
+        max_blocks: std.u64.MAX,
+        size_hint: 0,
+    }
+    let status = std.compress.deflate.inflate_prefix_into(
+        payload,
+        options,
+        std.compress.deflate.WINDOW,
+        mut out,
+    ) catch { e => fail zip_err("invalid Zip archive: deflate stream error (${e})") }
+    match status {
+        .Complete { .. } => out,
+        .PrefixReached { .. } => {
+            if prefix || out.len() > MAX_PAK_ENTRY_BYTES {
+                out
+            } else {
+                fail zip_err("invalid Zip archive: deflate stream error (OutputTooLarge)")
+            }
+        }
+        .NeedInput { .. } => fail zip_err(
+            "invalid Zip archive: deflate stream is truncated",
+        ),
+    }
+}
+
+pub struct PakEntry {
+    pub name: str,
+    pub data: Vec<u8>,
+}
+
+/// True for `.zip`/`.pak` names (any case), or a file
+/// starting with the local-header signature `PK\x03\x04`.
+pub fn is_zip_like(path: str) -> bool needs { std.sys.Fs } {
+    if modforge_parse.util.ends_with_ignore_case(path, ".zip") || modforge_parse.util.ends_with_ignore_case(path, ".pak") {
+        return true
+    }
+    let head: Option<Vec<u8>> = try read_head(path)
+    match head {
+        .Some(bytes) => bytes == b"PK\x03\x04",
+        .None => false,
+    }
+}
+
+priv fn read_head(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(4)
+    let read = std.sys.Fs.read_at(fd, 0, 4, mut buf)?
+    if read < 4 {
+        fail std.sys.io_of(std.os.EIO, path)
+    }
+    buf.into_vec()
+}
+
+/// Read a single entry by inner path (case-insensitive,
+/// `\` normalized). Exact-name lookup first, so opening
+/// one script out of Scripts.pak does not walk all 26k
+/// central-directory entries; the fallback scan only
+/// compares names and decompresses the one match.
+pub fn read_entry(
+    path: str,
+    inner: str,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { PakError } {
+    read_entry_limited(path, inner, .None)?
+}
+
+/// First `limit` bytes of one entry (binary hex preview
+/// paging: loading more must not decompress a whole
+/// texture).
+pub fn read_entry_prefix(
+    path: str,
+    inner: str,
+    limit: u64,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { PakError } {
+    read_entry_limited(path, inner, .Some(limit))?
+}
+
+priv fn read_entry_limited(
+    path: str,
+    inner: str,
+    limit: Option<u64>,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    for entry in archive.entries {
+        if entry.name is .Some(name) && name == inner {
+            return read_capped(archive, entry, limit)?
+        }
+    }
+    for entry in archive.entries {
+        if entry.name is .Some(name)
+            && std.text.eq_ignore_ascii_case(modforge_parse.util.slash_path(name), inner)
+        {
+            return read_capped(archive, entry, limit)?
+        }
+    }
+    .None
+}
+
+/// FNV-1a hash + size of one entry. Central-directory
+/// scan only until the match, then one decompression.
+/// (Rust streamed the hash without holding the entry;
+/// here the entry inflates into RAM once — same result,
+/// more memory on huge entries. No size cap, as in Rust.)
+pub fn hash_entry(
+    path: str,
+    inner: str,
+) -> Option<modforge_parse.util.Fingerprint> needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    for entry in archive.entries {
+        if entry.name is .Some(name)
+            && std.text.eq_ignore_ascii_case(modforge_parse.util.slash_path(name), inner)
+        {
+            let data = read_uncapped(archive, entry)?
+            return .Some(modforge_parse.util.Fingerprint.of_bytes(data))
+        }
+    }
+    .None
+}
+
+/// Whole entry, CRC-verified, no size cap (the
+/// `fingerprint_reader` path in Rust).
+priv fn read_uncapped(
+    archive: PakArchive,
+    entry: CentralEntry,
+) -> Vec<u8> fails { PakError } {
+    if entry.size == 0 {
+        return []
+    }
+    if entry.flags & 1 != 0 {
+        fail zip_err("unsupported Zip archive: password required to extract file")
+    }
+    let payload = entry_payload(archive, entry)?
+    let data = match entry.method {
+        0 => payload.to_vec(),
+        8 => inflate_capped(payload, entry.size, false)?,
+        _ => fail zip_err("unsupported Zip archive: compression method not supported"),
+    }
+    if data.len() != entry.size {
+        fail zip_err("invalid Zip archive: entry size does not match its header")
+    }
+    if std.hash.crc32(data) != entry.crc32 {
+        fail zip_err("invalid Zip archive: CRC32 check failed")
+    }
+    data
+}
+
+/// Read file entries of a pak/zip whose normalized name
+/// passes `keep` (filtering happens before
+/// decompression). Sizes are capped so a crafted pak in
+/// Mods/ cannot OOM the app during a scan. Strict form:
+/// the first corrupt/oversized kept entry fails the pak.
+pub fn read_entries_filtered(
+    path: str,
+    keep: |str| -> bool,
+) -> Vec<PakEntry> needs { std.sys.Fs } fails { PakError } {
+    let (entries, failures) = read_entries_filtered_partial(path, keep, { _ => .None })?
+    if failures.len() > 0 {
+        fail msg(failures[0].1.clone())
+    }
+    entries
+}
+
+// Entry failures are `Vec<(str, str)>`: `(entry name,
+// detail)` for entries a partial read skipped. (Rust
+// named this `EntryFailures`; Blood has no bare type
+// aliases.)
+
+/// Partial form keeping the readable entries when some
+/// are corrupt/oversized: failures come back as
+/// `(entry name, detail)` instead of poisoning the whole
+/// pak. Browsing/validation callers use this so one bad
+/// entry cannot hide every other check; whole-pak
+/// readers (merge/export) keep the strict form above.
+/// `limit` caps how many bytes of each kept entry are
+/// decompressed (`None` = whole entry): a header check
+/// over every texture in a pak must not inflate every
+/// texture to read its first 148 bytes. One pak open for
+/// the whole filtered set, unlike per-entry prefix reads.
+pub fn read_entries_filtered_partial(
+    path: str,
+    keep: |str| -> bool,
+    limit: |str| -> Option<u64>,
+) -> (Vec<PakEntry>, Vec<(str, str)>) needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    // Two phases: scan names from the central directory
+    // only, then read just the wanted entries. Resolving
+    // every local header — over a 65k-entry Textures pak
+    // that walk, repeated per pak, dominated filtered
+    // loads in Rust; here it is offset arithmetic, but
+    // the phase split keeps decompression wanted-only.
+    let wanted: Vec<(u64, str, Option<u64>)> = []
+    for i in 0..archive.entries.len() {
+        let entry = archive.entries[i]
+        if entry.is_dir {
+            continue
+        }
+        if entry.name is .None {
+            continue
+        }
+        let name = modforge_parse.util.slash_path(entry.name ?? "")
+        if keep(name) {
+            wanted.push((i, name.clone(), limit(name)))
+        }
+    }
+    let out: Vec<PakEntry> = []
+    let failures: Vec<(str, str)> = []
+    let total: u64 = 0
+    let index: u64 = 0
+    while index < wanted.len() {
+        let (i, name, cap) = wanted[index]
+        index += 1
+        let result: Result<Option<Vec<u8>>, PakError> =
+            try read_capped(archive, archive.entries[i], cap)
+        let data = match result {
+            .Ok(.Some(data)) => data,
+            .Ok(.None) => {
+                failures.push((name.clone(), "pak entry too large: ${name}"))
+                continue
+            }
+            .Err(e) => {
+                failures.push((name.clone(), PakError.display(e)))
+                continue
+            }
+        }
+        total += data.len()
+        if total > MAX_PAK_TOTAL_BYTES {
+            failures.push((name.clone(), "pak expands beyond the allowed size"))
+            while index < wanted.len() {
+                failures.push((
+                    wanted[index].1.clone(),
+                    "pak expands beyond the allowed size",
+                ))
+                index += 1
+            }
+            break
+        }
+        out.push(PakEntry { name: name.clone(), data })
+    }
+    (out, failures)
+}
+
+/// Decompress filtered entries, mapping each entry as
+/// soon as it is read (fused decompress+parse: holding
+/// every entry's bytes at once wasted RAM). Results come
+/// back in central-directory order. One unreadable entry
+/// is skipped instead of failing the pak; the skipped
+/// count says how many (unreadable, oversized, or in an
+/// unopenable pak) so an incomplete load is never silent.
+///
+/// Rust ran this across cores (`map_entries_parallel`);
+/// this port is sequential — same results and skipped
+/// count, no worker pool yet (see the budget variant).
+pub fn map_entries_parallel<T>(
+    path: str,
+    keep: |str| -> bool,
+    map: |str, [u8]| -> T,
+) -> (Vec<T>, u64) needs { std.sys.Fs } {
+    map_entries_parallel_budget(path, keep, map, std.u64.MAX)
+}
+
+/// [`map_entries_parallel`] with a worker budget, for
+/// callers already parallel over paks. The budget is
+/// accepted for API parity and currently unused: the
+/// sequential port's results are identical for every
+/// budget (pinned by test), only wall time differs.
+pub fn map_entries_parallel_budget<T>(
+    path: str,
+    keep: |str| -> bool,
+    map: |str, [u8]| -> T,
+    budget: u64,
+) -> (Vec<T>, u64) needs { std.sys.Fs } {
+    let _ = budget
+    let opened: Result<PakArchive, PakError> = try open_archive(path, true)
+    let archive = match opened {
+        .Ok(archive) => archive,
+        .Err(_) => return ([], 1),
+    }
+    defer close_archive(move archive)
+    let out: Vec<T> = []
+    let skipped: u64 = 0
+    for entry in archive.entries {
+        if entry.is_dir {
+            continue
+        }
+        if entry.name is .None {
+            skipped += 1
+            continue
+        }
+        let name = modforge_parse.util.slash_path(entry.name ?? "")
+        if !keep(name) {
+            continue
+        }
+        if entry.size > MAX_PAK_ENTRY_BYTES {
+            skipped += 1
+            continue
+        }
+        let result: Result<Option<Vec<u8>>, PakError> =
+            try read_capped(archive, entry, .None)
+        match result {
+            .Ok(.Some(data)) => out.push(map(name, data)),
+            _ => skipped += 1,
+        }
+    }
+    (out, skipped)
+}
+
+/// Streaming variant of [`read_entries_filtered`]:
+/// `on_entry` runs per entry in central-directory order
+/// and the entry's bytes are dropped when it returns, so
+/// a pak's candidates are never all in RAM at once.
+/// Filtered-out entries report `None` (not decompressed);
+/// one oversized/corrupt entry yields an `Err` for that
+/// entry instead of failing the whole pak (the pak
+/// scanner needs the rest of the pak even when one entry
+/// is unreadable). Two phases like the filtered read:
+/// names from the central directory only, then payload
+/// resolution just for kept entries.
+pub fn read_entries_each(
+    path: str,
+    keep: |str| -> bool,
+    on_entry: |str, Option<Result<Vec<u8>, PakError>>| -> (),
+) needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    for entry in archive.entries {
+        if entry.is_dir {
+            continue
+        }
+        if entry.name is .None {
+            on_entry(
+                "(unreadable entry)",
+                .Some(.Err(msg("invalid Zip archive: invalid UTF-8 in file name"))),
+            )
+            continue
+        }
+        let name = modforge_parse.util.slash_path(entry.name ?? "")
+        if !keep(name) {
+            on_entry(name, .None)
+            continue
+        }
+        let result: Result<Option<Vec<u8>>, PakError> =
+            try read_capped(archive, entry, .None)
+        let outcome: Result<Vec<u8>, PakError> = match result {
+            .Ok(.Some(data)) => .Ok(data),
+            // distinct messages kept: declared size vs
+            // actually read
+            .Ok(.None) => {
+                if entry.size > MAX_PAK_ENTRY_BYTES {
+                    .Err(msg("pak entry too large: ${entry.size} bytes"))
+                } else {
+                    .Err(msg("pak entry too large"))
+                }
+            }
+            .Err(e) => .Err(e),
+        }
+        on_entry(name, .Some(outcome))
+    }
+}
+
+/// Read all file entries of a pak/zip. Entry names
+/// normalized to `/`.
+pub fn read_entries(
+    path: str,
+) -> Vec<PakEntry> needs { std.sys.Fs } fails { PakError } {
+    read_entries_filtered(path, { _ => true })?
+}
+
+/// Entry names + uncompressed sizes from the central
+/// directory only — nothing is decompressed (Files page
+/// index).
+pub fn entry_index(
+    path: str,
+) -> Vec<(str, u64)> needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    let out: Vec<(str, u64)> = []
+    for entry in archive.entries {
+        if entry.is_dir || entry.name is .None {
+            continue
+        }
+        out.push((modforge_parse.util.slash_path(entry.name ?? ""), entry.size))
+    }
+    out
+}
+
+/// Entry names only (conflict scanning). Uncapped, and a
+/// non-UTF-8 name is an error here, not a skip — both as
+/// in Rust, which opens the raw archive for this one.
+pub fn entry_names(
+    path: str,
+) -> Vec<str> needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, false)?
+    defer close_archive(move archive)
+    let out: Vec<str> = []
+    for entry in archive.entries {
+        if entry.name is .None {
+            fail zip_err("invalid Zip archive: invalid UTF-8 in file name")
+        }
+        let name = entry.name ?? ""
+        if !name.ends_with("/") {
+            out.push(modforge_parse.util.slash_path(name))
+        }
+    }
+    out
+}
+
+// ── Path helpers (str paths; see module header) ───────────────────────
+
+priv fn parent_of(path: str) -> Option<str> {
+    let trimmed = modforge_parse.util.trim_trailing_slashes(path).clone()
+    let bytes: [u8] = trimmed
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        if bytes[i] == '/' {
+            if i == 0 {
+                return .Some("/")
+            }
+            return .Some(trimmed[..i].clone())
+        }
+    }
+    .None
+}
+
+priv fn file_name_of(path: str) -> str {
+    let trimmed = modforge_parse.util.trim_trailing_slashes(path).clone()
+    match parent_of(trimmed) {
+        .Some(parent) => {
+            if parent == "/" {
+                trimmed[1..].clone()
+            } else {
+                trimmed[parent.len() + 1..].clone()
+            }
+        }
+        .None => trimmed,
+    }
+}
+
+/// `Path::with_extension`: replace the final segment's
+/// extension (after its last `.`, unless that dot leads
+/// the segment), or append one when there is none.
+priv fn with_extension(path: str, extension: str) -> str {
+    let name = file_name_of(path)
+    let stem = name.clone()
+    let bytes: [u8] = name
+    let i = bytes.len()
+    while i > 1 {
+        i -= 1
+        if bytes[i] == '.' {
+            stem = name[..i].clone()
+            break
+        }
+    }
+    match parent_of(path) {
+        .Some(parent) => modforge_parse.util.join_path(parent, "${stem}.${extension}"),
+        .None => "${stem}.${extension}",
+    }
+}
+
+priv fn lstat_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    match stat {
+        .Some(s) => .Some(s.kind),
+        .None => .None,
+    }
+}
+
+priv fn stat_follow_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> =
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match stat {
+        .Some(s) => .Some(s.kind),
+        .None => .None,
+    }
+}
+
+pub fn ensure_parent(path: str) needs { std.sys.Fs } fails { PakError } {
+    if parent_of(path) is .Some(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent) catch { e => fail PakError.Io { error: e } }
+    }
+}
+
+/// Free-space precheck (`util::ensure_disk_space`):
+/// fail before writing when `needed` bytes plainly do
+/// not fit; a failed query (including under `MemFs`,
+/// where the path does not exist on the host) proceeds,
+/// as in Rust.
+priv fn ensure_disk_space(
+    path: str,
+    needed: u64,
+    what: str,
+) -> () needs { modforge_parse.util.Statvfs } fails { PakError } {
+    modforge_parse.util.ensure_disk_space(path, needed, what) catch {
+        e => fail PakError.DiskSpace {
+            what: e.what.clone(),
+            needed: e.needed,
+            free: e.free,
+            path: e.path.clone(),
+        }
+    }
+}
+
+/// Atomic write: temp file in the same directory +
+/// sync + rename, via `Fs.write_atomic`, creating
+/// parents first as the Rust original does. Local form
+/// of `util::write_atomic` (see module header for why
+/// this module does not call it).
+priv fn write_atomic(
+    path: str,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { PakError } {
+    ensure_parent(path)?
+    std.sys.Fs.write_atomic(path, bytes) catch { e => fail PakError.Io { error: e } }
+}
+
+/// Rename `tmp` over `target`: a folder at the target
+/// is never replaceable by a file; rename, with the
+/// Windows move-aside fallback. Local form of
+/// `util::replace_file` (temp-seed aside name; see
+/// module header). Stale-aside recovery from the Rust
+/// `props::replace_file` is not ported here.
+priv fn replace_file(
+    tmp: str,
+    target: str,
+) needs { std.sys.Fs } fails { PakError } {
+    if lstat_kind(target) is .Some(.Dir) {
+        fail msg("cannot write ${target}: a folder is in the way")
+    }
+    let renamed: Option<()> = try std.sys.Fs.rename(tmp, target)
+    if renamed is .Some(_) {
+        return
+    }
+    // Windows rename cannot overwrite in some cases; move
+    // the old file aside first so a failed retry does not
+    // lose it.
+    let (pid, n) = std.sys.Fs.temp_seed(target)
+    let aside = "${target}.bak.tmp-${pid}-${n}"
+    let _ = try std.sys.Fs.rename(target, aside)
+    std.sys.Fs.rename(tmp, target) catch {
+        e => {
+            let _ = try std.sys.Fs.rename(aside, target)
+            fail PakError.Io { error: e }
+        }
+    }
+    let _ = try std.sys.Fs.remove(aside)
+}
+
+// ── Pak writer ────────────────────────────────────────────────────────
+
+/// Streaming media the official tool stores uncompressed
+/// (the game streams these from the pak; deflating
+/// breaks seeking).
+pub fn stored_uncompressed(name: str) -> bool {
+    modforge_parse.util.ends_with_ignore_case(name, ".ogg")
+        || modforge_parse.util.ends_with_ignore_case(name, ".bk2")
+        || modforge_parse.util.ends_with_ignore_case(name, ".mp3")
+}
+
+/// Entries in write order: names normalized (`/`
+/// separators; known KCD2 directory segments in vanilla
+/// casing unless `verbatim` — re-pack preserves the
+/// source archive's inner paths exactly, casing
+/// included), sorted. Shared by the writer and read-back
+/// verification so both agree on what a correct pak
+/// contains.
+priv fn write_order(
+    entries: Vec<(str, Vec<u8>)>,
+    verbatim: bool,
+) -> Vec<(str, Vec<u8>)> {
+    let sorted: Vec<(str, Vec<u8>)> = []
+    for (name, data) in entries {
+        let written = if verbatim {
+            modforge_parse.util.slash_path(name)
+        } else {
+            modforge_parse.paths.canonical_inner_path(name)
+        }
+        sorted.push((written, data.clone()))
+    }
+    sorted.sort_by { (a: (str, Vec<u8>), b: (str, Vec<u8>)) -> Ordering =>
+        std.text.cmp(a.0, b.0)
+    }
+    sorted
+}
+
+/// Reopen a just-written pak and check it against the
+/// staged entries: same entry list (names, in order),
+/// same sizes, same content hash per entry. Catches
+/// truncated/corrupt output before it replaces the
+/// previous pak or reaches the game. Decompression also
+/// validates each entry's CRC.
+pub fn verify_pak(
+    path: str,
+    entries: Vec<(str, Vec<u8>)>,
+) needs { std.sys.Fs } fails { PakError } {
+    verify_pak_ordered(path, write_order(entries, false))?
+}
+
+priv fn verify_pak_ordered(
+    path: str,
+    expected: Vec<(str, Vec<u8>)>,
+) needs { std.sys.Fs } fails { PakError } {
+    let opened: Result<PakArchive, PakError> = try open_archive(path, false)
+    let archive = match opened {
+        .Ok(archive) => archive,
+        .Err(e) => fail msg(
+            "pak verification failed: cannot reopen: ${PakError.display(e)}",
+        ),
+    }
+    defer close_archive(move archive)
+    if archive.entries.len() != expected.len() {
+        fail msg(
+            "pak verification failed: ${archive.entries.len()} entries written, ${expected.len()} staged",
+        )
+    }
+    for i in 0..expected.len() {
+        let (name, data) = expected[i]
+        let entry = archive.entries[i]
+        // Resolve the local header first, as Rust's
+        // `by_index` does, so a corrupt header reports
+        // as unreadable rather than as a name mismatch.
+        let resolved: Result<[u8], PakError> = try entry_payload(archive, entry)
+        if resolved is .Err(e) {
+            fail msg(
+                "pak verification failed: entry ${name} unreadable: ${PakError.display(e)}",
+            )
+        }
+        let raw_name = entry.name ?? ""
+        if entry.is_dir || modforge_parse.util.slash_path(raw_name) != name {
+            fail msg(
+                "pak verification failed: entry ${i} is ${raw_name}, expected ${name}",
+            )
+        }
+        if entry.size != data.len() {
+            fail msg(
+                "pak verification failed: ${name} is ${entry.size} bytes, staged ${data.len()}",
+            )
+        }
+        let actual_data = read_uncapped(archive, entry) catch {
+            e => fail msg(
+                "pak verification failed: ${name} decompress: ${PakError.display(e)}",
+            )
+        }
+        if modforge_parse.util.Fingerprint.of_bytes(actual_data).hash != modforge_parse.util.Fingerprint.of_bytes(data).hash {
+            fail msg("pak verification failed: ${name} content hash mismatch")
+        }
+    }
+}
+
+pub fn write_pak(
+    dest: str,
+    entries: Vec<(str, Vec<u8>)>,
+) needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    write_pak_inner(dest, entries, false)?
+}
+
+/// Write a pak from files on disk with canonical
+/// inner-path casing (like [`write_pak`]). Same atomic
+/// temp + read-back verification; a source file that
+/// changes mid-pack fails verification instead of
+/// shipping torn bytes. (Rust streamed each file; this
+/// port reads them into RAM — see `write_pak_inner`.)
+pub fn write_pak_files(
+    dest: str,
+    entries: Vec<(str, str)>,
+) needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    write_pak_inner(dest, read_staged_files(entries)?, false)?
+}
+
+/// Write a pak from files on disk, entry names verbatim
+/// (only `\` -> `/`; no canonical-casing rewrite). Same
+/// compression guidelines as [`write_pak`] (deflate
+/// level 9, streaming media stored, ZIP-epoch
+/// timestamps, sorted entries) and the same atomic temp
+/// + read-back verification. This is the re-pack writer:
+/// the output carries exactly the source archive's inner
+/// paths and contents.
+pub fn write_pak_verbatim_files(
+    dest: str,
+    entries: Vec<(str, str)>,
+) needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    write_pak_inner(dest, read_staged_files(entries)?, true)?
+}
+
+priv fn read_staged_files(
+    entries: Vec<(str, str)>,
+) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { PakError } {
+    let staged: Vec<(str, Vec<u8>)> = []
+    for (name, path) in entries {
+        let data = std.sys.Fs.read(path) catch { e => fail PakError.Io { error: e } }
+        staged.push((name.clone(), data))
+    }
+    staged
+}
+
+/// Validate, build, verify, atomically replace. Every
+/// header field that could vary is pinned (method,
+/// level, ZIP-epoch timestamp, permissions, Unix
+/// version-made-by) so identical input packs to
+/// identical bytes: diffs, conflict checks and bug
+/// reports stay meaningful. Two deliberate differences
+/// from the Rust writer: the pak is built in RAM before
+/// the temp file is written (Rust streams, and
+/// parallel-compresses large packs; a multi-GB re-pack
+/// here needs that much RAM), and deflate bytes come
+/// from Blood's encoder at level 9, not zlib-rs — same
+/// format and determinism, different compressed bytes.
+/// Version-made-by is pinned to Unix on every OS; the
+/// Rust `zip` crate wrote DOS there on Windows builds.
+priv fn write_pak_inner(
+    dest: str,
+    entries: Vec<(str, Vec<u8>)>,
+    verbatim: bool,
+) needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    // validate + dedupe (case-insensitive: the game FS
+    // is too)
+    let seen: Vec<str> = []
+    for (name, _) in entries {
+        let clean = modforge_parse.util.slash_path(name)
+        if clean.starts_with("/") || clean.is_empty() || has_unsafe_segment(clean) {
+            fail PakError.UnsafePath { name: name.clone() }
+        }
+        if clean.len() > 65535 {
+            fail msg("pak entry name too long: ${name}")
+        }
+        let key = std.text.lower(clean)
+        if seen.contains(key) {
+            fail msg("duplicate pak entry: ${name}")
+        }
+        seen.push(key)
+    }
+    ensure_parent(dest)?
+    // Free-space precheck: staged total is an upper bound
+    // on the pak (stored entries equal it, deflated are
+    // smaller), plus per-entry zip overhead. Fail before
+    // writing the temp file, not halfway through it.
+    let needed = entries.len() * 256
+    for (_, data) in entries {
+        needed += data.len()
+    }
+    ensure_disk_space(parent_of(dest) ?? dest, needed, "writing this pak")?
+    // Atomic: a failed pack must not destroy the previous
+    // pak. Unique temp name, never a fixed path a planted
+    // symlink could redirect into another file.
+    let (pid, n) = std.sys.Fs.temp_seed(dest)
+    let tmp = with_extension(dest, "pak.tmp-${pid}-${n}")
+    let order = write_order(entries, verbatim)
+    let bytes = build_pak_bytes(order)
+    let result: Result<(), PakError> = try write_verify_replace(tmp, dest, bytes, order)
+    match result {
+        .Ok(_) => {},
+        .Err(e) => {
+            // Cleanup only; the pack error is already
+            // propagating.
+            let _ = try std.sys.Fs.remove(tmp)
+            fail e
+        }
+    }
+}
+
+priv fn write_verify_replace(
+    tmp: str,
+    dest: str,
+    bytes: Vec<u8>,
+    order: Vec<(str, Vec<u8>)>,
+) needs { std.sys.Fs } fails { PakError } {
+    write_atomic(tmp, bytes)?
+    // Read back and verify before the atomic replace: a
+    // truncated/corrupt pak must never become the final
+    // file (the previous pak stays untouched on failure).
+    verify_pak_ordered(tmp, order)?
+    replace_file(tmp, dest)?
+}
+
+priv fn has_unsafe_segment(normalized_name: str) -> bool {
+    for part in normalized_name.split("/") {
+        if part == ".." || part.contains(":") {
+            return true
+        }
+    }
+    false
+}
+
+/// Deterministic ZIP bytes for entries already in write
+/// order: local headers, central directory, ZIP64
+/// records when count/size/offset requires them, empty
+/// comment.
+priv fn build_pak_bytes(order: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let central: Vec<(str, u16, u16, u32, u64, u64, u64)> = []
+    for (name, data) in order {
+        let stored = stored_uncompressed(name)
+        let method: u16 = if stored { 0 } else { 8 }
+        let payload = if stored {
+            data.clone()
+        } else {
+            std.compress.deflate.deflate_level(data, 9)
+        }
+        let crc = std.hash.crc32(data)
+        let offset = out.len()
+        let zip64 = data.len() >= 0xffffffff || payload.len() >= 0xffffffff
+            || offset >= 0xffffffff
+        let version_needed: u16 = if zip64 {
+            45
+        } else if stored {
+            10
+        } else {
+            20
+        }
+        // UTF-8 flag only for non-ASCII names, as the
+        // Rust `zip` crate writes it.
+        let flags: u16 = if std.text.is_ascii(name) { 0 } else { 0x800 }
+        let name_bytes: [u8] = name
+        push_u32(mut out, 0x04034b50)
+        push_u16(mut out, version_needed)
+        push_u16(mut out, flags)
+        push_u16(mut out, method)
+        push_u16(mut out, 0)
+        // DOS date for 1980-01-01, the ZIP epoch.
+        push_u16(mut out, 33)
+        push_u32(mut out, crc)
+        push_u32(mut out, zip64_field(payload.len()))
+        push_u32(mut out, zip64_field(data.len()))
+        push_u16(mut out, name_bytes.len().to_u16())
+        if zip64 {
+            push_u16(mut out, 20)
+            out.push_bytes(name_bytes)
+            push_u16(mut out, 0x0001)
+            push_u16(mut out, 16)
+            push_u64(mut out, data.len())
+            push_u64(mut out, payload.len())
+        } else {
+            push_u16(mut out, 0)
+            out.push_bytes(name_bytes)
+        }
+        out.push_bytes(payload)
+        central.push((
+            name.clone(),
+            method,
+            flags,
+            crc,
+            payload.len(),
+            data.len(),
+            offset,
+        ))
+    }
+    let cd_offset = out.len()
+    for (name, method, flags, crc, compressed_size, size, offset) in central {
+        let zip64 = size >= 0xffffffff || compressed_size >= 0xffffffff
+            || offset >= 0xffffffff
+        let version_needed: u16 = if zip64 {
+            45
+        } else if method == 0 {
+            10
+        } else {
+            20
+        }
+        let name_bytes: [u8] = name
+        push_u32(mut out, 0x02014b50)
+        // Version made by: Unix (3) in the high byte.
+        push_u16(mut out, (3 << 8) | version_needed)
+        push_u16(mut out, version_needed)
+        push_u16(mut out, flags)
+        push_u16(mut out, method)
+        push_u16(mut out, 0)
+        push_u16(mut out, 33)
+        push_u32(mut out, crc)
+        push_u32(mut out, zip64_field(compressed_size))
+        push_u32(mut out, zip64_field(size))
+        push_u16(mut out, name_bytes.len().to_u16())
+        let extra_len = zip64_extra_len(size, compressed_size, offset)
+        push_u16(mut out, extra_len.to_u16())
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        push_u16(mut out, 0)
+        // External attributes: 0o644 in the Unix half.
+        push_u32(mut out, 0o644 << 16)
+        push_u32(mut out, zip64_field(offset))
+        out.push_bytes(name_bytes)
+        if extra_len > 0 {
+            push_u16(mut out, 0x0001)
+            push_u16(mut out, (extra_len - 4).to_u16())
+            if size >= 0xffffffff {
+                push_u64(mut out, size)
+            }
+            if compressed_size >= 0xffffffff {
+                push_u64(mut out, compressed_size)
+            }
+            if offset >= 0xffffffff {
+                push_u64(mut out, offset)
+            }
+        }
+    }
+    let cd_size = out.len() - cd_offset
+    let count = central.len()
+    if count >= 0xffff || cd_size >= 0xffffffff || cd_offset >= 0xffffffff {
+        let zip64_offset = out.len()
+        push_u32(mut out, 0x06064b50)
+        push_u64(mut out, 44)
+        push_u16(mut out, (3 << 8) | 45)
+        push_u16(mut out, 45)
+        push_u32(mut out, 0)
+        push_u32(mut out, 0)
+        push_u64(mut out, count)
+        push_u64(mut out, count)
+        push_u64(mut out, cd_size)
+        push_u64(mut out, cd_offset)
+        push_u32(mut out, 0x07064b50)
+        push_u32(mut out, 0)
+        push_u64(mut out, zip64_offset)
+        push_u32(mut out, 1)
+    }
+    push_u32(mut out, 0x06054b50)
+    push_u16(mut out, 0)
+    push_u16(mut out, 0)
+    push_u16(mut out, if count >= 0xffff { 0xffff } else { count.to_u16() })
+    push_u16(mut out, if count >= 0xffff { 0xffff } else { count.to_u16() })
+    push_u32(mut out, zip64_field(cd_size))
+    push_u32(mut out, zip64_field(cd_offset))
+    push_u16(mut out, 0)
+    out.into_vec()
+}
+
+priv fn zip64_field(value: u64) -> u32 {
+    if value >= 0xffffffff { 0xffffffff } else { value.to_u32() }
+}
+
+priv fn zip64_extra_len(size: u64, compressed_size: u64, offset: u64) -> u64 {
+    let fields: u64 = 0
+    if size >= 0xffffffff {
+        fields += 1
+    }
+    if compressed_size >= 0xffffffff {
+        fields += 1
+    }
+    if offset >= 0xffffffff {
+        fields += 1
+    }
+    if fields == 0 { 0 } else { 4 + fields * 8 }
+}
+
+priv fn push_u16(mut out: std.bytes.Bytes, value: u16) {
+    out.push_u16_le(value)
+}
+
+priv fn push_u32(mut out: std.bytes.Bytes, value: u32) {
+    out.push_u32_le(value)
+}
+
+priv fn push_u64(mut out: std.bytes.Bytes, value: u64) {
+    out.push_u64_le(value)
+}
+
+/// Join an archive entry name under `base`, rejecting
+/// absolute-path escapes and `..` escapes. Returns
+/// `None` for unsafe or empty names. A leading `/` is
+/// stripped into `base`, as in Rust (`PathBuf::push` of
+/// the split segments never sees it).
+pub fn safe_join(base: str, entry: str) -> Option<str> {
+    let clean = modforge_parse.util.slash_path(entry)
+    let out = base.clone()
+    let any = false
+    for part in clean.split("/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            return .None
+        }
+        // Windows drive-relative (C:evil), ADS
+        // (file:stream), reserved device names, trailing
+        // dot/space aliasing
+        if part.contains(":") || part.ends_with(".") || part.ends_with(" ") {
+            return .None
+        }
+        // `con .txt`: Windows trims the stem's trailing
+        // spaces/dots before the device-name lookup.
+        let stem = trim_end_space_dot(part.split(".")[0])
+        // ASCII stems compare in place; a non-ASCII stem
+        // (superscript variants included) keeps the full
+        // Unicode uppercase — dotless `ı` uppercases to
+        // `I`, so `conın$` is still CONIN$.
+        let reserved = if std.text.is_ascii(stem) {
+            is_reserved_name(stem, true)
+        } else {
+            is_reserved_name(std.text.upper(stem), false)
+        }
+        if reserved {
+            return .None
+        }
+        out = modforge_parse.util.join_path(out, part)
+        any = true
+    }
+    if any { .Some(out) } else { .None }
+}
+
+priv fn trim_end_space_dot(s: str) -> str {
+    let bytes: [u8] = s
+    let end = s.len()
+    while end > 0 && (bytes[end - 1] == ' ' || bytes[end - 1] == '.') {
+        end -= 1
+    }
+    s[..end].clone()
+}
+
+/// Windows reserved device names, with or without
+/// extension (`con.txt` is still CON). COM0/LPT0 and
+/// the superscript variants are reserved too.
+priv fn is_reserved_name(stem: str, ascii_case: bool) -> bool {
+    let reserved: [str; 32] = [
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2",
+        "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²",
+        "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+        "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+    ]
+    for name in reserved {
+        if ascii_case {
+            if std.text.eq_ignore_ascii_case(stem, name) {
+                return true
+            }
+        } else if stem == name {
+            return true
+        }
+    }
+    false
+}
+
+/// True when any existing component of `target` below
+/// `base` (excluding `base` itself, which the caller
+/// chose) is a symlink/junction — writing through it
+/// would escape `base`.
+pub fn has_symlink_component(base: str, target: str) -> bool needs { std.sys.Fs } {
+    let clean_base = modforge_parse.util.trim_trailing_slashes(base)
+    if target != clean_base && !target.starts_with("${clean_base}/") {
+        return true
+    }
+    let rel = if target == clean_base {
+        ""
+    } else {
+        target[clean_base.len() + 1..].clone()
+    }
+    let cur = clean_base.clone()
+    for part in rel.split("/") {
+        if part.is_empty() {
+            continue
+        }
+        cur = modforge_parse.util.join_path(cur, part)
+        if lstat_kind(cur) is .Some(.Symlink) {
+            return true
+        }
+    }
+    false
+}
+
+/// Write `bytes` to `base/<inner>` (path-safety +
+/// symlink checked, directories created, atomic).
+/// `false` when the target exists and `overwrite` is
+/// false.
+pub fn write_file_under(
+    base: str,
+    inner: str,
+    bytes: [u8],
+    overwrite: bool,
+) -> bool needs { std.sys.Fs } fails { PakError } {
+    let target = safe_join(base, inner) ?? fail PakError.UnsafePath {
+        name: inner.clone(),
+    }
+    if modforge_parse.util.is_dir_follow(target) {
+        // A directory at the target can never be
+        // overwritten by a file: error now instead of
+        // `false`, which the GUI would turn into an
+        // overwrite confirm that then fails anyway.
+        fail msg("cannot write ${target}: a folder is in the way")
+    }
+    if modforge_parse.util.path_exists(target) && !overwrite {
+        return false
+    }
+    if has_symlink_component(base, target) {
+        fail PakError.UnsafePath { name: target.clone() }
+    }
+    ensure_parent(target)?
+    write_atomic(target, bytes)?
+    true
+}
+
+/// Validate one `write_file_under` target without
+/// writing: safe path, no symlink component, target not
+/// a folder, and no existing file where a parent
+/// directory must be created. Set writes preflight every
+/// member first, so a doomed member (split-DDS clone
+/// onto a folder, say) fails before the first file lands
+/// instead of leaving a half-written set.
+pub fn check_write_under(
+    base: str,
+    inner: str,
+) -> str needs { std.sys.Fs } fails { PakError } {
+    let target = safe_join(base, inner) ?? fail PakError.UnsafePath {
+        name: inner.clone(),
+    }
+    if modforge_parse.util.is_dir_follow(target) {
+        fail msg("cannot write ${target}: a folder is in the way")
+    }
+    if has_symlink_component(base, target) {
+        fail PakError.UnsafePath { name: target.clone() }
+    }
+    let clean_base = modforge_parse.util.trim_trailing_slashes(base)
+    if target.starts_with("${clean_base}/") {
+        let rel = target[clean_base.len() + 1..].clone()
+        let parts = rel.split("/")
+        let cur = clean_base.clone()
+        for i in 0..parts.len() {
+            if i + 1 == parts.len() {
+                break
+            }
+            cur = modforge_parse.util.join_path(cur, parts[i])
+            if modforge_parse.util.path_exists(cur) && !modforge_parse.util.is_dir_follow(cur) {
+                fail msg(
+                    "cannot write ${target}: ${cur} is a file, not a folder",
+                )
+            }
+        }
+    }
+    target
+}
+
+/// Every regular file under `dir`, recursively, sorted
+/// per directory. Unreadable directories are skipped,
+/// never an error.
+///
+/// Symlinks (to files, dirs, or dangling; Windows
+/// junctions count as symlinks here) are *never*
+/// followed or returned: a link planted inside a mod
+/// folder must not let scanning, packing, copying or
+/// trashing reach outside that folder, and a link loop
+/// must not hang the walk. The root `dir` itself is the
+/// caller's explicit choice and may be a link (e.g. a
+/// symlinked game install); only children are distrusted.
+pub fn collect_files(
+    dir: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries = match listing {
+        .Some(entries) => entries,
+        .None => return,
+    }
+    let paths: Vec<str> = []
+    for entry in entries {
+        paths.push(modforge_parse.util.join_path(dir, entry.name))
+    }
+    paths.sort()
+    for path in paths {
+        match lstat_kind(path) {
+            .Some(.Dir) => collect_files(path, mut out),
+            .Some(.File) => out.push(path.clone()),
+            _ => {},
+        }
+    }
+}
+
+/// `collect_files` for lossless `OsPath` roots (the Lua
+/// collector): non-UTF-8 child names survive, symlinks
+/// are skipped, entries sorted per directory. A
+/// non-UTF-8 *parent* cannot be listed (`Fs.list_lossless`
+/// takes a `str` directory), so such a root yields
+/// nothing — the same gap `paths` documents.
+pub fn collect_files_os(
+    dir: std.path.OsPath,
+    mut out: Vec<std.path.OsPath>,
+) needs { std.sys.Fs } {
+    let dir_str = dir.to_str() catch { std.Malformed { .. } => return }
+    let listing: Option<std.os.DirListing> =
+        try std.sys.Fs.list_lossless(dir_str)
+    let Some(listing) = listing else { return }
+    let paths: Vec<std.path.OsPath> = []
+    for entry in listing.entries {
+        paths.push(dir.join_str(entry.name))
+    }
+    for raw in listing.invalid {
+        paths.push(dir.join(raw))
+    }
+    paths.sort()
+    for path in paths {
+        let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_os(path)
+        let Some(meta) = stat else { continue }
+        match meta.kind {
+            .Symlink => {},
+            .Dir => collect_files_os(path, mut out),
+            .File => out.push(path.clone()),
+            _ => {},
+        }
+    }
+}
+
+/// Pack a folder into a pak. `filter` receives the path
+/// relative to `src` (with `/` separators); returning
+/// false excludes the file. The destination itself is
+/// excluded when inside `src`.
+pub fn pack_folder(
+    src: str,
+    dest: str,
+    filter: |str| -> bool,
+) needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Env } fails { PakError } {
+    let files: Vec<str> = []
+    collect_files(src, mut files)
+    let dest_abs = absolute(dest)
+    let entries: Vec<(str, str)> = []
+    let clean_src = modforge_parse.util.trim_trailing_slashes(src)
+    for file in files {
+        if absolute(file) == dest_abs {
+            continue
+        }
+        let rel = if file.starts_with("${clean_src}/") {
+            file[clean_src.len() + 1..].clone().replace("\\", "/")
+        } else {
+            file.replace("\\", "/")
+        }
+        if !filter(rel) {
+            continue
+        }
+        entries.push((rel, file.clone()))
+    }
+    // Read from disk at staging time: packing a folder
+    // does not hold it in RAM before this point. (The
+    // pak build itself is in-memory; see
+    // `write_pak_inner`.)
+    write_pak_files(dest, entries)?
+}
+
+/// Unpack a zip/pak into `dest`. Entries that would
+/// escape `dest` are skipped; `overwrite=false` keeps
+/// existing files. Returns false when the source is not
+/// a readable zip-like file.
+pub fn unpack_archive(
+    src: str,
+    dest: str,
+    filter: |str| -> bool,
+    overwrite: bool,
+) -> bool needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    if !modforge_parse.util.is_file_follow(src) || !is_zip_like(src) {
+        return false
+    }
+    std.sys.Fs.make_dir_all(dest) catch { e => fail PakError.Io { error: e } }
+    let read: Result<Vec<PakEntry>, PakError> = try read_entries(src)
+    let entries = match read {
+        .Ok(entries) => entries,
+        .Err(_) => return false,
+    }
+    // Free-space precheck against the declared (here:
+    // actual, already decompressed) total, before
+    // writing anything.
+    let total: u64 = 0
+    for entry in entries {
+        total += entry.data.len()
+    }
+    ensure_disk_space(dest, total, "unpacking this archive")?
+    for entry in entries {
+        let target = match safe_join(dest, entry.name) {
+            .Some(target) => target,
+            .None => continue,
+        }
+        // Lexical containment is not enough: a
+        // pre-existing symlinked directory inside dest
+        // would redirect the write outside it.
+        if has_symlink_component(dest, target) {
+            continue
+        }
+        if !filter(target) {
+            continue
+        }
+        if overwrite || !modforge_parse.util.path_exists(target) {
+            // Atomic per file (tmp+rename, creates
+            // parents): a crash mid-unpack never leaves a
+            // truncated file where a complete one was.
+            write_atomic(target, entry.data)?
+        }
+    }
+    true
+}
+
+pub fn absolute(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("/") {
+        path.clone()
+    } else {
+        let cwd = std.sys.Env.var("PWD") ?? ""
+        if cwd.is_empty() {
+            path.clone()
+        } else {
+            modforge_parse.util.join_path(cwd, path)
+        }
+    }
+}
+
+/// True when `path` exists as a plain directory — not a
+/// symlink or Windows junction. Guards ModForge-owned
+/// roots (export staging, rollback-backup dest) where a
+/// link is never a legitimate user setup, unlike a mod
+/// folder itself, which a developer may deliberately
+/// symlink into `Mods/`.
+pub fn is_plain_dir(path: str) -> bool needs { std.sys.Fs } {
+    lstat_kind(path) is .Some(.Dir)
+}
+
+/// Delete a file, symlink, or directory tree. A symlink
+/// (or junction) at `path` is unlinked itself, never
+/// followed; tree removal likewise unlinks symlinks
+/// inside the tree instead of descending into their
+/// targets, so a link planted in a mod/Trash folder
+/// cannot make deletion escape it.
+pub fn delete_recursively(
+    path: str,
+) needs { std.sys.Fs } fails { PakError } {
+    match lstat_kind(path) {
+        .None => {},
+        .Some(.Dir) => {
+            std.sys.Fs.remove_tree(path) catch { e => fail PakError.Io { error: e } }
+        }
+        .Some(_) => {
+            // Unlink the link/file itself. Windows
+            // directory symlinks and junctions need
+            // remove_dir; `Fs.remove` covers both there
+            // and plain files/links elsewhere.
+            std.sys.Fs.remove(path) catch { e => fail PakError.Io { error: e } }
+        }
+    }
+}
+
+/// Best-effort recursive delete (archive staging,
+/// backups).
+pub fn delete_tree_quiet(path: str) needs { std.sys.Fs } {
+    let _: Option<()> = try delete_recursively(path)
+}
+
+/// Plain per-file copy: callers copy into a fresh
+/// staging/trash tree and only swap/delete the source
+/// after this succeeds, so a partial copy never replaces
+/// good data.
+///
+/// Symlinks in `src` are skipped (see [`collect_files`]),
+/// so a cross-device trash/install copy never pulls in
+/// files from outside the mod folder; the links
+/// themselves are not recreated. A symlinked `dest`,
+/// symlinked directory inside `dest`, or symlinked
+/// target file is an error rather than a write through
+/// the link to somewhere else.
+pub fn copy_tree(
+    src: str,
+    dest: str,
+) needs { std.sys.Fs } fails { PakError } {
+    if lstat_kind(dest) is .Some(.Symlink) {
+        fail msg("Refusing to copy into symlinked folder ${dest}")
+    }
+    std.sys.Fs.make_dir_all(dest) catch { e => fail PakError.Io { error: e } }
+    let files: Vec<str> = []
+    collect_files(src, mut files)
+    let clean_src = modforge_parse.util.trim_trailing_slashes(src)
+    for file in files {
+        let rel = if file.starts_with("${clean_src}/") {
+            file[clean_src.len() + 1..].clone()
+        } else {
+            file.clone()
+        }
+        let target = modforge_parse.util.join_path(dest, rel)
+        ensure_parent(target)?
+        if has_symlink_component(dest, target) {
+            fail msg("Refusing to copy through symlink ${target}")
+        }
+        let _: u64 = std.sys.Fs.copy_file(file, target) catch {
+            e => fail PakError.Io { error: e }
+        }
+    }
+}
+
+pub fn move_tree(
+    src: str,
+    dest: str,
+) needs { std.sys.Fs } fails { PakError } {
+    let renamed: Option<()> = try std.sys.Fs.rename(src, dest)
+    if renamed is .Some(_) {
+        return
+    }
+    copy_tree(src, dest)?
+    delete_recursively(src)?
+}
+
+/// Raw bytes behind a collected entry: loose read, else
+/// the pak entry; `None` when neither exists / the entry
+/// is missing (callers phrase their own not-readable
+/// error). The one home for the adb/material/audio/files
+/// copies.
+pub fn read_collected_bytes(
+    loose: Option<str>,
+    pak: Option<str>,
+    inner: str,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { PakError } {
+    if loose is .Some(path) {
+        let data = std.sys.Fs.read(path) catch { e => fail PakError.Io { error: e } }
+        return .Some(data)
+    }
+    match pak {
+        .Some(pak_path) => read_entry(pak_path, inner)?,
+        .None => .None,
+    }
+}
+
+/// A collected Browser-kind row (audio, .adb, .mtl):
+/// display source + inner path, loose/pak origin. The
+/// location and raw-read shapes were hand-copied per
+/// kind. Blood traits are pure, so `read_raw` (which
+/// needs the filesystem) is the free function
+/// [`collected_read_raw`] instead of a default method;
+/// `held` is owned bytes where Rust held an `Arc<[u8]>`.
+pub trait Collected {
+    fn source(row: Self) -> str;
+    fn inner(row: Self) -> str;
+    fn loose(row: Self) -> Option<str>;
+    fn pak(row: Self) -> Option<str>;
+    fn size(row: Self) -> u64;
+    /// Held bytes (folder gone after full load), when
+    /// the collector had a held source.
+    fn held(row: Self) -> Option<Vec<u8>> {
+        .None
+    }
+    /// `source:inner`, or just `inner` for loose files.
+    fn location(row: Self) -> str {
+        modforge_parse.util.source_location(row.source(), row.inner())
+    }
+    /// Whether `location` equals the row's location,
+    /// alloc-free.
+    fn location_eq(row: Self, location: str) -> bool {
+        modforge_parse.util.source_location_eq(row.source(), row.inner(), location)
+    }
+}
+
+/// Original bytes (loose read, or the pak entry):
+/// clone/save-as of an unedited entry writes these
+/// verbatim instead of reserializing the model.
+pub fn collected_read_raw<T: Collected>(
+    row: T,
+) -> Vec<u8> needs { std.sys.Fs } fails { PakError } {
+    if row.held() is .Some(held)
+        && (row.loose() is .None || !modforge_parse.util.is_file_follow(row.loose() ?? ""))
+        && (row.pak() is .None || !modforge_parse.util.is_file_follow(row.pak() ?? ""))
+    {
+        return held
+    }
+    let data = read_collected_bytes(row.loose(), row.pak(), row.inner())?
+    match data {
+        .Some(data) => data,
+        .None => fail msg(
+            "${row.location()} not readable (missing or over the size cap)",
+        ),
+    }
+}
+
+/// One pak's parsed kind entries (`.adb`/`.mtl` twins
+/// before): central-directory filtered reads, corrupt
+/// entries skipped individually, unparseable entries
+/// counted; `make` returning `None` = unparseable.
+pub fn collect_parsed_from_pak<T>(
+    pak: str,
+    is_kind: |str| -> bool,
+    mut out: Vec<T>,
+    make: |str, str, str, [u8]| -> Option<T>,
+) -> u64 needs { std.sys.Fs } {
+    let source = file_name_of(pak)
+    let read: Result<(Vec<PakEntry>, Vec<(str, str)>), PakError> =
+        try read_entries_filtered_partial(pak, is_kind, { _ => .None })
+    let (entries, failures) = match read {
+        .Ok(pair) => pair,
+        .Err(_) => return 1,
+    }
+    let skipped = failures.len()
+    for entry in entries {
+        match make(pak, source, entry.name, entry.data) {
+            .Some(row) => out.push(row),
+            .None => skipped += 1,
+        }
+    }
+    skipped
+}
+
+priv fn sort_collected<T: Collected>(mut out: Vec<T>) {
+    out.sort_by { (a: T, b: T) -> Ordering =>
+        let by_source = modforge_parse.util.cmp_ignore_ascii_case(a.source(), b.source())
+        if by_source != .Equal {
+            by_source
+        } else {
+            modforge_parse.util.cmp_ignore_ascii_case(a.inner(), b.inner())
+        }
+    }
+}
+
+/// The one loose+pak collector behind the Browser kinds
+/// (audio, .adb, .mtl — three hand-copied twins before):
+/// a single kind file, a single `.pak`, or a directory
+/// tree (loose kind files plus kind entries inside every
+/// `.pak`, recursively — a game `Data/` folder works).
+/// Sorted by location. Returns the rows plus how many
+/// sources were skipped as unreadable/unparseable — a
+/// nonexistent root counts as one skipped source, never
+/// an empty success.
+///
+/// Rust ran paks in parallel across cores, largest
+/// first, and took `&mut Vec<T>` in the pak callback;
+/// this port is sequential (same rows, order and
+/// skipped count) and the callback returns its rows.
+pub fn collect_kind<T: Collected>(
+    root: str,
+    is_kind: |str| -> bool,
+    loose: |str, str| -> Option<T>,
+    from_pak: |str| -> (Vec<T>, u64),
+) -> (Vec<T>, u64) needs { std.sys.Fs } {
+    if !modforge_parse.util.path_exists(root) {
+        return ([], 1)
+    }
+    let out: Vec<T> = []
+    let skipped: u64 = 0
+    if modforge_parse.util.is_file_follow(root) {
+        if is_kind(root) {
+            if loose(root, file_name_of(root)) is .Some(row) {
+                out.push(row)
+            }
+        } else {
+            let (rows, task_skipped) = from_pak(root)
+            for row in move rows {
+                out.push(move row)
+            }
+            skipped += task_skipped
+        }
+        if out.is_empty() && skipped == 0 {
+            skipped = 1
+        }
+        sort_collected(mut out)
+        return (out, skipped)
+    }
+    let files: Vec<str> = []
+    collect_files(root, mut files)
+    files.sort()
+    let clean_root = modforge_parse.util.trim_trailing_slashes(root)
+    for path in files {
+        if is_kind(path) {
+            let inner = if path.starts_with("${clean_root}/") {
+                path[clean_root.len() + 1..].clone().replace("\\", "/")
+            } else {
+                path.replace("\\", "/")
+            }
+            match loose(path, inner) {
+                .Some(row) => out.push(row),
+                .None => skipped += 1,
+            }
+        } else if modforge_parse.util.ends_with_ignore_case(path, ".pak") {
+            let (rows, task_skipped) = from_pak(path)
+            for row in move rows {
+                out.push(move row)
+            }
+            skipped += task_skipped
+        }
+    }
+    sort_collected(mut out)
+    (out, skipped)
+}
+
+priv fn extension_is(path: str, ext: str) -> bool {
+    let name = file_name_of(path)
+    let bytes: [u8] = name
+    let i = bytes.len()
+    while i > 1 {
+        i -= 1
+        if bytes[i] == '.' {
+            return std.text.eq_ignore_ascii_case(name[i + 1..], ext)
+        }
+        if bytes[i] == '/' {
+            return false
+        }
+    }
+    false
+}
+
+/// Shared loose+pak collector (Lua scripts, `.ent`
+/// entities): loose `Data/**.<ext>` first, then entries
+/// of top-level `Data/*.pak`, loose winning on duplicate
+/// inner paths (case-insensitive). The inner path is
+/// marked seen *before* the loose callback runs, so a
+/// loose file that fails to parse still shadows the pak
+/// version. The pak callback gets each pak once with its
+/// wanted entry names, so callers can batch-read instead
+/// of reopening per entry.
+pub fn collect_mod_files<T>(
+    mod_folder: str,
+    ext: str,
+    loose: |str, str| -> Option<T>,
+    pak: |str, Vec<str>| -> Vec<T>,
+) -> Vec<T> needs { std.sys.Fs } {
+    // Every case-variant Data folder, like the mod load:
+    // a mod shipping `data/` on a case-sensitive
+    // filesystem had its scripts/entities silently
+    // uncollected.
+    let data_dirs: Vec<str> = []
+    for dir in modforge_parse.paths.child_dirs_ci(
+        std.path.OsPath.from_str(mod_folder),
+        "Data",
+    ) {
+        // `mod_folder` is `str` and the matched name is
+        // ASCII, so the child spelling is UTF-8.
+        data_dirs.push(dir.to_str_lossy())
+    }
+    let files: Vec<str> = []
+    for data in data_dirs {
+        collect_files(data, mut files)
+    }
+    files.sort()
+    let unique: Vec<str> = []
+    for file in files {
+        if !unique.contains(file) {
+            unique.push(file.clone())
+        }
+    }
+    let seen: Vec<str> = []
+    let out: Vec<T> = []
+    for file in unique {
+        if !extension_is(file, ext) {
+            continue
+        }
+        for data in data_dirs {
+            if file.starts_with("${data}/") {
+                let inner = file[data.len() + 1..].clone().replace("\\", "/")
+                let key = std.text.lower(inner)
+                if !seen.contains(key) {
+                    seen.push(key)
+                    if loose(inner, file) is .Some(row) {
+                        out.push(row)
+                    }
+                }
+                break
+            }
+        }
+    }
+    let dotted = ".${ext}"
+    for file in unique {
+        if !extension_is(file, "pak") {
+            continue
+        }
+        let parent = parent_of(file) ?? ""
+        if !data_dirs.contains(parent) {
+            continue
+        }
+        let names: Option<Vec<str>> = try entry_names(file)
+        if names is .None {
+            continue
+        }
+        let wanted: Vec<str> = []
+        for name in names ?? [] {
+            if !modforge_parse.util.ends_with_ignore_case(name, dotted) {
+                continue
+            }
+            let key = std.text.lower(name)
+            if !seen.contains(key) {
+                seen.push(key)
+                wanted.push(name.clone())
+            }
+        }
+        if !wanted.is_empty() {
+            for row in move pak(file, wanted) {
+                out.push(move row)
+            }
+        }
+    }
+    out
+}
+
+// ── Pak merging with conflict resolution ──────────────────────────────
+
+/// One source's version of a merged entry.
+@derive(Copy, Eq, Show)
+pub struct MergeCandidate {
+    pub source: u64,
+    pub size: u64,
+    hash: u64,
+}
+
+/// Analysis of merging several paks: entries present in
+/// multiple sources with identical content merge
+/// cleanly; differing content is a conflict the user
+/// must resolve (pick a winning source), git-style.
+/// `entries`/`display_names` are key-sorted pairs (Rust
+/// used `BTreeMap`s; Blood has no ordered map with
+/// sorted iteration, so the sort is explicit).
+pub struct MergePlan {
+    pub sources: Vec<str>,
+    /// entry name (lowercased key) -> candidates
+    pub entries: Vec<(str, Vec<MergeCandidate>)>,
+    /// original casing per lowercased key
+    pub display_names: Vec<(str, str)>,
+    /// Conflicted keys, computed once in `plan_merge`:
+    /// the merge page read these per frame, rescanning
+    /// every entry's candidates each time.
+    conflict_keys: Vec<str>,
+    identical: u64,
+}
+
+/// Candidates for one lowercased key, if present.
+pub fn MergePlan.candidates(plan: MergePlan, key: str) -> Option<Vec<MergeCandidate>> {
+        for (entry_key, candidates) in plan.entries {
+            if entry_key == key {
+                return .Some(candidates.clone())
+            }
+        }
+        .None
+    }
+
+/// Keys whose candidates differ in content.
+pub fn MergePlan.conflicts(plan: MergePlan) -> Vec<str> {
+        plan.conflict_keys.clone()
+    }
+
+/// Entries duplicated identically across sources
+/// (auto-merged).
+pub fn MergePlan.identical_duplicates(plan: MergePlan) -> u64 {
+    plan.identical
+}
+
+priv fn same_content(candidates: Vec<MergeCandidate>) -> bool {
+    if candidates.is_empty() {
+        return false
+    }
+    let first = candidates[0]
+    for candidate in candidates {
+        if candidate.hash != first.hash || candidate.size != first.size {
+            return false
+        }
+    }
+    true
+}
+
+/// Fingerprint of every file entry in one pak, in
+/// central-directory order: the strict `read_entries`
+/// verdicts (first corrupt/oversized entry fails the
+/// pak with the same message, same caps, zero-size
+/// entries never touch their deflate stream, unreadable
+/// central entries skipped) without holding any entry's
+/// bytes beyond its own decompression — planning a
+/// merge of texture paks held each whole pak in RAM
+/// just to hash it. (Rust streamed the hash in chunks;
+/// here each entry inflates once, then drops.)
+priv fn hash_entries_streaming(
+    path: str,
+    on_entry: |str, modforge_parse.util.Fingerprint| -> (),
+) needs { std.sys.Fs } fails { PakError } {
+    let archive = open_archive(path, true)?
+    defer close_archive(move archive)
+    let wanted: Vec<(u64, str)> = []
+    for i in 0..archive.entries.len() {
+        let entry = archive.entries[i]
+        if entry.is_dir || entry.name is .None {
+            continue
+        }
+        wanted.push((i, modforge_parse.util.slash_path(entry.name ?? "")))
+    }
+    let total: u64 = 0
+    for (i, name) in wanted {
+        let entry = archive.entries[i]
+        let fingerprint = if entry.size == 0 {
+            modforge_parse.util.Fingerprint.of_bytes([])
+        } else if entry.size > MAX_PAK_ENTRY_BYTES {
+            fail msg("pak entry too large: ${name}")
+        } else {
+            let result: Result<Option<Vec<u8>>, PakError> =
+                try read_capped(archive, entry, .None)
+            match result {
+                .Ok(.Some(data)) => modforge_parse.util.Fingerprint.of_bytes(data),
+                .Ok(.None) => fail msg("pak entry too large: ${name}"),
+                .Err(e) => fail msg(PakError.display(e)),
+            }
+        }
+        total += fingerprint.len
+        if total > MAX_PAK_TOTAL_BYTES {
+            fail msg("pak expands beyond the allowed size")
+        }
+        on_entry(name, fingerprint)
+    }
+}
+
+/// Merge progress checkpoint: `(phase, done, total)` per
+/// source (analyze) / per entry group (merge).
+/// Returning `false` cancels at that checkpoint; analyze
+/// writes nothing, merge writes only at the very end
+/// (`write_pak`), so a cancelled merge leaves no partial
+/// destination pak. See the module header for how this
+/// closure replaces Rust's `PakProgressSink` `Arc`.
+priv fn pak_checkpoint(
+    progress: |str, u64, u64| -> bool,
+    phase: str,
+    done: u64,
+    total: u64,
+) fails { PakError } {
+    if !progress(phase, done, total) {
+        fail PakError.Cancelled {
+            detail: "pak merge cancelled during ${phase}",
+        }
+    }
+}
+
+pub fn plan_merge(
+    sources: Vec<str>,
+) -> MergePlan needs { std.sys.Fs } fails { PakError } {
+    plan_merge_progress(sources, { _, _, _ => true })?
+}
+
+/// [`plan_merge`] with progress/cancel per source pak.
+pub fn plan_merge_progress(
+    sources: Vec<str>,
+    progress: |str, u64, u64| -> bool,
+) -> MergePlan needs { std.sys.Fs } fails { PakError } {
+    let entries: Vec<(str, Vec<MergeCandidate>)> = []
+    let display_names: Vec<(str, str)> = []
+    for source in 0..sources.len() {
+        pak_checkpoint(progress, "Analyzing paks", source, sources.len())?
+        hash_entries_streaming(sources[source], { name, fingerprint =>
+            let key = std.text.lower(name)
+            let known = false
+            for (display_key, _) in display_names {
+                if display_key == key {
+                    known = true
+                }
+            }
+            if !known {
+                display_names.push((key.clone(), name.clone()))
+            }
+            let placed = false
+            for index in 0..entries.len() {
+                if entries[index].0 == key {
+                    entries[index].1.push(MergeCandidate {
+                        source,
+                        size: fingerprint.len,
+                        hash: fingerprint.hash,
+                    })
+                    placed = true
+                    break
+                }
+            }
+            if !placed {
+                entries.push((
+                    key,
+                    [
+                        MergeCandidate {
+                            source,
+                            size: fingerprint.len,
+                            hash: fingerprint.hash,
+                        },
+                    ],
+                ))
+            }
+        })?
+    }
+    entries.sort_by { (a: (str, Vec<MergeCandidate>), b: (str, Vec<MergeCandidate>)) -> Ordering =>
+        std.text.cmp(a.0, b.0)
+    }
+    display_names.sort_by { (a: (str, str), b: (str, str)) -> Ordering =>
+        std.text.cmp(a.0, b.0)
+    }
+    let conflict_keys: Vec<str> = []
+    let identical: u64 = 0
+    for (name, candidates) in entries {
+        if same_content(candidates) {
+            if candidates.len() > 1 {
+                identical += 1
+            }
+        } else {
+            conflict_keys.push(name.clone())
+        }
+    }
+    MergePlan {
+        sources: sources.clone(),
+        entries,
+        display_names,
+        conflict_keys,
+        identical,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct MergeReport {
+    pub entries: u64,
+    pub conflicts_resolved: u64,
+    pub identical_duplicates: u64,
+}
+
+/// Merge `plan` into `dest`. `choices` maps a
+/// conflicted entry key to the winning source index;
+/// unresolved conflicts are an error, never a silent
+/// pick.
+pub fn execute_merge(
+    plan: MergePlan,
+    choices: Map<str, u64>,
+    dest: str,
+) -> MergeReport needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    execute_merge_custom(plan, choices, Map.new(), dest)?
+}
+
+/// Like [`execute_merge`], plus manual merged-result
+/// text per entry key (the merge editor): ships
+/// verbatim under the entry's display name and resolves
+/// its conflict. Custom text for an entry the plan does
+/// not contain is an error, never silently dropped.
+pub fn execute_merge_custom(
+    plan: MergePlan,
+    choices: Map<str, u64>,
+    custom: Map<str, str>,
+    dest: str,
+) -> MergeReport needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    execute_merge_custom_progress(plan, choices, custom, dest, { _, _, _ => true })?
+}
+
+/// [`execute_merge_custom`] with progress/cancel per
+/// source read; the destination pak writes only after
+/// every entry is collected, so cancel leaves no partial
+/// output.
+pub fn execute_merge_custom_progress(
+    plan: MergePlan,
+    choices: Map<str, u64>,
+    custom: Map<str, str>,
+    dest: str,
+    progress: |str, u64, u64| -> bool,
+) -> MergeReport needs { modforge_parse.util.Statvfs, std.sys.Fs } fails { PakError } {
+    let custom_keys: Vec<str> = []
+    for key in custom.keys_view() {
+        custom_keys.push(key.clone())
+    }
+    custom_keys.sort()
+    for key in custom_keys {
+        if plan.candidates(key) is .None {
+            fail msg(
+                "manual merged text for ${key}, which is not in the merge plan",
+            )
+        }
+    }
+    let conflicts = plan.conflicts()
+    let unresolved: Vec<str> = []
+    for name in conflicts {
+        if !choices.contains(name) && !custom.contains(name) {
+            unresolved.push(name.clone())
+        }
+    }
+    if !unresolved.is_empty() {
+        let shown: Vec<str> = []
+        for i in 0..unresolved.len() {
+            if i < 5 {
+                shown.push(unresolved[i].clone())
+            }
+        }
+        fail msg(
+            "${unresolved.len()} unresolved merge conflict(s): ${std.text.join(shown, ", ")}",
+        )
+    }
+    // Winner per entry, re-validated against the plan: a
+    // choice naming a non-candidate source used to panic
+    // or silently drop the entry in Rust.
+    let wanted: Vec<(u64, Vec<(str, MergeCandidate)>)> = []
+    for (key, candidates) in plan.entries {
+        if custom.contains(key) {
+            continue
+        }
+        let winner = choices.lookup(key) ?? candidates[0].source
+        let chosen: Option<MergeCandidate> = .None
+        for candidate in candidates {
+            if candidate.source == winner {
+                chosen = .Some(candidate)
+            }
+        }
+        let candidate = match chosen {
+            .Some(candidate) => candidate,
+            .None => fail msg(
+                "merge choice for ${key} names source ${winner}, which does not contain it",
+            ),
+        }
+        let placed = false
+        for index in 0..wanted.len() {
+            if wanted[index].0 == winner {
+                wanted[index].1.push((key.clone(), candidate))
+                placed = true
+                break
+            }
+        }
+        if !placed {
+            wanted.push((winner, [(key.clone(), candidate)]))
+        }
+    }
+    wanted.sort_by { (a: (u64, Vec<(str, MergeCandidate)>), b: (u64, Vec<(str, MergeCandidate)>)) -> Ordering =>
+        if a.0 < b.0 {
+            .Less
+        } else if a.0 > b.0 {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let merged: Vec<(str, Vec<u8>)> = []
+    let wanted_total = wanted.len()
+    for done in 0..wanted.len() {
+        pak_checkpoint(progress, "Reading merged entries", done, wanted_total)?
+        let (source, keys) = wanted[done]
+        if source >= plan.sources.len() {
+            fail msg("merge plan has no source ${source}")
+        }
+        let path = plan.sources[source].clone()
+        let remaining: Vec<(str, MergeCandidate)> = []
+        for (key, candidate) in keys {
+            remaining.push((key.clone(), candidate))
+        }
+        for entry in read_entries(path)? {
+            let key = std.text.lower(entry.name)
+            let candidate: Option<MergeCandidate> = .None
+            let kept: Vec<(str, MergeCandidate)> = []
+            for (remaining_key, remaining_candidate) in remaining {
+                if remaining_key == key {
+                    candidate = .Some(remaining_candidate)
+                } else {
+                    kept.push((remaining_key.clone(), remaining_candidate))
+                }
+            }
+            remaining = kept
+            if candidate is .None {
+                continue
+            }
+            let candidate = candidate ?? MergeCandidate {
+                source: 0,
+                size: 0,
+                hash: 0,
+            }
+            // Source changed since planning: never ship
+            // bytes the plan did not analyze.
+            if entry.data.len() != candidate.size
+                || modforge_parse.util.Fingerprint.of_bytes(entry.data).hash != candidate.hash
+            {
+                fail msg(
+                    "merge source ${path} entry ${key} changed since planning; re-analyze",
+                )
+            }
+            let display = display_name_for(plan, key) ?? entry.name.clone()
+            merged.push((display, entry.data.clone()))
+        }
+        if !remaining.is_empty() {
+            let missing: Vec<str> = []
+            for (key, _) in remaining {
+                missing.push(key.clone())
+            }
+            missing.sort()
+            fail msg(
+                "merge source ${path} no longer contains: ${std.text.join(missing, ", ")}",
+            )
+        }
+    }
+    for key in custom_keys {
+        let display = display_name_for(plan, key) ?? key.clone()
+        merged.push((display, std.bytes.of_str(custom.lookup(key) ?? "")))
+    }
+    pak_checkpoint(progress, "Writing merged pak", wanted_total, wanted_total)?
+    merged.sort_by { (a: (str, Vec<u8>), b: (str, Vec<u8>)) -> Ordering =>
+        std.text.cmp(std.text.lower(a.0), std.text.lower(b.0))
+    }
+    let deduped: Vec<(str, Vec<u8>)> = []
+    for entry in merged {
+        let duplicate = false
+        for kept in deduped {
+            if std.text.eq_ignore_ascii_case(kept.0, entry.0) {
+                duplicate = true
+            }
+        }
+        if !duplicate {
+            deduped.push((entry.0.clone(), entry.1.clone()))
+        }
+    }
+    let report = MergeReport {
+        entries: deduped.len(),
+        conflicts_resolved: conflicts.len(),
+        identical_duplicates: plan.identical_duplicates(),
+    }
+    write_pak(dest, deduped)?
+    report
+}
+
+priv fn display_name_for(plan: MergePlan, key: str) -> Option<str> {
+    for (display_key, display) in plan.display_names {
+        if display_key == key {
+            return .Some(display.clone())
+        }
+    }
+    .None
+}

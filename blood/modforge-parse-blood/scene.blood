@@ -1,0 +1,520 @@
+/// Typed summary of the two scene-shaped XML families —
+/// `<Prefab>` and `.cdf` `<CharacterDefinition>` — for the
+/// Browser Files detail. Ported from
+/// `crates/modforge-parse/src/formats/scene.rs` in ModForge
+/// (Rust). The generic XML tree/text editor already edits
+/// these files whole; this is the delta that beats it:
+/// named objects/attachments with their transforms,
+/// model/material/texture references classified for
+/// clickable jumps, and the few field shapes worth warning
+/// about (non-numeric transforms, duplicate attachment
+/// names, a `.cdf` with no `<Model>`). Nothing here
+/// rewrites the document: rows carry the child-index path
+/// of their element so the GUI edits attributes in place
+/// in the same DOM the raw section serializes, and unknown
+/// elements/attributes are preserved by construction
+/// (never touched).
+///
+/// Blood note: Rust `scene_row_mut` returns `&mut XmlNode`;
+/// here `scene_row` returns a clone and `scene_row_mut`
+/// takes an edit closure applied in place, returning
+/// whether the path resolved.
+namespace modforge_parse.formats.scene
+
+/// Which scene family a root belongs to.
+@derive(Copy, Eq, Show)
+pub enum SceneKind {
+    Prefab,
+    CharacterDefinition,
+}
+
+pub fn SceneKind.of_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<SceneKind> {
+    match root.tag {
+        "Prefab" => .Some(.Prefab),
+        "CharacterDefinition" => .Some(.CharacterDefinition),
+        _ => .None,
+    }
+}
+
+/// What a referenced path points at, for the goto target.
+@derive(Copy, Eq, Show)
+pub enum SceneRefKind {
+    Model,
+    Material,
+    Texture,
+    File,
+}
+
+pub fn SceneRefKind.label(kind: SceneRefKind) -> str {
+    match kind {
+        .Model => "model",
+        .Material => "material",
+        .Texture => "texture",
+        .File => "file",
+    }
+}
+
+/// One model/material/texture/file reference found on a
+/// row element or one of its descendants
+/// (`<Brush File=…>`, `<Attachment Binding=… Material=…>`,
+/// …).
+@derive(Eq, Show)
+pub struct SceneRef {
+    pub kind: SceneRefKind = .File,
+    /// Element carrying the reference (`Object`, `Brush`, …).
+    pub element: str = "",
+    pub attr: str = "",
+    pub value: str = "",
+}
+
+/// One safely editable attribute of a row (or the root):
+/// present in the file and on the family's whitelist, so
+/// the typed editor never invents attributes the game did
+/// not ship — adding fields stays the raw tree's job.
+@derive(Eq, Show)
+pub struct SceneField {
+    pub attr: str = "",
+    pub value: str = "",
+    /// Transform-shaped (`Pos`/`Rotate`/`Scale`): the GUI
+    /// warns while the value is not a numeric vector.
+    pub numeric: bool = false,
+}
+
+/// One object / attachment / model row.
+@derive(Eq, Show)
+pub struct SceneRow {
+    /// Child-index path from the root to this element.
+    pub path: Vec<u64> = [],
+    pub label: str = "",
+    pub detail: str = "",
+    pub fields: Vec<SceneField> = [],
+    pub refs: Vec<SceneRef> = [],
+    /// Direct child sections as (tag, child count), in
+    /// file order — what the row carries beyond its
+    /// attributes.
+    pub child_sections: Vec<(str, u64)> = [],
+}
+
+/// Bounded typed view of one scene document.
+@derive(Eq, Show)
+pub struct SceneSummary {
+    pub kind: SceneKind = .Prefab,
+    /// Root identity line (`Prefab Id=…`,
+    /// `CharacterDefinition`).
+    pub title: str = "",
+    pub root_fields: Vec<SceneField> = [],
+    /// (label, count) pairs in display order.
+    pub counts: Vec<(str, u64)> = [],
+    pub rows: Vec<SceneRow> = [],
+    /// Rows in the document, before the display limit.
+    pub total_rows: u64 = 0,
+    pub warnings: Vec<str> = [],
+}
+
+priv const PREFAB_OBJECT_FIELDS: [str; 7] = [
+    "Name",
+    "Type",
+    "EntityClass",
+    "Id",
+    "Pos",
+    "Rotate",
+    "Scale",
+]
+priv const CDF_MODEL_FIELDS: [str; 2] = ["File", "Material"]
+priv const CDF_ATTACHMENT_FIELDS: [str; 5] = [
+    "Type",
+    "AName",
+    "Binding",
+    "Material",
+    "Flags",
+]
+/// References collected per row; a brush-heavy object
+/// must not flood the detail pane (the raw tree shows the
+/// rest).
+priv const MAX_REFS_PER_ROW: u64 = 12
+priv const MAX_WARNINGS: u64 = 12
+
+/// Transform value shape: 1–4 comma/space separated
+/// finite numbers (`Pos="1,2,3"`, quaternion `Rotate`,
+/// uniform or per-axis `Scale`). Empty is not a
+/// transform.
+pub fn valid_transform(value: str) -> bool {
+    let count: u64 = 0
+    // Split on ',', ' ', '\t', skipping empty parts.
+    let bytes: [u8] = value
+    let start: u64 = 0
+    let i: u64 = 0
+    loop {
+        let at_end = i >= bytes.len()
+        if at_end || bytes[i] == ',' || bytes[i] == ' ' || bytes[i] == '\t' {
+            if i > start {
+                count += 1
+                if count > 4 {
+                    return false
+                }
+                let part = value[start..i]
+                let parsed: Option<f64> = try std.num.parse_f64(part)
+                match parsed {
+                    .Some(n) => {
+                        if !std.f64.is_finite(n) {
+                            return false
+                        }
+                    },
+                    .None => return false,
+                }
+            }
+            start = i + 1
+        }
+        if at_end {
+            break
+        }
+        i += 1
+    }
+    count > 0
+}
+
+pub fn fields_of(
+    node: modforge_parse.xml.XmlNode,
+    whitelist: [str],
+) -> Vec<SceneField> {
+    let out: Vec<SceneField> = []
+    for attr in whitelist {
+        if node.attr(attr) is .Some(value) {
+            out.push(SceneField {
+                attr: attr.clone(),
+                value,
+                numeric: attr == "Pos" || attr == "Rotate" || attr == "Scale",
+            })
+        }
+    }
+    out
+}
+
+/// Classify one attribute value as a reference, if it is
+/// one. Extension decides first (a `File="x.mtl"` is a
+/// material whatever the attribute is called); the known
+/// reference attributes (`Binding`, `Material`, `File`,
+/// …) count even without a recognized extension, because
+/// a `.cdf` material is often a bare material name.
+priv fn classify_ref(attr: str, value: str) -> Option<SceneRefKind> {
+    let trimmed = value.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let by_ext: Vec<(str, SceneRefKind)> = [
+        (".mtl", .Material),
+        (".dds", .Texture),
+        (".tif", .Texture),
+        (".tiff", .Texture),
+        (".cgf", .Model),
+        (".cga", .Model),
+        (".chr", .Model),
+        (".skin", .Model),
+        (".cdf", .Model),
+        (".xml", .File),
+        (".ent", .File),
+        (".lua", .File),
+        (".adb", .File),
+        (".gfx", .File),
+        (".bk2", .File),
+        (".ogg", .File),
+        (".wav", .File),
+    ]
+    for (ext, kind) in by_ext {
+        if lower.ends_with(ext) {
+            return .Some(kind)
+        }
+    }
+    match attr {
+        "Binding" | "Model" => .Some(.Model),
+        "Material" => .Some(.Material),
+        "Texture" => .Some(.Texture),
+        "File" => {
+            if trimmed.contains("/") || trimmed.contains("\\") {
+                .Some(.File)
+            } else {
+                .None
+            }
+        },
+        _ => .None,
+    }
+}
+
+pub fn collect_refs(
+    node: modforge_parse.xml.XmlNode,
+    mut out: Vec<SceneRef>,
+) {
+    if out.len() >= MAX_REFS_PER_ROW {
+        return
+    }
+    for (attr, value) in node.attrs {
+        if classify_ref(attr, value) is .Some(kind) {
+            let reference = SceneRef {
+                kind,
+                element: node.tag.clone(),
+                attr: attr.clone(),
+                value: value.trim().clone(),
+            }
+            if !out.contains(reference) {
+                out.push(reference)
+                if out.len() >= MAX_REFS_PER_ROW {
+                    return
+                }
+            }
+        }
+    }
+    for child in node.children {
+        collect_refs(child, mut out)
+        if out.len() >= MAX_REFS_PER_ROW {
+            return
+        }
+    }
+}
+
+pub fn child_sections(
+    node: modforge_parse.xml.XmlNode,
+) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for child in node.children {
+        out.push((child.tag.clone(), child.children.len()))
+    }
+    out
+}
+
+pub fn push_warning(mut warnings: Vec<str>, warning: str) {
+    if warnings.len() < MAX_WARNINGS && !warnings.contains(warning) {
+        warnings.push(warning.clone())
+    }
+}
+
+/// Summarize a `<Prefab>` / `<CharacterDefinition>`
+/// root, keeping at most `limit` rows (counts and
+/// warnings still cover the whole document). `.None` for
+/// any other root.
+pub fn scene_summary(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> Option<SceneSummary> {
+    match SceneKind.of_root(root) {
+        .Some(.Prefab) => .Some(prefab_summary(root, limit)),
+        .Some(.CharacterDefinition) => .Some(cdf_summary(root, limit)),
+        .None => .None,
+    }
+}
+
+priv fn prefab_summary(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> SceneSummary {
+    let rows: Vec<SceneRow> = []
+    let total_rows: u64 = 0
+    let warnings: Vec<str> = []
+    let tags: u64 = 0
+    let links: u64 = 0
+    for section_index in 0..root.children.len() {
+        let section = root.children[section_index]
+        match section.tag {
+            "Tags" => tags += section.children.len(),
+            "NestedLinks" => links += section.children.len(),
+            "Objects" => {
+                for index in 0..section.children.len() {
+                    let object = section.children[index]
+                    total_rows += 1
+                    let name = object.attr("Name") ?? ""
+                    for attr in ["Pos", "Rotate", "Scale"] {
+                        if object.attr(attr) is .Some(value) {
+                            if !valid_transform(value) {
+                                let shown = if name.is_empty() {
+                                    "(unnamed)"
+                                } else {
+                                    name
+                                }
+                                push_warning(
+                                    mut warnings,
+                                    "object ${shown}: ${attr}=\"${value}\" is not a numeric vector",
+                                )
+                            }
+                        }
+                    }
+                    if rows.len() >= limit {
+                        continue
+                    }
+                    let refs: Vec<SceneRef> = []
+                    collect_refs(object, mut refs)
+                    let detail_parts: Vec<str> = []
+                    if object.attr("Type") is .Some(part) {
+                        detail_parts.push(part)
+                    }
+                    if object.attr("EntityClass") is .Some(part) {
+                        detail_parts.push(part)
+                    }
+                    if object.attr("Pos") is .Some(_) {
+                        detail_parts.push("placed")
+                    }
+                    rows.push(SceneRow {
+                        path: [section_index, index],
+                        label: if name.is_empty() {
+                            "<${object.tag}>"
+                        } else {
+                            name.clone()
+                        },
+                        detail: std.text.join(detail_parts, " · "),
+                        fields: fields_of(object, PREFAB_OBJECT_FIELDS),
+                        refs,
+                        child_sections: child_sections(object),
+                    })
+                }
+            },
+            _ => {},
+        }
+    }
+    if total_rows == 0 {
+        push_warning(mut warnings, "prefab has no objects")
+    }
+    let counts: Vec<(str, u64)> = [("objects", total_rows)]
+    if tags > 0 {
+        counts.push(("tags", tags))
+    }
+    if links > 0 {
+        counts.push(("nested links", links))
+    }
+    SceneSummary {
+        kind: .Prefab,
+        title: match root.attr("Id") {
+            .Some(id) => "Prefab Id=${id}",
+            .None => "Prefab",
+        },
+        root_fields: fields_of(root, ["Id", "GenerateHLod"]),
+        counts,
+        rows,
+        total_rows,
+        warnings,
+    }
+}
+
+priv fn cdf_summary(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> SceneSummary {
+    let rows: Vec<SceneRow> = []
+    let total_rows: u64 = 0
+    let warnings: Vec<str> = []
+    let attachments: u64 = 0
+    let modifiers: u64 = 0
+    let has_model = false
+    let seen_names: Vec<str> = []
+    for section_index in 0..root.children.len() {
+        let section = root.children[section_index]
+        match section.tag {
+            "Model" => {
+                has_model = true
+                total_rows += 1
+                if rows.len() < limit {
+                    let refs: Vec<SceneRef> = []
+                    collect_refs(section, mut refs)
+                    rows.push(SceneRow {
+                        path: [section_index],
+                        label: "Model",
+                        detail: section.attr("File") ?? "",
+                        fields: fields_of(section, CDF_MODEL_FIELDS),
+                        refs,
+                        child_sections: child_sections(section),
+                    })
+                }
+            },
+            "AttachmentList" => {
+                for index in 0..section.children.len() {
+                    let attachment = section.children[index]
+                    attachments += 1
+                    total_rows += 1
+                    let name = attachment.attr("AName") ?? ""
+                    if !name.is_empty() {
+                        if seen_names.contains(name) {
+                            push_warning(
+                                mut warnings,
+                                "duplicate attachment AName \"${name}\"",
+                            )
+                        } else {
+                            seen_names.push(name.clone())
+                        }
+                    }
+                    if rows.len() >= limit {
+                        continue
+                    }
+                    let refs: Vec<SceneRef> = []
+                    collect_refs(attachment, mut refs)
+                    rows.push(SceneRow {
+                        path: [section_index, index],
+                        label: if name.is_empty() {
+                            "<${attachment.tag}>"
+                        } else {
+                            name.clone()
+                        },
+                        detail: attachment.attr("Type") ?? "",
+                        fields: fields_of(attachment, CDF_ATTACHMENT_FIELDS),
+                        refs,
+                        child_sections: child_sections(attachment),
+                    })
+                }
+            },
+            "Modifiers" => modifiers += section.children.len(),
+            _ => {},
+        }
+    }
+    if !has_model {
+        push_warning(mut warnings, "character definition has no <Model>")
+    }
+    let counts: Vec<(str, u64)> = [("attachments", attachments)]
+    if modifiers > 0 {
+        counts.push(("modifiers", modifiers))
+    }
+    SceneSummary {
+        kind: .CharacterDefinition,
+        title: "CharacterDefinition",
+        root_fields: fields_of(root, ["Name"]),
+        counts,
+        rows,
+        total_rows,
+        warnings,
+    }
+}
+
+/// Resolve a row path to its element (a clone; see
+/// `scene_row_mut` for in-place edits). `.None` when the
+/// document changed under the summary.
+pub fn scene_row(
+    root: modforge_parse.xml.XmlNode,
+    path: [u64],
+) -> Option<modforge_parse.xml.XmlNode> {
+    let node = root.clone()
+    for index in path {
+        if index >= node.children.len() {
+            return .None
+        }
+        node = node.children[index].clone()
+    }
+    .Some(node)
+}
+
+/// Resolve a row path and edit its element in place —
+/// the GUI's in-place field edits. `false` when the
+/// document changed under the summary (raw edit removed
+/// the element).
+pub fn scene_row_mut(
+    mut root: modforge_parse.xml.XmlNode,
+    path: [u64],
+    edit: (mut modforge_parse.xml.XmlNode) -> (),
+) -> bool {
+    if path.is_empty() {
+        edit(mut root)
+        return true
+    }
+    let index = path[0]
+    if index >= root.children.len() {
+        return false
+    }
+    scene_row_mut(mut root.children[index], path[1..], edit)
+}

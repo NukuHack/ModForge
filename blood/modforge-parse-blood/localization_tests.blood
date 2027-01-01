@@ -1,0 +1,327 @@
+/// Parity tests for the Blood port of `localization.rs`.
+/// Cases mirror
+/// `crates/modforge-parse/src/localization/tests.rs`;
+/// `MemFs` replaces the temp dir (case-variant folders
+/// coexist there, as on a case-sensitive filesystem, so
+/// the Rust test's Windows/macOS branch collapses into
+/// the merged assertion).
+namespace modforge_parse.localization
+
+priv fn dup_table(value: str) -> Vec<u8> {
+    std.bytes.of_str(
+        "<Table><Row><Cell>k</Cell><Cell/><Cell>${value}</Cell></Row></Table>",
+    )
+}
+
+priv fn find_pos(haystack: str, needle: str) -> u64 {
+    let at: Option<u64> = try haystack.find(needle)
+    at ?? 0
+}
+
+priv fn table_bytes(key: str, value: str) -> Vec<u8> {
+    std.bytes.of_str(
+        "<Table><Row><Cell>${key}</Cell><Cell/><Cell>${value}</Cell></Row></Table>",
+    )
+}
+
+test "table round trip" {
+    let xml = "<Table><Row><Cell>k1</Cell><Cell>x</Cell><Cell>v &lt;1&gt;</Cell></Row><Row><Cell></Cell><Cell/><Cell>blank key</Cell></Row><Row><Cell>k2</Cell><Cell/><Cell></Cell></Row></Table>"
+    let map = parse_table(xml)
+    assert map.len() == 2 // empty value kept (blanking)
+    assert map.get_cloned("k1") == .Some("v <1>")
+    let rendered = render_table(map)
+    assert parse_table(rendered).entries() == map.entries()
+}
+
+test "merge dedupes keys preferring text style" {
+    let a = dup_table("hand")
+    let b = dup_table("items")
+    let c = dup_table("new")
+    let map = merge_table_entries([
+        ("text_fastforward.xml", a.clone()),
+        ("english_xml__my_mod.xml", c),
+        ("text__my_mod.xml", b.clone()),
+    ])
+    assert map.len() == 1
+    assert map.get_cloned("k") == .Some("items")
+    assert has_duplicate_keys([a.clone(), b.clone()])
+    assert !has_duplicate_keys([a])
+}
+
+test "table tags and file rank are case insensitive" {
+    let xml = "<table><row><cell>k</cell><cell/><cell>v</cell></row></table>"
+    assert parse_table(xml).get_cloned("k") == .Some("v")
+    let (entries, _) = parse_table_entries_detailed(xml)?
+    assert entries == [("k", "v")]
+    assert table_file_rank("TEXT__My_Mod.XML") == 0
+    assert table_file_rank("sub\\ENGLISH_XML__My_Mod.XML") == 1
+}
+
+test "load one language merges case variant paks and loose folder" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs } {
+        let dir = "/loc-ci"
+        // Lowercase folder + lowercase pak name is valid input.
+        std.sys.Fs.make_dir_all("${dir}/localization")?
+        modforge_parse.pak.write_pak(
+            "${dir}/localization/english_xml.pak",
+            [("text__m.xml", table_bytes("from_lower", "lower"))],
+        )?
+        // Canonical folder beside it, upper-case pak: both
+        // load, neither silently dropped.
+        std.sys.Fs.make_dir_all("${dir}/Localization")?
+        modforge_parse.pak.write_pak(
+            "${dir}/Localization/ENGLISH_XML.PAK",
+            [("text__m.xml", table_bytes("from_upper", "upper"))],
+        )?
+        // Loose source folder (any casing) merges too.
+        std.sys.Fs.make_dir_all("${dir}/Localization/english_xml")?
+        std.sys.Fs.write(
+            "${dir}/Localization/english_xml/TEXT__m.XML",
+            table_bytes("from_loose", "loose"),
+        )?
+        // Alias spelling is the same language identity.
+        modforge_parse.pak.write_pak(
+            "${dir}/localization/chinese_simplified_xml.pak",
+            [("text__m.xml", table_bytes("from_alias", "alias"))],
+        )?
+        let chineses = modforge_parse.language.Language.from_any("chineses")
+            ?? modforge_parse.language.ENGLISH
+        let alias_map = load_one_language(dir, chineses)
+            ?? std.OrderedMap.new<str, str>()
+        assert alias_map.get_cloned("from_alias") == .Some("alias")
+
+        let map = load_one_language(
+            dir,
+            modforge_parse.language.ENGLISH,
+        ) ?? std.OrderedMap.new<str, str>()
+        assert map.get_cloned("from_lower") == .Some("lower")
+        assert map.get_cloned("from_upper") == .Some("upper")
+        assert map.get_cloned("from_loose") == .Some("loose")
+    }
+}
+
+test "substitution is single pass" {
+    // Raw key is its own template when untranslated.
+    let ui = UiStrings {}
+    let english = modforge_parse.language.ENGLISH
+    assert ui.get(english, "Open {0} ({1})", ["Mods", "42"])
+        == "Open Mods (42)"
+    assert ui.get(english, "it''s {0}", ["fine"]) == "it's fine"
+    // Regression: inserted args are literal, never rescanned
+    // for placeholders or '' escapes.
+    assert ui.get(english, "{0}", ["{1}", "x"]) == "{1}"
+    assert ui.get(english, "{0}", ["it''s"]) == "it''s"
+    // Unmatched / malformed placeholders stay verbatim.
+    assert ui.get(english, "{5} {01} {{0}} {0", ["x"])
+        == "{5} {01} {x} {0"
+    let eleven: Vec<str> = []
+    for _ in 0..11 {
+        eleven.push("a")
+    }
+    assert ui.get(english, "{10}", eleven) == "a"
+}
+
+test "ui strings bundled" {
+    let english = modforge_parse.language.ENGLISH
+    let ui = UiStrings.load()
+    assert ui.keys(english) > 200
+    assert ui.get(english, "ui_open_mods", []) != "ui_open_mods"
+    // Missing key falls back to the key itself.
+    assert ui.get(english, "xx_nope_nope", []) == "xx_nope_nope"
+    // Hungarian falls back to English for untranslated
+    // keys, never raw for known ones.
+    let hu = modforge_parse.language.Language.from_iso_code("hu")
+        ?? english
+    assert ui.get(hu, "ui_open_mods", []) != "ui_open_mods"
+    // load_for parses only the shown language + English.
+    let lazy = UiStrings.load_for(hu)
+    assert lazy.keys(hu) > 200
+    assert lazy.keys(english) > 200
+    let de = modforge_parse.language.Language.from_iso_code("de")
+        ?? english
+    assert lazy.keys(de) == 0 // unshown locale not parsed
+    lazy.ensure(de)
+    assert lazy.keys(de) > 200
+}
+
+test "table entries text round trip and errors" {
+    let entries: Vec<(str, str)> = [("b_key", "two"), ("a_key", "one & <two>")]
+    let text = render_table_entries(entries)
+    let (back, warnings) = parse_table_entries_detailed(text)?
+    assert warnings.is_empty()
+    assert back == [("b_key", "two"), ("a_key", "one & <two>")]
+    let bad_cases = [
+        ("<Rows/>", "expected root element <Table>"),
+        (
+            "<Table><Row><Cell>k</Cell></Row></Table>",
+            "three <Cell>",
+        ),
+        (
+            "<Table><Row><Cell></Cell><Cell/><Cell>v</Cell></Row></Table>",
+            "must not be empty",
+        ),
+        (
+            "<Table><Row><Cell>k</Cell><Cell/><Cell>1</Cell></Row><Row><Cell>k</Cell><Cell/><Cell>2</Cell></Row></Table>",
+            "duplicate localization key",
+        ),
+    ]
+    for (bad, needle) in bad_cases {
+        let result: Result<
+            (Vec<(str, str)>, Vec<str>),
+            modforge_parse.xml.XmlParseError,
+        > = try parse_table_entries_detailed(bad)
+        let message = match result {
+            .Ok(_) => "",
+            .Err(e) => e.message,
+        }
+        assert message.contains(needle)
+    }
+}
+
+test "legacy two cell rows parse" {
+    let xml = "<Table><Row><Cell>perk_armday_name</Cell><Cell>Arm Day</Cell></Row><Row><Cell>armday</Cell><Cell>Arm Day</Cell></Row><Row><Cell>perk_armday_desc</Cell><Cell>Blacksmithing builds real strength ...</Cell></Row><Row><Cell>solo</Cell></Row></Table>"
+    let map = parse_table(xml)
+    assert map.len() == 3 // one-cell row still skipped
+    assert map.get_cloned("perk_armday_name") == .Some("Arm Day")
+    assert map.get_cloned("perk_armday_desc")
+        == .Some("Blacksmithing builds real strength ...")
+    let two = "<Table><Row><Cell>k</Cell><Cell>v</Cell></Row></Table>"
+    let (entries, _) = parse_table_entries_detailed(two)?
+    assert entries == [("k", "v")]
+}
+
+test "trivia render patches only edited rows" {
+    // Stage 4: comments, row order, unused/extra cells,
+    // attrs, non-row children and CRLF survive; only the
+    // edited value cell changes.
+    let source = "<Table version=\"2\">\r\n<!-- strings -->\r\n<Row note=\"z\"><Cell>zeta</Cell><Cell>unused-z</Cell><Cell>Z</Cell><Cell>extra</Cell></Row>\r\n<Row><Cell>alpha</Cell><Cell>unused-a</Cell><Cell>A</Cell></Row>\r\n<Row><Cell>legacy</Cell><Cell>L</Cell></Row>\r\n<note>keep</note>\r\n</Table>\r\n"
+    let entries = parse_table(source)
+    assert entries.len() == 3
+    let trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_bytes_exact(
+            source,
+        ) ?? return
+    // Unedited: byte-identical.
+    let unedited = render_table_trivia(mut trivia, entries) ?? []
+    assert unedited == std.bytes.of_str(source)
+    let edited = entries.clone()
+    edited.insert("zeta", "Z2")
+    let _ = edited.remove("alpha")
+    edited.insert("new_key", "N")
+    let out_bytes = render_table_trivia(mut trivia, edited) ?? []
+    let out = std.text.from_utf8_lossy(out_bytes)
+    assert out.contains("<!-- strings -->")
+    assert out.contains("unused-z")
+    assert out.contains("<Cell>extra</Cell>")
+    assert out.contains("note=\"z\"")
+    assert out.contains("<note>keep</note>")
+    assert out.contains("<Cell>Z2</Cell>")
+    assert !out.contains("unused-a") // deleted row gone
+    assert out.contains("<Cell>legacy</Cell><Cell>L</Cell>")
+    // Row order: zeta, legacy, then appended new_key.
+    assert find_pos(out, "zeta") < find_pos(out, "legacy")
+        && find_pos(out, "legacy") < find_pos(out, "new_key")
+    assert parse_table(out).entries() == edited.entries()
+    // Exact bytes: deleted row gone, appended row in
+    // the document's own layout (CRLF, no indent).
+    assert out ==
+        "<Table version=\"2\">\r\n<!-- strings -->\r\n<Row note=\"z\"><Cell>zeta</Cell><Cell>unused-z</Cell><Cell>Z2</Cell><Cell>extra</Cell></Row>\r\n<Row><Cell>legacy</Cell><Cell>L</Cell></Row>\r\n<note>keep</note>\r\n<Row><Cell>new_key</Cell><Cell>new_key</Cell><Cell>N</Cell></Row>\r\n</Table>\r\n"
+    // Blank keys refuse: canonical fallback filters them.
+    let blank = edited.clone()
+    blank.insert(" ", "x")
+    assert render_table_trivia(mut trivia, blank) is .None
+}
+
+test "trivia backing only for single source" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs } {
+        let dir = "/loc-trivia"
+        std.sys.Fs.make_dir_all("${dir}/Localization")?
+        let table = "<Table>\n<!-- c -->\n<Row><Cell>k</Cell><Cell>k</Cell><Cell>v</Cell></Row>\n</Table>\n"
+        modforge_parse.pak.write_pak(
+            "${dir}/Localization/English_xml.pak",
+            [("text__m.xml", std.bytes.of_str(table))],
+        )?
+        let loaded = load_one_language_with_trivia(
+            dir,
+            modforge_parse.language.ENGLISH,
+        )
+        assert loaded is .Some(_)
+        let (map, trivia) = loaded ?? (
+            std.OrderedMap.new<str, str>(),
+            .None,
+        )
+        assert map.get_cloned("k") == .Some("v")
+        assert trivia is .Some(_) // single source backs
+        // A second contributing file: merged keys, no backing.
+        modforge_parse.pak.write_pak(
+            "${dir}/Localization/English_xml.pak",
+            [
+                ("text__m.xml", std.bytes.of_str(table)),
+                (
+                    "other.xml",
+                    std.bytes.of_str(
+                        "<Table><Row><Cell>k2</Cell><Cell>k2</Cell><Cell>v2</Cell></Row></Table>",
+                    ),
+                ),
+            ],
+        )?
+        let loaded2 = load_one_language_with_trivia(
+            dir,
+            modforge_parse.language.ENGLISH,
+        )
+        let (map2, trivia2) = loaded2 ?? (
+            std.OrderedMap.new<str, str>(),
+            .None,
+        )
+        assert map2.len() == 2
+        assert trivia2 is .None // multi-file has no single source
+    }
+}
+
+/// Semantics the Rust tests rely on but do not pin
+/// directly, checked here so the port cannot drift.
+test "extra parity duplicate keys escaping and fallbacks" {
+    // Repeated key in one file: later value, first position
+    // (IndexMap insert semantics).
+    let dup = parse_table(
+        "<Table><Row><Cell>k</Cell><Cell/><Cell>1</Cell></Row><Row><Cell>a</Cell><Cell/><Cell>x</Cell></Row><Row><Cell>k</Cell><Cell/><Cell>2</Cell></Row></Table>",
+    )
+    assert dup.entries() == [("k", "2"), ("a", "x")]
+    // Key whitespace is trimmed, value text is verbatim.
+    let padded = parse_table(
+        "<Table><Row><Cell>  k  </Cell><Cell/><Cell>  v  </Cell></Row></Table>",
+    )
+    assert padded.entries() == [("k", "  v  ")]
+    // render_table historical escaping: a newline with no
+    // &<>"' stays literal; with one, it entity-escapes.
+    let plain = std.OrderedMap.new<str, str>()
+    plain.insert("k", "a\nb")
+    assert render_table(plain).contains("<Cell>a\nb</Cell>")
+    let special = std.OrderedMap.new<str, str>()
+    special.insert("k", "a\n<b>")
+    assert render_table(special).contains("<Cell>a&#10;&lt;b&gt;</Cell>")
+    // render_table sorts and drops blank keys.
+    let unsorted = std.OrderedMap.new<str, str>()
+    unsorted.insert("b", "2")
+    unsorted.insert(" ", "blank")
+    unsorted.insert("a", "1")
+    let rendered = render_table(unsorted)
+    assert find_pos(rendered, "<Cell>a</Cell>")
+        < find_pos(rendered, "<Cell>b</Cell>")
+    assert !rendered.contains("blank")
+    assert table_file_rank("notes.xml") == 2
+    assert table_file_rank("dir/text__m.xml") == 0
+    // get_ref: same fallback chain, escapes resolved.
+    let ui = UiStrings.load_for(modforge_parse.language.ENGLISH)
+    assert ui.get_ref(modforge_parse.language.ENGLISH, "ui_home") == "Home"
+    assert ui.get_ref(modforge_parse.language.ENGLISH, "  ") == ""
+    assert ui.get(modforge_parse.language.ENGLISH, "  ", ["a", "b"])
+        == "a b"
+    // Empty game dir loads nothing, never errors.
+    provide { std.sys.MemFs } {
+        assert load_game_localizations("").is_empty()
+        assert load_game_localizations("   ").is_empty()
+        let (maps, backings) = load_localizations_with_trivia("")
+        assert maps.is_empty() && backings.is_empty()
+    }
+}

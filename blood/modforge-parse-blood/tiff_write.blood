@@ -1,0 +1,252 @@
+/// Minimal baseline TIFF writer, byte-identical to the
+/// Rust `tiff` crate (0.9) `TiffEncoder::write_image`
+/// output ModForge's exporter produced for its three
+/// colour types: RGBA32Float (BC5 normal export),
+/// RGBA8, and Gray8 (separate gloss map).
+///
+/// `pkg/image` TIFF encode is 8/16-bit only and adds a
+/// Predictor tag, so float normals need this writer;
+/// the 8-bit arms exist so every TIFF ModForge writes
+/// has the same shape Rust wrote (the Rust exporter
+/// deliberately used direct `tiff`, not `image`'s
+/// bundled encoder, for exactly that tag difference).
+///
+/// Layout, matching the crate: little-endian header,
+/// strip data first (strips target 1,000,000 bytes,
+/// `RowsPerStrip = ceil(1_000_000 / row_bytes)`),
+/// then out-of-line tag values in ascending tag order
+/// (BitsPerSample, StripOffsets, StripByteCounts,
+/// XResolution, YResolution, SampleFormat — each only
+/// when it does not fit inline), then the IFD with 13
+/// entries and a zero next-IFD offset. No alignment
+/// padding anywhere: odd offsets occur (a 3-byte gray
+/// strip puts XResolution at offset 11), exactly as
+/// the crate wrote them. Compression is none (1),
+/// resolution 1/1, ResolutionUnit 1, SampleFormat 3
+/// (IEEE float) or 1 (unsigned integer).
+namespace modforge_parse.tex.tiff_write
+
+/// Bytes per strip the Rust encoder targeted.
+priv const STRIP_TARGET_BYTES: u64 = 1000000
+
+/// Encode RGBA f32 pixels (tightly packed, row-major)
+/// as a 32-bit float TIFF. NaN, infinities, negative
+/// and >1 values are preserved bit-exactly.
+pub fn write_rgba32_float(
+    w: u32,
+    h: u32,
+    pixels: [f32],
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 {
+        fail modforge_parse.tex.TexError.Tiff {
+            message: "RGBA32Float buffer size does not match dimensions",
+        }
+    }
+    let data: Vec<u8> = []
+    for v in pixels {
+        push_u32(mut data, v.to_bits())
+    }
+    write(w, h, 4, 32, 2, 3, data)?
+}
+
+/// Encode RGBA8 pixels as an 8-bit TIFF.
+pub fn write_rgba8(
+    w: u32,
+    h: u32,
+    pixels: [u8],
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    if pixels.len() != w.to_u64() * h.to_u64() * 4 {
+        fail modforge_parse.tex.TexError.Tiff {
+            message: "RGBA8 buffer size does not match dimensions",
+        }
+    }
+    write(w, h, 4, 8, 2, 1, owned(pixels))?
+}
+
+/// Encode a single-channel 8-bit plane as a Gray8
+/// TIFF (PhotometricInterpretation 1, BlackIsZero).
+pub fn write_gray8(
+    w: u32,
+    h: u32,
+    pixels: [u8],
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    if pixels.len() != w.to_u64() * h.to_u64() {
+        fail modforge_parse.tex.TexError.Tiff {
+            message: "Gray8 buffer size does not match dimensions",
+        }
+    }
+    write(w, h, 1, 8, 1, 1, owned(pixels))?
+}
+
+priv fn write(
+    w: u32,
+    h: u32,
+    spp: u64,
+    bits: u16,
+    photometric: u16,
+    sample_format: u16,
+    data: Vec<u8>,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    if w == 0 || h == 0 {
+        fail modforge_parse.tex.TexError.Tiff {
+            message: "TIFF dimensions must be non-zero",
+        }
+    }
+    let row_bytes = w.to_u64() * spp * (bits.to_u64() / 8)
+    let rows_per_strip =
+        (STRIP_TARGET_BYTES + row_bytes - 1) / row_bytes
+    let strips = (h.to_u64() + rows_per_strip - 1) / rows_per_strip
+    // IFD is 2 + 13*12 + 4 bytes; every offset in the
+    // file must fit the classic-TIFF u32.
+    let extra_len = extra_values_len(spp, strips)
+    let total = 8 + data.len() + extra_len + 162
+    if total > 4294967295 {
+        fail modforge_parse.tex.TexError.Tiff {
+            message: "TIFF too large for classic (32-bit offset) format",
+        }
+    }
+
+    let out: Vec<u8> = []
+    out.push_bytes([73, 73]) // "II"
+    push_u16(mut out, 42)
+    push_u32(mut out, (8 + data.len() + extra_len).to_u32())
+    out.push_bytes(data)
+
+    // Out-of-line values, ascending tag order; record
+    // each offset for the IFD entries below.
+    let bits_off = out.len()
+    if spp > 1 {
+        for _ in 0..spp {
+            push_u16(mut out, bits)
+        }
+    }
+    let offsets_off = out.len()
+    if strips > 1 {
+        for s in 0..strips {
+            push_u32(
+                mut out,
+                (8 + s * rows_per_strip * row_bytes).to_u32(),
+            )
+        }
+    }
+    let counts_off = out.len()
+    if strips > 1 {
+        for s in 0..strips {
+            push_u32(mut out, strip_bytes(s, h, rows_per_strip, row_bytes).to_u32())
+        }
+    }
+    let xres_off = out.len()
+    push_u32(mut out, 1)
+    push_u32(mut out, 1)
+    let yres_off = out.len()
+    push_u32(mut out, 1)
+    push_u32(mut out, 1)
+    let format_off = out.len()
+    if spp > 1 {
+        for _ in 0..spp {
+            push_u16(mut out, sample_format)
+        }
+    }
+
+    push_u16(mut out, 13)
+    entry_long(mut out, 256, w) // ImageWidth
+    entry_long(mut out, 257, h) // ImageLength
+    if spp > 1 {
+        entry(mut out, 258, 3, spp.to_u32(), bits_off.to_u32())
+    } else {
+        entry_short(mut out, 258, bits)
+    }
+    entry_short(mut out, 259, 1) // Compression: none
+    entry_short(mut out, 262, photometric)
+    if strips > 1 {
+        entry(mut out, 273, 4, strips.to_u32(), offsets_off.to_u32())
+    } else {
+        entry_long(mut out, 273, 8) // StripOffsets
+    }
+    entry_short(mut out, 277, spp.to_u16()) // SamplesPerPixel
+    entry_long(mut out, 278, rows_per_strip.to_u32())
+    if strips > 1 {
+        entry(mut out, 279, 4, strips.to_u32(), counts_off.to_u32())
+    } else {
+        entry_long(mut out, 279, data.len().to_u32())
+    }
+    entry(mut out, 282, 5, 1, xres_off.to_u32()) // XResolution
+    entry(mut out, 283, 5, 1, yres_off.to_u32()) // YResolution
+    entry_short(mut out, 296, 1) // ResolutionUnit: none
+    if spp > 1 {
+        entry(mut out, 339, 3, spp.to_u32(), format_off.to_u32())
+    } else {
+        entry_short(mut out, 339, sample_format)
+    }
+    push_u32(mut out, 0) // next IFD
+    out
+}
+
+/// Length of the out-of-line value area between the
+/// strip data and the IFD.
+priv fn extra_values_len(spp: u64, strips: u64) -> u64 {
+    let len: u64 = 16 // XResolution + YResolution
+    if spp > 1 {
+        len += spp * 2 // BitsPerSample
+        len += spp * 2 // SampleFormat
+    }
+    if strips > 1 {
+        len += strips * 4 // StripOffsets
+        len += strips * 4 // StripByteCounts
+    }
+    len
+}
+
+priv fn strip_bytes(
+    strip: u64,
+    h: u32,
+    rows_per_strip: u64,
+    row_bytes: u64,
+) -> u64 {
+    let first_row = strip * rows_per_strip
+    let rows = std.num.min(rows_per_strip, h.to_u64() - first_row)
+    rows * row_bytes
+}
+
+priv fn entry(
+    mut out: Vec<u8>,
+    tag: u16,
+    kind: u16,
+    count: u32,
+    value_or_offset: u32,
+) {
+    push_u16(mut out, tag)
+    push_u16(mut out, kind)
+    push_u32(mut out, count)
+    push_u32(mut out, value_or_offset)
+}
+
+priv fn entry_long(mut out: Vec<u8>, tag: u16, value: u32) {
+    entry(mut out, tag, 4, 1, value)
+}
+
+priv fn entry_short(mut out: Vec<u8>, tag: u16, value: u16) {
+    push_u16(mut out, tag)
+    push_u16(mut out, 3)
+    push_u32(mut out, 1)
+    push_u16(mut out, value)
+    push_u16(mut out, 0)
+}
+
+priv fn push_u16(mut out: Vec<u8>, v: u16) {
+    out.push((v & 255).to_u8())
+    out.push((v >> 8).to_u8())
+}
+
+priv fn push_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push((v >> 24).to_u8())
+}
+
+priv fn owned(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(bytes)
+    out
+}

@@ -1,0 +1,711 @@
+/// Mod content inventory: what kinds of files a mod folder
+/// ships, counted from loose files and pak central
+/// directories only (no decompression). Ported from
+/// `crates/modforge-parse/src/inventory.rs` in ModForge
+/// (Rust). This is the one classification home the
+/// metadata mod scan, merge provenance/badges and the
+/// Browser editor jump derive from, so a Lua/.adb-only
+/// mod is visibly non-empty even though its parsed
+/// item/text/icon pools are empty.
+///
+/// Destinations are mod-relative slash paths: `Data/...`,
+/// `Localization/...`, or a root file (`mod.xml`). The same
+/// destination shipped loose and in a pak (or in two paks)
+/// counts once — the game resolves one file there — and a
+/// split-DDS set counts as one texture/icon unit.
+///
+/// Paths are `str`, matching the `pak`/`util` ports:
+/// non-UTF-8 on-disk names are skipped by `Fs.list` where
+/// Rust counted them under their lossy spelling. The two
+/// `crate::files` helpers live in
+/// `modforge_parse.files`.
+namespace modforge_parse.inventory
+
+/// What one shipped file is, by destination shape. Table
+/// XML and localization XML are the kinds the parsed pools
+/// represent; everything else is carried as files and was
+/// previously invisible to load/merge accounting.
+@derive(Copy, Eq, Show)
+pub enum ContentKind {
+    /// `Libs/Tables/**/*.xml` — item/table rows.
+    TableXml,
+    /// STORM documents (path mentions storm).
+    Storm,
+    /// Localization tables (under `Localization/` or a
+    /// `lang/` folder).
+    Localization,
+    /// Lua script.
+    Script,
+    /// `.ent` entity definition.
+    Entity,
+    /// `.adb` Mannequin animation database.
+    Adb,
+    /// `.mtl` material.
+    Material,
+    /// Texture (split-DDS set = one unit).
+    Texture,
+    /// UI texture under `Libs/UI/Textures` (the icon pool).
+    Icon,
+    /// Audio (ogg/wav/bank/fsb/mp3/flac).
+    Audio,
+    /// XML that is none of table/storm/localization
+    /// (root `mod.xml`, UI, profiles, …).
+    Xml,
+    /// Anything else (txt, cfg, unknown binary, …).
+    Other,
+}
+
+/// Badge/provenance label for a count of this kind.
+pub fn ContentKind.label(kind: ContentKind) -> str {
+    match kind {
+        .TableXml => "table files",
+        .Storm => "storm files",
+        .Localization => "localization files",
+        .Script => "scripts",
+        .Entity => "entities",
+        .Adb => "adb",
+        .Material => "materials",
+        .Texture => "textures",
+        .Icon => "icons",
+        .Audio => "audio",
+        .Xml => "xml files",
+        .Other => "other files",
+    }
+}
+
+/// Stable machine key (CLI JSON field name).
+pub fn ContentKind.key(kind: ContentKind) -> str {
+    match kind {
+        .TableXml => "table_files",
+        .Storm => "storm_files",
+        .Localization => "localization_files",
+        .Script => "scripts",
+        .Entity => "entities",
+        .Adb => "adb",
+        .Material => "materials",
+        .Texture => "textures",
+        .Icon => "icons",
+        .Audio => "audio",
+        .Xml => "xml_files",
+        .Other => "other_files",
+    }
+}
+
+/// Every kind, in declaration (count-array) order.
+pub fn ContentKind.all() -> Vec<ContentKind> {
+    [
+        .TableXml,
+        .Storm,
+        .Localization,
+        .Script,
+        .Entity,
+        .Adb,
+        .Material,
+        .Texture,
+        .Icon,
+        .Audio,
+        .Xml,
+        .Other,
+    ]
+}
+
+/// Count-array index of a kind: declaration order, as in
+/// Rust (`kind as usize`).
+priv fn ContentKind.index(kind: ContentKind) -> u64 {
+    match kind {
+        .TableXml => 0,
+        .Storm => 1,
+        .Localization => 2,
+        .Script => 3,
+        .Entity => 4,
+        .Adb => 5,
+        .Material => 6,
+        .Texture => 7,
+        .Icon => 8,
+        .Audio => 9,
+        .Xml => 10,
+        .Other => 11,
+    }
+}
+
+/// Per-kind file counts for one mod. Rust made it
+/// `Copy` (it rides on `ModData` and into merge rows
+/// without allocation); Blood parameters borrow, so no
+/// `Copy` is needed — and at 96 bytes the lint rightly
+/// objects to implicit copies.
+/// Array order is `ContentKind.all()` order, which is
+/// declaration order. Rust indexed it
+/// (`counts[ContentKind::Script]`); Blood spells that
+/// `counts.get(.Script)`.
+@derive(Eq, Show)
+pub struct ModContentCounts {
+    priv counts: [u64; 12] = [0; 12],
+}
+
+pub fn ModContentCounts.new() -> ModContentCounts {
+    ModContentCounts {}
+}
+
+pub fn ModContentCounts.get(counts: ModContentCounts, kind: ContentKind) -> u64 {
+    counts.counts[kind.index()]
+}
+
+pub fn ModContentCounts.add(mut counts: ModContentCounts, kind: ContentKind) {
+    counts.counts[kind.index()] += 1
+}
+
+pub fn ModContentCounts.total(counts: ModContentCounts) -> u64 {
+    let total = 0
+    for n in counts.counts {
+        total += n
+    }
+    total
+}
+
+pub fn ModContentCounts.is_empty(counts: ModContentCounts) -> bool {
+    counts.total() == 0
+}
+
+/// Nonzero kinds as `(count, label)` in a stable order,
+/// for badges and provenance lines.
+pub fn ModContentCounts.nonzero(
+    counts: ModContentCounts,
+) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for kind in ContentKind.all() {
+        let n = counts.get(kind)
+        if n > 0 {
+            out.push((n, kind.label()))
+        }
+    }
+    out
+}
+
+/// `"2 scripts, 4 adb"`; `"no files"` when empty.
+pub fn ModContentCounts.summary(counts: ModContentCounts) -> str {
+    let parts: Vec<str> = []
+    for (n, label) in counts.nonzero() {
+        parts.push("${n} ${label}")
+    }
+    if parts.is_empty() {
+        "no files"
+    } else {
+        std.text.join(parts, ", ")
+    }
+}
+
+/// The inventory of one mod folder: counts plus every pak
+/// that could not be read (its entries are not counted —
+/// never silently: the caller surfaces `warnings`).
+@derive(Eq, Show)
+pub struct ModInventory {
+    pub counts: ModContentCounts = ModContentCounts {},
+    pub unreadable_paks: u64 = 0,
+    pub warnings: Vec<str> = [],
+    /// Sum of the mod's pak file sizes (bytes, from file
+    /// metadata — no decompression): the size-guard input
+    /// for full loads, which hold pak content in RAM.
+    pub pak_bytes: u64 = 0,
+    /// Largest single pak `(filename, bytes)`, when any.
+    pub largest_pak: Option<(str, u64)> = .None,
+    /// Sum of loose (non-pak) file sizes a full load holds
+    /// (`Data/`/`Localization/` trees + root files,
+    /// manifest/config excluded): with `pak_bytes`, the
+    /// size-guard input.
+    pub loose_bytes: u64 = 0,
+    /// Largest single loose file `(dest, bytes)`, when any.
+    pub largest_loose: Option<(str, u64)> = .None,
+}
+
+pub fn ModInventory.new() -> ModInventory {
+    ModInventory {}
+}
+
+/// Strip a leading `Data/` (any casing/separator) so inner
+/// rules see the same shape for a destination and for a
+/// bare pak inner path.
+priv fn inner_of(dest: str) -> str {
+    let bytes: [u8] = dest
+    if bytes.len() > 5
+        && std.bytes.eq_ignore_ascii_case(bytes, 0, 4, "data")
+        && (bytes[4] == '/' || bytes[4] == '\\')
+    {
+        dest[5..].clone()
+    } else {
+        dest.clone()
+    }
+}
+
+/// Classify one mod-relative destination (`Data/...`,
+/// `Localization/...`, root file) or a bare inner path.
+pub fn classify_content(dest: str) -> ContentKind {
+    classify_impl(
+        inner_of(dest),
+        modforge_parse.util.starts_with_path_prefix_ignore_case(dest, "localization/"),
+        false,
+    )
+}
+
+/// Classify `top/rel` without building the joined string
+/// (inventory's per-file path). Only the two real tops take
+/// the alloc-free path; any other top falls back to the
+/// joined destination so semantics stay exact for all input.
+priv fn classify_parts(top: str, rel: str) -> ContentKind {
+    if std.text.eq_ignore_ascii_case(top, "data") {
+        classify_impl(rel, false, false)
+    } else if std.text.eq_ignore_ascii_case(top, "localization") {
+        // Inner is `Localization/<rel>`: the `libs/...`
+        // prefix rules cannot fire (`prefixed`), and the
+        // destination is under `localization/` by construction.
+        classify_impl(rel, true, true)
+    } else {
+        classify_content("${top}/${rel}")
+    }
+}
+
+priv fn ext_is(inner: str, ext: str) -> bool {
+    modforge_parse.util.ends_with_ignore_case(inner, ext)
+}
+
+priv fn classify_impl(
+    inner: str,
+    dest_is_localization: bool,
+    prefixed: bool,
+) -> ContentKind {
+    if ext_is(inner, ".ogg")
+        || ext_is(inner, ".wav")
+        || ext_is(inner, ".bank")
+        || ext_is(inner, ".fsb")
+        || ext_is(inner, ".mp3")
+        || ext_is(inner, ".flac")
+    {
+        return .Audio
+    }
+    if ext_is(inner, ".lua") {
+        return .Script
+    }
+    if ext_is(inner, ".ent") {
+        return .Entity
+    }
+    if ext_is(inner, ".adb") {
+        return .Adb
+    }
+    if ext_is(inner, ".mtl") {
+        return .Material
+    }
+    if modforge_parse.files.is_texture_file(inner)
+        || ext_is(inner, ".png")
+        || ext_is(inner, ".jpg")
+        || ext_is(inner, ".jpeg")
+        || ext_is(inner, ".tga")
+        || ext_is(inner, ".bmp")
+    {
+        return if !prefixed && modforge_parse.util.starts_with_path_prefix_ignore_case(inner, "libs/ui/textures") {
+            .Icon
+        } else {
+            .Texture
+        }
+    }
+    if ext_is(inner, ".xml") || ext_is(inner, ".tbl") {
+        if !prefixed && modforge_parse.util.starts_with_path_prefix_ignore_case(inner, "libs/tables/") {
+            return .TableXml
+        }
+        // Folder context (any casing/separator), a leading
+        // `lang/` folder, or the patch-table filename shape
+        // itself — a bare pak inner `TEXT__My_Mod.XML` has
+        // no folder to judge by, and the name is the
+        // identity the game loads it by.
+        let file = file_name_of(inner)
+        if dest_is_localization
+            || modforge_parse.util.contains_ignore_case(inner, "localization/")
+            || modforge_parse.util.contains_ignore_case(inner, "localization\\")
+            || modforge_parse.util.starts_with_path_prefix_ignore_case(inner, "lang/")
+            || modforge_parse.util.contains_ignore_case(inner, "/lang/")
+            || modforge_parse.util.contains_ignore_case(inner, "\\lang\\")
+            || (ext_is(inner, ".xml")
+                && (modforge_parse.util.starts_with_path_prefix_ignore_case(file, "text__")
+                    || modforge_parse.util.contains_ignore_case(file, "_xml__")))
+        {
+            return .Localization
+        }
+        if modforge_parse.util.contains_ignore_case(inner, "storm") {
+            return .Storm
+        }
+        return .Xml
+    }
+    .Other
+}
+
+/// Last path component, either separator (Rust
+/// `rsplit(['/', '\\']).next()`).
+priv fn file_name_of(path: str) -> str {
+    let bytes: [u8] = path
+    let i = bytes.len()
+    while i > 0 {
+        if bytes[i - 1] == '/' || bytes[i - 1] == '\\' {
+            return path[i..].clone()
+        }
+        i -= 1
+    }
+    path.clone()
+}
+
+/// Whether a pak entry is represented by the parsed pools
+/// (table/STORM rows, localization text), so merge/export
+/// must not also carry it as a loose file. Only true when
+/// the owning mod is fully loaded — the caller gates on
+/// that; with an empty pool nothing is represented.
+/// `dest` is the mod-relative destination.
+pub fn is_pool_represented(dest: str) -> bool {
+    // Exactly the shapes the pool loaders read: table/
+    // STORM XML under Data/Libs/{Tables,Storm}, and
+    // localization XML under the Localization top. A
+    // storm-named XML elsewhere, or localization XML
+    // inside a Data pak, is not in any pool and must
+    // carry as a file.
+    if !modforge_parse.util.ends_with_ignore_case(dest, ".xml") {
+        return false
+    }
+    modforge_parse.util.starts_with_path_prefix_ignore_case(dest, "localization/")
+        || modforge_parse.util.starts_with_path_prefix_ignore_case(dest, "data/libs/tables/")
+        || modforge_parse.util.starts_with_path_prefix_ignore_case(dest, "data/libs/storm/")
+}
+
+/// Root files that are mod bookkeeping, not content.
+priv fn is_bookkeeping_root(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "mod.manifest")
+        || std.text.eq_ignore_ascii_case(name, "mod.cfg")
+        || std.text.eq_ignore_ascii_case(name, "merge-provenance.txt")
+}
+
+/// Dedupe key fold: `\` -> `/`, then Unicode lowercase.
+/// Rust folded char-wise into a reused scratch, taking
+/// the allocating whole-string path when a `Σ` was
+/// present (final sigma is context-sensitive); Blood's
+/// `std.text.lower` is whole-string, which agrees with
+/// both Rust branches.
+priv fn fold(s: str) -> str {
+    std.text.lower(s.replace("\\", "/"))
+}
+
+/// Dedupe key for one destination: case-insensitive, and
+/// a split-DDS set collapses to its base so the set is
+/// one texture/icon unit however many parts ship.
+priv fn unit_key(dest: str) -> str {
+    fold(modforge_parse.files.split_dds_base(dest) ?? dest.clone())
+}
+
+/// `unit_key` for `top/rel` without joining first.
+/// Sigma context: the char before `rel` is `/` (not
+/// cased), so folding `rel` as its own string matches
+/// folding the joined destination.
+priv fn unit_key_parts(top: str, rel: str) -> str {
+    let base = modforge_parse.files.split_dds_base(rel) ?? rel.clone()
+    "${fold(top)}/${fold(base)}"
+}
+
+priv struct Collector {
+    /// unit key -> (kind, loose); loose wins over pak for
+    /// the same destination (kind can differ only by
+    /// casing games, but the loose file is what the game
+    /// reads first).
+    units: Map<str, (ContentKind, bool)> = Map.new(),
+    unreadable_paks: u64 = 0,
+    warnings: Vec<str> = [],
+    pak_bytes: u64 = 0,
+    largest_pak: Option<(str, u64)> = .None,
+    loose_bytes: u64 = 0,
+    largest_loose: Option<(str, u64)> = .None,
+}
+
+priv fn Collector.add(mut c: Collector, dest: str, loose: bool) {
+    c.add_keyed(move unit_key(dest), loose, { => classify_content(dest) })
+}
+
+priv fn Collector.add_parts(
+    mut c: Collector,
+    top: str,
+    rel: str,
+    loose: bool,
+) {
+    c.add_keyed(move unit_key_parts(top, rel), loose, { =>
+        classify_parts(top, rel)
+    })
+}
+
+/// Insert/upgrade the unit under `key`; `classify` runs
+/// only when the kind is actually needed (first sight,
+/// or a loose file upgrading a pak entry).
+priv fn Collector.add_keyed(
+    mut c: Collector,
+    move key: str,
+    loose: bool,
+    classify: || -> ContentKind,
+) {
+    match c.units.lookup(key) {
+        .Some((_, was_loose)) => {
+            if loose && !was_loose {
+                c.units.insert(move key, (classify(), true))
+            }
+        }
+        .None => c.units.insert(move key, (classify(), loose)),
+    }
+}
+
+priv fn Collector.note_loose(mut c: Collector, move dest: str, size: u64) {
+    c.loose_bytes += size
+    let is_largest = match c.largest_loose {
+        .Some((_, largest)) => size > largest,
+        .None => true,
+    }
+    if is_largest {
+        c.largest_loose = .Some((move dest, size))
+    }
+}
+
+/// Root files of `dir` (top level only, sorted):
+/// bookkeeping skipped; paks count as Data when
+/// `paks_as_data`, else skipped (loose source: paks are
+/// their own merge sources).
+priv fn Collector.add_root(
+    mut c: Collector,
+    dir: str,
+    paks_as_data: bool,
+) needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    // (path, name) pairs: a name may itself contain a
+    // backslash on Unix, so it is never re-derived from
+    // the joined path.
+    let files: Vec<(str, str)> = []
+    for entry in listing ?? [] {
+        if entry.name.is_empty() {
+            continue
+        }
+        let path = modforge_parse.util.join_path(dir, entry.name)
+        // Rust `Path::is_file` follows symlinks.
+        if modforge_parse.util.is_file_follow(path) {
+            files.push((path, entry.name.clone()))
+        }
+    }
+    files.sort()
+    for (file, name) in files {
+        if std.text.eq_ignore_ascii_case(name, "mod.manifest")
+            || std.text.eq_ignore_ascii_case(name, "mod.cfg")
+        {
+            continue
+        }
+        if modforge_parse.util.ends_with_ignore_case(name, ".pak") {
+            if paks_as_data {
+                c.add_pak(file, "Data")
+            }
+        } else {
+            c.note_loose(move name.clone(), file_size(file))
+            if !is_bookkeeping_root(name) {
+                c.add(name, true)
+            }
+        }
+    }
+}
+
+priv fn Collector.add_pak(
+    mut c: Collector,
+    pak: str,
+    top: str,
+) needs { std.sys.Fs } {
+    let size = file_size(pak)
+    c.pak_bytes += size
+    let is_largest = match c.largest_pak {
+        .Some((_, largest)) => size > largest,
+        .None => true,
+    }
+    if is_largest {
+        c.largest_pak = .Some((base_name(pak), size))
+    }
+    let entries = modforge_parse.pak.entry_index(pak) catch {
+        e => {
+            c.unreadable_paks += 1
+            c.warnings.push(
+                "pak ${pak} could not be read (${e.display()}); its entries are not counted in the content inventory",
+            )
+            return
+        }
+    }
+    for (name, _) in entries {
+        // entry_index already normalizes `\`; only pay
+        // the replace when one survived.
+        let inner = if name.contains("\\") {
+            name.replace("\\", "/")
+        } else {
+            name
+        }
+        if top == "Data" && modforge_parse.paths.is_stage_inner(inner) {
+            continue
+        }
+        c.add_parts(top, inner, false)
+    }
+}
+
+priv fn Collector.add_loose_tree(
+    mut c: Collector,
+    dir: str,
+    top: str,
+) needs { std.sys.Fs } {
+    c.add_loose_tree_paks(dir, top, true)
+}
+
+/// Loose tree walk; `expand_paks` false counts only the
+/// loose files (pak merge's loose source: the paks are
+/// their own sources, counting them here too would
+/// double-count every entry).
+priv fn Collector.add_loose_tree_paks(
+    mut c: Collector,
+    dir: str,
+    top: str,
+    expand_paks: bool,
+) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    modforge_parse.pak.collect_files(dir, mut files)
+    files.sort()
+    for file in files {
+        let rel = rel_of(file, dir) ?? continue
+        let rel = if rel.contains("\\") {
+            rel.replace("\\", "/")
+        } else {
+            rel
+        }
+        if top == "Data" && modforge_parse.paths.is_stage_inner(rel) {
+            continue
+        }
+        if modforge_parse.util.ends_with_ignore_case(rel, ".pak") {
+            if expand_paks {
+                c.add_pak(file, top)
+            }
+        } else {
+            c.note_loose(move "${top}/${rel}", file_size(file))
+            c.add_parts(top, rel, true)
+        }
+    }
+}
+
+/// Counts only: hash iteration order cannot leak into
+/// the result (per-kind totals, no ordering).
+priv fn Collector.finish(move c: Collector) -> ModInventory {
+    let counts = ModContentCounts {}
+    for key in c.units.keys_view() {
+        match c.units.lookup(key) {
+            .Some((kind, _)) => counts.add(kind),
+            .None => {},
+        }
+    }
+    ModInventory {
+        counts,
+        unreadable_paks: c.unreadable_paks,
+        warnings: move c.warnings,
+        pak_bytes: c.pak_bytes,
+        largest_pak: move c.largest_pak,
+        loose_bytes: c.loose_bytes,
+        largest_loose: move c.largest_loose,
+    }
+}
+
+/// Inventory of one pak's entries under `top` (`Data` for a
+/// mod Data pak): pak merge's per-source counts. An
+/// unreadable pak warns and counts as skipped, never silent.
+pub fn collect_pak_inventory(
+    pak: str,
+    top: str,
+) -> ModInventory needs { std.sys.Fs } {
+    let collector = Collector {}
+    collector.add_pak(pak, top)
+    collector.finish()
+}
+
+/// Inventory of loose files under `(dir, top)` roots.
+/// `Data` paks are excluded (they are separate sources in
+/// pak merge); paks under other tops (Localization) count
+/// their entries, as they ride along with the loose
+/// source. Bookkeeping root files excluded when `top`
+/// is empty. `Data/_stage` excluded as everywhere.
+pub fn collect_loose_inventory(
+    roots: Vec<(str, str)>,
+) -> ModInventory needs { std.sys.Fs } {
+    let collector = Collector {}
+    for (dir, top) in roots {
+        if top.is_empty() {
+            collector.add_root(dir, false)
+        } else {
+            collector.add_loose_tree_paks(dir, top, top != "Data")
+        }
+    }
+    collector.finish()
+}
+
+/// Inventory a mod folder, mirroring merge discovery:
+/// `Data/` and `Localization/` trees (loose recursive +
+/// pak entries), root loose files (top level only) and
+/// root paks (counted as Data). Case-variant `data/` /
+/// `localization/` dirs merge. `mod.manifest`, `mod.cfg`
+/// and `merge-provenance.txt` are bookkeeping, not
+/// content; `Data/_stage` is export staging, excluded.
+pub fn collect_mod_inventory(
+    mod_path: str,
+) -> ModInventory needs { std.sys.Fs } {
+    let collector = Collector {}
+    let folder = std.path.OsPath.from_str(mod_path)
+    for dir in modforge_parse.paths.child_dirs_ci(folder, "Data") {
+        collector.add_loose_tree(dir.to_str_lossy(), "Data")
+    }
+    for dir in modforge_parse.paths.child_dirs_ci(folder, "Localization") {
+        collector.add_loose_tree(dir.to_str_lossy(), "Localization")
+    }
+    // Root: top-level loose files + root paks as Data.
+    collector.add_root(mod_path, true)
+    collector.finish()
+}
+
+// ── Small path/stat helpers (str paths) ─────────────────
+
+/// Last `/`-separated component of an on-disk path
+/// (Rust `Path::file_name` under the port's slash-path
+/// convention; a backslash in a Unix file name stays).
+priv fn base_name(path: str) -> str {
+    let bytes: [u8] = path
+    let i = bytes.len()
+    while i > 0 {
+        if bytes[i - 1] == '/' {
+            return path[i..].clone()
+        }
+        i -= 1
+    }
+    path.clone()
+}
+
+
+/// `file` relative to `dir` (Rust `strip_prefix`), or
+/// `None` when it is not under `dir`.
+priv fn rel_of(file: str, dir: str) -> Option<str> {
+    if dir.is_empty() {
+        return .Some(file.clone())
+    }
+    let prefix = if dir.ends_with("/") { dir.clone() } else { "${dir}/" }
+    if file.starts_with(prefix) {
+        .Some(file[prefix.len()..].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> =
+        try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat
+}
+
+/// File size from metadata (following symlinks), 0 when
+/// it cannot be read — Rust `metadata().map_or(0, …)`.
+priv fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    match stat_follow(path) {
+        .Some(s) => s.len,
+        .None => 0,
+    }
+}

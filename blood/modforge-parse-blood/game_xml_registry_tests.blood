@@ -1,0 +1,101 @@
+/// Parity tests for the Blood port of the game-XML registry.
+/// `known_shape_tables_stay_sorted_for_binary_search` mirrors
+/// the registry part of the same-named test in
+/// `crates/modforge-parse/src/formats/tests.rs` in ModForge
+/// (the KNOWN_COMMANDS / SKALD_SECTIONS parts belong to the
+/// formats slice); the rest pin lookup and membership behavior
+/// the Rust code exercises through `game_xml_novel_shapes`.
+namespace modforge_parse.formats
+
+priv fn is_sorted(values: Vec<str>) -> bool {
+    for i in 1..values.len() {
+        if std.text.cmp(values[i - 1], values[i]) == .Greater {
+            return false
+        }
+    }
+    true
+}
+
+test "known_shape_tables_stay_sorted_for_binary_search" {
+    for i in 1..GAME_XML_REGISTRY.len() {
+        assert std.text.cmp(GAME_XML_REGISTRY[i - 1].root, GAME_XML_REGISTRY[i].root) != .Greater
+    }
+    for shape in GAME_XML_REGISTRY {
+        assert is_sorted(shape.children)
+        assert is_sorted(shape.rows)
+        // Every registry root must find itself.
+        let found = known_game_xml(shape.root)
+        assert found is .Some(hit) && hit.root == shape.root
+    }
+}
+
+test "registry counts" {
+    assert GAME_XML_REGISTRY.len() == 116
+    let children_total = 0u64
+    let rows_total = 0u64
+    let open_children = 0u64
+    let open_rows = 0u64
+    for shape in GAME_XML_REGISTRY {
+        children_total += shape.children.len()
+        rows_total += shape.rows.len()
+        if shape.children_open {
+            open_children += 1
+        }
+        if shape.rows_open {
+            open_rows += 1
+        }
+    }
+    assert children_total == 460
+    assert rows_total == 3182
+    assert open_children == 2
+    assert open_rows == 10
+}
+
+test "known_game_xml lookup" {
+    assert known_game_xml("NoSuchRoot") == .None
+    assert known_game_xml("") == .None
+    // Case-sensitive: roots are verbatim game tags.
+    assert known_game_xml("actionmaps") == .None
+    let action_maps = known_game_xml("ActionMaps")
+    assert action_maps is .Some(shape)
+        && shape.children == ["actionmap"]
+        && shape.rows == ["actionmap/action"]
+        && !shape.children_open
+        && !shape.rows_open
+    // First and last roots (binary-search edges).
+    assert known_game_xml("AIFactoryRegistration") is .Some(_)
+    assert known_game_xml("xs:schema") is .Some(_)
+}
+
+test "child and row membership" {
+    let shape = known_game_xml("CharacterDefinition")
+    assert shape is .Some(hit)
+        && hit.child_is_known("AttachmentList")
+        && hit.child_is_known("Model")
+        && !hit.child_is_known("Nope")
+        && hit.row_is_known("AttachmentList", "Attachment")
+        && hit.row_is_known("Modifiers", "Element")
+        && !hit.row_is_known("AttachmentList", "Element")
+        && !hit.row_is_known("Model", "Attachment")
+    // Empty shape: nothing is known.
+    let console = known_game_xml("Console")
+    assert console is .Some(hit)
+        && !hit.child_is_known("Anything")
+        && !hit.row_is_known("Anything", "AtAll")
+    // Open sets are not shape-checked: everything is known.
+    let actor_params = known_game_xml("ActorParams")
+    assert actor_params is .Some(hit)
+        && hit.children_open
+        && hit.rows_open
+        && hit.child_is_known("BrandNewSection")
+        && hit.row_is_known("BrandNewSection", "Whatever")
+    // Rows open but children closed (ControllerDef's 2,252
+    // fragment rows are capped in the audit signature).
+    let controller_def = known_game_xml("ControllerDef")
+    assert controller_def is .Some(hit)
+        && !hit.children_open
+        && hit.rows_open
+        && hit.child_is_known("FragmentDefs")
+        && !hit.child_is_known("Nope")
+        && hit.row_is_known("FragmentDefs", "ADLG_BrandNew")
+}

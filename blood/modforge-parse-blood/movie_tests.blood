@@ -1,0 +1,297 @@
+/// Parity tests for the Blood port of `movie.rs`,
+/// mirroring `crates/modforge-parse/src/movie/tests.rs`
+/// in ModForge: known-answer headers built field by
+/// field, corrupt shapes named, and fuzz-style
+/// truncation/flip sweeps that must never trap.
+namespace modforge_parse.movie
+
+priv fn gfx_body(
+    width_twips: u32,
+    height_twips: u32,
+    fps_8_8: u16,
+    frames: u16,
+) -> Vec<u8> {
+    // RECT: 5-bit field width, then xmin/xmax/ymin/ymax.
+    let field_bits: u64 = 17
+    let bits: Vec<bool> = []
+    push_bits(mut bits, field_bits.to_u32(), 5)
+    push_bits(mut bits, 0, field_bits)
+    push_bits(mut bits, width_twips, field_bits)
+    push_bits(mut bits, 0, field_bits)
+    push_bits(mut bits, height_twips, field_bits)
+    while bits.len() % 8 != 0 {
+        bits.push(false)
+    }
+    let body: Vec<u8> = []
+    let i: u64 = 0
+    while i < bits.len() {
+        let byte: u8 = 0
+        for j in 0..8 {
+            byte = (byte << 1) | if bits[i + j] { 1 } else { 0 }
+        }
+        body.push(byte)
+        i += 8
+    }
+    push_u16le(mut body, fps_8_8)
+    push_u16le(mut body, frames)
+    body
+}
+
+priv fn push_bits(mut bits: Vec<bool>, value: u32, count: u64) {
+    let i = count
+    while i > 0 {
+        i -= 1
+        bits.push((value >> i.to_u32()) & 1 == 1)
+    }
+}
+
+priv fn push_u16le(mut out: Vec<u8>, value: u16) {
+    out.push((value & 0xFF).to_u8())
+    out.push((value >> 8).to_u8())
+}
+
+priv fn push_u32le(mut out: Vec<u8>, value: u32) {
+    for shift in [0u32, 8, 16, 24] {
+        out.push(((value >> shift) & 0xFF).to_u8())
+    }
+}
+
+priv fn gfx_file(sig: [u8], version: u8, body: [u8], declared: u32) -> Vec<u8> {
+    let file: Vec<u8> = []
+    for b in sig {
+        file.push(b)
+    }
+    file.push(version)
+    push_u32le(mut file, declared)
+    for b in body {
+        file.push(b)
+    }
+    file
+}
+
+priv fn must_meta(name: str, bytes: [u8], total_size: u64) -> MovieMeta {
+    let meta = movie_metadata(name, bytes, total_size)
+    assert meta.is_some()
+    meta ?? MovieMeta { kind: .Gfx }
+}
+
+priv fn any_contains(lines: [str], needle: str) -> bool {
+    for line in lines {
+        if line.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+test "gfx uncompressed known answer" {
+    let body = gfx_body(38400, 21600, 30 << 8, 90)
+    let file = gfx_file(b"GFX", 10, body, (8 + body.len()).to_u32())
+    let meta = must_meta("Libs/UI/hud.gfx", file, file.len())
+    assert meta.kind == .Gfx
+    assert meta.problems.is_empty()
+    assert meta.lines[0].contains("Scaleform GFX")
+    assert meta.lines[0].contains("version 10")
+    assert any_contains(meta.lines, "1920×1080")
+    assert any_contains(meta.lines, "30 fps")
+    assert any_contains(meta.lines, "90 frame")
+    assert any_contains(meta.lines, "duration 3.00 s")
+}
+
+test "gfx compressed inflates header only" {
+    let body = gfx_body(16000, 9000, 24 << 8, 1)
+    let plain: Vec<u8> = []
+    for b in body {
+        plain.push(b)
+    }
+    // A long tail proves only the head is needed.
+    for _ in 0..100000 {
+        plain.push(0)
+    }
+    let compressed = std.compress.deflate.deflate_zlib_level(plain, 1)
+    let declared = (8 + body.len() + 100000).to_u32()
+    let file = gfx_file(b"CFX", 10, compressed, declared)
+    let prefix_len = if file.len() < 64 { file.len() } else { 64 }
+    let meta = must_meta("hud.GFX", file[..prefix_len], file.len())
+    assert meta.problems.is_empty()
+    assert any_contains(meta.lines, "800×450")
+    assert any_contains(meta.lines, "uncompressed length")
+}
+
+test "gfx corrupt shapes are named" {
+    let cases: Vec<(Vec<u8>, str)> = []
+    cases.push((bytes_of(b"NOPE...."), "not GFX/CFX"))
+    cases.push((bytes_of(b"GFX"), "truncated header"))
+    cases.push((gfx_file(b"ZWS", 13, filled(16, 0), 24), "LZMA"))
+    cases.push((
+        gfx_file(b"FWS", 10, gfx_body(2000, 2000, 256, 1), 999),
+        "plain SWF signature",
+    ))
+    cases.push((
+        gfx_file(b"GFX", 10, gfx_body(2000, 2000, 256, 1), 999),
+        "declared length",
+    ))
+    cases.push((
+        gfx_file(b"CFX", 10, b"not zlib at all........", 100),
+        "does not inflate",
+    ))
+    cases.push((gfx_file(b"GFX", 10, filled(1, 0), 9), "field width 0"))
+    cases.push((
+        gfx_file(b"GFX", 10, bytes_of(b"\xf8"), 9),
+        "stage rectangle runs past",
+    ))
+    for (file, needle) in cases {
+        let meta = must_meta("x.gfx", file, file.len())
+        assert any_contains(meta.problems, needle)
+    }
+    assert movie_metadata("x.dds", b"GFX.....", 8).is_none()
+    assert is_movie_file("a/b.BK2") && is_movie_file("a.gfx")
+        && !is_movie_file("a.gfx.bak")
+}
+
+priv fn bytes_of(bytes: [u8]) -> Vec<u8> {
+    bytes.to_vec()
+}
+
+priv fn filled(n: u64, value: u8) -> Vec<u8> {
+    Vec.filled<u8>(n, value)
+}
+
+priv fn bk2_file() -> Vec<u8> {
+    let frames: u32 = 240
+    let tracks: u32 = 2
+    let total = 44 + tracks * 12 + (frames + 1) * 4 + 5000
+    let file: Vec<u8> = []
+    for b in b"KB2j" {
+        file.push(b)
+    }
+    push_u32le(mut file, total - 8)
+    push_u32le(mut file, frames)
+    push_u32le(mut file, 4096)
+    push_u32le(mut file, frames)
+    push_u32le(mut file, 1920)
+    push_u32le(mut file, 1080)
+    push_u32le(mut file, 30000)
+    push_u32le(mut file, 1001)
+    push_u32le(mut file, 1 << 20)
+    push_u32le(mut file, tracks)
+    // Descriptor arrays, grouped: (unknown, channels),
+    // (rate, flags), id.
+    for channels in [2u16, 1] {
+        push_u16le(mut file, 0)
+        push_u16le(mut file, channels)
+    }
+    push_u16le(mut file, 48000)
+    push_u16le(mut file, (1 << 13) | (1 << 12))
+    push_u16le(mut file, 22050)
+    push_u16le(mut file, 0)
+    for id in [1u32, 2] {
+        push_u32le(mut file, id)
+    }
+    while file.len() < total.to_u64() {
+        file.push(0)
+    }
+    file
+}
+
+test "bk2 known answer" {
+    let file = bk2_file()
+    let meta = must_meta("Video/intro.bk2", file, file.len())
+    assert meta.kind == .Bk2
+    assert meta.problems.is_empty()
+    let joined = std.text.join(meta.lines, "\n")
+    assert joined.contains("revision j")
+    assert joined.contains("1920×1080")
+    assert joined.contains("alpha plane")
+    assert joined.contains("240 frame(s)")
+    assert joined.contains("duration 8.01 s")
+    assert joined.contains("48000 Hz stereo Bink Audio DCT")
+    assert joined.contains("22050 Hz mono Bink Audio FFT")
+    // Prefix-only read (validate) agrees on the header.
+    let prefix = must_meta("intro.bk2", file[..4096], file.len())
+    assert prefix == meta
+}
+
+test "bk2 corrupt shapes are named" {
+    let good = bk2_file()
+    let cases: Vec<(Vec<u8>, u64, str)> = []
+    cases.push((bytes_of(b"NOPE"), 4, "not KB2"))
+    cases.push((good[..20].to_vec(), 20, "truncated header"))
+    cases.push((good.clone(), good.len() + 10, "declared length"))
+    let bad_revision = good.clone()
+    bad_revision[3] = 'z'
+    cases.push((bad_revision, good.len(), "unknown Bink 2 revision"))
+    let bad_dims = good.clone()
+    put_u32le(mut bad_dims, 20, 0)
+    cases.push((bad_dims, good.len(), "dimensions 0×1080"))
+    let bad_fps = good.clone()
+    put_u32le(mut bad_fps, 32, 0)
+    cases.push((bad_fps, good.len(), "frame rate"))
+    let bad_tracks = good.clone()
+    put_u32le(mut bad_tracks, 40, 999)
+    cases.push((bad_tracks, good.len(), "audio track count 999"))
+    let bad_frames = good.clone()
+    put_u32le(mut bad_frames, 8, 4294967295)
+    cases.push((bad_frames, good.len(), "frame index"))
+    for (file, total, needle) in cases {
+        let meta = must_meta("x.bk2", file, total)
+        assert any_contains(meta.problems, needle)
+    }
+}
+
+priv fn put_u32le(mut out: Vec<u8>, offset: u64, value: u32) {
+    for i in 0..4 {
+        out[offset + i] = ((value >> (i * 8).to_u32()) & 0xFF).to_u8()
+    }
+}
+
+test "movie headers never trap on truncation or flips" {
+    let body = gfx_body(38400, 21600, 30 << 8, 90)
+    let gfx = gfx_file(b"GFX", 10, body, (8 + body.len()).to_u32())
+    let bk2 = bk2_file()
+    assert_sweep("x.gfx", gfx)
+    assert_sweep("x.bk2", bk2)
+}
+
+priv fn assert_sweep(name: str, file: [u8]) {
+    let trunc_max = if file.len() < 300 { file.len() } else { 300 }
+    for len in 0..=trunc_max {
+        let _ = movie_metadata(name, file[..len], len)
+        let _ = movie_metadata(name, file[..len], file.len())
+    }
+    // Every header byte flipped to extremes.
+    let flip_max = if file.len() < 64 { file.len() } else { 64 }
+    for i in 0..flip_max {
+        for value in [0u8, 255, 128] {
+            let mutated = file.to_vec()
+            mutated[i] = value
+            let _ = movie_metadata(name, mutated, mutated.len())
+        }
+    }
+    // Seeded garbage with a movie name (wrapping u32 LCG,
+    // widened to u64 so Blood's checked arithmetic agrees).
+    let state: u64 = 0x12345678
+    for _ in 0..200 {
+        let garbage: Vec<u8> = []
+        for _ in 0..128 {
+            state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
+            garbage.push((state >> 24).to_u8())
+        }
+        let _ = movie_metadata(name, garbage, garbage.len())
+    }
+}
+
+test "float formatting matches rust display" {
+    // Fractional stage (twips not a multiple of 20) and
+    // fractional 8.8 frame rate print Rust-style.
+    let body = gfx_body(2001, 1000, 256 + 128, 3)
+    let file = gfx_file(b"GFX", 10, body, (8 + body.len()).to_u32())
+    let meta = must_meta("x.gfx", file, file.len())
+    assert any_contains(meta.lines, "stage 100.05×50 px")
+    assert any_contains(meta.lines, "1.5 fps · 3 frame(s)")
+    // Bink fps is a rational: shortest round-trip form.
+    let bk2 = bk2_file()
+    let meta2 = must_meta("x.bk2", bk2, bk2.len())
+    assert any_contains(meta2.lines, "29.97002997002997 fps (30000/1001)")
+    assert any_contains(meta2.lines, "largest frame 4.0 KiB")
+}

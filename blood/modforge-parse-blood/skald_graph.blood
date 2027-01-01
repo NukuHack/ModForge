@@ -1,0 +1,396 @@
+/// Read-only quest/dialog graph extraction from a Skald
+/// `<Database><Skald>` document, for the Files-detail
+/// graph view. Ported from
+/// `crates/modforge-parse/src/formats/skald_graph.rs` in
+/// ModForge (Rust). Honest by construction: no real Skald
+/// node/edge corpus is available here, so nodes are the
+/// entries plus identified elements under the known
+/// graph sections (`Nodes`/`Elements`/`Dialogue`), and an
+/// edge exists only where a reference-shaped attribute
+/// (`from`/`to`/`source`/`target`/`next`/`parent`/…)
+/// actually names another node's identity in the same
+/// entry. Unknown shapes degrade to entry nodes with no
+/// fabricated edges. Nothing here edits the document:
+/// nodes carry child-index paths so the GUI's safe field
+/// edits land in the same DOM the raw Form/Text section
+/// serializes (trivia included).
+namespace modforge_parse.formats.skald_graph
+
+/// Sections whose identified descendants are graph nodes.
+priv const NODE_SECTIONS: [str; 3] = ["Nodes", "Elements", "Dialogue"]
+/// Sections scanned for edge-carrier elements even when
+/// they carry no node identity of their own.
+priv const EDGE_SECTIONS: [str; 5] = [
+    "EdgeVertices",
+    "Ports",
+    "Nodes",
+    "Elements",
+    "Dialogue",
+]
+/// Attribute names treated as node references. A value
+/// only becomes an edge when it matches a node identity
+/// in the same entry — the name alone invents nothing.
+priv const REF_ATTRS: [str; 15] = [
+    "from",
+    "to",
+    "source",
+    "target",
+    "src",
+    "dst",
+    "next",
+    "parent",
+    "child",
+    "node",
+    "nodeId",
+    "targetNode",
+    "sourceNode",
+    "fromNode",
+    "toNode",
+]
+/// The from-shaped subset of `REF_ATTRS`: these name the
+/// edge source instead of creating an edge themselves.
+/// Later names in this list override earlier ones, as in
+/// the Rust original.
+priv const FROM_ATTRS: [str; 6] = [
+    "from",
+    "source",
+    "src",
+    "fromNode",
+    "sourceNode",
+    "parent",
+]
+priv const IDENTITY_ATTRS: [str; 6] = ["id", "Id", "guid", "Guid", "name", "Name"]
+
+@derive(Eq, Show)
+pub struct SkaldGraphNode {
+    /// Child-index path from the document root.
+    pub path: Vec<u64> = [],
+    /// Entry (Quest/Dialog/…) this node belongs to.
+    pub entry: u64 = 0,
+    pub label: str = "",
+    /// Element tag (`Quest`, `Node`, …).
+    pub kind: str = "",
+    /// Section the node was found under (entry tag for
+    /// the entry node itself).
+    pub section: str = "",
+    /// Identity other nodes can reference, when present.
+    pub id: Option<str> = .None,
+    /// Layout column: entry 0, its graph nodes 1.
+    pub layer: u64 = 0,
+    /// Layout row within the whole graph (stable order).
+    pub row: u64 = 0,
+}
+
+@derive(Eq, Show)
+pub struct SkaldGraphEdge {
+    pub from: u64 = 0,
+    pub to: u64 = 0,
+    /// Attribute that spelled the reference.
+    pub via: str = "",
+}
+
+@derive(Eq, Show)
+pub struct SkaldGraph {
+    pub nodes: Vec<SkaldGraphNode> = [],
+    pub edges: Vec<SkaldGraphEdge> = [],
+    /// Nodes in the document before the display cap.
+    pub total_nodes: u64 = 0,
+    pub warnings: Vec<str> = [],
+}
+
+priv fn identity(node: modforge_parse.xml.XmlNode) -> Option<str> {
+    // The first identity attribute present wins, even when
+    // blank: a whitespace `id` does not fall through to a
+    // usable `name` (the Rust `find_map(..).filter(..)`).
+    for attr in IDENTITY_ATTRS {
+        if node.attr(attr) is .Some(value) {
+            if value.trim().is_empty() {
+                return .None
+            }
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+priv fn label_of(node: modforge_parse.xml.XmlNode) -> str {
+    identity(node) ?? node.tag.clone()
+}
+
+
+/// First node index registered under `id`, if any.
+/// Duplicate identities keep the first registration.
+priv fn lookup(by_id: Vec<(str, u64)>, id: str) -> Option<u64> {
+    for (seen, index) in by_id {
+        if seen == id {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+/// Extract the graph from a `<Database>` root holding a
+/// `<Skald>` child, keeping at most `limit` nodes (edges
+/// only between kept nodes; counts/warnings cover the
+/// whole document). `.None` for any other root.
+pub fn skald_graph(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> Option<SkaldGraph> {
+    if root.tag != "Database" {
+        return .None
+    }
+    let skald_index: Option<u64> = .None
+    for i in 0..root.children.len() {
+        if root.children[i].tag == "Skald" {
+            skald_index = .Some(i)
+            break
+        }
+    }
+    let skald_index = skald_index ?? return .None
+    let skald = root.children[skald_index]
+    let nodes: Vec<SkaldGraphNode> = []
+    let edges: Vec<SkaldGraphEdge> = []
+    let warnings: Vec<str> = []
+    let total_nodes: u64 = 0
+    let row: u64 = 0
+    for entry_index in 0..skald.children.len() {
+        let entry = skald.children[entry_index]
+        total_nodes += 1
+        let entry_node = nodes.len()
+        if nodes.len() < limit {
+            nodes.push(SkaldGraphNode {
+                path: [skald_index, entry_index],
+                entry: entry_index,
+                label: label_of(entry),
+                kind: entry.tag.clone(),
+                section: entry.tag.clone(),
+                id: identity(entry),
+                layer: 0,
+                row: row,
+            })
+        }
+        row += 1
+        // Identified descendants of graph sections, in
+        // document order; nested identified elements (a
+        // node inside a node) count too, depth-capped so a
+        // pathological tree cannot blow the stack here.
+        let entry_nodes: Vec<u64> = []
+        for section_index in 0..entry.children.len() {
+            let section = entry.children[section_index]
+            if !modforge_parse.util.contains_str(NODE_SECTIONS, section.tag) {
+                continue
+            }
+            collect_nodes(
+                section,
+                [skald_index, entry_index, section_index],
+                section.tag,
+                entry_index,
+                0,
+                mut nodes,
+                mut entry_nodes,
+                mut total_nodes,
+                mut row,
+                limit,
+            )
+        }
+        // Identity map for this entry only: ids repeat
+        // across quests/dialogs, and a cross-entry match
+        // would fabricate an edge the file never spelled.
+        let by_id: Vec<(str, u64)> = []
+        if entry_node < nodes.len() && nodes[entry_node].id is .Some(id) {
+            by_id.push((id.clone(), entry_node))
+        }
+        for index in entry_nodes {
+            if nodes[index].id is .Some(id) {
+                if lookup(by_id, id) is .Some(_) {
+                    let warning =
+                        "${entry.tag} ${label_of(entry)}: duplicate node identity \"${id}\" (edges use the first)"
+                    if warnings.len() < 20 && !warnings.contains(warning) {
+                        warnings.push(warning)
+                    }
+                } else {
+                    by_id.push((id.clone(), index))
+                }
+            }
+        }
+        // Edges: reference attributes on node elements and
+        // on edge-section carriers. The carrier's own node
+        // (or the entry, for a carrier with no identity)
+        // is the source unless a from-shaped attribute
+        // names one. Carriers are visited in the Rust
+        // original's order — entry first, then edge
+        // sections in document order, depth-first — and
+        // processed as visited, so no carrier list (and no
+        // cloned subtrees) is needed.
+        if entry_node < nodes.len() {
+            process_carrier(entry, .Some(entry_node), by_id, mut edges)
+        }
+        for section_index in 0..entry.children.len() {
+            let section = entry.children[section_index]
+            if !modforge_parse.util.contains_str(EDGE_SECTIONS, section.tag) {
+                continue
+            }
+            collect_carriers(
+                section,
+                [skald_index, entry_index, section_index],
+                0,
+                nodes,
+                by_id,
+                mut edges,
+            )
+        }
+    }
+    if skald.children.is_empty() {
+        warnings.push("Skald database has no entries")
+    }
+    .Some(SkaldGraph {
+        nodes: nodes,
+        edges: edges,
+        total_nodes: total_nodes,
+        warnings: warnings,
+    })
+}
+
+priv fn collect_nodes(
+    section: modforge_parse.xml.XmlNode,
+    path: Vec<u64>,
+    section_tag: str,
+    entry: u64,
+    depth: u64,
+    mut nodes: Vec<SkaldGraphNode>,
+    mut entry_nodes: Vec<u64>,
+    mut total_nodes: u64,
+    mut row: u64,
+    limit: u64,
+) {
+    if depth > 16 {
+        return
+    }
+    for index in 0..section.children.len() {
+        let child = section.children[index]
+        let child_path = path.clone()
+        child_path.push(index)
+        if identity(child) is .Some(_) {
+            total_nodes += 1
+            if nodes.len() < limit {
+                entry_nodes.push(nodes.len())
+                nodes.push(SkaldGraphNode {
+                    path: child_path.clone(),
+                    entry: entry,
+                    label: label_of(child),
+                    kind: child.tag.clone(),
+                    section: section_tag.clone(),
+                    id: identity(child),
+                    layer: 1,
+                    row: row,
+                })
+            }
+            row += 1
+        }
+        collect_nodes(
+            child,
+            child_path,
+            section_tag,
+            entry,
+            depth + 1,
+            mut nodes,
+            mut entry_nodes,
+            mut total_nodes,
+            mut row,
+            limit,
+        )
+    }
+}
+
+/// Visit edge-section descendants depth-first; every
+/// element carrying a reference attribute is a carrier
+/// whose own graph node (matched by child-index path,
+/// when it was kept under the cap) is its default source.
+priv fn collect_carriers(
+    section: modforge_parse.xml.XmlNode,
+    path: Vec<u64>,
+    depth: u64,
+    nodes: Vec<SkaldGraphNode>,
+    by_id: Vec<(str, u64)>,
+    mut edges: Vec<SkaldGraphEdge>,
+) {
+    if depth > 16 {
+        return
+    }
+    for index in 0..section.children.len() {
+        let child = section.children[index]
+        let child_path = path.clone()
+        child_path.push(index)
+        let own: Option<u64> = .None
+        for i in 0..nodes.len() {
+            if nodes[i].path == child_path {
+                own = .Some(i)
+                break
+            }
+        }
+        let carries_ref = for attr in REF_ATTRS {
+            if child.attr(attr) is .Some(_) {
+                break true
+            }
+        } else {
+            false
+        }
+        if carries_ref {
+            process_carrier(child, own, by_id, mut edges)
+        }
+        collect_carriers(
+            child,
+            child_path,
+            depth + 1,
+            nodes,
+            by_id,
+            mut edges,
+        )
+    }
+}
+
+/// Turn one carrier's reference attributes into edges.
+/// From-shaped attributes (re)name the source; every
+/// other reference attribute naming a node in this entry
+/// adds a deduplicated edge, never a self-edge.
+priv fn process_carrier(
+    carrier: modforge_parse.xml.XmlNode,
+    own: Option<u64>,
+    by_id: Vec<(str, u64)>,
+    mut edges: Vec<SkaldGraphEdge>,
+) {
+    let from = own
+    for attr in FROM_ATTRS {
+        if carrier.attr(attr) is .Some(value)
+            && lookup(by_id, value) is .Some(index)
+        {
+            from = .Some(index)
+        }
+    }
+    let from = from ?? return
+    for attr in REF_ATTRS {
+        if modforge_parse.util.contains_str(FROM_ATTRS, attr) {
+            continue
+        }
+        if carrier.attr(attr) is .Some(value)
+            && lookup(by_id, value) is .Some(to)
+            && to != from
+        {
+            let duplicate = for edge in edges {
+                if edge.from == from && edge.to == to && edge.via == attr {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !duplicate {
+                edges.push(SkaldGraphEdge {
+                    from: from,
+                    to: to,
+                    via: attr.clone(),
+                })
+            }
+        }
+    }
+}

@@ -1,0 +1,1138 @@
+/// Animation JSON tables, character definitions, generic
+/// game XML and Skald databases, ported from
+/// `crates/modforge-parse/src/formats.rs` in ModForge
+/// (Rust). See `formats.blood` for the trivia backing design;
+/// `AnimJson` uses the real `json_trivia` backing (stage
+/// 5), whose `render` takes `mut`, so `AnimJson.serialize`
+/// takes a `mut` receiver where Rust used interior
+/// mutability behind `&self`.
+namespace modforge_parse.formats
+
+// ── Animation JSON tables ─────────────────────────────────────────────────
+
+/// `Animations/*.json`: `{ "entries": [ … ] }` —
+/// compression presets and DBA tables. Entries carry
+/// `name` or `path`, a `condition` tree
+/// (`and`/`or`/`not`/`inFolder`/`nameContains`/
+/// `pathContains`) and optional `settings`. The document
+/// is kept as JSON values (game JSON tolerates trailing
+/// commas, which the lenient parser handles).
+pub struct AnimJson {
+    pub entries: Vec<std.json.Value> = [],
+    pub extra: Vec<(str, std.json.Value)> = [],
+    backing: Option<modforge_parse.json_trivia.JsonTrivia> = .None,
+}
+
+/// Rust `PartialEq for AnimJson`: extra top-level keys are
+/// an object, so order is not semantic (the raw tree keeps
+/// authored order).
+impl std.Eq for AnimJson {
+    fn eq(a: Self, b: Self) -> bool {
+        if a.entries.len() != b.entries.len() || a.extra.len() != b.extra.len() {
+            return false
+        }
+        for i in 0..a.entries.len() {
+            if !modforge_parse.json_trivia.value_eq(a.entries[i], b.entries[i]) {
+                return false
+            }
+        }
+        for (key, value) in a.extra {
+            let found = false
+            for (other_key, other_value) in b.extra {
+                if other_key == key &&
+                    modforge_parse.json_trivia.value_eq(value, other_value) {
+                    found = true
+                }
+            }
+            if !found {
+                return false
+            }
+        }
+        true
+    }
+}
+
+/// Parse with a raw-token backing (stage 5): ordered
+/// keys, trailing commas, number/string spelling and
+/// unknown keys survive an edited serialize. Duplicate
+/// keys and other shapes the raw tree refuses fall back
+/// to the lenient model + canonical serialize. `.None`
+/// exactly where the lenient parse or the entries shape
+/// declines.
+pub fn AnimJson.parse(bytes: [u8]) -> Option<AnimJson> {
+    let value = parse_json_lenient(bytes) ?? return .None
+    let doc = AnimJson.from_value(value) ?? return .None
+    doc.backing = modforge_parse.json_trivia.JsonTrivia.parse_bytes(bytes, move value)
+    .Some(doc)
+}
+
+pub fn AnimJson.parse_str(text: str) -> Option<AnimJson> {
+    let bytes: [u8] = text
+    let value = parse_json_lenient(bytes) ?? return .None
+    let doc = AnimJson.from_value(value) ?? return .None
+    doc.backing = modforge_parse.json_trivia.JsonTrivia.parse_str(text, move value)
+    .Some(doc)
+}
+
+/// Serde-object semantics: duplicate keys keep the last,
+/// member iteration is key-sorted (serde_json's default
+/// `Map` is a `BTreeMap`).
+pub fn AnimJson.from_value(value: std.json.Value) -> Option<AnimJson> {
+    let pairs = json_object_pairs(value) ?? return .None
+    let entries_value = json_pairs_get(pairs, "entries") ?? return .None
+    let entries: Vec<std.json.Value> = []
+    match entries_value {
+        .List { items } => {
+            for i in 0..items.len() {
+                entries.push(items[i].clone())
+            }
+        },
+        _ => return .None,
+    }
+    let extra: Vec<(str, std.json.Value)> = []
+    for (key, member) in pairs {
+        if key != "entries" {
+            extra.push((key.clone(), member.clone()))
+        }
+    }
+    .Some(AnimJson { entries, extra, backing: .None })
+}
+
+pub fn AnimJson.preserves_trivia(doc: AnimJson) -> bool {
+    doc.backing is .Some(_)
+}
+
+/// The model as one JSON value (`entries` + extra
+/// top-level keys; object key order is the serde map's,
+/// the raw tree keeps the authored order).
+pub fn AnimJson.to_value(doc: AnimJson) -> std.json.Value {
+    let entry_items = std.buf.new<std.json.Value>()
+    for entry in doc.entries {
+        entry_items.push(entry.clone())
+    }
+    let keys = std.buf.new<str>()
+    keys.push("entries")
+    let values = std.buf.new<std.json.Value>()
+    values.push(.List { items: entry_items })
+    for (key, value) in doc.extra {
+        keys.push(key.clone())
+        values.push(value.clone())
+    }
+    .Object { keys, values }
+}
+
+pub fn AnimJson.serialize(mut doc: AnimJson) -> str {
+    serialize_with(move doc.trivia_render(), doc.serialize_canonical())
+}
+
+priv fn AnimJson.serialize_canonical(doc: AnimJson) -> str {
+    let out = json_pretty(doc.to_value())
+    out.push("\n")
+    out
+}
+
+pub fn AnimJson.serialize_bytes(mut doc: AnimJson) -> Vec<u8> {
+    serialize_bytes_with(move doc.trivia_render(), doc.serialize())
+}
+
+priv fn AnimJson.trivia_render(mut doc: AnimJson) -> Option<(str, Vec<u8>)> {
+    let backing = move doc.backing
+    doc.backing = .None
+    let trivia = match move backing {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    // JsonTrivia.render diff-syncs and verifies by
+    // reparse itself (the Rust closure is folded in).
+    let rendered = trivia.render(doc.to_value())
+    doc.backing = .Some(trivia)
+    rendered
+}
+
+/// Entry count from a borrowed JSON value: scan counting
+/// cloned every entry and extra value just to count.
+/// `.None` exactly where `from_value` declines.
+pub fn AnimJson.entry_count_in_value(value: std.json.Value) -> Option<u64> {
+    let pairs = json_object_pairs(value) ?? return .None
+    let entries_value = json_pairs_get(pairs, "entries") ?? return .None
+    match entries_value {
+        .List { items } => .Some(items.len()),
+        _ => .None,
+    }
+}
+
+pub fn AnimJson.novel_shapes(doc: AnimJson) -> Vec<str> {
+    let out = modforge_parse.util.ShapeSet.new()
+    for (key, _) in doc.extra {
+        out.add_quoted("top-level key {}", key)
+    }
+    for entry in doc.entries {
+        let pairs = match json_object_pairs(entry) {
+            .Some(pairs) => pairs,
+            .None => {
+                out.add_const("entry is not an object")
+                continue
+            },
+        }
+        for (key, _) in pairs {
+            if key != "condition" && key != "name" && key != "path" &&
+                key != "settings" {
+                out.add_quoted("entry key {}", key)
+            }
+        }
+        if json_pairs_get(pairs, "condition") is .Some(condition) {
+            novel_condition(condition, mut out)
+        }
+    }
+    out.finish()
+}
+
+priv fn novel_condition(
+    value: std.json.Value,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    let pairs = match json_object_pairs(value) {
+        .Some(pairs) => pairs,
+        .None => {
+            out.add_const("condition is not an object")
+            return
+        },
+    }
+    for (key, inner) in pairs {
+        match key {
+            "and" | "or" => {
+                if json_object_pairs(inner) is .Some(inner_pairs) {
+                    if json_pairs_get(inner_pairs, "conditions") is
+                        .Some(.List { items }) {
+                        for i in 0..items.len() {
+                            novel_condition(items[i], mut out)
+                        }
+                    }
+                }
+            },
+            "not" => novel_condition(inner, mut out),
+            "inFolder" | "nameContains" | "pathContains" | "hasTags" => {},
+            _ => out.add_quoted("condition operator {}", key),
+        }
+    }
+}
+
+/// Object members with serde semantics: duplicate keys
+/// keep the last occurrence, pairs sorted by key.
+/// `.None` for a non-object.
+priv fn json_object_pairs(
+    value: std.json.Value,
+) -> Option<Vec<(str, std.json.Value)>> {
+    match value {
+        .Object { keys, values } => {
+            let pairs: Vec<(str, std.json.Value)> = []
+            for i in 0..keys.len() {
+                let replaced = false
+                for j in 0..pairs.len() {
+                    if pairs[j].0 == keys[i] {
+                        pairs[j] = (keys[i].clone(), values[i].clone())
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    pairs.push((keys[i].clone(), values[i].clone()))
+                }
+            }
+            // Insertion sort by key (member counts are
+            // small; serde's BTreeMap order is the contract).
+            for i in 1..pairs.len() {
+                let j = i
+                loop {
+                    if j == 0 || pairs[j - 1].0 <= pairs[j].0 {
+                        break
+                    }
+                    let tmp = pairs[j - 1].clone()
+                    pairs[j - 1] = pairs[j].clone()
+                    pairs[j] = tmp
+                    j -= 1
+                }
+            }
+            .Some(pairs)
+        },
+        _ => .None,
+    }
+}
+
+priv fn json_pairs_get(
+    pairs: Vec<(str, std.json.Value)>,
+    key: str,
+) -> Option<std.json.Value> {
+    for (name, value) in pairs {
+        if name == key {
+            return .Some(value.clone())
+        }
+    }
+    .None
+}
+
+/// `serde_json::to_string_pretty`: 2-space indent, object
+/// keys sorted (BTreeMap), serde string escaping. Number
+/// spelling is normalized the way serde prints its
+/// `Number`: integers exact, floats shortest-round-trip
+/// with a trailing `.0` for integral values. (Blood's
+/// `Value` keeps the authored spelling; the canonical
+/// serializer is the one place spelling is not kept, in
+/// Rust too.)
+priv fn json_pretty(value: std.json.Value) -> str {
+    let out = ""
+    json_pretty_into(value, 0, mut out)
+    out
+}
+
+priv fn json_pretty_into(value: std.json.Value, depth: u64, mut out: str) {
+    match value {
+        .Null => out.push("null"),
+        .Bool { value: b } => out.push(if b { "true" } else { "false" }),
+        .Number { value: number } => out.push(json_number_canonical(number.text)),
+        .Str { value: s } => json_escape_into(s, mut out),
+        .List { items } => {
+            if items.len() == 0 {
+                out.push("[]")
+                return
+            }
+            out.push("[\n")
+            for i in 0..items.len() {
+                json_indent(depth + 1, mut out)
+                json_pretty_into(items[i], depth + 1, mut out)
+                if i + 1 < items.len() {
+                    out.push(",")
+                }
+                out.push("\n")
+            }
+            json_indent(depth, mut out)
+            out.push("]")
+        },
+        .Object { .. } => {
+            let pairs = json_object_pairs(value) ?? []
+            if pairs.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{\n")
+            for i in 0..pairs.len() {
+                json_indent(depth + 1, mut out)
+                json_escape_into(pairs[i].0, mut out)
+                out.push(": ")
+                json_pretty_into(pairs[i].1, depth + 1, mut out)
+                if i + 1 < pairs.len() {
+                    out.push(",")
+                }
+                out.push("\n")
+            }
+            json_indent(depth, mut out)
+            out.push("}")
+        },
+    }
+}
+
+priv fn json_indent(depth: u64, mut out: str) {
+    for _ in 0..depth {
+        out.push("  ")
+    }
+}
+
+priv fn json_escape_into(s: str, mut out: str) {
+    out.push("\"")
+    let bytes: [u8] = s
+    let i: u64 = 0
+    loop {
+        if i >= bytes.len() {
+            break
+        }
+        let b = bytes[i]
+        match b {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            0x08 => out.push("\\b"),
+            0x0C => out.push("\\f"),
+            _ => {
+                if b < 0x20 {
+                    out.push("\\u00")
+                    out.push(hex_digit(b / 16))
+                    out.push(hex_digit(b % 16))
+                } else {
+                    let width = utf8_width(b)
+                    out.push(s[i..i + width])
+                    i += width
+                    continue
+                }
+            },
+        }
+        i += 1
+    }
+    out.push("\"")
+}
+
+priv fn hex_digit(nibble: u8) -> str {
+    match nibble {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+priv fn utf8_width(first: u8) -> u64 {
+    if first < 0x80 {
+        1
+    } else if first < 0xE0 {
+        2
+    } else if first < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+priv fn json_number_canonical(text: str) -> str {
+    let as_i64: Option<i64> = try std.text.parse_i64(text)
+    if as_i64 is .Some(n) {
+        return "${n}"
+    }
+    let as_u64: Option<u64> = try std.text.parse_u64(text)
+    if as_u64 is .Some(n) {
+        return "${n}"
+    }
+    let as_f64: Option<f64> = try std.num.parse_f64(text)
+    match as_f64 {
+        .Some(n) => {
+            // serde prints integral floats with `.0`
+            // (ryu); Blood's Show may omit it.
+            let shown = "${n}"
+            if shown.contains(".") || shown.contains("e") || shown.contains("E") {
+                shown
+            } else {
+                "${shown}.0"
+            }
+        },
+        .None => text.clone(),
+    }
+}
+
+// ── Character definitions ─────────────────────────────────────────────────
+
+/// `.cdf`: `<CharacterDefinition>` with `<Model>` and
+/// `<AttachmentList><Attachment Type AName Binding
+/// Material …>`.
+pub struct CharacterDefinition {
+    pub has_declaration: bool = false,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub sections: Vec<modforge_parse.xml.XmlNode> = [],
+    backing: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Manual `Show`: `TypedTrivia` has no `Show` impl, so
+/// the backing shows as its presence (like Rust's
+/// `Debug` would need a custom impl for the same field).
+impl Show for CharacterDefinition {
+    fn show(x: Self, mut s: str) {
+        s.push("CharacterDefinition { has_declaration: ${x.has_declaration}, extra_attrs: ${x.extra_attrs}, sections: ${x.sections}, trivia_backing: ${x.backing is .Some(_)} }")
+    }
+}
+
+impl std.Eq for CharacterDefinition {
+    fn eq(a: Self, b: Self) -> bool {
+        a.has_declaration == b.has_declaration &&
+            a.extra_attrs == b.extra_attrs && a.sections == b.sections
+    }
+}
+
+pub fn CharacterDefinition.parse(bytes: [u8]) -> Option<CharacterDefinition> {
+    let text = modforge_parse.xml.decode_bytes(bytes) ?? return .None
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    let cdf = CharacterDefinition.from_root(
+        root,
+        modforge_parse.xml.has_declaration(text),
+    ) ?? return .None
+    cdf.backing = backing_from_bytes(bytes, cdf.to_node(), false)
+    .Some(cdf)
+}
+
+pub fn CharacterDefinition.parse_str(text: str) -> Option<CharacterDefinition> {
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    let cdf = CharacterDefinition.from_root(
+        root,
+        modforge_parse.xml.has_declaration(text),
+    ) ?? return .None
+    cdf.backing = backing_from_str(text, cdf.to_node(), false)
+    .Some(cdf)
+}
+
+pub fn CharacterDefinition.from_root(
+    root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<CharacterDefinition> {
+    if root.tag != "CharacterDefinition" {
+        return .None
+    }
+    .Some(CharacterDefinition {
+        has_declaration,
+        extra_attrs: root.attrs.clone(),
+        sections: clean_children(root),
+        backing: .None,
+    })
+}
+
+pub fn CharacterDefinition.preserves_trivia(doc: CharacterDefinition) -> bool {
+    doc.backing is .Some(_)
+}
+
+pub fn CharacterDefinition.to_node(
+    doc: CharacterDefinition,
+) -> modforge_parse.xml.XmlNode {
+    sections_to_node("CharacterDefinition", doc.extra_attrs, doc.sections)
+}
+
+/// `<Attachment>` entries across `<AttachmentList>`
+/// sections, count from a borrowed root.
+pub fn CharacterDefinition.attachment_count_in_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<u64> {
+    if root.tag != "CharacterDefinition" {
+        return .None
+    }
+    let count: u64 = 0
+    for section in root.children {
+        if section.tag == "AttachmentList" {
+            count += section.children.len()
+        }
+    }
+    .Some(count)
+}
+
+pub fn CharacterDefinition.attachments(
+    doc: CharacterDefinition,
+) -> Vec<modforge_parse.xml.XmlNode> {
+    let out: Vec<modforge_parse.xml.XmlNode> = []
+    for section in doc.sections {
+        if section.tag == "AttachmentList" {
+            for child in section.children {
+                out.push(child.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn CharacterDefinition.serialize(mut doc: CharacterDefinition) -> str {
+    serialize_with(move doc.trivia_render(), doc.serialize_canonical())
+}
+
+priv fn CharacterDefinition.serialize_canonical(doc: CharacterDefinition) -> str {
+    serialize_parts(
+        "CharacterDefinition",
+        doc.extra_attrs,
+        "",
+        doc.sections,
+        doc.has_declaration,
+    )
+}
+
+pub fn CharacterDefinition.serialize_bytes(mut doc: CharacterDefinition) -> Vec<u8> {
+    serialize_bytes_with(move doc.trivia_render(), doc.serialize())
+}
+
+priv fn CharacterDefinition.trivia_render(
+    mut doc: CharacterDefinition,
+) -> Option<(str, Vec<u8>)> {
+    let backing = move doc.backing
+    doc.backing = .None
+    let (render, backing) = trivia_render_backing(
+        move backing,
+        doc.has_declaration,
+        doc.to_node(),
+        verify_character_definition,
+    )
+    doc.backing = backing
+    render
+}
+
+priv fn verify_character_definition(
+    text: str,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    match CharacterDefinition.parse_str(text) {
+        .Some(again) => again.to_node() == current,
+        .None => false,
+    }
+}
+
+pub fn CharacterDefinition.novel_shapes(doc: CharacterDefinition) -> Vec<str> {
+    // Same registry row the generic GameXml check uses, so
+    // both paths agree (Modifiers/ShapeDeformation
+    // included) — without deep-cloning the whole tree into
+    // a GameXml.
+    game_xml_novel_shapes("CharacterDefinition", doc.sections)
+}
+
+// ── Generic game XML ──────────────────────────────────────────────────────
+
+/// A game XML document whose root is in the known-shape
+/// registry (BehaviorTrees, level `Objects`, unregistered
+/// `database` tables, `Head` poses, `.chrparams`,
+/// Mannequin companion XML, and the long tail of
+/// config/library formats). Typed as root + sections +
+/// entries with verbatim attributes; `novel_shapes()`
+/// flags child/row shapes beyond the full-game audit the
+/// registry was built from (2026-12-16).
+pub struct GameXml {
+    pub has_declaration: bool = false,
+    pub root: modforge_parse.xml.XmlNode = modforge_parse.xml.XmlNode {},
+    backing: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Manual `Show`: `TypedTrivia` has no `Show` impl, so
+/// the backing shows as its presence (like Rust's
+/// `Debug` would need a custom impl for the same field).
+impl Show for GameXml {
+    fn show(x: Self, mut s: str) {
+        s.push("GameXml { has_declaration: ${x.has_declaration}, root: ${x.root}, trivia_backing: ${x.backing is .Some(_)} }")
+    }
+}
+
+impl std.Eq for GameXml {
+    fn eq(a: Self, b: Self) -> bool {
+        a.has_declaration == b.has_declaration && a.root == b.root
+    }
+}
+
+/// Bare model, no backing (canonical serialize).
+pub fn GameXml.new(
+    has_declaration: bool,
+    root: modforge_parse.xml.XmlNode,
+) -> GameXml {
+    GameXml { has_declaration, root: root.clone(), backing: .None }
+}
+
+/// Trivia-first parse (stage 4): the model root is the
+/// document's own projection, so a large graph is built
+/// once beside the trivia tree — no semantic parse +
+/// clean clone + baseline clone. Forgiving-loader-only
+/// shapes fall back to the semantic parse and canonical
+/// serialize.
+pub fn GameXml.parse(bytes: [u8]) -> Option<GameXml> {
+    match modforge_parse.xml.trivia.TypedTrivia.parse_bytes_exact(bytes) {
+        .Some(trivia) => {
+            let root = trivia.projection() ?? return .None
+            known_game_xml(root.tag) ?? return .None
+            return .Some(GameXml {
+                has_declaration: trivia.doc().has_declaration(),
+                root,
+                backing: .Some(trivia),
+            })
+        },
+        .None => {},
+    }
+    let text = modforge_parse.xml.decode_bytes(bytes) ?? return .None
+    GameXml.from_root(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    )
+}
+
+pub fn GameXml.parse_str(text: str) -> Option<GameXml> {
+    match modforge_parse.xml.trivia.TypedTrivia.parse_str_exact(text) {
+        .Some(trivia) => {
+            let root = trivia.projection() ?? return .None
+            known_game_xml(root.tag) ?? return .None
+            return .Some(GameXml {
+                has_declaration: trivia.doc().has_declaration(),
+                root,
+                backing: .Some(trivia),
+            })
+        },
+        .None => {},
+    }
+    GameXml.from_root(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    )
+}
+
+pub fn GameXml.from_root(
+    root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<GameXml> {
+    known_game_xml(root.tag) ?? return .None
+    .Some(GameXml {
+        has_declaration,
+        root: modforge_parse.xml.clean_node(root),
+        backing: .None,
+    })
+}
+
+pub fn GameXml.preserves_trivia(doc: GameXml) -> bool {
+    doc.backing is .Some(_)
+}
+
+/// Entry count: grandchildren across sections (rows), or
+/// sections when there are none, from a borrowed root.
+pub fn GameXml.entry_count_in_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<u64> {
+    known_game_xml(root.tag) ?? return .None
+    let rows: u64 = 0
+    for child in root.children {
+        rows += child.children.len()
+    }
+    .Some(if rows == 0 { root.children.len() } else { rows })
+}
+
+pub fn GameXml.entry_count(doc: GameXml) -> u64 {
+    let rows: u64 = 0
+    for child in doc.root.children {
+        rows += child.children.len()
+    }
+    if rows == 0 { doc.root.children.len() } else { rows }
+}
+
+pub fn GameXml.serialize(mut doc: GameXml) -> str {
+    serialize_with(
+        move doc.trivia_render(),
+        serialize_root(doc.root, doc.has_declaration),
+    )
+}
+
+pub fn GameXml.serialize_bytes(mut doc: GameXml) -> Vec<u8> {
+    serialize_bytes_with(move doc.trivia_render(), doc.serialize())
+}
+
+priv fn GameXml.trivia_render(mut doc: GameXml) -> Option<(str, Vec<u8>)> {
+    let backing = move doc.backing
+    doc.backing = .None
+    let (render, backing) = trivia_render_backing(
+        move backing,
+        doc.has_declaration,
+        doc.root,
+        verify_game_xml,
+    )
+    doc.backing = backing
+    render
+}
+
+priv fn verify_game_xml(
+    text: str,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    match modforge_parse.xml.parse_str(text) {
+        .Some(root) => known_game_xml(root.tag) is .Some(_) &&
+            modforge_parse.xml.clean_node(root) == current,
+        .None => false,
+    }
+}
+
+pub fn GameXml.novel_shapes(doc: GameXml) -> Vec<str> {
+    game_xml_novel_shapes(doc.root.tag, doc.root.children)
+}
+
+/// Registry check shared by `GameXml` and
+/// `CharacterDefinition`. Children and rows are sorted
+/// tables, so membership is a binary search.
+priv fn game_xml_novel_shapes(
+    root_tag: str,
+    children: Vec<modforge_parse.xml.XmlNode>,
+) -> Vec<str> {
+    let shape = match known_game_xml(root_tag) {
+        .Some(shape) => shape,
+        .None => return ["unknown root <${root_tag}>"],
+    }
+    let out = modforge_parse.util.ShapeSet.new()
+    for child in children {
+        if !shape.children_open &&
+            !modforge_parse.util.sorted_contains(shape.children, child.tag) {
+            out.add2("unknown element <{}> in {}", child.tag, root_tag)
+        }
+        if shape.rows_open {
+            continue
+        }
+        for grandchild in child.children {
+            if !shape.row_is_known(child.tag, grandchild.tag) {
+                out.add3(
+                    "unknown row {}/{} in {}",
+                    child.tag,
+                    grandchild.tag,
+                    root_tag,
+                )
+            }
+        }
+    }
+    out.finish()
+}
+
+// ── Skald quest/dialog databases ──────────────────────────────────────────
+
+/// `<Database Name="…"><Skald>…</Skald></Database>`:
+/// quest, dialog and gameplay graph files (24k in the
+/// full game). Entries are typed by kind
+/// (Module/Dialog/Quest/Project/…) with verbatim
+/// attributes and preserved section subtrees
+/// (Nodes/Ports/Dialogue/Definitions/…); graph accessors
+/// count vertices, edges and responses without modelling
+/// every node type. `novel_shapes()` flags unknown entry
+/// kinds/sections beyond the Quest sample set.
+pub struct SkaldDatabase {
+    pub has_declaration: bool = false,
+    pub attrs: Vec<(str, str)> = [],
+    pub skald_attrs: Vec<(str, str)> = [],
+    pub entries: Vec<modforge_parse.xml.XmlNode> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+    backing: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Manual `Show`: `TypedTrivia` has no `Show` impl, so
+/// the backing shows as its presence (like Rust's
+/// `Debug` would need a custom impl for the same field).
+impl Show for SkaldDatabase {
+    fn show(x: Self, mut s: str) {
+        s.push("SkaldDatabase { has_declaration: ${x.has_declaration}, attrs: ${x.attrs}, skald_attrs: ${x.skald_attrs}, entries: ${x.entries}, extra_children: ${x.extra_children}, trivia_backing: ${x.backing is .Some(_)} }")
+    }
+}
+
+impl std.Eq for SkaldDatabase {
+    fn eq(a: Self, b: Self) -> bool {
+        a.has_declaration == b.has_declaration && a.attrs == b.attrs &&
+            a.skald_attrs == b.skald_attrs && a.entries == b.entries &&
+            a.extra_children == b.extra_children
+    }
+}
+
+/// Trivia-first parse (stage 4), like `GameXml.parse`:
+/// entries move out of the document projection, no deep
+/// clone beside the trivia tree at graph scale.
+/// Forgiving-loader-only shapes fall back semantic +
+/// canonical.
+pub fn SkaldDatabase.parse(bytes: [u8]) -> Option<SkaldDatabase> {
+    match modforge_parse.xml.trivia.TypedTrivia.parse_bytes_exact(bytes) {
+        .Some(trivia) => {
+            let root = trivia.projection() ?? return .None
+            let db = SkaldDatabase.from_root_owned(
+                move root,
+                trivia.doc().has_declaration(),
+            ) ?? return .None
+            db.backing = .Some(trivia)
+            return .Some(db)
+        },
+        .None => {},
+    }
+    let text = modforge_parse.xml.decode_bytes(bytes) ?? return .None
+    SkaldDatabase.from_root(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    )
+}
+
+pub fn SkaldDatabase.parse_str(text: str) -> Option<SkaldDatabase> {
+    match modforge_parse.xml.trivia.TypedTrivia.parse_str_exact(text) {
+        .Some(trivia) => {
+            let root = trivia.projection() ?? return .None
+            let db = SkaldDatabase.from_root_owned(
+                move root,
+                trivia.doc().has_declaration(),
+            ) ?? return .None
+            db.backing = .Some(trivia)
+            return .Some(db)
+        },
+        .None => {},
+    }
+    SkaldDatabase.from_root(
+        modforge_parse.xml.parse_str(text) ?? return .None,
+        modforge_parse.xml.has_declaration(text),
+    )
+}
+
+pub fn SkaldDatabase.from_root(
+    root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<SkaldDatabase> {
+    SkaldDatabase.from_root_owned(modforge_parse.xml.clean_node(root), has_declaration)
+}
+
+/// Owned-root construction: children move into
+/// entries/extras (cleaned in place), extras in
+/// `from_root` order — non-`<Skald>` children in document
+/// order, then any second `<Skald>` subtree (preserved
+/// and flagged novel, never dropped).
+priv fn SkaldDatabase.from_root_owned(
+    move root: modforge_parse.xml.XmlNode,
+    has_declaration: bool,
+) -> Option<SkaldDatabase> {
+    if root.tag != "Database" {
+        return .None
+    }
+    let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+    let extra_skald: Vec<modforge_parse.xml.XmlNode> = []
+    let skald: Option<modforge_parse.xml.XmlNode> = .None
+    for child in root.children {
+        if child.tag == "Skald" && skald is .None {
+            skald = .Some(child.clone())
+        } else if child.tag == "Skald" {
+            extra_skald.push(child.clone())
+        } else {
+            extra_children.push(child.clone())
+        }
+    }
+    let skald_node = skald ?? return .None
+    for child in extra_skald {
+        extra_children.push(child.clone())
+    }
+    .Some(SkaldDatabase {
+        has_declaration,
+        attrs: root.attrs.clone(),
+        skald_attrs: skald_node.attrs.clone(),
+        entries: skald_node.children.clone(),
+        extra_children,
+        backing: .None,
+    })
+}
+
+pub fn SkaldDatabase.preserves_trivia(doc: SkaldDatabase) -> bool {
+    doc.backing is .Some(_)
+}
+
+/// Typed projection in document shape (extras after the
+/// first `<Skald>`; the trivia diff sync keeps them in
+/// their authored positions).
+pub fn SkaldDatabase.to_node(doc: SkaldDatabase) -> modforge_parse.xml.XmlNode {
+    let skald = modforge_parse.xml.XmlNode {
+        tag: "Skald",
+        attrs: doc.skald_attrs.clone(),
+        children: doc.entries.clone(),
+        text: "",
+    }
+    let children: Vec<modforge_parse.xml.XmlNode> = [skald]
+    for extra in doc.extra_children {
+        children.push(extra.clone())
+    }
+    modforge_parse.xml.XmlNode {
+        tag: "Database",
+        attrs: doc.attrs.clone(),
+        children,
+        text: "",
+    }
+}
+
+/// Entry count from a borrowed root: first `<Skald>`
+/// child's children.
+pub fn SkaldDatabase.entry_count_in_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<u64> {
+    if root.tag != "Database" {
+        return .None
+    }
+    for child in root.children {
+        if child.tag == "Skald" {
+            return .Some(child.children.len())
+        }
+    }
+    .None
+}
+
+pub fn SkaldDatabase.serialize(mut doc: SkaldDatabase) -> str {
+    serialize_with(move doc.trivia_render(), doc.serialize_canonical())
+}
+
+pub fn SkaldDatabase.serialize_bytes(mut doc: SkaldDatabase) -> Vec<u8> {
+    serialize_bytes_with(move doc.trivia_render(), doc.serialize_canonical())
+}
+
+priv fn SkaldDatabase.trivia_render(mut doc: SkaldDatabase) -> Option<(str, Vec<u8>)> {
+    // Current projection in authored document order:
+    // extras keep their positions (the model's
+    // extras-after-Skald order is a projection artifact,
+    // not a move the user made), mirroring Rust's
+    // trivia_render. The exact backing's baseline is the
+    // document projection, derived here.
+    let baseline: Option<modforge_parse.xml.XmlNode> = match doc.backing {
+        .Some(trivia) => trivia.projection(),
+        .None => .None,
+    }
+    let current = match baseline {
+        .Some(baseline) => skald_authored_projection(doc, baseline),
+        .None => doc.to_node(),
+    }
+    let backing = move doc.backing
+    doc.backing = .None
+    let (render, backing) = trivia_render_backing(
+        move backing,
+        doc.has_declaration,
+        current,
+        verify_skald_database,
+    )
+    doc.backing = backing
+    render
+}
+
+/// The rendered text must reparse to the model `current`
+/// projects (entries/extras/attrs; root and `<Skald>`
+/// text have no model slot on either side).
+priv fn verify_skald_database(
+    text: str,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    let declaration = modforge_parse.xml.has_declaration(text)
+    match SkaldDatabase.parse_str(text) {
+        .Some(again) => match SkaldDatabase.from_root(current, declaration) {
+            .Some(expected) => again == expected,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn SkaldDatabase.serialize_canonical(doc: SkaldDatabase) -> str {
+    // Rust streams Database > Skald + extras through
+    // XmlWriter; the projection node renders the same
+    // bytes (Skald always present, extras after it).
+    serialize_root(doc.to_node(), doc.has_declaration)
+}
+
+pub fn SkaldDatabase.novel_shapes(doc: SkaldDatabase) -> Vec<str> {
+    let out = modforge_parse.util.ShapeSet.new()
+    for node in doc.extra_children {
+        out.add("unknown element <{}> in Database", node.tag)
+    }
+    for entry in doc.entries {
+        // Kinds and section lists are sorted tables.
+        let sections = skald_sections_for(entry.tag)
+        match sections {
+            .None => out.add("Skald entry kind <{}>", entry.tag),
+            .Some(known) => {
+                for child in entry.children {
+                    if !modforge_parse.util.sorted_contains(known, child.tag) {
+                        out.add2(
+                            "unknown section <{}> in Skald {}",
+                            child.tag,
+                            entry.tag,
+                        )
+                    }
+                }
+            },
+        }
+    }
+    out.finish()
+}
+
+/// Binary search over the sorted `SKALD_SECTIONS` kinds.
+priv fn skald_sections_for(kind: str) -> Option<Vec<str>> {
+    let lo: u64 = 0
+    let hi: u64 = SKALD_SECTIONS.len()
+    loop {
+        if lo >= hi {
+            return .None
+        }
+        let mid = lo + (hi - lo) / 2
+        let entry_kind = SKALD_SECTIONS[mid].0
+        if entry_kind == kind {
+            return .Some(SKALD_SECTIONS[mid].1.clone())
+        } else if entry_kind < kind {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+}
+
+/// Rebuild the authored-order projection from the model
+/// and the baseline document: first `<Skald>` carries the
+/// current entries, extras match by exact projection
+/// first, leftover pairs in order (an edited extra keeps
+/// its place), added extras append. Root/<Skald> text has
+/// no model slot: carry the authored text so an edited
+/// save does not delete it.
+priv fn skald_authored_projection(
+    doc: SkaldDatabase,
+    baseline: modforge_parse.xml.XmlNode,
+) -> modforge_parse.xml.XmlNode {
+    let used: Vec<bool> = []
+    for _ in doc.extra_children {
+        used.push(false)
+    }
+    // Exact-match positions first.
+    let exact: Vec<i64> = []
+    let skald_seen = false
+    for child in baseline.children {
+        if child.tag == "Skald" && !skald_seen {
+            skald_seen = true
+            exact.push(-1)
+            continue
+        }
+        let found: i64 = -2
+        for i in 0..doc.extra_children.len() {
+            if !used[i] && doc.extra_children[i] == child {
+                found = i.to_i64()
+                used[i] = true
+                break
+            }
+        }
+        exact.push(found)
+    }
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    let skald_placed = false
+    for pos in 0..baseline.children.len() {
+        let child = baseline.children[pos]
+        if child.tag == "Skald" && !skald_placed {
+            children.push(modforge_parse.xml.XmlNode {
+                tag: "Skald",
+                attrs: doc.skald_attrs.clone(),
+                children: doc.entries.clone(),
+                text: child.text.clone(),
+            })
+            skald_placed = true
+        } else if exact[pos] >= 0 {
+            children.push(doc.extra_children[exact[pos].to_u64()].clone())
+        } else {
+            // Leftover model extra pairs into this
+            // unmatched doc position, in order. No
+            // leftover: the doc extra was deleted from
+            // the model, so it is omitted from `current`
+            // and diff sync removes it (its attached
+            // comments stay).
+            for i in 0..doc.extra_children.len() {
+                if !used[i] {
+                    used[i] = true
+                    children.push(doc.extra_children[i].clone())
+                    break
+                }
+            }
+        }
+    }
+    if !skald_placed {
+        children.push(modforge_parse.xml.XmlNode {
+            tag: "Skald",
+            attrs: doc.skald_attrs.clone(),
+            children: doc.entries.clone(),
+            text: "",
+        })
+    }
+    for i in 0..doc.extra_children.len() {
+        if !used[i] {
+            children.push(doc.extra_children[i].clone())
+        }
+    }
+    modforge_parse.xml.XmlNode {
+        tag: "Database",
+        attrs: doc.attrs.clone(),
+        children,
+        text: baseline.text.clone(),
+    }
+}

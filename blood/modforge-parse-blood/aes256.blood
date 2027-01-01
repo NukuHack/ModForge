@@ -1,0 +1,466 @@
+/// Pure-Blood AES-256 (FIPS 197) block cipher, CBC mode,
+/// and the 7z AES-256-SHA256 key derivation, written for
+/// the Blood port of ModForge's `archive` module: the 7z
+/// AES coder (method ID `06 F1 07 01`) is AES-256-CBC
+/// under a key derived from the password, which Rust read
+/// through `sevenz-rust2`'s `aes256` feature. Blood's
+/// `std.crypto` AES core is encryption-only and internal
+/// to AES-GCM, and `pkg/crypto` exposes no CBC, so the
+/// cipher is implemented here directly.
+///
+/// The S-box is computed, not tabulated: GF(2^8) inverse
+/// (exponentiation in the AES field) plus the FIPS 197
+/// affine transform, built once per CBC call (256 entries)
+/// rather than carried as 4 KiB of constants. This is a
+/// straightforward table-driven implementation, not
+/// constant-time; it decrypts mod archives with a
+/// password the caller already holds, and makes no
+/// side-channel claims.
+///
+/// Key derivation mirrors 7-Zip / `sevenz-rust2` exactly:
+/// one SHA-256 stream absorbing, for each of
+/// `2^num_cycles_power` rounds, the salt, the password in
+/// UTF-16LE, and a little-endian u64 round counter
+/// starting at 0. 7-Zip writes power 19. Powers above 24
+/// are refused (the same CPU-exhaustion cap
+/// `sevenz-rust2` applies; no real archive exceeds it).
+namespace modforge_parse.archive.aes256
+
+/// Why an AES operation was refused.
+@derive(Copy, Eq, Show)
+pub enum AesError {
+    /// Key was not 32 bytes.
+    BadKeyLength { got: u64 },
+    /// IV was not 16 bytes.
+    BadIvLength { got: u64 },
+    /// CBC input was not a whole number of blocks.
+    /// 7z AES streams are padded to a block multiple by
+    /// the encoder, so this means truncation/corruption.
+    NotBlockMultiple { got: u64 },
+    /// Decoded output would exceed the caller's cap.
+    TooLarge { max_out: u64 },
+    /// 7z key-derivation work factor above the cap.
+    BadCyclesPower { got: u64 },
+}
+
+pub fn AesError.display(e: AesError) -> str {
+    match e {
+        .BadKeyLength { got } =>
+            "AES-256 key is ${got} bytes, expected 32",
+        .BadIvLength { got } =>
+            "AES IV is ${got} bytes, expected 16",
+        .NotBlockMultiple { got } =>
+            "AES-CBC input is ${got} bytes, not a multiple of the 16-byte block size",
+        .TooLarge { max_out } =>
+            "AES-CBC output expands beyond the allowed size (${max_out} bytes)",
+        .BadCyclesPower { got } =>
+            "AES num_cycles_power ${got} exceeds the supported maximum (24)",
+    }
+}
+
+/// Maximum accepted 7z key-derivation work factor
+/// (`2^power` SHA-256 rounds), matching `sevenz-rust2`.
+pub const MAX_CYCLES_POWER: u64 = 24
+
+/// Password bytes as 7z hashes them: UTF-16LE, no BOM,
+/// no terminator (surrogate pairs for astral planes).
+pub fn password_utf16le(password: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for unit in std.utf16.utf8_to_utf16(password) {
+        out.push((unit % 256).to_u8())
+        out.push((unit / 256).to_u8())
+    }
+    out
+}
+
+/// Derive the 7z AES-256 key for `password` and `salt`
+/// at work factor `2^num_cycles_power`. One SHA-256
+/// stream: per round, salt ‖ password-UTF16LE ‖ counter
+/// (u64 little-endian, counting up from 0).
+pub fn derive_key_7z(
+    password: str,
+    salt: [u8],
+    num_cycles_power: u64,
+) -> [u8; 32] fails { AesError } {
+    if num_cycles_power > MAX_CYCLES_POWER {
+        fail .BadCyclesPower { got: num_cycles_power }
+    }
+    let pw = password_utf16le(password)
+    // One template buffer per round; only the counter
+    // tail changes, so each round is a single update.
+    let chunk: Vec<u8> = []
+    for b in salt {
+        chunk.push(b)
+    }
+    for b in pw {
+        chunk.push(b)
+    }
+    let counter_at = chunk.len()
+    for _ in 0..8 {
+        chunk.push(0)
+    }
+    let sha = std.crypto.Sha256.new()
+    let rounds: u64 = 1
+    let i: u64 = 0
+    while i < num_cycles_power {
+        rounds *= 2
+        i += 1
+    }
+    let round: u64 = 0
+    while round < rounds {
+        let n = round
+        let j: u64 = 0
+        while j < 8 {
+            chunk[counter_at + j] = (n % 256).to_u8()
+            n /= 256
+            j += 1
+        }
+        sha.update(chunk)
+        round += 1
+    }
+    sha.finish()
+}
+
+/// Encrypt one 16-byte block under a 32-byte key.
+pub fn encrypt_block(
+    key: [u8],
+    block: [u8],
+) -> Vec<u8> fails { AesError } {
+    let cipher = Cipher.new(key)?
+    if block.len() != 16 {
+        fail .NotBlockMultiple { got: block.len() }
+    }
+    cipher.encrypt(block)
+}
+
+/// Decrypt one 16-byte block under a 32-byte key.
+pub fn decrypt_block(
+    key: [u8],
+    block: [u8],
+) -> Vec<u8> fails { AesError } {
+    let cipher = Cipher.new(key)?
+    if block.len() != 16 {
+        fail .NotBlockMultiple { got: block.len() }
+    }
+    cipher.decrypt(block)
+}
+
+/// AES-256-CBC encrypt, no padding: `data` must already
+/// be a block multiple (7z pads its folder stream with
+/// zero bytes to a multiple before encrypting).
+pub fn cbc_encrypt(
+    key: [u8],
+    iv: [u8],
+    data: [u8],
+) -> Vec<u8> fails { AesError } {
+    let cipher = Cipher.new(key)?
+    if iv.len() != 16 {
+        fail .BadIvLength { got: iv.len() }
+    }
+    if data.len() % 16 != 0 {
+        fail .NotBlockMultiple { got: data.len() }
+    }
+    let out: Vec<u8> = []
+    let prev = iv.to_vec()
+    let at: u64 = 0
+    while at < data.len() {
+        let block: Vec<u8> = []
+        let i: u64 = 0
+        while i < 16 {
+            block.push(data[at + i] ^ prev[i])
+            i += 1
+        }
+        prev = cipher.encrypt(block)
+        for b in prev {
+            out.push(b)
+        }
+        at += 16
+    }
+    out
+}
+
+/// AES-256-CBC decrypt, no padding removal (the caller
+/// knows the true unpack size and truncates), refusing
+/// output past `max_out`.
+pub fn cbc_decrypt(
+    key: [u8],
+    iv: [u8],
+    data: [u8],
+    max_out: u64,
+) -> Vec<u8> fails { AesError } {
+    let cipher = Cipher.new(key)?
+    if iv.len() != 16 {
+        fail .BadIvLength { got: iv.len() }
+    }
+    if data.len() % 16 != 0 {
+        fail .NotBlockMultiple { got: data.len() }
+    }
+    if data.len() > max_out {
+        fail .TooLarge { max_out }
+    }
+    let out: Vec<u8> = []
+    let prev = iv.to_vec()
+    let at: u64 = 0
+    while at < data.len() {
+        let block = data[at..at + 16].to_vec()
+        let plain = cipher.decrypt(block)
+        let i: u64 = 0
+        while i < 16 {
+            out.push(plain[i] ^ prev[i])
+            i += 1
+        }
+        prev = block
+        at += 16
+    }
+    out
+}
+
+// ---- cipher core ----
+
+/// Expanded key (15 round keys × 16 bytes) plus the
+/// computed S-box / inverse S-box.
+priv struct Cipher {
+    round_keys: Vec<u8> = [],
+    sbox: Vec<u8> = [],
+    inv_sbox: Vec<u8> = [],
+}
+
+priv fn Cipher.new(key: [u8]) -> Cipher fails { AesError } {
+    if key.len() != 32 {
+        fail .BadKeyLength { got: key.len() }
+    }
+    let sbox = build_sbox()
+    let inv_sbox: Vec<u8> = Vec.filled(256, 0)
+    let i: u64 = 0
+    while i < 256 {
+        inv_sbox[sbox[i].to_u64()] = i.to_u8()
+        i += 1
+    }
+    Cipher {
+        round_keys: expand_key(key, sbox),
+        sbox,
+        inv_sbox,
+    }
+}
+
+/// AES-256 key expansion (FIPS 197 §5.2, Nk = 8,
+/// Nr = 14): 60 words, SubWord every 4th word past the
+/// key, RotWord + Rcon every 8th.
+priv fn expand_key(key: [u8], sbox: Vec<u8>) -> Vec<u8> {
+    let w: Vec<u8> = []
+    for b in key {
+        w.push(b)
+    }
+    let rcon: u64 = 1
+    let word: u64 = 8
+    while word < 60 {
+        let t: Vec<u8> = [
+            w[(word - 1) * 4],
+            w[(word - 1) * 4 + 1],
+            w[(word - 1) * 4 + 2],
+            w[(word - 1) * 4 + 3],
+        ]
+        if word % 8 == 0 {
+            // RotWord, SubWord, xor Rcon into first byte.
+            let rotated: Vec<u8> = [t[1], t[2], t[3], t[0]]
+            t = rotated
+            let i: u64 = 0
+            while i < 4 {
+                t[i] = sbox[t[i].to_u64()]
+                i += 1
+            }
+            t[0] = t[0] ^ rcon.to_u8()
+            rcon = gf_mul(rcon.to_u8(), 2).to_u64()
+        } else if word % 8 == 4 {
+            let i: u64 = 0
+            while i < 4 {
+                t[i] = sbox[t[i].to_u64()]
+                i += 1
+            }
+        }
+        let i: u64 = 0
+        while i < 4 {
+            w.push(w[(word - 8) * 4 + i] ^ t[i])
+            i += 1
+        }
+        word += 1
+    }
+    w
+}
+
+priv fn Cipher.encrypt(cipher: Cipher, block: [u8]) -> Vec<u8> {
+    let state = block.to_vec()
+    add_round_key(mut state, cipher.round_keys, 0)
+    let round: u64 = 1
+    while round < 14 {
+        sub_bytes(mut state, cipher.sbox)
+        shift_rows(mut state)
+        mix_columns(mut state)
+        add_round_key(mut state, cipher.round_keys, round)
+        round += 1
+    }
+    sub_bytes(mut state, cipher.sbox)
+    shift_rows(mut state)
+    add_round_key(mut state, cipher.round_keys, 14)
+    state
+}
+
+priv fn Cipher.decrypt(cipher: Cipher, block: [u8]) -> Vec<u8> {
+    let state = block.to_vec()
+    add_round_key(mut state, cipher.round_keys, 14)
+    let round: u64 = 13
+    while round >= 1 {
+        inv_shift_rows(mut state)
+        sub_bytes(mut state, cipher.inv_sbox)
+        add_round_key(mut state, cipher.round_keys, round)
+        inv_mix_columns(mut state)
+        if round == 1 {
+            break
+        }
+        round -= 1
+    }
+    inv_shift_rows(mut state)
+    sub_bytes(mut state, cipher.inv_sbox)
+    add_round_key(mut state, cipher.round_keys, 0)
+    state
+}
+
+priv fn add_round_key(mut state: Vec<u8>, round_keys: Vec<u8>, round: u64) {
+    let i: u64 = 0
+    while i < 16 {
+        state[i] = state[i] ^ round_keys[round * 16 + i]
+        i += 1
+    }
+}
+
+priv fn sub_bytes(mut state: Vec<u8>, sbox: Vec<u8>) {
+    let i: u64 = 0
+    while i < 16 {
+        state[i] = sbox[state[i].to_u64()]
+        i += 1
+    }
+}
+
+/// ShiftRows: row r rotates left by r. State is
+/// column-major (`state[r + 4c]`), as in FIPS 197.
+priv fn shift_rows(mut state: Vec<u8>) {
+    let old = state.clone()
+    let r: u64 = 0
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            state[r + 4 * c] = old[r + 4 * ((c + r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+}
+
+priv fn inv_shift_rows(mut state: Vec<u8>) {
+    let old = state.clone()
+    let r: u64 = 0
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            state[r + 4 * c] = old[r + 4 * ((c + 4 - r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+}
+
+priv fn mix_columns(mut state: Vec<u8>) {
+    let c: u64 = 0
+    while c < 4 {
+        let a0 = state[4 * c]
+        let a1 = state[4 * c + 1]
+        let a2 = state[4 * c + 2]
+        let a3 = state[4 * c + 3]
+        state[4 * c] = gf_mul(a0, 2) ^ gf_mul(a1, 3) ^ a2 ^ a3
+        state[4 * c + 1] = a0 ^ gf_mul(a1, 2) ^ gf_mul(a2, 3) ^ a3
+        state[4 * c + 2] = a0 ^ a1 ^ gf_mul(a2, 2) ^ gf_mul(a3, 3)
+        state[4 * c + 3] = gf_mul(a0, 3) ^ a1 ^ a2 ^ gf_mul(a3, 2)
+        c += 1
+    }
+}
+
+priv fn inv_mix_columns(mut state: Vec<u8>) {
+    let c: u64 = 0
+    while c < 4 {
+        let a0 = state[4 * c]
+        let a1 = state[4 * c + 1]
+        let a2 = state[4 * c + 2]
+        let a3 = state[4 * c + 3]
+        state[4 * c] = gf_mul(a0, 14) ^ gf_mul(a1, 11)
+            ^ gf_mul(a2, 13) ^ gf_mul(a3, 9)
+        state[4 * c + 1] = gf_mul(a0, 9) ^ gf_mul(a1, 14)
+            ^ gf_mul(a2, 11) ^ gf_mul(a3, 13)
+        state[4 * c + 2] = gf_mul(a0, 13) ^ gf_mul(a1, 9)
+            ^ gf_mul(a2, 14) ^ gf_mul(a3, 11)
+        state[4 * c + 3] = gf_mul(a0, 11) ^ gf_mul(a1, 13)
+            ^ gf_mul(a2, 9) ^ gf_mul(a3, 14)
+        c += 1
+    }
+}
+
+/// S-box from first principles: GF(2^8) inverse (0 maps
+/// to 0) under the AES polynomial x^8+x^4+x^3+x+1, then
+/// the affine transform s = b ⊕ rotl(b,1) ⊕ rotl(b,2) ⊕
+/// rotl(b,3) ⊕ rotl(b,4) ⊕ 0x63.
+priv fn build_sbox() -> Vec<u8> {
+    let sbox: Vec<u8> = []
+    let i: u64 = 0
+    while i < 256 {
+        let inv = gf_inv(i.to_u8())
+        let s = inv ^ rotl8(inv, 1) ^ rotl8(inv, 2)
+            ^ rotl8(inv, 3) ^ rotl8(inv, 4) ^ 0x63
+        sbox.push(s)
+        i += 1
+    }
+    sbox
+}
+
+priv fn rotl8(b: u8, n: u64) -> u8 {
+    let v = b.to_u64()
+    (((v << n) | (v >> (8 - n))) % 256).to_u8()
+}
+
+/// Multiply in GF(2^8) modulo the AES polynomial.
+priv fn gf_mul(a: u8, b: u8) -> u8 {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    let acc: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        if y % 2 == 1 {
+            acc ^= x
+        }
+        let hi = x / 128
+        x = (x * 2) % 256
+        if hi == 1 {
+            x ^= 0x1b
+        }
+        y /= 2
+        i += 1
+    }
+    acc.to_u8()
+}
+
+/// Multiplicative inverse in GF(2^8) via a^254; 0 has
+/// no inverse and maps to 0, as the S-box defines.
+priv fn gf_inv(a: u8) -> u8 {
+    if a == 0 {
+        return 0
+    }
+    let result: u8 = 1
+    let base = a
+    let exp: u64 = 254
+    while exp > 0 {
+        if exp % 2 == 1 {
+            result = gf_mul(result, base)
+        }
+        base = gf_mul(base, base)
+        exp /= 2
+    }
+    result
+}

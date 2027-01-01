@@ -1,0 +1,404 @@
+/// Parity tests for the Blood port of `lua.rs`, mirroring
+/// `crates/modforge-parse/src/lua/tests.rs` in ModForge.
+/// Filesystem tests run on `std.sys.MemFs` instead of a
+/// temp dir, and pak fixtures are written by the real
+/// `pak::write_pak`; the assertions are the Rust ones.
+namespace modforge_parse.lua
+
+fn complete_at(src: str) -> Option<Completions> {
+    completions(src, src.len())
+}
+
+fn must_complete(src: str) -> Completions {
+    complete_at(src) ?? Completions { replace_start: 0, prefix: "", items: [] }
+}
+
+fn inserts(c: Completions) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in c.items {
+        out.push(item.insert.clone())
+    }
+    out
+}
+
+fn contains(names: Vec<str>, want: str) -> bool {
+    for name in names {
+        if name == want {
+            return true
+        }
+    }
+    false
+}
+
+test "unedited read write is byte exact" {
+    provide { std.sys.MemFs } {
+        // BOM + CRLF + no trailing newline: the editor holds
+        // the exact String and save writes its bytes, so an
+        // unedited save reproduces the file byte-for-byte.
+        std.sys.Fs.make_dir_all("/mod")?
+        let original = "\u{feff}print('hi')\r\nprint('bye')"
+        std.sys.write_text("/mod/x.lua", original)?
+        let script = LuaScript {
+            inner: "Scripts/x.lua",
+            loose: .Some(std.path.OsPath.from_str("/mod/x.lua")),
+        }
+        let text = script.read()?
+        assert text == original
+        std.sys.Fs.write("/mod/x.lua", std.bytes.of_str(text))?
+        assert std.sys.Fs.read("/mod/x.lua")? == std.bytes.of_str(original)
+        // Non-UTF8 loose script: read refuses instead of
+        // lossy-mangling it into the editor.
+        std.sys.Fs.write("/mod/bad.lua", [0xE9u8, 10u8])?
+        let bad = LuaScript {
+            inner: "Scripts/bad.lua",
+            loose: .Some(std.path.OsPath.from_str("/mod/bad.lua")),
+        }
+        let outcome = try { bad.read()?; "read" } catch {
+            LuaReadError.InvalidData { .. } => "invalid",
+            LuaReadError.Io { .. } => "io",
+            LuaReadError.NotFound { .. } => "not found",
+        }
+        assert outcome == "invalid"
+    }
+}
+
+test "pak script read is strict utf8" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mod")?
+        let pak = std.path.OsPath.from_str("/mod/Scripts.pak")
+        modforge_parse.pak.write_pak("/mod/Scripts.pak", [
+            ("Scripts/good.lua", std.bytes.of_str("print('hi')\r\n")),
+            ("Scripts/bad.lua", [0xE9u8, 10u8]),
+        ])?
+        let good = LuaScript { inner: "Scripts/good.lua", pak: .Some(pak.clone()) }
+        assert good.read()? == "print('hi')\r\n"
+        let bad = LuaScript { inner: "Scripts/bad.lua", pak: .Some(pak) }
+        let outcome = try { bad.read()?; "read" } catch {
+            LuaReadError.InvalidData { message } => message,
+            LuaReadError.Io { .. } => "io",
+            LuaReadError.NotFound { .. } => "not found",
+        }
+        assert outcome.contains("not valid UTF-8")
+    }
+}
+
+test "refs and syntax" {
+    let src = "Script.LoadScript(\"Scripts/Mods/my_mod_a.lua\")\nScript.LoadScript( 'Scripts\\Mods\\my_mod_b.lua' )\nlocal x = \"LoadScript(not a ref)\""
+    // the string literal also matches textually; both real refs found
+    let refs = load_script_refs(src)
+    assert contains(refs, "Scripts/Mods/my_mod_a.lua")
+    assert contains(refs, "Scripts/Mods/my_mod_b.lua")
+
+    assert syntax_problems("function f() if x then return 1 end end").is_empty()
+    assert syntax_problems("-- comment with end\nlocal s = 'end'").is_empty()
+    assert !syntax_problems("function f()").is_empty()
+    assert !syntax_problems("end").is_empty()
+    assert !syntax_problems("local s = \"oops").is_empty()
+    assert syntax_problems("repeat local x = 1 until x").is_empty()
+    assert syntax_problems("while true do break end").is_empty()
+    assert syntax_problems("for i = 1, 3 do print(i) end").is_empty()
+    assert syntax_problems("do local x = 1 end").is_empty()
+    assert syntax_problems("for i = 1, 3 do while x do break end end").is_empty()
+    assert syntax_problems(entry_point_template("my_mod", "My Mod")).is_empty()
+}
+
+test "syntax vanilla forms are not false positives" {
+    // Backslash-CRLF line continuation (vanilla player.lua).
+    assert syntax_problems("local s = \"a\\\r\nb\"\r\n").is_empty()
+    assert syntax_problems("local s = \"a\\\nb\"").is_empty()
+    assert syntax_problems("local s = \"a\\\rb\"").is_empty()
+    // Long brackets with levels, strings and comments.
+    assert syntax_problems("local s = [==[a ]] \"quoted\" ]==]").is_empty()
+    assert syntax_problems("--[==[ \"quoted\" ]] still comment ]==]\nlocal x = 1").is_empty()
+    assert syntax_problems("--[[ \"quoted\" ]]\nlocal x = 1").is_empty()
+    // BOM + shebang.
+    assert syntax_problems("\u{feff}#!/usr/bin/lua\nlocal x = 'y'").is_empty()
+    // Real errors still reported, with position.
+    let p = syntax_problem_details("local a = 1\nlocal s = \"oops\n")
+    assert p.len() == 1
+    assert p[0].message == "unterminated string"
+    assert p[0].line == 2 && p[0].column == 11
+    let p = syntax_problem_details("function f()\n")
+    assert p[0].line == 1 && p[0].column == 1
+    assert !syntax_problem_details("local s = [==[oops ]]").is_empty()
+}
+
+test "normalize line endings lf and no bom" {
+    assert normalize_line_endings("\u{feff}a\r\nb\rc\n") == "a\nb\nc\n"
+    assert normalize_line_endings("a\nb") == "a\nb"
+}
+
+test "complete table and keyword and local" {
+    let c = must_complete("Sys")
+    assert inserts(c) == ["System"]
+    assert c.items[0].kind == .Table
+    assert c.replace_start == 0
+
+    let c = must_complete("local my_thing = 1\nmy_")
+    assert inserts(c) == ["my_thing"]
+    assert c.items[0].kind == .Identifier
+
+    let c = must_complete("fun")
+    assert contains(inserts(c), "function")
+
+    let c = must_complete("pri")
+    assert inserts(c) == ["print"]
+    assert c.items[0].takes_args
+
+    // too short, exact word, and number literal: no popup
+    assert complete_at("S").is_none()
+    assert complete_at("System").is_none()
+    assert complete_at("local x = 12").is_none()
+    assert complete_at("local x = ").is_none()
+}
+
+test "complete api table members" {
+    let c = must_complete("System.Log")
+    // the exact typed word "Log" does not complete to itself;
+    // LogToConsole comes from the script_bind docs
+    assert inserts(c) == ["LogAlways", "LogToConsole"]
+    assert c.replace_start == "System.".len()
+    // documented parameter name; manual summary survives the merge
+    assert c.items[0].detail == "System.LogAlways(sText)"
+    assert c.items[0].summary.contains("game log")
+    assert c.items[0].takes_args
+
+    // a table vanilla never calls, from script_bind only
+    let c = must_complete("QuestSystem.ActivateQ")
+    assert inserts(c) == ["ActivateQuest"]
+    assert c.items[0].detail.starts_with("QuestSystem.ActivateQuest(")
+
+    // 134 documented System functions: the empty prefix ranks
+    // confirmed-by-usage first and caps at MAX_COMPLETIONS, so
+    // LogAlways needs a typed prefix (above) to surface.
+    let c = must_complete("System.")
+    assert c.items.len() == 50
+    assert contains(inserts(c), "AddCCommand")
+
+    // case-insensitive prefix still matches
+    let c = must_complete("System.loga")
+    assert inserts(c) == ["LogAlways"]
+
+    assert complete_at("System.Nope").is_none()
+}
+
+test "complete unknown receiver methods and members" {
+    let src = "my_mod = {}\nfunction my_mod.OnGameplayStarted() end\nmy_mod.On"
+    let c = must_complete(src)
+    assert inserts(c)[0] == "OnGameplayStarted"
+    assert c.items[0].detail.contains("defined in this file")
+
+    // colon receiver: method names across all API tables
+    let c = must_complete("entity:Log")
+    assert contains(inserts(c), "LogAlways")
+
+    let c = must_complete("thing:Reg")
+    assert contains(inserts(c), "RegisterEventSystemListener")
+
+    // object-type methods: vanilla colon form, documented parameters
+    let c = must_complete("soul:AddBu")
+    assert inserts(c) == ["AddBuff"]
+    assert c.items[0].detail == "soul:AddBuff(buff_id[, perk_id])"
+}
+
+test "no completion in strings or comments" {
+    assert complete_at("local s = \"Sys").is_none()
+    assert complete_at("-- Sys").is_none()
+    assert complete_at("--[[ Sys").is_none()
+    assert complete_at("local s = [[Sys").is_none()
+    // after the string/comment ends, completion works again
+    assert complete_at("local s = \"x\" Sys").is_some()
+    assert complete_at("-- note\nSys").is_some()
+    assert complete_at("local s = [[x]] Sys").is_some()
+}
+
+test "completion cursor mid word and unicode" {
+    let src = "System.LogAlways"
+    let c = completions(src, "System.Log".len()) ?? Completions {
+        replace_start: 0,
+        prefix: "",
+        items: [],
+    }
+    assert c.prefix == "Log"
+    assert inserts(c) == ["LogAlways", "LogToConsole"]
+
+    let src = "-- árvíztűrő\nSys"
+    let c = must_complete(src)
+    assert inserts(c) == ["System"]
+}
+
+test "apply completion places cursor" {
+    let src = "System.Log"
+    let c = must_complete(src)
+    let cursor = apply_completion(mut src, src.len(), c, c.items[0].clone())
+    assert src == "System.LogAlways()"
+    assert cursor == src.len() - 1
+
+    // existing parens are reused
+    let src = "System.Log(\"x\")"
+    let at = "System.Log".len()
+    let c = completions(src, at) ?? Completions { replace_start: 0, prefix: "", items: [] }
+    let cursor = apply_completion(mut src, at, c, c.items[0].clone())
+    assert src == "System.LogAlways(\"x\")"
+    assert cursor == "System.LogAlways(".len()
+
+    // tables insert bare, ready for the user to type the dot
+    let src = "Sys"
+    let c = must_complete(src)
+    let cursor = apply_completion(mut src, src.len(), c, c.items[0].clone())
+    assert src == "System"
+    assert cursor == src.len()
+}
+
+test "collect loose and pak scripts" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mod/Data/Scripts/Mods")?
+        std.sys.write_text("/mod/Data/Scripts/Mods/my_mod.lua", "-- entry")?
+        modforge_parse.pak.write_pak(
+            "/mod/Data/my_mod.pak",
+            [
+                ("Scripts/Mods/my_mod.lua", std.bytes.of_str("-- pak copy")),
+                ("Scripts/Mods/my_mod_extra.lua", std.bytes.of_str("-- extra")),
+                ("Libs/Tables/perk.xml", std.bytes.of_str("<x/>")),
+            ],
+        )?
+        let scripts = collect_scripts(std.path.OsPath.from_str("/mod"))
+        assert scripts.len() == 2
+        let entry: Option<LuaScript> = .None
+        let extra: Option<LuaScript> = .None
+        for script in scripts {
+            if script.is_entry_point("my_mod") {
+                entry = .Some(script.clone())
+            } else {
+                extra = .Some(script.clone())
+            }
+        }
+        let entry = entry ?? LuaScript { inner: "" }
+        assert entry.loose.is_some()
+        assert entry.read()? == "-- entry"
+        let extra = extra ?? LuaScript { inner: "" }
+        assert extra.read()? == "-- extra"
+    }
+}
+
+test "missing refs bulk reads pak and loose" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mod/Data/Scripts/Mods")?
+        // Loose entry shadows the pak copy: only the loose refs count.
+        std.sys.write_text(
+            "/mod/Data/Scripts/Mods/my_mod.lua",
+            "Script.LoadScript(\"Scripts/Mods/my_mod_extra.lua\")Script.LoadScript(\"Scripts/Mods/gone.lua\")",
+        )?
+        modforge_parse.pak.write_pak(
+            "/mod/Data/my_mod.pak",
+            [
+                (
+                    "Scripts/Mods/my_mod.lua",
+                    std.bytes.of_str("Script.LoadScript(\"Scripts/Mods/pak_only_gone.lua\")"),
+                ),
+                (
+                    "Scripts/Mods/my_mod_extra.lua",
+                    std.bytes.of_str(
+                        "Script.LoadScript('Scripts\\Mods\\also_gone.lua')Script.LoadScript(\"Scripts/Mods/gone.lua\")",
+                    ),
+                ),
+            ],
+        )?
+        let scripts = collect_scripts(std.path.OsPath.from_str("/mod"))
+        let known: Set<str> = Set.new()
+        for script in scripts {
+            known.insert(std.text.lower(script.inner))
+        }
+        assert missing_load_script_refs(scripts, known)
+            == ["Scripts/Mods/gone.lua", "Scripts/Mods/also_gone.lua"]
+    }
+}
+
+test "defined completions prefix filtered during collection" {
+    // Exact typed word never completes to itself;
+    // case-insensitive prefix still matches; duplicates
+    // collapse.
+    let src = "local AlphaOne = 1\nlocal alphaTwo = 2\nlocal AlphaOne = 3\nlocal Beta = 4\nalp"
+    let c = must_complete(src)
+    assert inserts(c) == ["AlphaOne", "alphaTwo"]
+    let src = "local AlphaOne = 1\nAlphaOne"
+    if complete_at(src) is .Some(c) {
+        assert !contains(inserts(c), "AlphaOne")
+    }
+    // Members only from the typed receiver.
+    let src = "function hero.Zebra() end\nfunction villain.Zebu() end\nhero.Zeb"
+    let c = must_complete(src)
+    assert inserts(c) == ["Zebra"]
+}
+
+test "entry point matching is case insensitive and exact" {
+    let entry = LuaScript { inner: "scripts/mods/MY_MOD.LUA" }
+    assert entry.is_entry_point("my_mod")
+    assert entry.is_entry_point("My_Mod")
+    let sibling = LuaScript { inner: "Scripts/Mods/my_mod_extra.lua" }
+    assert !sibling.is_entry_point("my_mod")
+    let nested = LuaScript { inner: "Scripts/Mods/sub/my_mod.lua" }
+    assert !nested.is_entry_point("my_mod")
+    assert !entry.is_entry_point("my_mod2")
+}
+
+test "load script refs skip comments strings and lookalikes" {
+    let src = "-- Script.LoadScript(\"a.lua\")\nlocal s = \"LoadScript(\\\"b.lua\\\")\"\nlocal t = [[LoadScript(\"c.lua\")]]\nxLoadScript(\"d.lua\")\nScript.LoadScript(\"e.lua\")"
+    assert load_script_refs(src) == ["e.lua"]
+    assert load_script_refs("print('hi')").is_empty()
+    // Unterminated call: no ref, no trap.
+    assert load_script_refs("Script.LoadScript(\"oops").is_empty()
+}
+
+test "long bracket open and close levels" {
+    assert long_bracket_open(b"[[x]]", 0) == .Some((0, 2))
+    assert long_bracket_open(b"[==[x]==]", 0) == .Some((2, 4))
+    assert long_bracket_open(b"[=x]", 0).is_none()
+    assert long_bracket_open(b"x[[", 0).is_none()
+    assert long_bracket_close("a]]b", 0, 0) == .Some((1, 3))
+    assert long_bracket_close("a]=]b]==]", 0, 2) == .Some((5, 9))
+    assert long_bracket_close("abc", 0, 0).is_none()
+}
+
+test "held bytes read and not found" {
+    provide { std.sys.MemFs } {
+        let held = LuaScript {
+            inner: "Scripts/held.lua",
+            held: .Some(std.bytes.of_str("-- held")),
+        }
+        assert held.read()? == "-- held"
+        let gone = LuaScript { inner: "Scripts/gone.lua" }
+        let outcome = try { gone.read()?; "read" } catch {
+            LuaReadError.NotFound { message } => message,
+            LuaReadError.Io { .. } => "io",
+            LuaReadError.InvalidData { .. } => "invalid",
+        }
+        assert outcome == "script not found"
+    }
+}
+
+test "entry point template exact and sanitized" {
+    let expected = "-- My Mod entry point. Runs once at startup, after Scripts/main.lua.\n-- Load sibling modules with Script.LoadScript(\"Scripts/Mods/my_mod_example.lua\")\n\nmy_mod = {}\n\nfunction my_mod.OnGameplayStarted()\n    System.LogAlways(\"$$5[My Mod] gameplay started\")\nend\n\nUIAction.RegisterEventSystemListener(\n    my_mod, \"System\", \"OnGameplayStarted\", \"OnGameplayStarted\")\n"
+    assert entry_point_template("my_mod", "My Mod") == expected
+    let hostile = entry_point_template("9bad-id!", "A\nB\"C\\D")
+    assert hostile.contains("-- AB\"C\\D entry point.")
+    assert hostile.contains("_9bad_id_ = {}")
+    assert hostile.contains("$$5[A\\nB\\\"C\\\\D] gameplay started")
+    assert syntax_problems(hostile).is_empty()
+}
+
+test "collect case variant data dir and extension" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mod/data/Scripts")?
+        std.sys.Fs.make_dir_all("/mod/Data")?
+        std.sys.write_text("/mod/data/Scripts/a.LUA", "-- a")?
+        std.sys.write_text("/mod/Data/b.lua", "-- b")?
+        std.sys.write_text("/mod/Data/not_lua.txt", "x")?
+        let scripts = collect_scripts(std.path.OsPath.from_str("/mod"))
+        let inners: Vec<str> = []
+        for script in scripts {
+            inners.push(script.inner.clone())
+        }
+        assert inners == ["b.lua", "Scripts/a.LUA"]
+    }
+}

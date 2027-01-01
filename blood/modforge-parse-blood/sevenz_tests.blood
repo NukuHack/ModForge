@@ -1,0 +1,340 @@
+/// Tests for `sevenz` against hand-crafted fixtures
+/// (scripts/make-sevenz-fixtures.py): stored, LZMA1 solid,
+/// LZMA1 end-marker, LZMA2, Delta+LZMA1, BZip2, BCJ variants,
+/// encoded headers, unsupported coders, CRC/truncation
+/// refusals.
+namespace modforge_parse.archive.sevenz
+
+priv const BIG: u64 = 64 * 1024 * 1024
+
+priv fn extract_all(
+    data: Vec<u8>,
+    index: u64,
+) -> Vec<u8> fails { SevenZError } {
+    let archive = parse(data)?
+    archive.extract(data, index, BIG, BIG)?
+}
+
+priv fn extract_err(data: Vec<u8>, index: u64) -> str {
+    let archive = parse(data) catch {
+        e => return e.display()
+    }
+    let result: Result<Vec<u8>, SevenZError> =
+        try archive.extract(data, index, BIG, BIG)
+    match result {
+        .Ok(_) => "extracted ok",
+        .Err(e) => e.display(),
+    }
+}
+
+priv fn parse_err(data: Vec<u8>) -> str {
+    let result: Result<Archive, SevenZError> = try parse(data)
+    match result {
+        .Ok(_) => "parsed ok",
+        .Err(e) => e.display(),
+    }
+}
+
+test "stored entries list and extract" {
+    let data = modforge_parse.archive.sevenz_fixtures.stored()
+    let archive = parse(data)?
+    assert archive.entries.len() == 4
+    assert archive.entries[0].name == "cool_mod/"
+    assert archive.entries[0].is_directory
+    assert archive.entries[1].name == "cool_mod/hello.txt"
+    assert archive.entries[1].size == modforge_parse.archive.sevenz_fixtures.expected_hello().len()
+    assert archive.entries[1].coders == ["Copy"]
+    assert archive.entries[3].name == "cool_mod/empty.txt"
+    assert !archive.entries[3].is_directory
+    assert extract_all(data, 1)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    assert extract_all(data, 2)? == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+    assert extract_all(data, 3)? == []
+    assert extract_all(data, 0)? == []
+}
+
+test "lzma1 solid block splits per file" {
+    let data = modforge_parse.archive.sevenz_fixtures.lzma1_solid()
+    let archive = parse(data)?
+    assert archive.entries.len() == 2
+    assert archive.entries[0].coders == ["LZMA1"]
+    assert archive.entries[0].size == modforge_parse.archive.sevenz_fixtures.expected_hello().len()
+    assert archive.entries[1].size == modforge_parse.archive.sevenz_fixtures.expected_data().len()
+    // Extract in reverse order too: folder cache reuse
+    // must not corrupt offsets.
+    assert extract_all(data, 1)? == modforge_parse.archive.sevenz_fixtures.expected_data()
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "lzma1 end marker stream" {
+    let data = modforge_parse.archive.sevenz_fixtures.lzma1_marker()
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "lzma2 entry" {
+    let data = modforge_parse.archive.sevenz_fixtures.lzma2()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["LZMA2"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_data()
+}
+
+test "delta plus lzma1 chain" {
+    let data = modforge_parse.archive.sevenz_fixtures.delta_lzma1()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["Delta", "LZMA1"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_data()
+}
+
+test "bcj x86 plus lzma1 extracts exe payload" {
+    let data = modforge_parse.archive.sevenz_fixtures.bcj_x86_lzma1()
+    let archive = parse(data)?
+    assert archive.entries[0].name == "cool_mod/tool.exe"
+    assert archive.entries[0].coders == ["BCJ (x86)", "LZMA1"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_exe()
+}
+
+test "bcj x86 start offset property wraps addresses" {
+    let data = modforge_parse.archive.sevenz_fixtures.bcj_x86_start_offset()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["BCJ (x86)", "LZMA1"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_exe()
+}
+
+test "bcj x86 as only coder" {
+    let data = modforge_parse.archive.sevenz_fixtures.bcj_x86_only()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["BCJ (x86)"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_exe()
+}
+
+test "bcj variants plus lzma1 extract" {
+    let cases: [(Vec<u8>, str, Vec<u8>)] = [
+        (modforge_parse.archive.sevenz_fixtures.bcj_arm_lzma1(), "BCJ (ARM)",
+            modforge_parse.archive.sevenz_fixtures.expected_bcj_arm()),
+        (modforge_parse.archive.sevenz_fixtures.bcj_armthumb_lzma1(), "BCJ (ARM-Thumb)",
+            modforge_parse.archive.sevenz_fixtures.expected_bcj_armthumb()),
+        (modforge_parse.archive.sevenz_fixtures.bcj_ppc_lzma1(), "BCJ (PowerPC)",
+            modforge_parse.archive.sevenz_fixtures.expected_bcj_ppc()),
+        (modforge_parse.archive.sevenz_fixtures.bcj_ia64_lzma1(), "BCJ (IA64)",
+            modforge_parse.archive.sevenz_fixtures.expected_bcj_ia64()),
+        (modforge_parse.archive.sevenz_fixtures.bcj_sparc_lzma1(), "BCJ (SPARC)",
+            modforge_parse.archive.sevenz_fixtures.expected_bcj_sparc()),
+    ]
+    for (data, coder, expected) in cases {
+        let archive = parse(data)?
+        assert archive.entries[0].coders == [coder.clone(), "LZMA1"]
+        assert extract_all(data, 0)? == expected
+    }
+}
+
+test "bcj malformed properties refuse cleanly" {
+    let bad = extract_err(modforge_parse.archive.sevenz_fixtures.bcj_bad_props(), 0)
+    assert bad.contains("BCJ (x86) coder has 3 property bytes")
+    let misaligned = extract_err(
+        modforge_parse.archive.sevenz_fixtures.bcj_misaligned_start(), 0)
+    assert misaligned.contains("BCJ (ARM) start offset 2 is invalid")
+}
+
+test "deflate entry" {
+    let data = modforge_parse.archive.sevenz_fixtures.deflate()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["Deflate"]
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "deflate64 entry and solid block" {
+    let data = modforge_parse.archive.sevenz_fixtures.deflate64()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["Deflate64"]
+    assert extract_all(data, 0)?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    let solid = modforge_parse.archive.sevenz_fixtures.deflate64_solid()
+    let archive2 = parse(solid)?
+    assert archive2.entries.len() == 2
+    assert extract_all(solid, 1)?
+        == modforge_parse.archive.sevenz_fixtures.expected_data()
+    assert extract_all(solid, 0)?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "encoded header lzma1 (7-zip default shape)" {
+    let data = modforge_parse.archive.sevenz_fixtures.encoded_header_lzma1()
+    let archive = parse(data)?
+    assert archive.entries.len() == 2
+    assert archive.entries[0].name == "cool_mod/mod.manifest"
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+    assert extract_all(data, 1)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "encoded header copy, unicode name, symlink, anti" {
+    let data = modforge_parse.archive.sevenz_fixtures.encoded_header_copy()
+    let archive = parse(data)?
+    assert archive.entries.len() == 3
+    assert archive.entries[0].name == "Data/über_mod/Readme.txt"
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    // Symlink: unix mode in the high half of attributes,
+    // exactly what archive's sevenz_is_symlink reads.
+    let mode = archive.entries[1].windows_attributes >> 16
+    assert mode & 0o170000 == 0o120000
+    assert archive.entries[2].is_anti
+    assert extract_err(data, 2).contains("anti item")
+}
+
+test "bzip2 entry solid and delta chain" {
+    let data = modforge_parse.archive.sevenz_fixtures.bzip2()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["BZip2"]
+    assert extract_all(data, 0)?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    let solid = modforge_parse.archive.sevenz_fixtures.bzip2_solid()
+    let archive2 = parse(solid)?
+    assert archive2.entries.len() == 2
+    assert extract_all(solid, 1)?
+        == modforge_parse.archive.sevenz_fixtures.expected_data()
+    assert extract_all(solid, 0)?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    let chained = modforge_parse.archive.sevenz_fixtures.delta_bzip2()
+    let archive3 = parse(chained)?
+    assert archive3.entries[0].coders == ["Delta", "BZip2"]
+    assert extract_all(chained, 0)?
+        == modforge_parse.archive.sevenz_fixtures.expected_data()
+}
+
+test "aes lzma1 solid extracts with password" {
+    let data = modforge_parse.archive.sevenz_fixtures.aes_lzma1_solid()
+    // Listing needs no password; the header is plain.
+    let archive = parse(data)?
+    assert archive.entries.len() == 2
+    assert archive.entries[0].coders == ["LZMA1", "AES-256 (encrypted)"]
+    // Without a password it refuses by name, like any
+    // unsupported coder.
+    let err = extract_err(data, 0)
+    assert err.contains("unsupported 7z coder")
+    assert err.contains("AES-256")
+    // Wrong password: garbage into LZMA1 / CRC checks,
+    // a typed refusal, never silent junk.
+    let wrong = parse(data)?
+    let wrong_result: Result<Vec<u8>, SevenZError> =
+        try wrong.extract_with_password(data, 0, BIG, BIG, "hunter3")
+    assert wrong_result is .Err(_)
+    // Right password extracts both solid entries; the
+    // second reuses the decoded folder.
+    let archive2 = parse(data)?
+    assert archive2.extract_with_password(data, 1, BIG, BIG, "hunter2")?
+        == modforge_parse.archive.sevenz_fixtures.expected_data()
+    assert archive2.extract_with_password(data, 0, BIG, BIG, "hunter2")?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    // The cached decrypted folder is not served to a
+    // passwordless extract on the same Archive.
+    let cached: Result<Vec<u8>, SevenZError> =
+        try archive2.extract(data, 0, BIG, BIG)
+    assert cached is .Err(e) && e.display().contains("AES-256")
+}
+
+test "aes copy solid wrong password fails crc" {
+    let data = modforge_parse.archive.sevenz_fixtures.aes_copy_solid()
+    let archive = parse(data)?
+    assert archive.entries[0].coders == ["Copy", "AES-256 (encrypted)"]
+    let wrong: Result<Vec<u8>, SevenZError> =
+        try archive.extract_with_password(data, 0, BIG, BIG, "hunter3")
+    assert wrong is .Err(e) && e.display().contains("CRC mismatch")
+    let archive2 = parse(data)?
+    assert archive2.extract_with_password(data, 0, BIG, BIG, "hunter2")?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "aes encrypted header needs password to list" {
+    let data = modforge_parse.archive.sevenz_fixtures.aes_encoded_header()
+    // Header itself is encrypted: parse without a
+    // password refuses naming AES-256; a wrong password
+    // fails the header CRC / LZMA decode.
+    assert parse_err(data).contains("AES-256")
+    let wrong: Result<Archive, SevenZError> =
+        try parse_with_password(data, "hunter3")
+    assert wrong is .Err(_)
+    let archive = parse_with_password(data, "hunter2")?
+    assert archive.entries.len() == 2
+    assert archive.entries[0].name == "cool_mod/mod.manifest"
+    assert archive.extract_with_password(data, 1, BIG, BIG, "hunter2")?
+        == modforge_parse.archive.sevenz_fixtures.expected_hello()
+    assert archive.extract_with_password(data, 0, BIG, BIG, "hunter2")?
+        == modforge_parse.archive.sevenz_fixtures.expected_manifest()
+}
+
+test "unsupported coders list but refuse extraction by name" {
+    let cases: [(Vec<u8>, str)] = [
+        (modforge_parse.archive.sevenz_fixtures.unsupported_bcj2(), "BCJ2"),
+        (modforge_parse.archive.sevenz_fixtures.unsupported_ppmd(), "PPMd"),
+    ]
+    for (data, coder) in cases {
+        let archive = parse(data)?
+        assert archive.entries.len() == 1
+        assert archive.entries[0].name == "hello.txt"
+        let err = extract_err(data, 0)
+        assert err.contains("unsupported 7z coder")
+        assert err.contains(coder)
+    }
+}
+
+test "crc mismatch refuses" {
+    let err = extract_err(modforge_parse.archive.sevenz_fixtures.crc_mismatch(), 0)
+    assert err.contains("CRC mismatch")
+}
+
+test "header crc mismatch refuses at parse" {
+    let err = parse_err(modforge_parse.archive.sevenz_fixtures.header_crc_mismatch())
+    assert err.contains("CRC mismatch")
+}
+
+test "truncated archives refuse cleanly" {
+    assert parse_err(modforge_parse.archive.sevenz_fixtures.truncated()).contains("truncated")
+    assert parse_err(modforge_parse.archive.sevenz_fixtures.truncated_header()).contains("truncated")
+    assert parse_err([]).contains("truncated")
+    assert parse_err([0x37, 0x7a]).contains("truncated")
+}
+
+test "not a 7z file" {
+    let junk: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        junk.push(0x50)
+        i += 1
+    }
+    assert parse_err(junk).contains("bad signature")
+}
+
+test "empty archive lists nothing" {
+    let archive = parse(modforge_parse.archive.sevenz_fixtures.empty())?
+    assert archive.entries.is_empty()
+}
+
+test "no crc anywhere still extracts" {
+    let data = modforge_parse.archive.sevenz_fixtures.no_crc()
+    assert extract_all(data, 0)? == modforge_parse.archive.sevenz_fixtures.expected_hello()
+}
+
+test "caller caps bound entry and folder" {
+    let data = modforge_parse.archive.sevenz_fixtures.lzma1_solid()
+    let archive = parse(data)?
+    let small_entry: Result<Vec<u8>, SevenZError> =
+        try archive.extract(data, 0, 10, BIG)
+    assert small_entry is .Err(e) && e.display().contains("beyond the allowed size")
+    let archive2 = parse(data)?
+    let small_folder: Result<Vec<u8>, SevenZError> =
+        try archive2.extract(data, 0, BIG, 100)
+    assert small_folder is .Err(e2) && e2.display().contains("beyond the allowed size")
+}
+
+test "coder names" {
+    assert coder_name([0x00]) == "Copy"
+    assert coder_name([0x03, 0x01, 0x01]) == "LZMA1"
+    assert coder_name([0x21]) == "LZMA2"
+    assert coder_name([0x03, 0x03, 0x01, 0x03]) == "BCJ (x86)"
+    assert coder_name([0x03, 0x03, 0x01, 0x1b]) == "BCJ2"
+    assert coder_name([0x0a]) == "BCJ (ARM64)"
+    assert coder_name([0x0b]) == "BCJ (RISC-V)"
+    assert coder_name([0x04, 0x02, 0x02]) == "BZip2"
+    assert coder_name([0x04, 0x01, 0x09]) == "Deflate64"
+    assert coder_name([0x06, 0xf1, 0x07, 0x01]).contains("AES-256")
+    assert coder_name([0x09, 0x09]).contains("0x0909")
+}
+

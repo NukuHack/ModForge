@@ -1,0 +1,335 @@
+/// Hand-built tests for the BC decoders. Expected
+/// pixels are worked from the BC1–BC5 spec formulas
+/// (and cross-checked against Pillow's DXT decoder for
+/// BC1/BC2/BC3); `bc_vectors_tests.blood` carries the
+/// generated random-block vectors from bcdec_rs.
+namespace modforge_parse.tex.bc
+
+priv fn ok_px(
+    format: Format,
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let got = try decode(format, data, width, height)
+    match got {
+        .Ok(px) => px,
+        .Err(e) => {
+            assert false
+            []
+        },
+    }
+}
+
+priv fn err_of(
+    format: Format,
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> BcError {
+    let got = try decode(format, data, width, height)
+    match got {
+        .Ok(_) => {
+            assert false
+            BcError.ZeroSize
+        },
+        .Err(e) => e,
+    }
+}
+
+/// One row of a 4-wide decode, as 4 RGBA pixels.
+priv fn row(px: [u8], y: u64) -> Vec<u8> {
+    px[y * 16..y * 16 + 16].to_vec()
+}
+
+test "bc1 opaque gradient" {
+    // c0 = red (0xF800), c1 = blue (0x001F), indices
+    // 0,1,2,3 across every row (0xE4 per row).
+    let px = ok_px(.Bc1, [0x00, 0xf8, 0x1f, 0x00, 0xe4, 0xe4, 0xe4, 0xe4], 4, 4)
+    assert row(px, 0) == [
+        255, 0, 0, 255,
+        0, 0, 255, 255,
+        170, 0, 85, 255,
+        85, 0, 170, 255,
+    ]
+    assert row(px, 3) == row(px, 0)
+}
+
+test "bc1 punch-through" {
+    // c0 < c1: index 2 is the midpoint, index 3 is
+    // transparent black.
+    let px = ok_px(.Bc1, [0x1f, 0x00, 0x00, 0xf8, 0xe4, 0xe4, 0xe4, 0xe4], 4, 4)
+    assert row(px, 0) == [
+        0, 0, 255, 255,
+        255, 0, 0, 255,
+        128, 0, 128, 255,
+        0, 0, 0, 0,
+    ]
+}
+
+test "bc1 solid and 565 expansion" {
+    // c0 = 0x8410 (r=16, g=32, b=16) expands to
+    // (132, 130, 132); all indices 0.
+    let px = ok_px(.Bc1, [0x10, 0x84, 0x00, 0x00, 0, 0, 0, 0], 4, 4)
+    assert row(px, 0) == [
+        132, 130, 132, 255,
+        132, 130, 132, 255,
+        132, 130, 132, 255,
+        132, 130, 132, 255,
+    ]
+}
+
+test "bc2 explicit alpha" {
+    // Alpha nibbles 0,1,2,...: row 0 is 0, 17, 34, 51.
+    // Colour c0=white c1=black indices 0,1,2,3: the
+    // colour block is opaque-mode even though c0 > c1
+    // here; alpha comes only from the nibbles.
+    let data: Vec<u8> = [
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+        0xff, 0xff, 0x00, 0x00, 0xe4, 0xe4, 0xe4, 0xe4,
+    ]
+    let px = ok_px(.Bc2, data, 4, 4)
+    assert row(px, 0) == [
+        255, 255, 255, 0,
+        0, 0, 0, 17,
+        170, 170, 170, 34,
+        85, 85, 85, 51,
+    ]
+    // Last pixel: nibble 15 -> 255.
+    assert px[63] == 255
+}
+
+test "bc2 colour block never punch-through" {
+    // c0 < c1 but BC2: index 3 is the 1/3 colour with
+    // alpha from the nibble, not transparent.
+    let data: Vec<u8> = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x1f, 0x00, 0x00, 0xf8, 0xe4, 0xe4, 0xe4, 0xe4,
+    ]
+    let px = ok_px(.Bc2, data, 4, 4)
+    assert row(px, 0) == [
+        0, 0, 255, 255,
+        255, 0, 0, 255,
+        85, 0, 170, 255,
+        170, 0, 85, 255,
+    ]
+}
+
+test "bc3 alpha six-step" {
+    // a0=255 a1=0, indices 0..7 across the first two
+    // rows: palette 255, 0, 218, 182, 145, 109, 73, 36
+    // (reference decoder's (6a+b+1)/7 truncation —
+    // note 218/145 where BC4's rounded palette below
+    // gives 219/146 for the same endpoints).
+    // Index bits for pixels 0..7 = 0,1,2,3,4,5,6,7
+    // packed 3 bits each, little-endian.
+    let data: Vec<u8> = [
+        255, 0, 0x88, 0xc6, 0xfa, 0x00, 0x00, 0x00,
+        0x00, 0xf8, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+    let px = ok_px(.Bc3, data, 4, 4)
+    assert [px[3], px[7], px[11], px[15]] == [255, 0, 218, 182]
+    assert [px[19], px[23], px[27], px[31]] == [145, 109, 73, 36]
+    // Colour is solid red everywhere.
+    assert [px[0], px[1], px[2]] == [255, 0, 0]
+}
+
+test "bc3 alpha four-step with extremes" {
+    // a0=0 a1=255 (a0 <= a1): palette 0, 255, 51, 102,
+    // 153, 204, 0, 255.
+    let data: Vec<u8> = [
+        0, 255, 0x88, 0xc6, 0xfa, 0x00, 0x00, 0x00,
+        0x00, 0xf8, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]
+    let px = ok_px(.Bc3, data, 4, 4)
+    assert [px[3], px[7], px[11], px[15]] == [0, 255, 51, 102]
+    assert [px[19], px[23], px[27], px[31]] == [153, 204, 0, 255]
+}
+
+test "bc4 unorm grey" {
+    // Endpoints 255 -> 0, indices 0..7: palette rounds
+    // to nearest (219, 182, 146, 109, 73, 36 — one
+    // level above BC3 alpha's truncated 218/145).
+    let px = ok_px(.Bc4Unorm, [255, 0, 0x88, 0xc6, 0xfa, 0, 0, 0], 4, 4)
+    assert row(px, 0) == [
+        255, 255, 255, 255,
+        0, 0, 0, 255,
+        219, 219, 219, 255,
+        182, 182, 182, 255,
+    ]
+    assert [px[16], px[20], px[24], px[28]] == [146, 109, 73, 36]
+}
+
+test "bc4 unorm four-step extremes" {
+    let px = ok_px(.Bc4Unorm, [0, 255, 0x88, 0xc6, 0xfa, 0, 0, 0], 4, 4)
+    assert [px[0], px[4], px[8], px[12]] == [0, 255, 51, 102]
+    assert [px[16], px[20], px[24], px[28]] == [153, 204, 0, 255]
+}
+
+test "bc5 unorm two channels" {
+    // R: 255->0 six-step, G: 0->255 four-step, same
+    // index pattern in both blocks.
+    let data: Vec<u8> = [
+        255, 0, 0x88, 0xc6, 0xfa, 0, 0, 0,
+        0, 255, 0x88, 0xc6, 0xfa, 0, 0, 0,
+    ]
+    let px = ok_px(.Bc5Unorm, data, 4, 4)
+    assert row(px, 0) == [
+        255, 0, 0, 255,
+        0, 255, 0, 255,
+        219, 51, 0, 255,
+        182, 102, 0, 255,
+    ]
+}
+
+test "bc5 snorm remap" {
+    // R endpoints +127 -> -127 (0x7f, 0x81), G endpoints
+    // -127 -> +127. Index 0: r=+1 -> 255, g=-1 -> 0.
+    // Index 1: r=-1 -> 0, g=+1 -> 255. Blue pinned 128.
+    let data: Vec<u8> = [
+        0x7f, 0x81, 0x88, 0xc6, 0xfa, 0, 0, 0,
+        0x81, 0x7f, 0x88, 0xc6, 0xfa, 0, 0, 0,
+    ]
+    let px = ok_px(.Bc5Snorm, data, 4, 4)
+    assert row(px, 0) == [
+        255, 0, 128, 255,
+        0, 255, 128, 255,
+        219, 51, 128, 255,
+        182, 102, 128, 255,
+    ]
+}
+
+test "bc4 snorm presentation quirk" {
+    // Solid +127: (255, 128, 128, 255) — green/blue are
+    // the pinned 128s from ModForge's remap, not grey.
+    let px = ok_px(.Bc4Snorm, [0x7f, 0x7f, 0, 0, 0, 0, 0, 0], 4, 4)
+    assert row(px, 0) == [
+        255, 128, 128, 255,
+        255, 128, 128, 255,
+        255, 128, 128, 255,
+        255, 128, 128, 255,
+    ]
+    // -128 endpoint clamps to -127: solid -128 decodes
+    // as -1 -> 0, not wrapping.
+    let px2 = ok_px(.Bc4Snorm, [0x80, 0x80, 0, 0, 0, 0, 0, 0], 4, 4)
+    assert px2[0] == 0
+    // Zero endpoint maps to round(127.5) = 128.
+    let px3 = ok_px(.Bc4Snorm, [0, 0, 0, 0, 0, 0, 0, 0], 4, 4)
+    assert px3[0] == 128
+}
+
+test "non-multiple-of-4 crops edge blocks" {
+    // 6x5 BC1: 2x2 blocks. Block (1,0) solid blue,
+    // block (0,1) solid green (0x07E0), rest red.
+    let red: Vec<u8> = [0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0]
+    let blue: Vec<u8> = [0x1f, 0x00, 0x1f, 0x00, 0, 0, 0, 0]
+    let green: Vec<u8> = [0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0]
+    let data: Vec<u8> = []
+    data.push_bytes(red)
+    data.push_bytes(blue)
+    data.push_bytes(green)
+    data.push_bytes(red)
+    let px = ok_px(.Bc1, data, 6, 5)
+    assert px.len() == 6 * 5 * 4
+    // (5,0) blue, (0,4) green, (5,4) red, (3,3) red.
+    assert [px[20], px[21], px[22]] == [0, 0, 255]
+    let at = (4 * 6 + 0) * 4
+    assert [px[at], px[at + 1], px[at + 2]] == [0, 255, 0]
+    let at2 = (4 * 6 + 5) * 4
+    assert [px[at2], px[at2 + 1], px[at2 + 2]] == [255, 0, 0]
+    // 1x1 still needs a whole block.
+    let one = ok_px(.Bc1, red, 1, 1)
+    assert one == [255, 0, 0, 255]
+    assert required_len(.Bc1, 6, 5) == 32
+    assert required_len(.Bc3, 4, 4) == 16
+    assert required_len(.Bc4Unorm, 5, 4) == 16
+}
+
+test "trailing bytes ignored, truncated refused" {
+    let data: Vec<u8> = [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0, 9, 9, 9]
+    let px = ok_px(.Bc1, data, 4, 4)
+    assert px.len() == 64
+    let e = err_of(.Bc1, [0x00, 0xf8, 0x1f], 4, 4)
+    assert e == BcError.Truncated { needed: 8, got: 3 }
+    assert e.message() == "truncated BC data: 3 bytes, need 8"
+}
+
+test "zero size and too large refusals" {
+    assert err_of(.Bc1, [], 0, 4) == BcError.ZeroSize
+    assert err_of(.Bc1, [], 4, 0) == BcError.ZeroSize
+    assert err_of(.Bc3, [], 65536, 65536)
+        == BcError.TooLarge { width: 65536, height: 65536 }
+    assert Format.Bc5Snorm.label() == "BC5 SNORM"
+    assert Format.Bc1.block_bytes() == 8
+    assert Format.Bc7.block_bytes() == 16
+}
+
+test "bc7 reserved mode is transparent black" {
+    let px = ok_px(.Bc7, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4, 4)
+    assert px == [0u8; 64].to_vec()
+}
+
+test "bc7 mode 6 solid red" {
+    // Mode 6, both endpoints (127,0,0,127) at 7 bits,
+    // p-bits set (127 -> 255, and 0 -> 1: the p-bit is
+    // ORed into every component), all indices 0.
+    let data: Vec<u8> = [192, 255, 31, 0, 0, 0, 254, 255, 1, 0, 0, 0, 0, 0, 0, 0]
+    let px = ok_px(.Bc7, data, 4, 4)
+    assert row(px, 0) == [
+        255, 1, 1, 255,
+        255, 1, 1, 255,
+        255, 1, 1, 255,
+        255, 1, 1, 255,
+    ]
+    assert row(px, 3) == row(px, 0)
+}
+
+test "bc6h zero and reserved blocks are zero rgb" {
+    let zero: Vec<u8> = []
+    for _ in 0..16 {
+        zero.push(0)
+    }
+    let px = try decode_hdr(.Bc6hUf16, zero, 4, 4)
+    match px {
+        .Ok(v) => {
+            assert v.len() == 64
+            assert v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
+            assert v[3] == 1.0
+        },
+        .Err(_) => assert false,
+    }
+    // Reserved pattern 0b11111 with garbage after it.
+    let reserved: Vec<u8> = [31, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255]
+    let px = try decode_hdr(.Bc6hSf16, reserved, 4, 4)
+    match px {
+        .Ok(v) => assert v[0] == 0.0 && v[3] == 1.0 && v[63] == 1.0,
+        .Err(_) => assert false,
+    }
+}
+
+test "bc6h hdr refusals and crop" {
+    let block: Vec<u8> = []
+    for _ in 0..16 {
+        block.push(0)
+    }
+    // RGBA8 decode refuses BC6H; decode_hdr refuses LDR.
+    assert err_of(.Bc6hUf16, block, 4, 4) == BcError.HdrFormat
+    let ldr = try decode_hdr(.Bc7, block, 4, 4)
+    assert ldr is .Err(BcError.NotHdrFormat)
+    let short = try decode_hdr(.Bc6hSf16, block[..8], 4, 4)
+    assert short is .Err(BcError.Truncated { needed: 16, got: 8 })
+    assert Format.Bc6hUf16.label() == "BC6H UF16"
+    assert Format.Bc6hSf16.is_hdr()
+    assert !Format.Bc7.is_hdr()
+    // Non-multiple-of-4 crops edge blocks (2x2 blocks).
+    let four: Vec<u8> = []
+    for _ in 0..64 {
+        four.push(0)
+    }
+    let px = try decode_hdr(.Bc6hUf16, four, 5, 3)
+    match px {
+        .Ok(v) => assert v.len() == 5 * 3 * 4,
+        .Err(_) => assert false,
+    }
+}

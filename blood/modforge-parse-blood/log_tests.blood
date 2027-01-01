@@ -1,0 +1,136 @@
+/// Parity tests for the Blood port of `log.rs`. Cases
+/// mirror `crates/modforge-parse/src/log/tests.rs`;
+/// `MemFs` + `Clock.Fixed` + `Env.Test` replace the
+/// temp dir and wall clock, so lines are byte-exact
+/// (timestamp `1970-01-01 00:00:00`).
+namespace modforge_parse.log
+
+priv fn log_in(dir: str) -> LogFile {
+    LogFile.in_config_dir(std.path.OsPath.from_str(dir))
+}
+
+priv fn read_log(log: LogFile) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(log.path().to_str_lossy())?
+}
+
+test "append and header" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        let log = log_in("/cfg")
+        assert log.path().to_str_lossy() == "/cfg/modforge.log"
+        log.session_header("9.9.9")
+        log.info("hello")
+        log.warn("careful\nsecond line")
+        log.error("boom")
+        let text = read_log(log)?
+        let lines = text.lines()
+        assert lines.len() == 5
+        assert lines[0].contains("[info] --- ModForge 9.9.9 session start (")
+        assert lines[1].ends_with("[info] hello")
+        assert lines[2].ends_with("[warn] careful")
+        assert lines[3] == "    second line"
+        assert lines[4].ends_with("[error] boom")
+        // Timestamp prefix: yyyy-MM-dd HH:mm:ss, exact
+        // under the fixed clock.
+        assert lines[1].starts_with("1970-01-01 00:00:00 ")
+        assert lines[1][4..5] == "-"
+        assert lines[1][13..14] == ":"
+    }
+}
+
+test "append creates config dir" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        let log = log_in("/nested/deeper")
+        log.info("first")
+        let stat = std.sys.Fs.stat_os(log.path())?
+        assert stat.kind == .File
+    }
+}
+
+test "cap cuts back to newest lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        let log = log_in("/cfg")
+        log.max_bytes = 1000
+        log.keep_bytes = 300
+        for i in 0..100 {
+            let n = if i < 10 { "00${i}" } else if i < 100 { "0${i}" } else { "${i}" }
+            log.info("event ${n} padding padding")
+        }
+        // Cap is enforced on append, not only at
+        // session start.
+        let meta = std.sys.Fs.stat_os(log.path())?
+        assert meta.len <= 1100
+        log.session_header("9.9.9")
+        let text = read_log(log)?
+        assert text.len() < 1000
+        assert text.contains("log cut back")
+        assert text.contains("event 099")
+        assert !text.contains("event 000")
+        assert text.contains("session start")
+        // No half-line at the cut: every line is a log
+        // line or header.
+        for line in text.lines() {
+            assert line.contains("[info]") || line.starts_with("    ")
+        }
+    }
+}
+
+test "scrub home and user components" {
+    let home = std.path.OsPath.from_str("/home/alice")
+    assert scrub_paths("saved /home/alice/Mods/x.pak ok", home)
+        == "saved ~/Mods/x.pak ok"
+    assert scrub_paths("saved \\home\\alice\\Mods\\x.pak", home)
+        == "saved ~\\Mods\\x.pak"
+    // Other users / other machines' paths in pasted errors.
+    assert scrub_paths("at /home/bob/game/Data and /Users/carol/game", home)
+        == "at /home/<user>/game/Data and /Users/<user>/game"
+    assert scrub_paths("at C:\\Users\\dave\\game and C:/Users/erin/game", home)
+        == "at C:\\Users\\<user>\\game and C:/Users/<user>/game"
+    // Windows home with backslashes, message with
+    // forward ones.
+    assert scrub_paths(
+        "at C:/Users/frank/game",
+        std.path.OsPath.from_str("C:\\Users\\frank"),
+    ) == "at ~/game"
+    // Not paths: left alone.
+    assert scrub_paths("home/away, /home alone", home)
+        == "home/away, /home alone"
+    assert scrub_paths("D:/Games/KCD2/Data", home) == "D:/Games/KCD2/Data"
+    assert scrub_paths("already /home/<user>/x", home)
+        == "already /home/<user>/x"
+    // Home is a prefix of another account: boundary
+    // check keeps the path intact for the marker scrub
+    // instead of mangling it to ~/2/...
+    assert scrub_paths("at /home/alice2/game", home)
+        == "at /home/<user>/game"
+    // Lowercase Windows paths and a trailing user
+    // component with no separator after it.
+    assert scrub_paths("at c:\\users\\dave\\game", home)
+        == "at c:\\users\\<user>\\game"
+    assert scrub_paths("home is /home/bob", home) == "home is /home/<user>"
+    assert scrub_paths("in /Users/carol (mac)", home)
+        == "in /Users/<user> (mac)"
+}
+
+test "append scrubs home path" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        std.sys.Env.Test.set("USERPROFILE", "/home/alice")
+        let log = log_in("/cfg")
+        log.info("wrote /home/alice/Mods/x.pak")
+        let text = read_log(log)?
+        assert text.contains("~/Mods/x.pak")
+        assert !text.contains("/home/alice")
+    }
+}
+
+test "unwritable path never panics" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        // Parent is a file, so create_dir_all/open both fail.
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.write_text("/cfg/blocker", "x")?
+        let log = LogFile.at(std.path.OsPath.from_str("/cfg/blocker/modforge.log"))
+        log.session_header("9.9.9")
+        log.error("still fine")
+        assert std.sys.Fs.read_text("/cfg/blocker")? == "x"
+    }
+}

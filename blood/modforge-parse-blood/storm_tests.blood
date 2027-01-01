@@ -1,0 +1,207 @@
+/// Parity tests for the Blood port of `storm.rs`.
+/// The first five mirror
+/// `crates/modforge-parse/src/storm/tests.rs` in ModForge;
+/// the rest pin trivia-backing behaviour (canonical
+/// fallback shapes, UTF-16 backing, structural edits
+/// patched in place).
+namespace modforge_parse.storm
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+/// UTF-16LE with BOM, ASCII input only (test helper).
+priv fn utf16le_bom(text: str) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xFE]
+    let bytes: [u8] = text
+    for b in bytes {
+        out.push(b)
+        out.push(0)
+    }
+    out
+}
+
+test "round_trip" {
+    let xml = "<storm category=\"clothes\"><common><source path=\"a.xml\"/></common>\n    <tasks><task name=\"t\" class=\"C\"><source path=\"x\"/><source path=\"y\"/></task></tasks>\n    <rules><rule name=\"r1\" mode=\"m\" comment=\"c\"><conditions><hasName name=\"n\"/></conditions>\n    <operations><setUnderwear name=\"u\"/></operations></rule></rules></storm>"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    assert storm.category == .Some("clothes")
+    assert storm.common_sources == ["a.xml"]
+    assert storm.tasks[0].attr("sources") == .Some("x,y")
+    assert storm.rules[0].name() == .Some("r1")
+    assert storm.rules[0].selectors[0].tag == "hasName"
+    // Stage 4: unedited serialize is the original
+    // document byte-for-byte, `<conditions>` included.
+    assert storm.preserves_trivia()
+    let out = storm.serialize()
+    assert out == xml
+    let again = Storm.parse_bytes(bytes_of(out))
+    assert again.rules.len() == 1
+    assert again.tasks[0].attr("sources") == .Some("x,y")
+    assert Storm.parse_bytes(bytes_of("garbage")) == Storm.new()
+}
+
+test "unknown_nodes_survive_round_trip" {
+    // Everything ModForge does not model must come back out
+    // verbatim: root attrs, unknown sections, unknown
+    // children of known sections/rules/tasks, and nested
+    // custom-selector content.
+    let xml = "<storm category=\"c\" version=\"9\"><common><source path=\"a.xml\"/><include path=\"b.xml\"/></common>\n    <tasks><task name=\"t\"><source path=\"x\"/><note text=\"keep\"/></task><group name=\"g\"/></tasks>\n    <customSelectors><mine><nested deep=\"1\">text</nested></mine></customSelectors>\n    <rules><rule name=\"r\"><selectors><isMan/></selectors><operations/><future flag=\"1\"/></rule><comment/></rules>\n    <brandNewSection><child/></brandNewSection></storm>"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    let out = storm.serialize()
+    for kept in [
+        "version=\"9\"",
+        "<include path=\"b.xml\" />",
+        "<note text=\"keep\" />",
+        "<group name=\"g\" />",
+        "<nested deep=\"1\">text</nested>",
+        "<future flag=\"1\" />",
+        "<comment />",
+        "<brandNewSection>",
+    ] {
+        assert out.contains(kept)
+    }
+    // Stable: re-parsing the output serializes identically.
+    let again = Storm.parse_bytes(bytes_of(out))
+    assert again.serialize() == out
+}
+
+test "parse_str_detailed_round_trip_and_errors" {
+    let xml = "<storm category=\"clothes\"><rules><rule name=\"r1\"><conditions><hasName name=\"n\"/></conditions><operations><setUnderwear name=\"u\"/></operations></rule></rules><customThing x=\"1\"/></storm>"
+    let (storm, warnings) = Storm.parse_str_detailed(xml)?
+    assert warnings.is_empty()
+    let (back, _) = Storm.parse_str_detailed(storm.serialize())?
+    assert storm.serialize() == back.serialize()
+
+    // Wrong root is named in the message.
+    let message = ""
+    let _ = Storm.parse_str_detailed("<perk/>") catch {
+        modforge_parse.xml.XmlParseError { message: m, .. } => {
+            message = m
+            (Storm.new(), Vec.new<str>())
+        }
+    }
+    assert message.contains("expected root element <storm>")
+    // Malformed is an error here, never an empty storm.
+    let bad_message = ""
+    let _ = Storm.parse_str_detailed("<storm><rules>") catch {
+        modforge_parse.xml.XmlParseError { message: m, .. } => {
+            bad_message = m
+            (Storm.new(), Vec.new<str>())
+        }
+    }
+    assert !bad_message.is_empty()
+}
+
+test "from_root_owned_matches_borrowed" {
+    let doc = "<storm category=\" cat \" Extra=\"e\"><common><source path=\"a.xml\"/><source> b.xml </source><source path=\"\"/><odd> o </odd></common><tasks><task id=\"1\"><source path=\"x\"/><kid> k </kid><source>y</source><source path=\"\"/></task><oddTask/></tasks><customselectors><sel><nested> n </nested></sel></customselectors><customoperations><op/></customoperations><rules><rule id=\"r\"><selectors><s1/></selectors><conditions><c1/></conditions><operations><o1/></operations><extra> e </extra></rule><oddRule/></rules><unknownSection> u </unknownSection></storm>"
+    let root = modforge_parse.xml.parse_str(doc) ?? modforge_parse.xml.XmlNode {}
+    let borrowed = Storm.from_root(root)
+    let owned = Storm.from_root_owned(move root)
+    assert borrowed.serialize() == owned.serialize()
+    assert Storm.parse_bytes(bytes_of(doc)).serialize() == owned.serialize()
+}
+
+test "trivia_edited_save_patches_original" {
+    let xml = "<!DOCTYPE storm SYSTEM \"storm.dtd\">\n<!-- tuned -->\r\n<storm category='c'>\r\n<rules>\r\n<rule name=\"r\" comment=\"keep\"><conditions><hasName name=\"n\"/></conditions><operations><setUnderwear name=\"u\"/></operations></rule>\r\n</rules>\r\n</storm>\r\n"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    assert storm.preserves_trivia()
+    assert storm.serialize_bytes() == bytes_of(xml)
+    storm.rules[0].set_attr("name", "r2")
+    let out = storm.serialize()
+    assert out == xml.replace("name=\"r\"", "name=\"r2\"")
+    // Forgiving-loader-only shape (mismatched close tag)
+    // falls back canonical, never silently. (Rust's
+    // invalid-comment shape `<!-- a -- b -->` does not
+    // parse at all here: Blood's scanner rejects `--` in
+    // comments, the xml slice difference.)
+    let fallback = Storm.parse_bytes(
+        bytes_of("<storm><rules><rule name=\"r\"/></rules></storm2>"),
+    )
+    assert !fallback.preserves_trivia()
+    assert fallback.serialize().contains("<rule name=\"r\"")
+    assert fallback.trivia_document_bytes() is .None
+}
+
+test "canonical_serialize_shape" {
+    // No backing (built by hand): 2-space canonical form,
+    // selectors/operations always emitted inside a rule.
+    let storm = Storm.new()
+    storm.category = .Some("c")
+    let rule = StormRule {}
+    rule.set_attr("name", "r")
+    storm.rules.push(move rule)
+    assert storm.serialize() ==
+        "<storm category=\"c\">\n  <rules>\n    <rule name=\"r\">\n      <selectors />\n      <operations />\n    </rule>\n  </rules>\n</storm>"
+    assert Storm.new().serialize() == "<storm />"
+}
+
+test "structural_edits_patch_in_place" {
+    // Inserted node: the operations section is spliced
+    // into the original document at the rule's indent,
+    // comment and layout elsewhere untouched.
+    let xml = "<!-- tuned -->\n<storm category=\"c\">\n  <rules>\n    <rule name=\"r\">\n      <selectors><isMan/></selectors>\n    </rule>\n  </rules>\n</storm>\n"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    assert storm.preserves_trivia()
+    storm.rules[0].operations.push(
+        modforge_parse.xml.XmlNode.new("setUnderwear"),
+    )
+    assert storm.serialize() ==
+        "<!-- tuned -->\n<storm category=\"c\">\n  <rules>\n    <rule name=\"r\">\n      <selectors><isMan/></selectors>\n      <operations><setUnderwear /></operations>\n    </rule>\n  </rules>\n</storm>\n"
+    assert storm.trivia_document_bytes() is .Some(_)
+    assert Storm.parse_bytes(bytes_of(storm.serialize())) == storm
+
+    // Reorder: a moved rule carries its attached comment.
+    let two = "<storm>\n  <rules>\n    <!-- first -->\n    <rule name=\"a\"/>\n    <rule name=\"b\"/>\n  </rules>\n</storm>\n"
+    let reordered = Storm.parse_bytes(bytes_of(two))
+    let tmp = reordered.rules[0].clone()
+    reordered.rules[0] = reordered.rules[1].clone()
+    reordered.rules[1] = tmp
+    assert reordered.serialize() ==
+        "<storm>\n  <rules>\n    <rule name=\"b\"/>\n    <!-- first -->\n    <rule name=\"a\"/>\n  </rules>\n</storm>\n"
+
+    // Delete: the removed rule's attached comment stays
+    // behind (trivia module rule), layout otherwise kept.
+    let deleted = Storm.parse_bytes(bytes_of(two))
+    let _ = deleted.rules.remove(0)?
+    assert deleted.serialize() ==
+        "<storm>\n  <rules>\n    <!-- first -->\n    \n    <rule name=\"b\"/>\n  </rules>\n</storm>\n"
+    assert Storm.parse_bytes(bytes_of(deleted.serialize())) == deleted
+}
+
+test "utf16_backing_round_trip" {
+    let xml = "<storm category=\"c\"><rules><rule name=\"r\"/></rules></storm>"
+    let encoded = utf16le_bom(xml)
+    let storm = Storm.parse_bytes(encoded)
+    assert storm.category == .Some("c")
+    assert storm.preserves_trivia()
+    // Rendered text carries the BOM char, like Rust's
+    // trivia render; bytes reproduce the encoding.
+    assert storm.serialize() == "\u{feff}${xml}"
+    assert storm.serialize_bytes() == encoded
+    storm.rules[0].set_attr("name", "r2")
+    assert storm.serialize_bytes() ==
+        utf16le_bom(xml.replace("name=\"r\"", "name=\"r2\""))
+}
+
+test "attr_patch_escapes_and_category" {
+    let xml = "<storm category='c'><rules><rule name=\"r\"/></rules></storm>"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    storm.category = .Some("a&\"b")
+    // Category is a root attr in the projection: patched in
+    // place, single-quote style kept, value escaped.
+    assert storm.serialize() ==
+        "<storm category='a&amp;&quot;b'><rules><rule name=\"r\"/></rules></storm>"
+}
+
+
+test "text_edit_patches_in_place" {
+    // Text inside a preserved unknown section is patched
+    // into the original document, layout untouched.
+    let xml = "<storm>\n  <brandNewSection>old text</brandNewSection>\n</storm>\n"
+    let storm = Storm.parse_bytes(bytes_of(xml))
+    assert storm.preserves_trivia()
+    storm.extra.sections[0].text = "new text"
+    assert storm.serialize() ==
+        "<storm>\n  <brandNewSection>new text</brandNewSection>\n</storm>\n"
+}

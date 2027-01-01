@@ -1,0 +1,143 @@
+/// Threading helpers from `util.rs`: `join_worker` and
+/// `parallel_slots`.
+///
+/// Rust caught worker panics (`catch_unwind`) and either
+/// resumed them or counted the slot skipped. Blood traps
+/// cannot be caught, so the port makes the failure a
+/// typed `Result<R, E>` from the slot function instead:
+/// `Resume` returns the first failure as `Err`, `Skip`
+/// leaves the slot
+/// `None` for the caller to count/report — never silently
+/// partial. A trap in a slot still traps the program,
+/// which is the `Resume` spirit for actual bugs.
+namespace modforge_parse.util
+
+/// Join a scoped worker, propagating its failure. The
+/// `join().unwrap_or_default()` idiom silently dropped a
+/// panicked chunk's whole share of the work (items, index
+/// rows, relation entries) and reported a clean partial
+/// result; a worker failure is a bug and must surface —
+/// job runners already turn it into a failure message.
+/// Sites that can count the loss (collectors with a
+/// skipped count) keep counting instead.
+pub fn join_worker<T>(move task: std.tasks.Task<T, std.tasks.NoError>) -> T
+    needs { std.tasks.Tasks }
+{
+    std.tasks.Task.join_ok(move task)
+}
+
+/// What a failing slot does to the batch. Sites differ
+/// deliberately: item loading resumes (a parser failure
+/// is a bug to surface), collectors count the slot
+/// skipped (a partial index with an honest count beats a
+/// crash).
+@derive(Copy, Eq, Show)
+pub enum PanicPolicy {
+    Resume,
+    Skip,
+}
+
+/// Work-stealing parallel map over slots: `order` is the
+/// processing order (largest first, say), results come
+/// back indexed by slot, so output order is deterministic
+/// whatever the completion order. `budget` caps workers
+/// (nested pools share the core budget); one worker runs
+/// inline. A failing slot yields `None` under
+/// `PanicPolicy.Skip` — callers count/report it, never
+/// silently partial — and propagates under
+/// `PanicPolicy.Resume`. The one home for the
+/// atomic-counter + scoped-worker scaffolding that pak
+/// collect, file indexing, item loading and tex batch
+/// conversion each hand-rolled.
+pub fn parallel_slots<R: std.Portable, E: std.Portable>(
+    order: [u64],
+    budget: u64,
+    policy: PanicPolicy,
+    f: (u64) -> Result<R, E> from { f },
+) -> Result<Vec<Option<R>>, E>
+    needs { std.tasks.Tasks }
+{
+    let n = 0
+    for slot in order {
+        if slot + 1 > n {
+            n = slot + 1
+        }
+    }
+    let width = std.tasks.Tasks.width()
+    let threads = width
+    let capped = if budget < 1 { 1 } else { budget }
+    if capped < threads {
+        threads = capped
+    }
+    let order_len = if order.len() < 1 { 1 } else { order.len() }
+    if order_len < threads {
+        threads = order_len
+    }
+    if threads <= 1 {
+        let out = empty_slots<R>(n)
+        for slot in order {
+            let result = f(slot)
+            match move result {
+                .Ok(value) => out[slot] = .Some(move value),
+                .Err(e) => {
+                    if policy == .Resume {
+                        return .Err(move e)
+                    }
+                }
+            }
+        }
+        return .Ok(out)
+    }
+    // Workers pull positions from an atomic counter
+    // (work-stealing, largest-first via `order`) and each
+    // returns its finished slots; the caller scatters
+    // them into slot order at the end.
+    let next = std.sync.Atomic.new<u64>(0)
+    let partials: Vec<(Vec<(u64, R)>, Option<E>)> = []
+    scope {
+        let tasks: Vec<std.tasks.Task<(Vec<(u64, R)>, Option<E>), std.tasks.NoError>> = []
+        for _ in 0..threads {
+            tasks.push(fork {
+                let mine: Vec<(u64, R)> = []
+                let failure: Option<E> = .None
+                loop {
+                    let pos = next.fetch_add(1, .Relaxed)
+                    if pos >= order.len() {
+                        break
+                    }
+                    let slot = order[pos]
+                    match move f(slot) {
+                        .Ok(value) => mine.push((slot, move value)),
+                        .Err(e) => {
+                            if policy == .Resume && failure is .None {
+                                failure = .Some(move e)
+                            }
+                        }
+                    }
+                }
+                (mine, failure)
+            })
+        }
+        for task in move tasks {
+            partials.push(join_worker(move task))
+        }
+    }
+    let out = empty_slots<R>(n)
+    for (mine, failure) in move partials {
+        if failure is .Some(e) {
+            return .Err(move e)
+        }
+        for (slot, value) in move mine {
+            out[slot] = .Some(move value)
+        }
+    }
+    .Ok(out)
+}
+
+priv fn empty_slots<R>(n: u64) -> Vec<Option<R>> {
+    let out: Vec<Option<R>> = []
+    for _ in 0..n {
+        out.push(.None)
+    }
+    out
+}

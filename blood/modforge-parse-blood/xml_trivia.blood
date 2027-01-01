@@ -1,0 +1,3751 @@
+/// Trivia-preserving XML tree (perfect round-trip stage 2).
+///
+/// Unlike `modforge_parse.xml.XmlNode` — the semantic
+/// projection every typed model uses — this tree owns
+/// *every byte* of the document: ordered element/text/
+/// CDATA/comment/PI/doctype/declaration nodes, attribute
+/// order, quoting and spacing, whitespace, BOM, CRLF and
+/// the declared encoding spelling. The parser partitions
+/// the input exactly (each byte lands in exactly one
+/// node's raw spelling), so rendering an unedited
+/// document is byte-identical by construction, and an
+/// edit normalizes only the touched node: setting an
+/// attribute rewrites that attribute's value spelling,
+/// setting text replaces that element's text nodes, and
+/// inserting/removing/moving a child leaves its siblings'
+/// bytes alone.
+///
+/// Comment attachment rules (used by the `*_attached`
+/// child APIs and by `TriviaDoc.sync_from_projection`):
+///
+/// - A comment/PI block directly before an element,
+///   separated from it and from each other only by
+///   whitespace text, is attached to that element.
+/// - A comment/PI after an element on the same line
+///   (separated only by whitespace without a newline) is
+///   attached to that element as a trailing comment.
+/// - Plain `remove_child`/`move_child` operate on exact
+///   node indices and never carry attached comments;
+///   `remove_child_attached`/`move_child_attached` carry
+///   the whole attached range.
+/// - Projection sync (a form editor deleting a row) keeps
+///   the deleted element's attached comments in place:
+///   preservation beats tidiness, nothing vanishes
+///   silently. A move carries the attached range with
+///   the element.
+///
+/// Typed models (`.mtl`, `.adb`, Prefab, …) do not
+/// project exactly: they drop direct text, reorder extra
+/// children after typed ones, extract known attributes
+/// first and invent empty defaults for missing ones.
+/// Stage 3 syncs those models by *diff*
+/// (`TriviaDoc.sync_from_typed_projection` via
+/// `TypedTrivia`): only baseline→current differences are
+/// written into the tree, so everything the typed model
+/// cannot see — comments, mixed text, interleaved
+/// unknowns in position, dropped attributes, original
+/// attribute order — survives an edited save untouched.
+/// The gate is `TriviaDoc.typed_projection_matches`: the
+/// typed projection must account for every element and
+/// every non-empty attribute value; anything else (or a
+/// trivia parse refusal) falls back to the canonical
+/// serializer with the stage-1 lossy warnings. Rootless
+/// fragments (command lists) parse/render as fragments
+/// and keep fragment form. Stage 4 adds exact backings
+/// (`TypedTrivia.parse_bytes_exact`) for models whose
+/// projection is the document projection itself
+/// (table/localization/Skald/GameXml): no baseline tree
+/// is stored beside the model, the baseline is derived
+/// from the doc on edited render.
+///
+/// Defensive limits are named errors, never panics:
+/// `MAX_TRIVIA_DEPTH`, `MAX_TRIVIA_NODES` and
+/// `MAX_TRIVIA_BYTES`. Shapes XML forbids but the
+/// forgiving loader tolerates (`--` inside a comment,
+/// `]]>` in text, `<` in an attribute value,
+/// conditional-like `<![…]>` outside CDATA) are named
+/// errors here; consumers that must keep opening such
+/// files fall back to the semantic model with its
+/// lossy-shape warnings (see `GenericXml`).
+///
+/// Ported from `crates/modforge-parse/src/xml/trivia.rs`
+/// in ModForge (Rust). Differences forced by Blood:
+/// `TypedTrivia` caches are plain fields, so its render
+/// methods take `mut` (Rust used `Mutex` for `&self`);
+/// `verify` is a plain function `fn(str, XmlNode) -> bool`
+/// receiving the current projection, since Blood
+/// functions cannot capture (the Rust closure captured
+/// it); `render_lazy`'s `eq`/`build` closures likewise
+/// become the model value itself, so the lazy form is
+/// `render` — see the note there. Element/node accessors
+/// return clones/views where Rust returned references;
+/// mutation goes through `mut` methods on the owning
+/// element/doc, or `root_mut`-style take-and-put-back
+/// helpers (`TriviaDoc.with_root_mut` is not needed:
+/// `doc.root()` clones, edit, `doc.set_root(el)`).
+namespace modforge_parse.xml.trivia
+
+/// Deepest element nesting accepted (matches the
+/// semantic parser's cap).
+pub const MAX_TRIVIA_DEPTH: u64 = 256
+/// Most nodes (elements, text, comments, …) accepted.
+pub const MAX_TRIVIA_NODES: u64 = 4000000
+/// Largest input accepted, in bytes.
+pub const MAX_TRIVIA_BYTES: u64 = 64 * 1024 * 1024
+
+/// Byte encoding a document was read as; rendering bytes
+/// re-encodes in the same encoding (with BOM iff the
+/// input had one). The declaration's own `encoding="…"`
+/// spelling is separate raw text and is preserved
+/// verbatim either way — game files routinely declare
+/// `us-ascii` over UTF-8 content, and this tree does
+/// not "fix" that.
+@derive(Copy, Eq, Show)
+pub enum TriviaEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// A named trivia parse/edit failure. `position` is a
+/// byte offset into the decoded text (0 for edit-time
+/// failures).
+@derive(Eq, Show)
+pub struct TriviaError {
+    pub kind: TriviaErrorKind,
+    pub position: u64,
+}
+
+@derive(Eq, Show)
+pub enum TriviaErrorKind {
+    TooLarge,
+    TooDeep,
+    TooManyNodes,
+    InvalidUtf8,
+    InvalidUtf16,
+    NoRoot,
+    SecondRoot,
+    TextOutsideRoot,
+    CDataOutsideRoot,
+    DoctypeAfterRoot,
+    /// `<!…>` that is not a comment, CDATA or DOCTYPE —
+    /// including conditional-like `<![INCLUDE[…]]>`.
+    UnsupportedMarkup,
+    /// `--` inside a comment, or a comment ending in `-`.
+    InvalidComment,
+    ReservedPiTarget,
+    MismatchedClose { expected: str, found: str },
+    UnclosedElement { tag: str },
+    StrayClose { tag: str },
+    DuplicateAttribute { name: str },
+    InvalidName,
+    InvalidEntity,
+    Unterminated { what: str },
+    UnexpectedChar { what: str },
+    IndexOutOfBounds,
+}
+
+pub fn TriviaError.describe(e: TriviaError) -> str {
+    let msg = match e.kind {
+        .TooLarge => "document larger than the trivia size cap",
+        .TooDeep => "element nesting deeper than the trivia depth cap",
+        .TooManyNodes => "more nodes than the trivia node cap",
+        .InvalidUtf8 => "not valid UTF-8",
+        .InvalidUtf16 => "not valid UTF-16",
+        .NoRoot => "empty document: expected one root element",
+        .SecondRoot => "second root element: expected exactly one root",
+        .TextOutsideRoot => "text outside the root element",
+        .CDataOutsideRoot => "CDATA section outside the root element",
+        .DoctypeAfterRoot => "DOCTYPE after the root element",
+        .UnsupportedMarkup => "unsupported <!…> markup (conditional-like?)",
+        .InvalidComment => "comment contains `--` or ends in `-`",
+        .ReservedPiTarget => "processing-instruction target `xml` is reserved",
+        .MismatchedClose { expected, found } =>
+            "mismatched closing tag </${found}>: expected </${expected}>",
+        .UnclosedElement { tag } => "unclosed element <${tag}>: missing </${tag}>",
+        .StrayClose { tag } => "closing tag </${tag}> with no open element",
+        .DuplicateAttribute { name } => "duplicate attribute `${name}`",
+        .InvalidName => "invalid XML name",
+        .InvalidEntity => "invalid entity or character reference",
+        .Unterminated { what } => "unterminated ${what}",
+        .UnexpectedChar { what } => "unexpected character in ${what}",
+        .IndexOutOfBounds => "child index out of bounds",
+    }
+    "byte ${e.position}: ${msg}"
+}
+
+priv fn err(kind: TriviaErrorKind, position: u64) -> TriviaError {
+    TriviaError { kind: kind.clone(), position }
+}
+
+/// One attribute with its raw spelling: the whitespace
+/// before it, the spacing around `=`, the quote
+/// character and the verbatim value between the quotes
+/// (entity spelling preserved until the value is set).
+@derive(Eq, Show)
+pub struct TriviaAttr {
+    priv prefix: str = " ",
+    priv name: str = "",
+    priv eq: str = "=",
+    priv quote: u8 = '"',
+    priv raw_value: str = "",
+}
+
+pub fn TriviaAttr.name(a: TriviaAttr) -> str {
+    a.name.clone()
+}
+
+/// Decoded value: entities resolved, literal tab/newline
+/// normalized to spaces (XML attribute normalization;
+/// character references are not normalized).
+pub fn TriviaAttr.value(a: TriviaAttr) -> str {
+    decode_entities(a.raw_value, true)
+}
+
+pub fn TriviaAttr.raw_value(a: TriviaAttr) -> str {
+    a.raw_value.clone()
+}
+
+/// The quote byte (`"` or `'`).
+pub fn TriviaAttr.quote(a: TriviaAttr) -> u8 {
+    a.quote
+}
+
+priv fn TriviaAttr.render_into(a: TriviaAttr, mut out: str) {
+    out.push(a.prefix)
+    out.push(a.name)
+    out.push(a.eq)
+    out.push(std.text.from_scalar(a.quote.to_u32()))
+    out.push(a.raw_value)
+    out.push(std.text.from_scalar(a.quote.to_u32()))
+}
+
+/// One ordered node. Non-element variants hold their
+/// full raw spelling (`<!--…-->`, `<?…?>`,
+/// `<![CDATA[…]]>`, `<!DOCTYPE…>`, the `<?xml…?>`
+/// declaration); text holds its verbatim run (entity
+/// spelling preserved).
+@derive(Eq, Show)
+pub enum TriviaNode {
+    Declaration { raw: str },
+    Doctype { raw: str },
+    Comment { raw: str },
+    Pi { raw: str },
+    Text { raw: str },
+    CData { raw: str },
+    Element { element: TriviaElement },
+}
+
+/// A new element node (self-closing until it gains
+/// children or text).
+pub fn trivia_node_element(tag: str) -> TriviaNode fails { TriviaError } {
+    .Element { element: TriviaElement.new(tag)? }
+}
+
+/// A comment node from its content (without markers).
+pub fn trivia_node_comment(content: str) -> TriviaNode fails { TriviaError } {
+    if content.contains("--") || std.text.ends_with(content, "-") {
+        fail err(.InvalidComment, 0)
+    }
+    .Comment { raw: "<!--${content}-->" }
+}
+
+/// A text node from a decoded value (escaped here).
+pub fn trivia_node_text(value: str) -> TriviaNode {
+    let raw = ""
+    escape_text_into(mut raw, value)
+    .Text { raw }
+}
+
+/// A CDATA node from its content (without markers).
+pub fn trivia_node_cdata(content: str) -> TriviaNode fails { TriviaError } {
+    if content.contains("]]>") {
+        fail err(.UnexpectedChar { what: "CDATA" }, 0)
+    }
+    .CData { raw: "<![CDATA[${content}]]>" }
+}
+
+/// A processing instruction from target and data.
+pub fn trivia_node_pi(target: str, data: str) -> TriviaNode fails { TriviaError } {
+    if !is_valid_name(target) {
+        fail err(.InvalidName, 0)
+    }
+    if std.text.eq_ignore_ascii_case(target, "xml") {
+        fail err(.ReservedPiTarget, 0)
+    }
+    if data.contains("?>") {
+        fail err(.UnexpectedChar { what: "PI" }, 0)
+    }
+    if data.is_empty() {
+        .Pi { raw: "<?${target}?>" }
+    } else {
+        .Pi { raw: "<?${target} ${data}?>" }
+    }
+}
+
+pub fn TriviaNode.as_element(node: TriviaNode) -> Option<TriviaElement> {
+    match node {
+        .Element { element } => .Some(element.clone()),
+        _ => .None,
+    }
+}
+
+pub fn TriviaNode.is_element(node: TriviaNode) -> bool {
+    match node {
+        .Element { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whitespace-only text (indentation between nodes).
+pub fn TriviaNode.is_whitespace_text(node: TriviaNode) -> bool {
+    match node {
+        .Text { raw } => trim_whitespace(raw).is_empty(),
+        _ => false,
+    }
+}
+
+priv fn TriviaNode.render_into(node: TriviaNode, mut out: str) {
+    match node {
+        .Declaration { raw } => out.push(raw),
+        .Doctype { raw } => out.push(raw),
+        .Comment { raw } => out.push(raw),
+        .Pi { raw } => out.push(raw),
+        .Text { raw } => out.push(raw),
+        .CData { raw } => out.push(raw),
+        .Element { element } => element.render_into(mut out),
+    }
+}
+
+priv fn TriviaNode.rendered_len(node: TriviaNode) -> u64 {
+    match node {
+        .Declaration { raw } => raw.len(),
+        .Doctype { raw } => raw.len(),
+        .Comment { raw } => raw.len(),
+        .Pi { raw } => raw.len(),
+        .Text { raw } => raw.len(),
+        .CData { raw } => raw.len(),
+        .Element { element } => element.rendered_len(),
+    }
+}
+
+/// An element: tag, ordered attributes with raw
+/// spelling, ordered children of every kind, the
+/// whitespace before `>`/`/>`, and whether it was paired
+/// (`.Some(ws)` = the whitespace before the close tag's
+/// `>`) or self-closing (`.None`). Gaining a first child
+/// turns a self-closing element paired; losing the last
+/// child keeps the paired form it had.
+@derive(Eq, Show)
+pub struct TriviaElement {
+    priv tag: str = "",
+    priv attrs: Vec<TriviaAttr> = [],
+    priv children: Vec<TriviaNode> = [],
+    priv open_tail: str = " ",
+    priv close_tail: Option<str> = .None,
+}
+
+pub fn TriviaElement.new(tag: str) -> TriviaElement fails { TriviaError } {
+    if !is_valid_name(tag) {
+        fail err(.InvalidName, 0)
+    }
+    TriviaElement { tag: tag.clone() }
+}
+
+/// Build from the semantic projection (inserted nodes,
+/// stage-3 typed models): canonical spelling, text as
+/// the first child. Everything already in a trivia tree
+/// keeps its own spelling; only this new subtree is
+/// normalized.
+pub fn TriviaElement.from_xml_node(node: modforge_parse.xml.XmlNode) -> TriviaElement {
+    let el = TriviaElement { tag: node.tag.clone() }
+    for (name, value) in node.attrs {
+        let raw_value = ""
+        modforge_parse.xml.escape_xml_into(mut raw_value, value)
+        el.attrs.push(TriviaAttr {
+            prefix: " ",
+            name: name.clone(),
+            eq: "=",
+            quote: '"',
+            raw_value,
+        })
+    }
+    if !node.text.is_empty() {
+        el.children.push(trivia_node_text(node.text))
+    }
+    for child in node.children {
+        el.children.push(.Element {
+            element: TriviaElement.from_xml_node(child),
+        })
+    }
+    if !el.children.is_empty() {
+        el.open_tail = ""
+        el.close_tail = .Some("")
+    }
+    el
+}
+
+/// Semantic projection, matching `clean_node` semantics:
+/// decoded attributes in order, element children only,
+/// direct text/CDATA concatenated in document order and
+/// trimmed.
+pub fn TriviaElement.to_xml_node(el: TriviaElement) -> modforge_parse.xml.XmlNode {
+    let text = ""
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in el.children {
+        match child {
+            .Text { raw } => text.push(decode_entities(raw, false)),
+            .CData { raw } => text.push(cdata_text(raw)),
+            .Element { element } => children.push(element.to_xml_node()),
+            _ => {},
+        }
+    }
+    let attrs: Vec<(str, str)> = []
+    for attr in el.attrs {
+        attrs.push((attr.name.clone(), attr.value()))
+    }
+    modforge_parse.xml.XmlNode {
+        tag: el.tag.clone(),
+        attrs,
+        children,
+        text: trim_whitespace(text),
+    }
+}
+
+/// Whether the semantic projection equals `node`,
+/// without building it (the GenericXml load check on
+/// large documents: building the projection was a
+/// third full tree allocation).
+pub fn TriviaElement.projection_eq(
+    el: TriviaElement,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    if el.tag != node.tag || el.attrs.len() != node.attrs.len() {
+        return false
+    }
+    for i in 0..el.attrs.len() {
+        let attr = el.attrs[i]
+        let (name, value) = node.attrs[i]
+        if attr.name != name {
+            return false
+        }
+        let raw = attr.raw_value
+        let matches = if raw.contains("&") || raw.contains("\t")
+            || raw.contains("\n") || raw.contains("\r") {
+            attr.value() == value
+        } else {
+            raw == value
+        }
+        if !matches {
+            return false
+        }
+    }
+    // Direct text, trimmed, equals the model's text.
+    let text = ""
+    let element_children: u64 = 0
+    for child in el.children {
+        match child {
+            .Text { raw } => text.push(decode_entities(raw, false)),
+            .CData { raw } => text.push(cdata_text(raw)),
+            .Element { .. } => element_children += 1,
+            _ => {},
+        }
+    }
+    if trim_whitespace(text) != node.text || element_children != node.children.len() {
+        return false
+    }
+    let mine = el.element_children()
+    for i in 0..mine.len() {
+        if !mine[i].projection_eq(node.children[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn TriviaElement.tag(el: TriviaElement) -> str {
+    el.tag.clone()
+}
+
+pub fn TriviaElement.set_tag(mut el: TriviaElement, tag: str) fails { TriviaError } {
+    if !is_valid_name(tag) {
+        fail err(.InvalidName, 0)
+    }
+    el.tag = tag.clone()
+}
+
+pub fn TriviaElement.attrs(el: TriviaElement) -> Vec<TriviaAttr> {
+    el.attrs.clone()
+}
+
+pub fn TriviaElement.attr(el: TriviaElement, name: str) -> Option<str> {
+    for attr in el.attrs {
+        if attr.name == name {
+            return .Some(attr.value())
+        }
+    }
+    .None
+}
+
+/// Set an attribute's decoded value. An existing
+/// attribute keeps its position, spacing and quote —
+/// only the value spelling is rewritten (escaped). A
+/// new attribute is appended with canonical spelling.
+pub fn TriviaElement.set_attr(
+    mut el: TriviaElement,
+    name: str,
+    value: str,
+) fails { TriviaError } {
+    if !is_valid_name(name) {
+        fail err(.InvalidName, 0)
+    }
+    let raw_value = ""
+    modforge_parse.xml.escape_xml_into(mut raw_value, value)
+    for i in 0..el.attrs.len() {
+        if el.attrs[i].name == name {
+            el.attrs[i].raw_value = raw_value
+            return
+        }
+    }
+    el.attrs.push(TriviaAttr {
+        prefix: " ",
+        name: name.clone(),
+        eq: "=",
+        quote: '"',
+        raw_value,
+    })
+}
+
+pub fn TriviaElement.remove_attr(mut el: TriviaElement, name: str) -> bool {
+    for i in 0..el.attrs.len() {
+        if el.attrs[i].name == name {
+            let _ = el.attrs.remove(i) ?? TriviaAttr {}
+            return true
+        }
+    }
+    false
+}
+
+pub fn TriviaElement.children(el: TriviaElement) -> Vec<TriviaNode> {
+    el.children.clone()
+}
+
+/// Replace the child list wholesale (the Blood spelling
+/// of Rust's `children_mut` slice access).
+pub fn TriviaElement.set_children(mut el: TriviaElement, move children: Vec<TriviaNode>) {
+    el.children = children
+}
+
+/// Element children only, in document order.
+pub fn TriviaElement.element_children(el: TriviaElement) -> Vec<TriviaElement> {
+    let out: Vec<TriviaElement> = []
+    for child in el.children {
+        match child {
+            .Element { element } => out.push(element.clone()),
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Decoded direct text: text and CDATA children
+/// concatenated in document order, untrimmed.
+pub fn TriviaElement.text_content(el: TriviaElement) -> str {
+    let out = ""
+    for child in el.children {
+        match child {
+            .Text { raw } => out.push(decode_entities(raw, false)),
+            .CData { raw } => out.push(cdata_text(raw)),
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Replace all direct text/CDATA children with one text
+/// node (escaped) at the position of the first removed
+/// text node, or as the first child when there was
+/// none. Comments, PIs and elements keep their places.
+/// An empty value just removes the text nodes.
+pub fn TriviaElement.set_text(mut el: TriviaElement, value: str) {
+    let first_text: Option<u64> = .None
+    for i in 0..el.children.len() {
+        match el.children[i] {
+            .Text { .. } | .CData { .. } => {
+                first_text = .Some(i)
+                break
+            },
+            _ => {},
+        }
+    }
+    let kept: Vec<TriviaNode> = []
+    for child in el.children {
+        match child {
+            .Text { .. } | .CData { .. } => {},
+            _ => kept.push(child.clone()),
+        }
+    }
+    el.children = kept
+    if !value.is_empty() {
+        el.ensure_paired()
+        let at = first_text ?? 0
+        let at = if at < el.children.len() { at } else { el.children.len() }
+        el.children.insert(at, trivia_node_text(value)) ?? {}
+    }
+}
+
+/// A self-closing element gaining content becomes
+/// paired for good (losing the content later keeps
+/// the paired form); the canonical ` />` tail space
+/// is dropped in the transition.
+priv fn TriviaElement.ensure_paired(mut el: TriviaElement) {
+    if el.close_tail is .None {
+        el.close_tail = .Some("")
+        if el.open_tail == " " {
+            el.open_tail = ""
+        }
+    }
+}
+
+pub fn TriviaElement.insert_child(
+    mut el: TriviaElement,
+    index: u64,
+    move node: TriviaNode,
+) fails { TriviaError } {
+    if index > el.children.len() {
+        fail err(.IndexOutOfBounds, 0)
+    }
+    el.ensure_paired()
+    el.children.insert(index, node) ?? {}
+}
+
+pub fn TriviaElement.push_child(mut el: TriviaElement, move node: TriviaNode) {
+    el.ensure_paired()
+    el.children.push(node)
+}
+
+/// Remove the exact node at `index`; attached comments
+/// stay (see the module attachment rules).
+pub fn TriviaElement.remove_child(
+    mut el: TriviaElement,
+    index: u64,
+) -> TriviaNode fails { TriviaError } {
+    if index >= el.children.len() {
+        fail err(.IndexOutOfBounds, 0)
+    }
+    let node = el.children[index].clone()
+    let _ = el.children.remove(index) ?? trivia_node_text("")
+    node
+}
+
+/// Move the exact node at `from` so it ends up at index
+/// `to` in the resulting list; attached comments stay.
+pub fn TriviaElement.move_child(
+    mut el: TriviaElement,
+    from: u64,
+    to: u64,
+) fails { TriviaError } {
+    if from >= el.children.len() || to >= el.children.len() {
+        fail err(.IndexOutOfBounds, 0)
+    }
+    let node = el.remove_child(from)?
+    el.children.insert(to, node) ?? {}
+}
+
+/// The attached range of the child at `index`: itself
+/// plus its attached comment/PI block before and
+/// same-line comments after (module rules). Returned as
+/// `(start, end)`, end exclusive.
+pub fn TriviaElement.attached_range(el: TriviaElement, index: u64) -> (u64, u64) {
+    attached_range_in(el.children, index)
+}
+
+/// Remove the child at `index` with its attached
+/// comments; returns the removed nodes in order.
+pub fn TriviaElement.remove_child_attached(
+    mut el: TriviaElement,
+    index: u64,
+) -> Vec<TriviaNode> fails { TriviaError } {
+    if index >= el.children.len() {
+        fail err(.IndexOutOfBounds, 0)
+    }
+    let (start, end) = attached_range_in(el.children, index)
+    let removed: Vec<TriviaNode> = []
+    for i in start..end {
+        removed.push(el.children[i].clone())
+    }
+    let kept: Vec<TriviaNode> = []
+    for i in 0..el.children.len() {
+        if i < start || i >= end {
+            kept.push(el.children[i].clone())
+        }
+    }
+    el.children = kept
+    removed
+}
+
+/// Move the child at `index` with its attached comments
+/// so the child itself lands at index `to` in the
+/// resulting list (clamped to the last position when
+/// the attached block is wider than the room left).
+pub fn TriviaElement.move_child_attached(
+    mut el: TriviaElement,
+    index: u64,
+    to: u64,
+) fails { TriviaError } {
+    if index >= el.children.len() || to >= el.children.len() {
+        fail err(.IndexOutOfBounds, 0)
+    }
+    let (start, end) = attached_range_in(el.children, index)
+    let offset = index - start
+    let block: Vec<TriviaNode> = []
+    for i in start..end {
+        block.push(el.children[i].clone())
+    }
+    let kept: Vec<TriviaNode> = []
+    for i in 0..el.children.len() {
+        if i < start || i >= end {
+            kept.push(el.children[i].clone())
+        }
+    }
+    el.children = kept
+    let insert_at = if to > offset { to - offset } else { 0 }
+    let insert_at = if insert_at < el.children.len() {
+        insert_at
+    } else {
+        el.children.len()
+    }
+    for n in 0..block.len() {
+        el.children.insert(insert_at + n, block[n].clone()) ?? {}
+    }
+}
+
+/// Render this element (and its subtree) to text.
+pub fn TriviaElement.render(el: TriviaElement) -> str {
+    let out = ""
+    el.render_into(mut out)
+    out
+}
+
+priv fn TriviaElement.render_into(el: TriviaElement, mut out: str) {
+    out.push("<")
+    out.push(el.tag)
+    for attr in el.attrs {
+        attr.render_into(mut out)
+    }
+    out.push(el.open_tail)
+    if el.children.is_empty() && el.close_tail is .None {
+        out.push("/>")
+        return
+    }
+    out.push(">")
+    for child in el.children {
+        child.render_into(mut out)
+    }
+    out.push("</")
+    out.push(el.tag)
+    match el.close_tail {
+        .Some(tail) => out.push(tail),
+        .None => {},
+    }
+    out.push(">")
+}
+
+priv fn TriviaElement.rendered_len(el: TriviaElement) -> u64 {
+    let len = el.tag.len() * 2 + el.open_tail.len() + 5
+    for attr in el.attrs {
+        len += attr.prefix.len() + attr.name.len() + attr.eq.len()
+            + attr.raw_value.len() + 2
+    }
+    for child in el.children {
+        len += child.rendered_len()
+    }
+    match el.close_tail {
+        .Some(tail) => len + tail.len(),
+        .None => len,
+    }
+}
+
+// ── Rust-semantics text helpers ─────────────────────────────
+
+/// Trim Unicode White_Space (Rust
+/// `trim_matches(char::is_whitespace)`), including
+/// U+00A0 — deliberately *not* `util::trim_rust`
+/// (Pattern_White_Space, which excludes U+00A0): text
+/// emptiness/projection trimming in the Rust trivia
+/// tree used the White_Space set, so this stays local
+/// in name and semantics.
+priv fn trim_whitespace(s: str) -> str {
+    let bytes: [u8] = s
+    let start = 0
+    while start < bytes.len() {
+        let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, start)
+        if !modforge_parse.util.is_unicode_whitespace(scalar) {
+            break
+        }
+        start += width
+    }
+    let end = bytes.len()
+    while end > start {
+        // Step back over continuation bytes to the scalar
+        // start, then test that scalar.
+        let at = end - 1
+        while at > start && bytes[at] >= 0x80 && bytes[at] < 0xC0 {
+            at -= 1
+        }
+        let (scalar, _) = modforge_parse.util.decode_utf8_scalar(bytes, at)
+        if !modforge_parse.util.is_unicode_whitespace(scalar) {
+            break
+        }
+        end = at
+    }
+    s[start..end].clone()
+}
+
+priv fn is_valid_name(name: str) -> bool {
+    let first = true
+    let any = false
+    for c in name.chars() {
+        any = true
+        if first {
+            if !is_name_start(c) {
+                return false
+            }
+            first = false
+        } else if !is_name_char(c) {
+            return false
+        }
+    }
+    any
+}
+
+/// A scalar decoded from a `str` is always a valid
+/// `Char`; the fallback is unreachable.
+priv fn scalar_char(scalar: u64) -> std.text.Char {
+    std.text.Char.check(scalar.to_u32()) ?? 'a'
+}
+
+priv fn is_name_start(c: std.text.Char) -> bool {
+    std.text.is_alphabetic(c) || c == '_' || c == ':'
+}
+
+priv fn is_name_char(c: std.text.Char) -> bool {
+    std.text.is_alphanumeric(c) || c == '_' || c == '-' || c == '.'
+        || c == ':'
+}
+
+/// Every `&` must open a well-formed entity/character
+/// reference; unknown named entities are allowed (the
+/// semantic model keeps them literal).
+priv fn validate_entities(raw: str, base: u64) fails { TriviaError } {
+    let rest = raw.clone()
+    let offset = 0
+    loop {
+        let at: Option<u64> = try rest.find("&")
+        let at = match at {
+            .Some(at) => at,
+            .None => break,
+        }
+        let after = rest[at + 1..].clone()
+        let end: Option<u64> = try after.find(";")
+        let end = match end {
+            .Some(end) => end,
+            .None => fail err(.InvalidEntity, base + offset + at),
+        }
+        let body = after[..end].clone()
+        let valid = match char_ref_value(body) {
+            .Some(code) => is_xml_char(code),
+            .None => {
+                if std.text.starts_with(body, "#") {
+                    false
+                } else {
+                    is_valid_name(body)
+                }
+            },
+        }
+        if !valid {
+            fail err(.InvalidEntity, base + offset + at)
+        }
+        offset += at + 1 + end + 1
+        rest = rest[at + 1 + end + 1..].clone()
+    }
+}
+
+priv fn is_xml_char(code: u64) -> bool {
+    code == 0x9 || code == 0xA || code == 0xD
+        || (code >= 0x20 && code <= 0xD7FF)
+        || (code >= 0xE000 && code <= 0xFFFD)
+        || (code >= 0x10000 && code <= 0x10FFFF)
+}
+
+/// The code point of a `#…`/`#x…` reference body, when
+/// it parses as a `u32` the way Rust's
+/// `u32::from_str_radix` / `str::parse::<u32>` do
+/// (optional leading `+`, no sign/space/underscore,
+/// overflow refuses). `.None` for named bodies and for
+/// unparseable numeric ones; callers distinguish via
+/// the leading `#`.
+priv fn char_ref_value(body: str) -> Option<u64> {
+    if std.text.starts_with(body, "#x") || std.text.starts_with(body, "#X") {
+        parse_radix_u32(body[2..], 16)
+    } else if std.text.starts_with(body, "#") {
+        parse_radix_u32(body[1..], 10)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_radix_u32(s: str, radix: u64) -> Option<u64> {
+    let bytes: [u8] = s
+    let i = 0
+    if i < bytes.len() && bytes[i] == '+' {
+        i += 1
+    }
+    if i >= bytes.len() {
+        return .None
+    }
+    let value = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let digit = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'z' {
+            (b - 'a').to_u64() + 10
+        } else if b >= 'A' && b <= 'Z' {
+            (b - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        if digit >= radix {
+            return .None
+        }
+        value = value * radix + digit
+        if value > 0xFFFFFFFF {
+            return .None
+        }
+        i += 1
+    }
+    .Some(value)
+}
+
+/// Decode entities in a raw text/attribute run. Unknown
+/// named entities stay literal (semantic-model
+/// behavior); `&nbsp;` decodes to a plain space, as the
+/// model does.
+priv fn decode_entities(raw: str, attribute: bool) -> str {
+    if !raw.contains("&") && !raw.contains("\r")
+        && (!attribute || (!raw.contains("\t") && !raw.contains("\n"))) {
+        return raw.clone()
+    }
+    let out = ""
+    let rest = raw.clone()
+    loop {
+        let at: Option<u64> = try rest.find("&")
+        let at = match at {
+            .Some(at) => at,
+            .None => {
+                push_literal(mut out, rest, attribute)
+                break
+            },
+        }
+        push_literal(mut out, rest[..at].clone(), attribute)
+        let after = rest[at + 1..].clone()
+        let end: Option<u64> = try after.find(";")
+        let end = match end {
+            .Some(end) => end,
+            .None => {
+                // Unreachable for parsed documents
+                // (validated); keep the tail literal
+                // rather than dropping it.
+                out.push(rest[at..])
+                break
+            },
+        }
+        let body = after[..end].clone()
+        let decoded: Option<str> = match body {
+            "lt" => .Some("<"),
+            "gt" => .Some(">"),
+            "amp" => .Some("&"),
+            "quot" => .Some("\""),
+            "apos" => .Some("'"),
+            "nbsp" => .Some(" "),
+            _ => match char_ref_value(body) {
+                .Some(code) if is_valid_scalar(code) =>
+                    .Some(std.text.from_scalar(code.to_u32())),
+                _ => .None,
+            },
+        }
+        match decoded {
+            .Some(c) => out.push(c),
+            .None => {
+                out.push("&")
+                out.push(body)
+                out.push(";")
+            },
+        }
+        rest = after[end + 1..].clone()
+    }
+    out
+}
+
+priv fn is_valid_scalar(code: u64) -> bool {
+    code < 0x110000 && !(code >= 0xD800 && code < 0xE000)
+}
+
+priv fn push_literal(mut out: str, literal: str, attribute: bool) {
+    // Text: XML line-ending normalization (literal
+    // CRLF/CR becomes LF; a `&#13;` reference still
+    // decodes to CR in `decode_entities`). Attribute:
+    // literal tab/newline/CR (CRLF as one) become
+    // spaces. The raw run keeps its bytes for rendering.
+    let bytes: [u8] = literal
+    let i = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '\r' {
+            if i + 1 < bytes.len() && bytes[i + 1] == '\n' {
+                i += 1
+            }
+            out.push(if attribute { " " } else { "\n" })
+            i += 1
+        } else if attribute && (b == '\t' || b == '\n') {
+            out.push(" ")
+            i += 1
+        } else {
+            let (_, width) = modforge_parse.util.decode_utf8_scalar(bytes, i)
+            out.push(literal[i..i + width])
+            i += width
+        }
+    }
+}
+
+priv fn escape_text_into(mut out: str, value: str) {
+    let bytes: [u8] = value
+    let i = 0
+    while i < bytes.len() {
+        match bytes[i] {
+            '&' => {
+                out.push("&amp;")
+                i += 1
+            },
+            '<' => {
+                out.push("&lt;")
+                i += 1
+            },
+            '>' => {
+                out.push("&gt;")
+                i += 1
+            },
+            '\r' => {
+                out.push("&#13;")
+                i += 1
+            },
+            _ => {
+                let (_, width) = modforge_parse.util.decode_utf8_scalar(bytes, i)
+                out.push(value[i..i + width])
+                i += width
+            },
+        }
+    }
+}
+
+priv fn cdata_content(raw: str) -> str {
+    let rest: Option<str> = try raw.strip_prefix("<![CDATA[")
+    match rest {
+        .Some(rest) => {
+            let inner: Option<str> = try rest.strip_suffix("]]>")
+            inner ?? raw.clone()
+        },
+        .None => raw.clone(),
+    }
+}
+
+/// CDATA text as the semantic model carries it (the
+/// semantic parser does not line-ending-normalize
+/// CDATA, unlike plain text).
+priv fn cdata_text(raw: str) -> str {
+    cdata_content(raw)
+}
+
+// ── Attachment ──────────────────────────────────────────────
+
+priv fn is_comment_like(node: TriviaNode) -> bool {
+    match node {
+        .Comment { .. } | .Pi { .. } => true,
+        _ => false,
+    }
+}
+
+/// Attached range of `children[index]` (module rules),
+/// as `(start, end)`, end exclusive.
+priv fn attached_range_in(children: Vec<TriviaNode>, index: u64) -> (u64, u64) {
+    if index >= children.len() {
+        return (index, index)
+    }
+    // Before: (comment|PI)(whitespace)* blocks. A comment
+    // that trails the previous element on its line
+    // belongs to that element, not to this one's leading
+    // block.
+    let start = index
+    loop {
+        let probe = start
+        while probe > 0 && children[probe - 1].is_whitespace_text() {
+            probe -= 1
+        }
+        if probe == 0 || !is_comment_like(children[probe - 1]) {
+            break
+        }
+        let comment = probe - 1
+        let before = comment
+        let same_line = true
+        while before > 0 {
+            match children[before - 1] {
+                .Text { raw } if trim_whitespace(raw).is_empty() => {
+                    if raw.contains("\n") || raw.contains("\r") {
+                        same_line = false
+                    }
+                    before -= 1
+                },
+                _ => break,
+            }
+        }
+        if same_line && before > 0 && children[before - 1].is_element() {
+            break
+        }
+        start = comment
+    }
+    // After: same-line (whitespace without newline)
+    // (comment|PI) blocks.
+    let end = index + 1
+    loop {
+        let probe = end
+        while probe < children.len() && is_same_line_ws(children[probe]) {
+            probe += 1
+        }
+        if probe < children.len() && is_comment_like(children[probe]) {
+            end = probe + 1
+        } else {
+            break
+        }
+    }
+    (start, end)
+}
+
+priv fn is_same_line_ws(node: TriviaNode) -> bool {
+    match node {
+        .Text { raw } => trim_whitespace(raw).is_empty()
+            && !raw.contains("\n") && !raw.contains("\r"),
+        _ => false,
+    }
+}
+
+/// A whole document: top-level nodes in order
+/// (declaration, doctype, comments/PIs before and after
+/// the root, the root element), plus the byte
+/// encoding/BOM to render back to.
+@derive(Eq, Show)
+pub struct TriviaDoc {
+    priv nodes: Vec<TriviaNode> = [],
+    priv encoding: TriviaEncoding = .Utf8,
+    priv bom: bool = false,
+    /// Rootless fragment (command lists): `nodes` are
+    /// the fragment's top-level nodes, there is no root
+    /// element and rendering keeps fragment form.
+    priv rootless: bool = false,
+}
+
+/// Parse decoded text. A leading `\u{feff}` is the BOM
+/// and is preserved.
+pub fn TriviaDoc.parse_str(text: str) -> TriviaDoc fails { TriviaError } {
+    if text.len() > MAX_TRIVIA_BYTES {
+        fail err(.TooLarge, 0)
+    }
+    let (bom, body) = split_bom(text)
+    TriviaDoc {
+        nodes: parse_nodes(body)?,
+        encoding: .Utf8,
+        bom,
+        rootless: false,
+    }
+}
+
+/// Parse bytes, sniffing the BOM like the semantic
+/// loaders (UTF-8, UTF-16LE, UTF-16BE). Rendering bytes
+/// reproduces the encoding and BOM exactly.
+pub fn TriviaDoc.parse_bytes(bytes: [u8]) -> TriviaDoc fails { TriviaError } {
+    let (text, encoding, bom) = decode_input(bytes)?
+    TriviaDoc {
+        nodes: parse_nodes(text)?,
+        encoding,
+        bom,
+        rootless: false,
+    }
+}
+
+/// Parse a rootless fragment: sibling elements with
+/// comments/PIs/text between them and no wrapper
+/// (command-list fragments). Rendering reproduces the
+/// fragment exactly, wrapper never appears.
+pub fn TriviaDoc.parse_fragment_str(text: str) -> TriviaDoc fails { TriviaError } {
+    if text.len() > MAX_TRIVIA_BYTES {
+        fail err(.TooLarge, 0)
+    }
+    let (bom, body) = split_bom(text)
+    TriviaDoc {
+        nodes: parse_fragment_nodes(body)?,
+        encoding: .Utf8,
+        bom,
+        rootless: true,
+    }
+}
+
+/// `parse_fragment_str` from bytes, with the same
+/// BOM/encoding sniffing as `parse_bytes`.
+pub fn TriviaDoc.parse_fragment_bytes(bytes: [u8]) -> TriviaDoc fails { TriviaError } {
+    let (text, encoding, bom) = decode_input(bytes)?
+    TriviaDoc {
+        nodes: parse_fragment_nodes(text)?,
+        encoding,
+        bom,
+        rootless: true,
+    }
+}
+
+priv fn split_bom(text: str) -> (bool, str) {
+    if std.text.starts_with(text, "\u{feff}") {
+        (true, text[3..].clone())
+    } else {
+        (false, text.clone())
+    }
+}
+
+pub fn TriviaDoc.is_rootless(doc: TriviaDoc) -> bool {
+    doc.rootless
+}
+
+pub fn TriviaDoc.nodes(doc: TriviaDoc) -> Vec<TriviaNode> {
+    doc.nodes.clone()
+}
+
+/// Replace the top-level node list wholesale (the Blood
+/// spelling of Rust's `nodes_mut` slice access).
+pub fn TriviaDoc.set_nodes(mut doc: TriviaDoc, move nodes: Vec<TriviaNode>) {
+    doc.nodes = nodes
+}
+
+pub fn TriviaDoc.encoding(doc: TriviaDoc) -> TriviaEncoding {
+    doc.encoding
+}
+
+pub fn TriviaDoc.has_bom(doc: TriviaDoc) -> bool {
+    doc.bom
+}
+
+pub fn TriviaDoc.has_declaration(doc: TriviaDoc) -> bool {
+    if doc.nodes.is_empty() {
+        return false
+    }
+    match doc.nodes[0] {
+        .Declaration { .. } => true,
+        _ => false,
+    }
+}
+
+/// The declaration's `encoding="…"` spelling, if any.
+pub fn TriviaDoc.declaration_encoding(doc: TriviaDoc) -> Option<str> {
+    if doc.nodes.is_empty() {
+        return .None
+    }
+    let raw = match doc.nodes[0] {
+        .Declaration { raw } => raw.clone(),
+        _ => return .None,
+    }
+    let at: Option<u64> = try raw.find("encoding")
+    let at = match at {
+        .Some(at) => at + 8,
+        .None => return .None,
+    }
+    let rest = trim_start_whitespace(raw[at..].clone())
+    if !std.text.starts_with(rest, "=") {
+        return .None
+    }
+    let rest = trim_start_whitespace(rest[1..].clone())
+    if rest.is_empty() {
+        return .None
+    }
+    let bytes: [u8] = rest
+    let quote = bytes[0]
+    if quote != '"' && quote != '\'' {
+        return .None
+    }
+    let value = rest[1..].clone()
+    let needle = if quote == '"' { "\"" } else { "'" }
+    let end: Option<u64> = try value.find(needle)
+    match end {
+        .Some(end) => .Some(value[..end].clone()),
+        .None => .None,
+    }
+}
+
+priv fn trim_start_whitespace(s: str) -> str {
+    let bytes: [u8] = s
+    let start = 0
+    while start < bytes.len() {
+        let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, start)
+        if !modforge_parse.util.is_unicode_whitespace(scalar) {
+            break
+        }
+        start += width
+    }
+    s[start..].clone()
+}
+
+pub fn TriviaDoc.root(doc: TriviaDoc) -> Option<TriviaElement> {
+    if doc.rootless {
+        return .None
+    }
+    for node in doc.nodes {
+        match node {
+            .Element { element } => return .Some(element.clone()),
+            _ => {},
+        }
+    }
+    .None
+}
+
+/// Replace the root element in place (the Blood
+/// spelling of editing through Rust's `root_mut`:
+/// `root()` clones, edit the clone, `set_root` puts it
+/// back; every other top-level node keeps its bytes).
+/// Returns false when there is no root to replace.
+pub fn TriviaDoc.set_root(mut doc: TriviaDoc, move element: TriviaElement) -> bool {
+    if doc.rootless {
+        return false
+    }
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].is_element() {
+            doc.nodes[i] = .Element { element }
+            return true
+        }
+    }
+    false
+}
+
+/// Render to text (BOM as `\u{feff}`). Unedited, this
+/// is the exact decoded input.
+pub fn TriviaDoc.render(doc: TriviaDoc) -> str {
+    let out = std.text.with_capacity(doc.rendered_len())
+    if doc.bom {
+        out.push("\u{feff}")
+    }
+    for node in doc.nodes {
+        node.render_into(mut out)
+    }
+    out
+}
+
+/// Render to bytes in the original encoding/BOM.
+/// Unedited, byte-identical to the parsed input.
+pub fn TriviaDoc.render_bytes(doc: TriviaDoc) -> Vec<u8> {
+    // The BOM char leads the rendered text; encode it
+    // as the byte-order mark it came from.
+    doc.encode_rendered(doc.render())
+}
+
+/// Encode an already-rendered string in this
+/// document's encoding (the BOM char leads it).
+pub fn TriviaDoc.encode_rendered(doc: TriviaDoc, text: str) -> Vec<u8> {
+    match doc.encoding {
+        .Utf8 => {
+            let bytes: [u8] = text
+            let out: Vec<u8> = []
+            for b in bytes {
+                out.push(b)
+            }
+            out
+        },
+        _ => {
+            let out: Vec<u8> = []
+            for unit in modforge_parse.util.utf16_units(text) {
+                if doc.encoding == .Utf16Le {
+                    out.push((unit % 256).to_u8())
+                    out.push((unit / 256).to_u8())
+                } else {
+                    out.push((unit / 256).to_u8())
+                    out.push((unit % 256).to_u8())
+                }
+            }
+            out
+        },
+    }
+}
+
+priv fn TriviaDoc.rendered_len(doc: TriviaDoc) -> u64 {
+    let len: u64 = if doc.bom { 3 } else { 0 }
+    for node in doc.nodes {
+        len += node.rendered_len()
+    }
+    len
+}
+
+// ── Parsing ─────────────────────────────────────────────────
+
+priv struct Parser {
+    text: str = "",
+    pos: u64 = 0,
+    nodes: u64 = 0,
+}
+
+priv fn Parser.bump_node(mut p: Parser) fails { TriviaError } {
+    p.nodes += 1
+    if p.nodes > MAX_TRIVIA_NODES {
+        fail err(.TooManyNodes, p.pos)
+    }
+}
+
+priv fn Parser.starts_with(p: Parser, needle: str) -> bool {
+    std.text.starts_with(p.text[p.pos..], needle)
+}
+
+priv fn Parser.take_name(mut p: Parser) -> str fails { TriviaError } {
+    let start = p.pos
+    if p.pos >= p.text.len() {
+        fail err(.InvalidName, p.pos)
+    }
+    let bytes: [u8] = p.text
+    let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, p.pos)
+    if !is_name_start(scalar_char(scalar)) {
+        fail err(.InvalidName, p.pos)
+    }
+    p.pos += width
+    while p.pos < p.text.len() {
+        let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, p.pos)
+        if !is_name_char(scalar_char(scalar)) {
+            break
+        }
+        p.pos += width
+    }
+    p.text[start..p.pos].clone()
+}
+
+priv fn Parser.take_ws(mut p: Parser) -> str {
+    let start = p.pos
+    let bytes: [u8] = p.text
+    while p.pos < p.text.len() {
+        let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, p.pos)
+        if !modforge_parse.util.is_unicode_whitespace(scalar) {
+            break
+        }
+        p.pos += width
+    }
+    p.text[start..p.pos].clone()
+}
+
+/// Consume through `close` (inclusive); returns the raw
+/// slice from `start`.
+priv fn Parser.take_through(
+    mut p: Parser,
+    start: u64,
+    close: str,
+    what: str,
+) -> str fails { TriviaError } {
+    let at: Option<u64> = try std.text.find_from(p.text, close, p.pos)
+    match at {
+        .Some(at) => {
+            p.pos = at + close.len()
+            p.text[start..p.pos].clone()
+        },
+        .None => fail err(.Unterminated { what: what.clone() }, start),
+    }
+}
+
+/// Decode input bytes sniffing the BOM (UTF-8,
+/// UTF-16LE, UTF-16BE); returns text without the BOM
+/// char, the encoding and whether a BOM was present.
+priv fn decode_input(
+    bytes: [u8],
+) -> (str, TriviaEncoding, bool) fails { TriviaError } {
+    if bytes.len() > MAX_TRIVIA_BYTES {
+        fail err(.TooLarge, 0)
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB
+        && bytes[2] == 0xBF {
+        let text: Option<str> = try std.text.from_utf8_slice(bytes[3..])
+        return match text {
+            .Some(t) => (t, .Utf8, true),
+            .None => fail err(.InvalidUtf8, 0),
+        }
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let text = modforge_parse.util.decode_utf16(bytes[2..], true) ??
+            fail err(.InvalidUtf16, 0)
+        return (text, .Utf16Le, true)
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let text = modforge_parse.util.decode_utf16(bytes[2..], false) ??
+            fail err(.InvalidUtf16, 0)
+        return (text, .Utf16Be, true)
+    }
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    match text {
+        .Some(t) => (t, .Utf8, false),
+        .None => fail err(.InvalidUtf8, 0),
+    }
+}
+
+/// Fragment nodes via a synthetic wrapper parse; the
+/// wrapper itself never renders. A declaration inside
+/// the fragment is a reserved-PI error, like anywhere
+/// else but the document start.
+priv fn parse_fragment_nodes(text: str) -> Vec<TriviaNode> fails { TriviaError } {
+    let wrapped = "<modforge-fragment>${text}</modforge-fragment>"
+    let nodes = parse_nodes(wrapped)?
+    for node in nodes {
+        match node {
+            .Element { element } => return element.children.clone(),
+            _ => {},
+        }
+    }
+    fail err(.NoRoot, 0)
+}
+
+/// Push a finished node into the open element or the
+/// top level, enforcing the one-root rule for elements.
+/// Returns the new `root_seen`.
+priv fn push_node(
+    mut top: Vec<TriviaNode>,
+    mut stack: Vec<TriviaElement>,
+    move node: TriviaNode,
+    root_seen: bool,
+    pos: u64,
+) -> bool fails { TriviaError } {
+    if !stack.is_empty() {
+        stack[stack.len() - 1].children.push(node)
+        return root_seen
+    }
+    let seen = root_seen
+    if node.is_element() {
+        if seen {
+            fail err(.SecondRoot, pos)
+        }
+        seen = true
+    }
+    top.push(node)
+    seen
+}
+
+priv fn parse_nodes(text: str) -> Vec<TriviaNode> fails { TriviaError } {
+    let parser = Parser { text: text.clone(), pos: 0, nodes: 0 }
+    let top: Vec<TriviaNode> = []
+    let stack: Vec<TriviaElement> = []
+    let root_seen = false
+    let doctype_seen = false
+
+    while parser.pos < text.len() {
+        let start = parser.pos
+        if !parser.starts_with("<") {
+            // Text run to the next markup.
+            let at: Option<u64> = try std.text.find_from(text, "<", parser.pos)
+            let end = at ?? text.len()
+            let raw = text[parser.pos..end].clone()
+            parser.pos = end
+            if raw.contains("]]>") {
+                fail err(.UnexpectedChar { what: "text" }, start)
+            }
+            validate_entities(raw, start)?
+            if stack.is_empty() && !trim_whitespace(raw).is_empty() {
+                fail err(.TextOutsideRoot, start)
+            }
+            parser.bump_node()?
+            root_seen = push_node(
+                mut top,
+                mut stack,
+                .Text { raw },
+                root_seen,
+                parser.pos,
+            )?
+            continue
+        }
+        if parser.starts_with("<!--") {
+            parser.pos += 4
+            let raw = parser.take_through(start, "-->", "comment")?
+            let content = raw[4..raw.len() - 3].clone()
+            if content.contains("--") || std.text.ends_with(content, "-") {
+                fail err(.InvalidComment, start)
+            }
+            parser.bump_node()?
+            root_seen = push_node(
+                mut top,
+                mut stack,
+                .Comment { raw },
+                root_seen,
+                parser.pos,
+            )?
+        } else if parser.starts_with("<![CDATA[") {
+            if stack.is_empty() {
+                fail err(.CDataOutsideRoot, start)
+            }
+            parser.pos += 9
+            let raw = parser.take_through(start, "]]>", "CDATA section")?
+            parser.bump_node()?
+            root_seen = push_node(
+                mut top,
+                mut stack,
+                .CData { raw },
+                root_seen,
+                parser.pos,
+            )?
+        } else if parser.starts_with("<!DOCTYPE") && doctype_tail_ok(text, start) {
+            if root_seen || doctype_seen {
+                fail err(.DoctypeAfterRoot, start)
+            }
+            doctype_seen = true
+            let raw = take_doctype(mut parser, start)?
+            parser.bump_node()?
+            root_seen = push_node(
+                mut top,
+                mut stack,
+                .Doctype { raw },
+                root_seen,
+                parser.pos,
+            )?
+        } else if parser.starts_with("<!") {
+            fail err(.UnsupportedMarkup, start)
+        } else if parser.starts_with("<?") {
+            parser.pos += 2
+            let target = parser.take_name()?
+            let is_decl = target == "xml" && start == 0
+                && decl_tail_ok(text, parser.pos)
+            if std.text.eq_ignore_ascii_case(target, "xml") && !is_decl {
+                fail err(.ReservedPiTarget, start)
+            }
+            let raw = parser.take_through(start, "?>", "processing instruction")?
+            parser.bump_node()?
+            let node = if is_decl {
+                TriviaNode.Declaration { raw }
+            } else {
+                TriviaNode.Pi { raw }
+            }
+            root_seen = push_node(mut top, mut stack, node, root_seen, parser.pos)?
+        } else if parser.starts_with("</") {
+            parser.pos += 2
+            let name = parser.take_name()?
+            let tail = parser.take_ws()
+            if !parser.starts_with(">") {
+                fail err(.UnexpectedChar { what: "close tag" }, parser.pos)
+            }
+            parser.pos += 1
+            if stack.is_empty() {
+                fail err(.StrayClose { tag: name }, start)
+            }
+            let element = stack.pop() ?? TriviaElement {}
+            if element.tag != name {
+                fail err(
+                    .MismatchedClose { expected: element.tag.clone(), found: name },
+                    start,
+                )
+            }
+            element.close_tail = .Some(tail)
+            parser.bump_node()?
+            root_seen = push_node(
+                mut top,
+                mut stack,
+                .Element { element },
+                root_seen,
+                parser.pos,
+            )?
+        } else {
+            // Start or empty-element tag.
+            parser.pos += 1
+            let tag = parser.take_name()?
+            let (attrs, open_tail, self_closing) =
+                parse_tag_tail(mut parser, start)?
+            let element = TriviaElement {
+                tag,
+                attrs,
+                children: [],
+                open_tail,
+                close_tail: .None,
+            }
+            if self_closing {
+                parser.bump_node()?
+                root_seen = push_node(
+                    mut top,
+                    mut stack,
+                    .Element { element },
+                    root_seen,
+                    parser.pos,
+                )?
+            } else {
+                if stack.len() >= MAX_TRIVIA_DEPTH {
+                    fail err(.TooDeep, start)
+                }
+                parser.bump_node()?
+                stack.push(element)
+            }
+        }
+    }
+    if !stack.is_empty() {
+        fail err(
+            .UnclosedElement { tag: stack[stack.len() - 1].tag.clone() },
+            text.len(),
+        )
+    }
+    if !root_seen {
+        fail err(.NoRoot, 0)
+    }
+    top
+}
+
+/// The char after `<!DOCTYPE` is whitespace (Rust:
+/// `rest[9..].starts_with(char::is_whitespace)`).
+priv fn doctype_tail_ok(text: str, start: u64) -> bool {
+    let at = start + 9
+    if at >= text.len() {
+        return false
+    }
+    let bytes: [u8] = text
+    let (scalar, _) = modforge_parse.util.decode_utf8_scalar(bytes, at)
+    modforge_parse.util.is_unicode_whitespace(scalar)
+}
+
+/// The char after a declaration target is whitespace or
+/// `?`.
+priv fn decl_tail_ok(text: str, at: u64) -> bool {
+    if at >= text.len() {
+        return false
+    }
+    let bytes: [u8] = text
+    if bytes[at] == '?' {
+        return true
+    }
+    let (scalar, _) = modforge_parse.util.decode_utf8_scalar(bytes, at)
+    modforge_parse.util.is_unicode_whitespace(scalar)
+}
+
+/// DOCTYPE raw slice: scan to the `>` at
+/// internal-subset bracket depth zero, respecting
+/// quotes and comments/PIs inside the subset (a `>`
+/// inside either does not close).
+priv fn take_doctype(mut parser: Parser, start: u64) -> str fails { TriviaError } {
+    let text = parser.text.clone()
+    let bytes: [u8] = text
+    let i = start + 9
+    let depth: u64 = 0
+    let quote: Option<u8> = .None
+    while i < bytes.len() {
+        let byte = bytes[i]
+        match quote {
+            .Some(q) => {
+                if byte == q {
+                    quote = .None
+                }
+            },
+            .None => {
+                if byte == '"' || byte == '\'' {
+                    quote = .Some(byte)
+                } else if byte == '[' {
+                    depth += 1
+                } else if byte == ']' {
+                    depth = if depth > 0 { depth - 1 } else { 0 }
+                } else if byte == '>' && depth == 0 {
+                    parser.pos = i + 1
+                    return text[start..i + 1].clone()
+                } else if byte == '<'
+                    && std.text.starts_with(text[i..], "<!--") {
+                    let at: Option<u64> =
+                        try std.text.find_from(text, "-->", i + 4)
+                    match at {
+                        .Some(at) => i = at + 2,
+                        .None => fail err(
+                            .Unterminated { what: "comment" },
+                            i,
+                        ),
+                    }
+                } else if byte == '<'
+                    && std.text.starts_with(text[i..], "<?") {
+                    let at: Option<u64> =
+                        try std.text.find_from(text, "?>", i + 2)
+                    match at {
+                        .Some(at) => i = at + 1,
+                        .None => fail err(
+                            .Unterminated { what: "processing instruction" },
+                            i,
+                        ),
+                    }
+                }
+            },
+        }
+        i += 1
+    }
+    fail err(.Unterminated { what: "DOCTYPE" }, start)
+}
+
+/// Attributes + open tail of a start tag, from just
+/// after the tag name through `>` or `/>`.
+priv fn parse_tag_tail(
+    mut parser: Parser,
+    tag_start: u64,
+) -> (Vec<TriviaAttr>, str, bool) fails { TriviaError } {
+    let attrs: Vec<TriviaAttr> = []
+    loop {
+        let prefix = parser.take_ws()
+        if parser.starts_with("/>") {
+            parser.pos += 2
+            return (attrs, prefix, true)
+        }
+        if parser.starts_with(">") {
+            parser.pos += 1
+            return (attrs, prefix, false)
+        }
+        if parser.pos >= parser.text.len() {
+            fail err(.Unterminated { what: "tag" }, tag_start)
+        }
+        if prefix.is_empty() {
+            fail err(.UnexpectedChar { what: "tag" }, parser.pos)
+        }
+        let name = parser.take_name()?
+        for attr in attrs {
+            if attr.name == name {
+                fail err(.DuplicateAttribute { name: name.clone() }, parser.pos)
+            }
+        }
+        let eq_start = parser.pos
+        let _ = parser.take_ws()
+        if !parser.starts_with("=") {
+            fail err(
+                .UnexpectedChar { what: "attribute (expected =)" },
+                parser.pos,
+            )
+        }
+        parser.pos += 1
+        let _ = parser.take_ws()
+        let eq = parser.text[eq_start..parser.pos].clone()
+        if parser.pos >= parser.text.len() {
+            fail err(
+                .UnexpectedChar { what: "attribute value (expected quote)" },
+                parser.pos,
+            )
+        }
+        let bytes: [u8] = parser.text
+        let quote = bytes[parser.pos]
+        if quote != '"' && quote != '\'' {
+            fail err(
+                .UnexpectedChar { what: "attribute value (expected quote)" },
+                parser.pos,
+            )
+        }
+        parser.pos += 1
+        let value_start = parser.pos
+        let needle = if quote == '"' { "\"" } else { "'" }
+        let at: Option<u64> =
+            try std.text.find_from(parser.text, needle, parser.pos)
+        let end = match at {
+            .Some(end) => end,
+            .None => fail err(
+                .Unterminated { what: "attribute value" },
+                value_start,
+            ),
+        }
+        let raw_value = parser.text[value_start..end].clone()
+        if raw_value.contains("<") {
+            fail err(.UnexpectedChar { what: "attribute value" }, value_start)
+        }
+        validate_entities(raw_value, value_start)?
+        parser.pos = end + 1
+        parser.bump_node()?
+        attrs.push(TriviaAttr { prefix, name, eq, quote, raw_value })
+    }
+}
+
+// ── Projection sync ─────────────────────────────────────────
+
+priv const KEY_ATTRS: [str; 7] =
+    ["StringName", "Name", "Id", "id", "name", "GUID", "guid"]
+
+priv fn key_attr(node: modforge_parse.xml.XmlNode) -> Option<(str, str)> {
+    for name in KEY_ATTRS {
+        match node.attr(name) {
+            .Some(value) => return .Some((name.clone(), value)),
+            .None => {},
+        }
+    }
+    .None
+}
+
+/// Structural hash of a projection subtree, for matching
+/// unchanged children across an edit (verified by deep
+/// equality before a match is accepted).
+priv fn node_hash(node: modforge_parse.xml.XmlNode, hash: u64) -> u64 {
+    let h = mix_hash(hash, node.tag)
+    for (name, value) in node.attrs {
+        h = mix_hash(h, name)
+        h = mix_hash(h, value)
+    }
+    h = mix_hash(h, node.text)
+    for child in node.children {
+        h = node_hash(child, h)
+    }
+    mix_hash(h, "/")
+}
+
+priv fn mix_hash(hash: u64, text: str) -> u64 {
+    // Rust: FNV-1a over the bytes, then xor 0xff and
+    // multiply once more — exactly FNV-1a over the
+    // bytes plus a 0xff separator byte. (A spelled-out
+    // multiply would trap on overflow in Blood.)
+    let bytes = std.bytes.of_str(text)
+    bytes.push(0xff)
+    std.hash.fnv1a_from(hash, bytes.view_of())
+}
+
+priv fn sync_element(
+    mut element: TriviaElement,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    mut grafts: GraftPool,
+) {
+    // No deep-equality early-out here: callers skip exact
+    // matches, and the child trim below handles equality
+    // in one walk instead of two.
+    if element.tag != current.tag {
+        // Projection tags come from a parse or a form
+        // field; an invalid one keeps the old tag rather
+        // than writing broken XML.
+        // Rust: `let _ = element.set_tag(..)` — invalid
+        // tags keep the old tag (see above).
+        let _: Option<()> = try element.set_tag(current.tag)
+    }
+    // Attributes: drop removed, rewrite changed values in
+    // place (spelling of untouched ones survives), append
+    // new, then match the projection's order by moving
+    // the raw attribute pieces.
+    let kept: Vec<TriviaAttr> = []
+    for attr in element.attrs {
+        let present = false
+        for (name, _) in current.attrs {
+            if name == attr.name {
+                present = true
+            }
+        }
+        if present {
+            kept.push(attr.clone())
+        }
+    }
+    element.attrs = kept
+    for (name, value) in current.attrs {
+        if element.attr(name) != .Some(value.clone()) {
+            let _: Option<()> = try element.set_attr(name, value)
+        }
+    }
+    sort_attrs_by_order(mut element.attrs, current.attrs)
+    if baseline.text != current.text {
+        element.set_text(current.text)
+    }
+    if !current.children.is_empty() {
+        element.ensure_paired()
+    }
+    sync_children(mut element, baseline, current, mut grafts)
+}
+
+/// Stable sort of raw attributes by their position in
+/// the projection's attribute list (missing = last),
+/// mirroring Rust's `sort_by_key`.
+priv fn sort_attrs_by_order(
+    mut attrs: Vec<TriviaAttr>,
+    order: Vec<(str, str)>,
+) {
+    let keys: Vec<u64> = []
+    for attr in attrs {
+        let key = order.len()
+        for i in 0..order.len() {
+            if order[i].0 == attr.name {
+                key = i
+                break
+            }
+        }
+        keys.push(key)
+    }
+    // Insertion sort: stable, and attribute lists are
+    // short.
+    for i in 1..attrs.len() {
+        let j = i
+        while j > 0 && keys[j - 1] > keys[j] {
+            let tmp_attr = attrs[j - 1].clone()
+            attrs[j - 1] = attrs[j].clone()
+            attrs[j] = tmp_attr
+            let tmp_key = keys[j - 1]
+            keys[j - 1] = keys[j]
+            keys[j] = tmp_key
+            j -= 1
+        }
+    }
+}
+
+/// Match current children to baseline children:
+/// unchanged prefix/suffix, then deep-equal subtrees
+/// (possibly moved), then same tag + key attribute
+/// (edited row), then same tag in order. Returns
+/// (pair per current child, exact per current child,
+/// taken per baseline child, unchanged prefix length).
+priv fn match_current(
+    base: Vec<modforge_parse.xml.XmlNode>,
+    cur: Vec<modforge_parse.xml.XmlNode>,
+) -> (Vec<Option<u64>>, Vec<bool>, Vec<bool>, u64) {
+    // Trim the unchanged prefix/suffix first: the common
+    // edit (one row in a huge table) then matches a
+    // one-element middle instead of hashing every
+    // sibling.
+    let shared = if base.len() < cur.len() { base.len() } else { cur.len() }
+    let prefix = 0
+    while prefix < shared && base[prefix] == cur[prefix] {
+        prefix += 1
+    }
+    let suffix = 0
+    while suffix < shared - prefix
+        && base[base.len() - 1 - suffix] == cur[cur.len() - 1 - suffix] {
+        suffix += 1
+    }
+    let pair_for_cur: Vec<Option<u64>> = []
+    let exact_for_cur: Vec<bool> = []
+    for _ in 0..cur.len() {
+        pair_for_cur.push(.None)
+        exact_for_cur.push(false)
+    }
+    let base_taken: Vec<bool> = []
+    for _ in 0..base.len() {
+        base_taken.push(false)
+    }
+    for index in 0..prefix {
+        pair_for_cur[index] = .Some(index)
+        exact_for_cur[index] = true
+        base_taken[index] = true
+    }
+    for offset in 0..suffix {
+        let base_index = base.len() - 1 - offset
+        let cur_index = cur.len() - 1 - offset
+        pair_for_cur[cur_index] = .Some(base_index)
+        exact_for_cur[cur_index] = true
+        base_taken[base_index] = true
+    }
+    let by_hash: Map<u64, Vec<u64>> = Map.new()
+    for index in prefix..base.len() - suffix {
+        let hash = node_hash(base[index], 0xcbf29ce484222325)
+        let candidates = by_hash.get_cloned(hash) ?? []
+        candidates.push(index)
+        by_hash.insert(hash, move candidates)
+    }
+    for cur_index in prefix..cur.len() - suffix {
+        let child = cur[cur_index]
+        let hash = node_hash(child, 0xcbf29ce484222325)
+        let candidates = by_hash.get_cloned(hash) ?? []
+        let found_at: Option<u64> = .None
+        for at in 0..candidates.len() {
+            let base_index = candidates[at]
+            if !base_taken[base_index] && base[base_index] == child {
+                found_at = .Some(at)
+                break
+            }
+        }
+        match found_at {
+            .Some(at) => {
+                let base_index = candidates[at]
+                let rest: Vec<u64> = []
+                for i in 0..candidates.len() {
+                    if i != at {
+                        rest.push(candidates[i])
+                    }
+                }
+                by_hash.insert(hash, move rest)
+                pair_for_cur[cur_index] = .Some(base_index)
+                exact_for_cur[cur_index] = true
+                base_taken[base_index] = true
+            },
+            .None => {},
+        }
+    }
+    for pass in 0..2 {
+        for cur_index in prefix..cur.len() - suffix {
+            if pair_for_cur[cur_index] is .Some(_) {
+                continue
+            }
+            let child = cur[cur_index]
+            for base_index in prefix..base.len() - suffix {
+                if base_taken[base_index]
+                    || base[base_index].tag != child.tag {
+                    continue
+                }
+                let key_ok = pass == 1
+                    || (key_attr(base[base_index]) is .Some(_)
+                        && key_attr(base[base_index]) == key_attr(child))
+                if key_ok {
+                    pair_for_cur[cur_index] = .Some(base_index)
+                    base_taken[base_index] = true
+                    break
+                }
+            }
+        }
+    }
+    (pair_for_cur, exact_for_cur, base_taken, prefix)
+}
+
+priv fn element_positions(children: Vec<TriviaNode>) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    for i in 0..children.len() {
+        if children[i].is_element() {
+            positions.push(i)
+        }
+    }
+    positions
+}
+
+priv fn insert_nodes(
+    mut children: Vec<TriviaNode>,
+    at: u64,
+    move nodes: Vec<TriviaNode>,
+) {
+    for offset in 0..nodes.len() {
+        children.insert(at + offset, nodes[offset].clone()) ?? {}
+    }
+}
+
+priv fn sync_children(
+    mut element: TriviaElement,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    mut grafts: GraftPool,
+) {
+    let base = baseline.children
+    let cur = current.children
+    let (pair_for_cur, exact_for_cur, base_taken, prefix) =
+        match_current(base, cur)
+    if base.len() == cur.len() {
+        let identity = true
+        for i in 0..cur.len() {
+            if !exact_for_cur[i] || pair_for_cur[i] != .Some(i) {
+                identity = false
+            }
+        }
+        if identity {
+            return
+        }
+    }
+
+    // Sync matched pairs in place first (trivia element
+    // children correspond 1:1, in order, to baseline
+    // children — the projection invariant).
+    let positions = element_positions(element.children)
+    for cur_index in 0..cur.len() {
+        if exact_for_cur[cur_index] {
+            continue
+        }
+        match pair_for_cur[cur_index] {
+            .Some(base_index) if base_index < positions.len() => {
+                let position = positions[base_index]
+                match element.children[position].clone() {
+                    .Element { element: child } => {
+                        sync_element(
+                            mut child,
+                            base[base_index],
+                            cur[cur_index],
+                            mut grafts,
+                        )
+                        element.children[position] = .Element { element: child }
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+
+    if pairs_moved(pair_for_cur) {
+        rebuild_children(
+            mut element,
+            base,
+            cur,
+            pair_for_cur,
+            base_taken,
+            mut grafts,
+        )
+        return
+    }
+    // In-place: removals leave comments/whitespace
+    // behind; insertions replicate the neighbouring
+    // indentation.
+    let removed: Vec<u64> = []
+    for i in 0..base.len() {
+        if !base_taken[i] {
+            removed.push(i)
+        }
+    }
+    let r = removed.len()
+    while r > 0 {
+        r -= 1
+        let base_index = removed[r]
+        if base_index < positions.len() {
+            let _ = element.children.remove(positions[base_index])
+                ?? trivia_node_text("")
+        }
+    }
+    // Element ordinals of matched baseline children after
+    // removal, for locating insertion points.
+    let ordinal_of_base: Vec<u64> = []
+    for _ in 0..base.len() {
+        ordinal_of_base.push(0xFFFFFFFFFFFFFFFF)
+    }
+    let ordinal = 0
+    for i in 0..base.len() {
+        if base_taken[i] {
+            ordinal_of_base[i] = ordinal
+            ordinal += 1
+        }
+    }
+    let inserted_before = 0
+    // Ordinal (among current element nodes) of the last
+    // placed current sibling, matched or inserted. The
+    // trimmed prefix is already placed, in order.
+    let placed_ordinal: Option<u64> = if prefix > 0 {
+        .Some(prefix - 1)
+    } else {
+        .None
+    }
+    for cur_index in 0..cur.len() {
+        match pair_for_cur[cur_index] {
+            .Some(base_index) => {
+                placed_ordinal = .Some(ordinal_of_base[base_index] + inserted_before)
+                continue
+            },
+            .None => {},
+        }
+        let nodes = grafts.inserted_nodes(cur[cur_index])
+        let positions_now = element_positions(element.children)
+        if positions_now.is_empty() {
+            // No element siblings: keep a sole whitespace
+            // text node as the trailing layout.
+            let at = if element.children.len() == 1
+                && element.children[0].is_whitespace_text() {
+                0
+            } else {
+                element.children.len()
+            }
+            insert_nodes(mut element.children, at, nodes)
+            placed_ordinal = .Some(0)
+        } else {
+            match placed_ordinal {
+                .Some(ordinal) => {
+                    let anchor = positions_now[
+                        if ordinal < positions_now.len() {
+                            ordinal
+                        } else {
+                            positions_now.len() - 1
+                        }
+                    ]
+                    let (_, at) = attached_range_in(element.children, anchor)
+                    match indent_pattern(element.children, anchor) {
+                        .Some(ws) => {
+                            element.children.insert(at, .Text { raw: ws }) ?? {}
+                            insert_nodes(mut element.children, at + 1, nodes)
+                        },
+                        .None => insert_nodes(mut element.children, at, nodes),
+                    }
+                    placed_ordinal = .Some(ordinal + 1)
+                },
+                .None => {
+                    // Before the first element, ahead of
+                    // its attached comments, with the
+                    // indentation pattern between.
+                    let anchor = positions_now[0]
+                    let (at, _) = attached_range_in(element.children, anchor)
+                    let indent = indent_pattern(element.children, anchor)
+                    let count = nodes.len()
+                    insert_nodes(mut element.children, at, nodes)
+                    match indent {
+                        .Some(ws) => {
+                            element.children.insert(at + count, .Text { raw: ws })
+                                ?? {}
+                        },
+                        .None => {},
+                    }
+                    placed_ordinal = .Some(0)
+                },
+            }
+        }
+        inserted_before += 1
+    }
+}
+
+priv fn pairs_moved(pair_for_cur: Vec<Option<u64>>) -> bool {
+    let previous: Option<u64> = .None
+    for pair in pair_for_cur {
+        match pair {
+            .Some(base_index) => {
+                match previous {
+                    .Some(prev) if prev > base_index => return true,
+                    _ => {},
+                }
+                previous = .Some(base_index)
+            },
+            .None => {},
+        }
+    }
+    false
+}
+
+/// The whitespace text (containing a newline) that
+/// precedes the element at `position`, as an
+/// indentation pattern for an inserted sibling.
+priv fn indent_pattern(children: Vec<TriviaNode>, position: u64) -> Option<str> {
+    let (start, _) = attached_range_in(children, position)
+    let i = start
+    while i > 0 {
+        i -= 1
+        match children[i] {
+            .Text { raw } if trim_whitespace(raw).is_empty()
+                && (raw.contains("\n") || raw.contains("\r")) =>
+                return .Some(raw.clone()),
+            _ => {},
+        }
+    }
+    .None
+}
+
+/// Move path: rebuild the child list from per-element
+/// segments (each element owns the trivia since the
+/// previous element), so attached comments travel with
+/// their element. Removed elements' segments keep their
+/// comments/PIs/non-whitespace text, parked before the
+/// trailing segment; pure indentation of removed
+/// segments is dropped with the element.
+priv fn rebuild_children(
+    mut element: TriviaElement,
+    base: Vec<modforge_parse.xml.XmlNode>,
+    cur: Vec<modforge_parse.xml.XmlNode>,
+    pair_for_cur: Vec<Option<u64>>,
+    base_taken: Vec<bool>,
+    mut grafts: GraftPool,
+) {
+    let old = element.children.clone()
+    // Segment per baseline element + trailing segment.
+    let segments: Vec<Vec<TriviaNode>> = []
+    let elements: Vec<Option<TriviaNode>> = []
+    let trailing: Vec<TriviaNode> = []
+    let pending: Vec<TriviaNode> = []
+    for node in old {
+        if node.is_element() && elements.len() < base.len() {
+            segments.push(std.mem.take(mut pending))
+            elements.push(.Some(node.clone()))
+        } else if elements.len() < base.len() {
+            pending.push(node.clone())
+        } else {
+            trailing.push(node.clone())
+        }
+    }
+    while segments.len() < base.len() {
+        segments.push([])
+        elements.push(.None)
+    }
+    // Trailing segment starts with whatever was pending.
+    let trailing_all: Vec<TriviaNode> = []
+    for node in pending {
+        trailing_all.push(node.clone())
+    }
+    for node in trailing {
+        trailing_all.push(node.clone())
+    }
+
+    let indent = segment_indent(segments)
+
+    let out: Vec<TriviaNode> = []
+    for cur_index in 0..cur.len() {
+        match pair_for_cur[cur_index] {
+            .Some(base_index) => {
+                for node in segments[base_index] {
+                    out.push(node.clone())
+                }
+                match elements[base_index] {
+                    .Some(node) => out.push(node.clone()),
+                    .None => {},
+                }
+            },
+            .None => {
+                match indent {
+                    .Some(ws) => out.push(.Text { raw: ws.clone() }),
+                    .None => {},
+                }
+                for node in grafts.inserted_nodes(cur[cur_index]) {
+                    out.push(node.clone())
+                }
+            },
+        }
+    }
+    // Removed elements: keep their comments/PIs and any
+    // non-whitespace text, in place at the end.
+    for base_index in 0..base.len() {
+        if !base_taken[base_index] {
+            for node in segments[base_index] {
+                if !node.is_whitespace_text() {
+                    out.push(node.clone())
+                }
+            }
+        }
+    }
+    for node in trailing_all {
+        out.push(node.clone())
+    }
+    element.children = out
+}
+
+priv fn segment_indent(segments: Vec<Vec<TriviaNode>>) -> Option<str> {
+    for segment in segments {
+        let i = segment.len()
+        while i > 0 {
+            i -= 1
+            match segment[i] {
+                .Text { raw } if trim_whitespace(raw).is_empty()
+                    && (raw.contains("\n") || raw.contains("\r")) =>
+                    return .Some(raw.clone()),
+                _ => {},
+            }
+        }
+    }
+    .None
+}
+
+// ── Typed-projection gate + diff sync (stage 3) ────────────
+
+/// Shallow compatibility of a trivia element with a
+/// typed projection element: same tag, same
+/// element-child count, every projection attribute
+/// present with the same value (or an empty typed
+/// default for a missing attribute), and projection
+/// text either dropped (empty) or equal to the trimmed
+/// direct text. Attributes/text only in the document
+/// are the typed model's blind spots and are preserved,
+/// not incompatibilities.
+priv fn typed_compatible(
+    element: TriviaElement,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    if element.tag != node.tag
+        || element.element_children().len() != node.children.len() {
+        return false
+    }
+    for (name, value) in node.attrs {
+        let found: Option<TriviaAttr> = .None
+        for attr in element.attrs {
+            if attr.name == name {
+                found = .Some(attr.clone())
+                break
+            }
+        }
+        match found {
+            .Some(attr) => {
+                let raw = attr.raw_value
+                let matches = if raw.contains("&") || raw.contains("\t")
+                    || raw.contains("\n") || raw.contains("\r") {
+                    attr.value() == value
+                } else {
+                    raw == value
+                }
+                if !matches {
+                    return false
+                }
+            },
+            .None => {
+                if !value.is_empty() {
+                    return false
+                }
+            },
+        }
+    }
+    node.text.is_empty() || trim_whitespace(element.text_content()) == node.text
+}
+
+/// Match baseline (typed projection) children to trivia
+/// element children: baseline index -> position in
+/// `nodes`. `.None` when counts differ or some baseline
+/// child has no compatible trivia element — the gate
+/// failure that sends a format to canonical fallback.
+///
+/// Order is the fast path (most levels preserve it; a
+/// 1k-group FragmentList must not go quadratic). Levels
+/// where the typed model reorders extras after typed
+/// children fall to a greedy match preferring exact
+/// projections, then key attributes, then occurrence —
+/// those levels are small in every stage-3 format.
+/// With `deep`, a candidate must also match recursively
+/// (the gate); sync reuses the shallow match, which
+/// coincides once the gate has passed.
+priv fn match_typed_children(
+    nodes: Vec<TriviaNode>,
+    baseline: modforge_parse.xml.XmlNode,
+    deep: bool,
+) -> Option<Vec<u64>> {
+    let positions = element_positions(nodes)
+    if positions.len() != baseline.children.len() {
+        return .None
+    }
+    let in_order = true
+    for i in 0..positions.len() {
+        if !typed_candidate_ok(nodes, positions[i], baseline.children[i], deep) {
+            in_order = false
+            break
+        }
+    }
+    if in_order {
+        return .Some(positions)
+    }
+    let taken: Vec<bool> = []
+    for _ in 0..positions.len() {
+        taken.push(false)
+    }
+    let mapping: Vec<u64> = []
+    for _ in 0..baseline.children.len() {
+        mapping.push(0xFFFFFFFFFFFFFFFF)
+    }
+    for index in 0..baseline.children.len() {
+        let child = baseline.children[index]
+        let best_rank: Option<u64> = .None
+        let best_slot = 0
+        for slot in 0..positions.len() {
+            if taken[slot]
+                || !typed_candidate_ok(nodes, positions[slot], child, deep) {
+                continue
+            }
+            let element = match nodes[positions[slot]].clone() {
+                .Element { element } => element,
+                _ => TriviaElement {},
+            }
+            // Lower is better: exact projection, then key
+            // attribute, then plain occurrence.
+            let rank = if element.projection_eq(child) {
+                0
+            } else if key_attr(child) is .Some(_)
+                && key_matches(element, child) {
+                1
+            } else {
+                2
+            }
+            let better = match best_rank {
+                .None => true,
+                .Some(best) => rank < best,
+            }
+            if better {
+                best_rank = .Some(rank)
+                best_slot = slot
+                if rank == 0 {
+                    break
+                }
+            }
+        }
+        match best_rank {
+            .None => return .None,
+            .Some(_) => {
+                taken[best_slot] = true
+                mapping[index] = positions[best_slot]
+            },
+        }
+    }
+    .Some(mapping)
+}
+
+priv fn key_matches(
+    element: TriviaElement,
+    child: modforge_parse.xml.XmlNode,
+) -> bool {
+    match key_attr(child) {
+        .Some((name, value)) => element.attr(name) == .Some(value),
+        .None => false,
+    }
+}
+
+priv fn typed_candidate_ok(
+    nodes: Vec<TriviaNode>,
+    position: u64,
+    child: modforge_parse.xml.XmlNode,
+    deep: bool,
+) -> bool {
+    match nodes[position].clone() {
+        .Element { element } => typed_compatible(element, child)
+            && (!deep || typed_element_matches(element, child)),
+        _ => false,
+    }
+}
+
+priv fn typed_element_matches(
+    element: TriviaElement,
+    node: modforge_parse.xml.XmlNode,
+) -> bool {
+    typed_compatible(element, node)
+        && typed_children_match(element.children, node)
+}
+
+priv fn typed_children_match(
+    nodes: Vec<TriviaNode>,
+    baseline: modforge_parse.xml.XmlNode,
+) -> bool {
+    match_typed_children(nodes, baseline, true) is .Some(_)
+}
+
+/// Diff-sync one element from a typed projection edit.
+/// Returns false when the baseline children do not
+/// match the document (nothing is written then beyond
+/// this element's own attribute/text diffs, and the
+/// caller's reparse verification rejects the render).
+priv fn sync_typed_element(
+    mut element: TriviaElement,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    mut grafts: GraftPool,
+) -> bool {
+    if current.tag != baseline.tag {
+        // Rust: `let _ = element.set_tag(..)` — invalid
+        // tags keep the old tag (see above).
+        let _: Option<()> = try element.set_tag(current.tag)
+    }
+    // Attributes by diff only: a typed default the file
+    // never had is not invented, an attribute the typed
+    // model drops is not removed, and original order
+    // survives unless the model itself reordered.
+    for (name, value) in baseline.attrs {
+        match current.attr(name) {
+            .None => {
+                let _ = element.remove_attr(name)
+            },
+            .Some(current_value) => {
+                if current_value != value {
+                    let _: Option<()> = try element.set_attr(name, current_value)
+                }
+            },
+        }
+    }
+    for (name, value) in current.attrs {
+        if baseline.attr(name) is .None {
+            let _: Option<()> = try element.set_attr(name, value)
+        }
+    }
+    let baseline_order = common_attr_order(baseline, current)
+    let current_order = common_attr_order(current, baseline)
+    if baseline_order != current_order {
+        // Reorder only the slots common attributes
+        // occupy; dropped attributes keep their places.
+        let sorted: Vec<TriviaAttr> = []
+        for attr in element.attrs {
+            if modforge_parse.util.contains_str(current_order, attr.name) {
+                sorted.push(attr.clone())
+            }
+        }
+        sort_attrs_by_name_order(mut sorted, current_order)
+        let next = 0
+        for i in 0..element.attrs.len() {
+            if modforge_parse.util.contains_str(current_order, element.attrs[i].name) {
+                element.attrs[i] = sorted[next].clone()
+                next += 1
+            }
+        }
+    }
+    if current.text != baseline.text {
+        element.set_text(current.text)
+    }
+    if !current.children.is_empty() {
+        element.ensure_paired()
+    }
+    sync_typed_children(mut element, baseline, current, mut grafts)
+}
+
+
+/// Names of attributes present in both `node` and
+/// `other`, in `node`'s order.
+priv fn common_attr_order(
+    node: modforge_parse.xml.XmlNode,
+    other: modforge_parse.xml.XmlNode,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, _) in node.attrs {
+        if other.attr(name) is .Some(_) {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+/// Stable sort of raw attributes by name position in
+/// `order` (the typed-reorder slot refill).
+priv fn sort_attrs_by_name_order(mut attrs: Vec<TriviaAttr>, order: Vec<str>) {
+    let order_pairs: Vec<(str, str)> = []
+    for name in order {
+        order_pairs.push((name.clone(), ""))
+    }
+    sort_attrs_by_order(mut attrs, order_pairs)
+}
+
+priv fn sync_typed_children(
+    mut element: TriviaElement,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    mut grafts: GraftPool,
+) -> bool {
+    let base = baseline.children
+    let cur = current.children
+    if base.is_empty() && cur.is_empty() {
+        return true
+    }
+    let mapping = match match_typed_children(element.children, baseline, false) {
+        .Some(mapping) => mapping,
+        .None => return false,
+    }
+    let (pair_for_cur, exact_for_cur, base_taken, _) =
+        match_current(base, cur)
+    // Recurse into edited matched pairs in place first.
+    let ok = true
+    for cur_index in 0..cur.len() {
+        if exact_for_cur[cur_index] {
+            continue
+        }
+        match pair_for_cur[cur_index] {
+            .Some(base_index) => {
+                let position = mapping[base_index]
+                match element.children[position].clone() {
+                    .Element { element: child } => {
+                        let child_ok = sync_typed_element(
+                            mut child,
+                            base[base_index],
+                            cur[cur_index],
+                            mut grafts,
+                        )
+                        ok = ok && child_ok
+                        element.children[position] = .Element { element: child }
+                    },
+                    _ => {},
+                }
+            },
+            .None => {},
+        }
+    }
+    // A move is the model reordering matched children
+    // relative to the baseline order (the baseline
+    // itself may already differ from document order
+    // where extras interleave — that is not a move and
+    // stays put).
+    if pairs_moved(pair_for_cur) {
+        rebuild_typed_children(
+            mut element,
+            mapping,
+            cur,
+            pair_for_cur,
+            base_taken,
+            mut grafts,
+        )
+        return ok
+    }
+    // In-place: removals leave comments/whitespace
+    // behind (deleted element's comments kept in place).
+    let removed: Vec<u64> = []
+    for i in 0..base.len() {
+        if !base_taken[i] {
+            removed.push(mapping[i])
+        }
+    }
+    sort_desc(mut removed)
+    for position in removed {
+        let _ = element.children.remove(position) ?? trivia_node_text("")
+    }
+    // Trivia position of each placed current child,
+    // maintained across insertions for anchoring.
+    let placed: Vec<Option<u64>> = []
+    for _ in 0..cur.len() {
+        placed.push(.None)
+    }
+    {
+        // Recompute positions after removals: matched
+        // baseline elements keep their relative document
+        // order, so walk element positions in order and
+        // hand them to taken baseline children sorted by
+        // their pre-removal position.
+        let taken_by_position: Vec<u64> = []
+        for i in 0..base.len() {
+            if base_taken[i] {
+                taken_by_position.push(i)
+            }
+        }
+        sort_by_mapping(mut taken_by_position, mapping)
+        let positions = element_positions(element.children)
+        let position_of_base: Vec<Option<u64>> = []
+        for _ in 0..base.len() {
+            position_of_base.push(.None)
+        }
+        for n in 0..taken_by_position.len() {
+            if n < positions.len() {
+                position_of_base[taken_by_position[n]] = .Some(positions[n])
+            }
+        }
+        for cur_index in 0..cur.len() {
+            match pair_for_cur[cur_index] {
+                .Some(base_index) =>
+                    placed[cur_index] = position_of_base[base_index],
+                .None => {},
+            }
+        }
+    }
+    for cur_index in 0..cur.len() {
+        if pair_for_cur[cur_index] is .Some(_) {
+            continue
+        }
+        let nodes = grafts.inserted_nodes(cur[cur_index])
+        // Anchor after the previous placed sibling, else
+        // before the next placed sibling's attached
+        // comments, else at the end (keeping a sole
+        // whitespace node as trailing layout).
+        let previous: Option<u64> = .None
+        let p = cur_index
+        while p > 0 {
+            p -= 1
+            match placed[p] {
+                .Some(anchor) => {
+                    previous = .Some(anchor)
+                    break
+                },
+                .None => {},
+            }
+        }
+        let next: Option<u64> = .None
+        for n in cur_index + 1..cur.len() {
+            match placed[n] {
+                .Some(anchor) => {
+                    next = .Some(anchor)
+                    break
+                },
+                .None => {},
+            }
+        }
+        let at = 0
+        let with_indent_before = false
+        match (previous, next) {
+            (.Some(anchor), _) => {
+                let (_, end) = attached_range_in(element.children, anchor)
+                at = end
+                with_indent_before = true
+            },
+            (.None, .Some(anchor)) => {
+                let (start, _) = attached_range_in(element.children, anchor)
+                at = start
+            },
+            (.None, .None) => {
+                at = if element.children.len() == 1
+                    && element.children[0].is_whitespace_text() {
+                    0
+                } else {
+                    element.children.len()
+                }
+            },
+        }
+        let indent_anchor: Option<u64> = match previous {
+            .Some(_) => previous,
+            .None => next,
+        }
+        let indent: Option<str> = match indent_anchor {
+            .Some(anchor) => indent_pattern(element.children, anchor),
+            .None => .None,
+        }
+        let inserted: u64 = 0
+        if with_indent_before {
+            match indent {
+                .Some(ws) => {
+                    element.children.insert(at, .Text { raw: ws.clone() }) ?? {}
+                    inserted += 1
+                },
+                .None => {},
+            }
+        }
+        let element_offset: u64 = 0
+        for n in 0..nodes.len() {
+            if nodes[n].is_element() {
+                element_offset = n
+                break
+            }
+        }
+        let count = nodes.len()
+        insert_nodes(mut element.children, at + inserted, nodes)
+        let node_position = at + inserted + element_offset
+        inserted += count
+        if !with_indent_before {
+            match indent {
+                .Some(ws) => {
+                    element.children.insert(at + inserted, .Text { raw: ws })
+                        ?? {}
+                    inserted += 1
+                },
+                .None => {},
+            }
+        }
+        for slot in 0..placed.len() {
+            match placed[slot] {
+                .Some(position) if position >= at =>
+                    placed[slot] = .Some(position + inserted),
+                _ => {},
+            }
+        }
+        placed[cur_index] = .Some(node_position)
+    }
+    ok
+}
+
+priv fn sort_desc(mut values: Vec<u64>) {
+    for i in 1..values.len() {
+        let j = i
+        while j > 0 && values[j - 1] < values[j] {
+            let tmp = values[j - 1]
+            values[j - 1] = values[j]
+            values[j] = tmp
+            j -= 1
+        }
+    }
+}
+
+priv fn sort_by_mapping(mut indices: Vec<u64>, mapping: Vec<u64>) {
+    for i in 1..indices.len() {
+        let j = i
+        while j > 0 && mapping[indices[j - 1]] > mapping[indices[j]] {
+            let tmp = indices[j - 1]
+            indices[j - 1] = indices[j]
+            indices[j] = tmp
+            j -= 1
+        }
+    }
+}
+
+/// Move path for typed sync: rebuild from per-element
+/// segments (each element owns the trivia since the
+/// previous element in document order), so attached
+/// comments travel with their element. Removed
+/// elements' segment comments/PIs/non-whitespace text
+/// are kept, parked before the trailing segment.
+priv fn rebuild_typed_children(
+    mut element: TriviaElement,
+    mapping: Vec<u64>,
+    cur: Vec<modforge_parse.xml.XmlNode>,
+    pair_for_cur: Vec<Option<u64>>,
+    base_taken: Vec<bool>,
+    mut grafts: GraftPool,
+) {
+    let old = element.children.clone()
+    // Segment + element per baseline child, keyed
+    // through the mapping (document order may differ
+    // from baseline order where extras interleave).
+    let segments: Vec<Vec<TriviaNode>> = []
+    let elements: Vec<Option<TriviaNode>> = []
+    for _ in 0..mapping.len() {
+        segments.push([])
+        elements.push(.None)
+    }
+    let trailing: Vec<TriviaNode> = []
+    let pending: Vec<TriviaNode> = []
+    for position in 0..old.len() {
+        let base_of = base_index_at(mapping, position)
+        match base_of {
+            .Some(base_index) => {
+                segments[base_index] = std.mem.take(mut pending)
+                elements[base_index] = .Some(old[position].clone())
+            },
+            .None => {
+                let any_missing = false
+                for slot in elements {
+                    if slot is .None {
+                        any_missing = true
+                    }
+                }
+                if any_missing {
+                    pending.push(old[position].clone())
+                } else {
+                    trailing.push(old[position].clone())
+                }
+            },
+        }
+    }
+    let trailing_all: Vec<TriviaNode> = []
+    for node in pending {
+        trailing_all.push(node.clone())
+    }
+    for node in trailing {
+        trailing_all.push(node.clone())
+    }
+    let indent = segment_indent(segments)
+    let out: Vec<TriviaNode> = []
+    for cur_index in 0..cur.len() {
+        match pair_for_cur[cur_index] {
+            .Some(base_index) => {
+                for node in segments[base_index] {
+                    out.push(node.clone())
+                }
+                match elements[base_index] {
+                    .Some(node) => out.push(node.clone()),
+                    .None => {},
+                }
+            },
+            .None => {
+                match indent {
+                    .Some(ws) => out.push(.Text { raw: ws.clone() }),
+                    .None => {},
+                }
+                for node in grafts.inserted_nodes(cur[cur_index]) {
+                    out.push(node.clone())
+                }
+            },
+        }
+    }
+    for base_index in 0..mapping.len() {
+        if !base_taken[base_index] {
+            for node in segments[base_index] {
+                if !node.is_whitespace_text() {
+                    out.push(node.clone())
+                }
+            }
+        }
+    }
+    for node in trailing_all {
+        out.push(node.clone())
+    }
+    element.children = out
+}
+
+priv fn base_index_at(mapping: Vec<u64>, position: u64) -> Option<u64> {
+    for i in 0..mapping.len() {
+        if mapping[i] == position {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// ── Insertion grafts (merge comment attachment) ─────────────
+
+/// A fragment inserted into a merged document from a
+/// non-base source, carrying its source spelling: the
+/// attached comment/PI nodes plus the element itself
+/// (already diff-synced to the merged projection, so a
+/// fragment two mods both added with different fields
+/// still carries the first source's comments around the
+/// merged content). Sync splices these nodes in place
+/// of a canonical rendering when an inserted child
+/// equals `projection`.
+@derive(Eq, Show)
+pub struct InsertionGraft {
+    pub projection: modforge_parse.xml.XmlNode,
+    pub nodes: Vec<TriviaNode>,
+    /// Comment/PI nodes carried (attached + inside the
+    /// fragment), for the merge provenance note.
+    pub comments: u64,
+}
+
+/// Grafts awaiting consumption by a sync, each used at
+/// most once (duplicate identical insertions each get
+/// their own graft from `collect_insertion_grafts`).
+priv struct GraftPool {
+    grafts: Vec<InsertionGraft> = [],
+}
+
+priv fn GraftPool.inserted_nodes(
+    mut pool: GraftPool,
+    current: modforge_parse.xml.XmlNode,
+) -> Vec<TriviaNode> {
+    for i in 0..pool.grafts.len() {
+        if pool.grafts[i].projection == current {
+            let nodes = pool.grafts[i].nodes.clone()
+            let _ = pool.grafts.remove(i) ?? InsertionGraft {
+                projection: modforge_parse.xml.XmlNode {},
+                nodes: [],
+                comments: 0,
+            }
+            return nodes
+        }
+    }
+    [.Element { element: TriviaElement.from_xml_node(current) }]
+}
+
+priv fn count_comments(nodes: Vec<TriviaNode>) -> u64 {
+    let total: u64 = 0
+    for node in nodes {
+        match node {
+            .Comment { .. } | .Pi { .. } => total += 1,
+            .Element { element } => total += count_comments(element.children),
+            _ => {},
+        }
+    }
+    total
+}
+
+/// Child identity for graft matching: tag + key
+/// attribute (the same key attributes projection sync
+/// matches on).
+priv fn graft_identity(
+    node: modforge_parse.xml.XmlNode,
+) -> (str, Option<(str, str)>) {
+    (node.tag.clone(), key_attr(node))
+}
+
+/// The source child corresponding to `current` among
+/// `source_children`: exact projection first, else the
+/// `occurrence`-th child with the same identity.
+priv fn source_child(
+    source_children: Vec<modforge_parse.xml.XmlNode>,
+    current: modforge_parse.xml.XmlNode,
+    occurrence: u64,
+) -> Option<(u64, modforge_parse.xml.XmlNode)> {
+    for i in 0..source_children.len() {
+        if source_children[i] == current {
+            return .Some((i, source_children[i].clone()))
+        }
+    }
+    let identity = graft_identity(current)
+    let seen = 0
+    for i in 0..source_children.len() {
+        if graft_identity(source_children[i]) == identity {
+            if seen == occurrence {
+                return .Some((i, source_children[i].clone()))
+            }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// Collect insertion grafts for a merge render:
+/// children of `current` that are not in `base`
+/// (recursively, by the same matching projection sync
+/// uses) are looked up in the non-base `sources`
+/// (trivia document + its projection); a found fragment
+/// grafts with its attached comments, diff-synced to
+/// the merged child so merged field picks win over the
+/// source spelling. Fragments no source carries render
+/// canonically, as before.
+pub fn collect_insertion_grafts(
+    base: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    sources: Vec<(TriviaDoc, modforge_parse.xml.XmlNode)>,
+) -> Vec<InsertionGraft> {
+    let source_parents: Vec<(TriviaElement, modforge_parse.xml.XmlNode)> = []
+    for (doc, projection) in sources {
+        match doc.root() {
+            .Some(root) => source_parents.push((root, projection.clone())),
+            .None => {},
+        }
+    }
+    let grafts: Vec<InsertionGraft> = []
+    collect_grafts(base, current, source_parents, mut grafts, 0)
+    grafts
+}
+
+priv fn collect_grafts(
+    base: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    source_parents: Vec<(TriviaElement, modforge_parse.xml.XmlNode)>,
+    mut grafts: Vec<InsertionGraft>,
+    depth: u64,
+) {
+    if depth > 64 || current.children.is_empty() {
+        return
+    }
+    let (pair_for_cur, _, _, _) = match_current(base.children, current.children)
+    for cur_index in 0..current.children.len() {
+        let child = current.children[cur_index]
+        let identity = graft_identity(child)
+        let occurrence: u64 = 0
+        for sibling in 0..cur_index {
+            if graft_identity(current.children[sibling]) == identity {
+                occurrence += 1
+            }
+        }
+        // Source parents mapped to this child's level.
+        let child_sources: Vec<(TriviaElement, modforge_parse.xml.XmlNode)> = []
+        for (element, projection) in source_parents {
+            match source_child(projection.children, child, occurrence) {
+                .Some((index, source_node)) => {
+                    match match_typed_children(element.children, projection, false) {
+                        .Some(mapping) if index < mapping.len() => {
+                            match element.children[mapping[index]].clone() {
+                                .Element { element: child_element } =>
+                                    child_sources.push(
+                                        (child_element, source_node.clone()),
+                                    ),
+                                _ => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                },
+                .None => {},
+            }
+        }
+        match pair_for_cur[cur_index] {
+            .Some(base_index) => collect_grafts(
+                base.children[base_index],
+                child,
+                child_sources,
+                mut grafts,
+                depth + 1,
+            ),
+            .None => {
+                // Inserted fragment: graft from the first
+                // source carrying it (exact projection
+                // preferred across sources).
+                let chosen = choose_graft_source(
+                    source_parents,
+                    child,
+                    occurrence,
+                )
+                match chosen {
+                    .Some((source_at, child_index, source_node)) => {
+                        graft_from_source(
+                            source_parents[source_at],
+                            child_index,
+                            source_node,
+                            child,
+                            child_sources,
+                            mut grafts,
+                            depth,
+                        )
+                    },
+                    .None => {},
+                }
+            },
+        }
+    }
+}
+
+priv fn choose_graft_source(
+    source_parents: Vec<(TriviaElement, modforge_parse.xml.XmlNode)>,
+    child: modforge_parse.xml.XmlNode,
+    occurrence: u64,
+) -> Option<(u64, u64, modforge_parse.xml.XmlNode)> {
+    for at in 0..source_parents.len() {
+        match source_child(source_parents[at].1.children, child, occurrence) {
+            .Some((index, node)) if node == child =>
+                return .Some((at, index, node.clone())),
+            _ => {},
+        }
+    }
+    for at in 0..source_parents.len() {
+        match source_child(source_parents[at].1.children, child, occurrence) {
+            .Some((index, node)) => return .Some((at, index, node.clone())),
+            .None => {},
+        }
+    }
+    .None
+}
+
+priv fn graft_from_source(
+    source: (TriviaElement, modforge_parse.xml.XmlNode),
+    child_index: u64,
+    source_node: modforge_parse.xml.XmlNode,
+    child: modforge_parse.xml.XmlNode,
+    child_sources: Vec<(TriviaElement, modforge_parse.xml.XmlNode)>,
+    mut grafts: Vec<InsertionGraft>,
+    depth: u64,
+) {
+    let (source_element, source_projection) = source
+    let mapping = match match_typed_children(
+        source_element.children,
+        source_projection,
+        false,
+    ) {
+        .Some(mapping) => mapping,
+        .None => return,
+    }
+    if child_index >= mapping.len() {
+        return
+    }
+    let position = mapping[child_index]
+    let (range_start, range_end) =
+        attached_range_in(source_element.children, position)
+    let leading_ws: u64 = 0
+    for i in range_start..range_end {
+        if source_element.children[i].is_whitespace_text() {
+            leading_ws += 1
+        } else {
+            break
+        }
+    }
+    let nodes: Vec<TriviaNode> = []
+    for i in range_start..range_end {
+        nodes.push(source_element.children[i].clone())
+    }
+    let first_kept = 0
+    while first_kept < nodes.len() && nodes[first_kept].is_whitespace_text() {
+        first_kept += 1
+    }
+    if first_kept > 0 {
+        let kept: Vec<TriviaNode> = []
+        for i in first_kept..nodes.len() {
+            kept.push(nodes[i].clone())
+        }
+        nodes = kept
+    }
+    while !nodes.is_empty() && nodes[nodes.len() - 1].is_whitespace_text() {
+        let _ = nodes.pop() ?? trivia_node_text("")
+    }
+    // Diff-sync the grafted element to the merged child
+    // (nested insertions from other sources graft
+    // recursively), so merged picks win and only the
+    // comments / layout come from the source.
+    let element_at = position - range_start - leading_ws
+    if element_at < nodes.len() && source_node != child {
+        match nodes[element_at].clone() {
+            .Element { element } => {
+                let nested: Vec<InsertionGraft> = []
+                collect_grafts(
+                    source_node,
+                    child,
+                    child_sources,
+                    mut nested,
+                    depth + 1,
+                )
+                let pool = GraftPool { grafts: nested }
+                let _ = sync_typed_element(
+                    mut element,
+                    source_node,
+                    child,
+                    mut pool,
+                )
+                nodes[element_at] = .Element { element }
+            },
+            _ => {},
+        }
+    }
+    let comments = count_comments(nodes)
+    grafts.push(InsertionGraft {
+        projection: child.clone(),
+        nodes,
+        comments,
+    })
+}
+
+// ── Document sync entry points ──────────────────────────────
+
+/// `sync_from_projection` with insertion grafts: an
+/// inserted child equal to a graft's projection is
+/// spliced in as the graft's nodes (its source
+/// comments/layout) instead of rendering canonically.
+/// Merge uses this so fragments inserted from non-base
+/// sources carry their comments.
+pub fn TriviaDoc.sync_from_projection_with_grafts(
+    mut doc: TriviaDoc,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    move grafts: Vec<InsertionGraft>,
+) -> bool {
+    match doc.root() {
+        .Some(root) => {
+            let pool = GraftPool { grafts }
+            sync_element(mut root, baseline, current, mut pool)
+            doc.set_root(root)
+        },
+        .None => false,
+    }
+}
+
+/// `sync_from_typed_projection` with insertion grafts
+/// (see `sync_from_projection_with_grafts`).
+pub fn TriviaDoc.sync_from_typed_projection_with_grafts(
+    mut doc: TriviaDoc,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+    move grafts: Vec<InsertionGraft>,
+) -> bool {
+    let pool = GraftPool { grafts }
+    if doc.rootless {
+        let container = TriviaElement {
+            tag: "modforge-fragment",
+            attrs: [],
+            children: doc.nodes.clone(),
+            open_tail: "",
+            close_tail: .Some(""),
+        }
+        let ok = sync_typed_element(mut container, baseline, current, mut pool)
+        doc.nodes = container.children
+        return ok
+    }
+    match doc.root() {
+        .Some(root) => {
+            let ok = sync_typed_element(mut root, baseline, current, mut pool)
+            let _ = doc.set_root(root)
+            ok
+        },
+        .None => false,
+    }
+}
+
+/// Patch this document from a semantic-projection edit:
+/// `baseline` is the projection the document was parsed
+/// to, `current` is the edited projection (a form
+/// editor's model). Only the differences are written
+/// into the trivia tree — changed attributes/text,
+/// inserted/removed/moved children — so comments, mixed
+/// text, interleaved unknown elements and layout
+/// elsewhere survive in position. Removed elements
+/// leave their attached comments behind (module rules);
+/// moved elements carry theirs. Returns false when the
+/// document has no root element to patch.
+///
+/// The caller must guarantee `baseline` really is this
+/// document's projection (`root().to_xml_node()`); the
+/// result's projection is `current` either way, but a
+/// foreign baseline can misplace comments.
+pub fn TriviaDoc.sync_from_projection(
+    mut doc: TriviaDoc,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    match doc.root() {
+        .Some(root) => {
+            let pool = GraftPool { grafts: [] }
+            sync_element(mut root, baseline, current, mut pool)
+            doc.set_root(root)
+        },
+        .None => false,
+    }
+}
+
+/// Whether a typed model's projection accounts for this
+/// document exactly enough to carry its trivia (stage 3
+/// gate): every element in the document is matched by a
+/// projection element with the same tag, every
+/// non-empty projection attribute value equals the
+/// document's, and non-empty projection text equals the
+/// document's trimmed direct text. What the projection
+/// may differ in — dropped text (empty projection
+/// text), extra children reordered after typed ones,
+/// known attributes extracted first, empty defaults for
+/// missing attributes, attributes the typed model drops
+/// entirely — is exactly what diff sync preserves
+/// untouched. For a rootless fragment, `baseline` is a
+/// synthetic node whose children are the fragment's
+/// elements.
+pub fn TriviaDoc.typed_projection_matches(
+    doc: TriviaDoc,
+    baseline: modforge_parse.xml.XmlNode,
+) -> bool {
+    if doc.rootless {
+        return typed_children_match(doc.nodes, baseline)
+    }
+    match doc.root() {
+        .Some(root) => typed_element_matches(root, baseline),
+        .None => false,
+    }
+}
+
+/// Patch this document from a typed-model edit by diff:
+/// `baseline` is the typed projection of the document
+/// as parsed, `current` the edited typed projection.
+/// Only differences are written — changed/added/removed
+/// attributes (original order kept unless the model
+/// itself reordered), changed text, inserted/removed/
+/// moved children — so comments, mixed text,
+/// interleaved unknowns, dropped attributes and layout
+/// the typed model cannot see survive in position.
+/// Removed elements leave their attached comments in
+/// place; moved elements carry theirs (module rules).
+/// Returns false when there is no root/fragment to
+/// patch or the baseline does not match the document
+/// (callers then fall back to canonical serialization;
+/// `TypedTrivia` also verifies by reparse).
+pub fn TriviaDoc.sync_from_typed_projection(
+    mut doc: TriviaDoc,
+    baseline: modforge_parse.xml.XmlNode,
+    current: modforge_parse.xml.XmlNode,
+) -> bool {
+    doc.sync_from_typed_projection_with_grafts(baseline, current, [])
+}
+
+/// The trivia backing a typed model carries (stage 3):
+/// the original document plus the typed projection it
+/// was parsed to. Rendering an edited model diff-syncs
+/// into a clone of the original and verifies the result
+/// reparses to the edited model; a verification failure
+/// returns `.None` and the caller serializes canonically
+/// instead — never a silently wrong document. Renders
+/// are cached by exact projection equality (serialize
+/// is called per edit and per dirty check).
+///
+/// The Rust original caches behind `Mutex`es so `render`
+/// takes `&self`; here the caches are plain fields and
+/// render methods take `mut` — same results, no
+/// interior mutability.
+pub struct TypedTrivia {
+    priv doc: TriviaDoc,
+    /// Typed projection as parsed; `.None` = exact
+    /// backing (stage 4): the projection is the
+    /// document's own semantic projection, derived on
+    /// edited render instead of stored as a second tree
+    /// clone beside the model and the trivia doc
+    /// (Skald/GameXml/table scale).
+    priv baseline: Option<modforge_parse.xml.XmlNode>,
+    priv cache: Option<TypedRender> = .None,
+    /// Insertion grafts for merge renders (fragments
+    /// from non-base sources carrying their comments);
+    /// empty for ordinary edited saves.
+    priv grafts: Vec<InsertionGraft> = [],
+    /// Unedited render, filled lazily: rendering walks
+    /// every trivia node, cloning the cached text does
+    /// not (measured ~4x on a 1.25 MB `.adb`).
+    priv unedited: Option<(str, Vec<u8>)> = .None,
+}
+
+priv struct TypedRender {
+    current: modforge_parse.xml.XmlNode,
+    rendered: Option<(str, Vec<u8>)>,
+}
+
+/// Backing from source bytes, when the trivia tree
+/// accepts them and `baseline` (the typed projection of
+/// the same bytes) passes the gate. `.None` is the
+/// named fallback: canonical serializer + stage-1 lossy
+/// warnings.
+pub fn TypedTrivia.parse_bytes(
+    bytes: [u8],
+    move baseline: modforge_parse.xml.XmlNode,
+) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_bytes(bytes)
+    match doc {
+        .Some(doc) => typed_from_doc(doc, baseline),
+        .None => .None,
+    }
+}
+
+pub fn TypedTrivia.parse_str(
+    text: str,
+    move baseline: modforge_parse.xml.XmlNode,
+) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_str(text)
+    match doc {
+        .Some(doc) => typed_from_doc(doc, baseline),
+        .None => .None,
+    }
+}
+
+/// Rootless-fragment backing; `baseline` children are
+/// the fragment's typed elements.
+pub fn TypedTrivia.parse_fragment_bytes(
+    bytes: [u8],
+    move baseline: modforge_parse.xml.XmlNode,
+) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_fragment_bytes(bytes)
+    match doc {
+        .Some(doc) => typed_from_doc(doc, baseline),
+        .None => .None,
+    }
+}
+
+pub fn TypedTrivia.parse_fragment_str(
+    text: str,
+    move baseline: modforge_parse.xml.XmlNode,
+) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_fragment_str(text)
+    match doc {
+        .Some(doc) => typed_from_doc(doc, baseline),
+        .None => .None,
+    }
+}
+
+priv fn typed_from_doc(
+    move doc: TriviaDoc,
+    move baseline: modforge_parse.xml.XmlNode,
+) -> Option<TypedTrivia> {
+    if doc.typed_projection_matches(baseline) {
+        .Some(TypedTrivia { doc, baseline: .Some(baseline) })
+    } else {
+        .None
+    }
+}
+
+/// Exact backing: the typed projection is the
+/// document's semantic projection itself (cleaned
+/// root), so no baseline tree is stored. The caller
+/// must have derived its model from that projection (or
+/// checked `doc.root().projection_eq(model)`); edited
+/// renders derive the baseline from the doc and verify
+/// by reparse like every other backing.
+pub fn TypedTrivia.parse_bytes_exact(bytes: [u8]) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_bytes(bytes)
+    match doc {
+        .Some(doc) => .Some(TypedTrivia { doc, baseline: .None }),
+        .None => .None,
+    }
+}
+
+pub fn TypedTrivia.parse_str_exact(text: str) -> Option<TypedTrivia> {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_str(text)
+    match doc {
+        .Some(doc) => .Some(TypedTrivia { doc, baseline: .None }),
+        .None => .None,
+    }
+}
+
+/// Whether this is an exact backing (no stored
+/// baseline; see `parse_bytes_exact`).
+pub fn TypedTrivia.is_exact(trivia: TypedTrivia) -> bool {
+    trivia.baseline is .None
+}
+
+/// The document's semantic projection (cleaned root),
+/// built on demand. Exact-backing consumers that patch
+/// row slots (table/localization) build their current
+/// projection from this.
+pub fn TypedTrivia.projection(
+    trivia: TypedTrivia,
+) -> Option<modforge_parse.xml.XmlNode> {
+    match trivia.doc.root() {
+        .Some(root) => .Some(root.to_xml_node()),
+        .None => .None,
+    }
+}
+
+/// The unedited render (original text + bytes), cached.
+/// The caller guarantees the model is unedited against
+/// this backing (exact models check
+/// `doc().root().projection_eq(..)` or their own
+/// allocation-free equivalent first).
+pub fn TypedTrivia.render_unedited(mut trivia: TypedTrivia) -> (str, Vec<u8>) {
+    match trivia.unedited {
+        .Some(rendered) => return rendered.clone(),
+        .None => {},
+    }
+    let text = trivia.doc.render()
+    let bytes = trivia.doc.encode_rendered(text)
+    trivia.unedited = .Some((text, bytes))
+    match trivia.unedited {
+        .Some(rendered) => rendered.clone(),
+        .None => ("", []),
+    }
+}
+
+/// Render `current` against an exact backing: the
+/// baseline is the document projection, derived here
+/// (one tree build per distinct edited projection,
+/// cached after). Unedited `current` renders the
+/// original bytes. `.None` = sync/verify failed or this
+/// is not an exact backing; serialize canonically.
+/// `verify` receives the rendered text and `current`
+/// (the Rust closure captured `current`; Blood
+/// functions cannot capture, so it travels explicitly).
+pub fn TypedTrivia.render_exact(
+    mut trivia: TypedTrivia,
+    current: modforge_parse.xml.XmlNode,
+    verify: fn(str, modforge_parse.xml.XmlNode) -> bool,
+) -> Option<(str, Vec<u8>)> {
+    if trivia.baseline is .Some(_) {
+        return .None
+    }
+    match trivia.doc.root() {
+        .Some(root) if root.projection_eq(current) =>
+            return .Some(trivia.render_unedited()),
+        _ => {},
+    }
+    match trivia.cache {
+        .Some(cached) if cached.current == current =>
+            return cached.rendered.clone(),
+        _ => {},
+    }
+    let baseline = match trivia.projection() {
+        .Some(baseline) => baseline,
+        .None => return .None,
+    }
+    let patched = trivia.doc.clone()
+    let rendered = if patched.sync_from_typed_projection_with_grafts(
+        baseline,
+        current,
+        trivia.grafts.clone(),
+    ) {
+        let text = patched.render()
+        if verify(text, current) {
+            .Some((text.clone(), patched.encode_rendered(text)))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    trivia.cache = .Some(TypedRender {
+        current: current.clone(),
+        rendered: rendered.clone(),
+    })
+    rendered
+}
+
+/// Attach insertion grafts (merge: fragments inserted
+/// from non-base sources carry their comments into the
+/// render). Clears the render cache.
+pub fn TypedTrivia.set_grafts(
+    mut trivia: TypedTrivia,
+    move grafts: Vec<InsertionGraft>,
+) {
+    trivia.grafts = grafts
+    trivia.cache = .None
+}
+
+pub fn TypedTrivia.doc(trivia: TypedTrivia) -> TriviaDoc {
+    trivia.doc.clone()
+}
+
+/// Stored typed baseline, when this is not an exact
+/// backing.
+pub fn TypedTrivia.baseline(
+    trivia: TypedTrivia,
+) -> Option<modforge_parse.xml.XmlNode> {
+    trivia.baseline.clone()
+}
+
+/// Render `current` (the edited typed projection) as
+/// text + bytes in the original encoding. `verify` must
+/// confirm the rendered text reparses to the edited
+/// typed model; it runs once per distinct projection,
+/// not per call. Unedited renders are the original
+/// bytes and skip verification. `.None` = sync or
+/// verification failed, serialize canonically.
+///
+/// Rust's `render_lazy(eq, build, verify)` avoids
+/// building `current` up front via capturing closures;
+/// Blood functions cannot capture the model, so the
+/// lazy form has no spelling here — callers build the
+/// projection and use `render` (the cache still makes
+/// repeat renders one equality walk).
+pub fn TypedTrivia.render(
+    mut trivia: TypedTrivia,
+    current: modforge_parse.xml.XmlNode,
+    verify: fn(str, modforge_parse.xml.XmlNode) -> bool,
+) -> Option<(str, Vec<u8>)> {
+    // Exact backings render through `render_exact`;
+    // there is no stored baseline to diff against here.
+    let baseline = match trivia.baseline {
+        .Some(baseline) => baseline.clone(),
+        .None => return .None,
+    }
+    if current == baseline {
+        return .Some(trivia.render_unedited())
+    }
+    match trivia.cache {
+        .Some(cached) if cached.current == current =>
+            return cached.rendered.clone(),
+        _ => {},
+    }
+    let patched = trivia.doc.clone()
+    let rendered = if patched.sync_from_typed_projection_with_grafts(
+        baseline,
+        current,
+        trivia.grafts.clone(),
+    ) {
+        let text = patched.render()
+        if verify(text, current) {
+            .Some((text.clone(), patched.encode_rendered(text)))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    trivia.cache = .Some(TypedRender {
+        current: current.clone(),
+        rendered: rendered.clone(),
+    })
+    rendered
+}

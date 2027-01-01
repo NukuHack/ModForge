@@ -1,0 +1,299 @@
+/// Parity tests for the Blood port of `tex/set.rs`.
+/// The cases mirror
+/// `crates/modforge-parse/src/tex/set/tests.rs` in
+/// ModForge; where Rust encoded a real DDS with
+/// `rusty_dds` to get a header/payload, this port
+/// builds the same DX10 header + correctly-sized mip
+/// payload by hand (the codec is blocked, the header
+/// math is not).
+namespace modforge_parse.tex.set
+
+priv fn put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// DX10 DDS with a full mip chain; payload bytes are a
+/// position pattern so split/reassembly order is
+/// observable.
+priv fn synthetic_dds(
+    w: u32,
+    h: u32,
+    dxgi: u32,
+    block_bytes: u64,
+) -> Vec<u8> {
+    let mips = HeaderInfo.full_mips(HeaderInfo {
+        width: w,
+        height: h,
+        ..HeaderInfo {}
+    })
+    let bytes: Vec<u8> = []
+    for _ in 0..148 {
+        bytes.push(0)
+    }
+    bytes[0] = 'D'
+    bytes[1] = 'D'
+    bytes[2] = 'S'
+    bytes[3] = ' '
+    put_u32(mut bytes, 4, 124)
+    // DDSD_CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT
+    put_u32(mut bytes, 8, 0x2_1007)
+    put_u32(mut bytes, 12, h)
+    put_u32(mut bytes, 16, w)
+    put_u32(mut bytes, 28, mips)
+    put_u32(mut bytes, 76, 32)
+    put_u32(mut bytes, 80, 0x4) // DDPF_FOURCC
+    bytes[84] = 'D'
+    bytes[85] = 'X'
+    bytes[86] = '1'
+    bytes[87] = '0'
+    put_u32(mut bytes, 108, 0x1000) // DDSCAPS_TEXTURE
+    put_u32(mut bytes, 128, dxgi)
+    put_u32(mut bytes, 132, 3) // TEXTURE2D
+    put_u32(mut bytes, 140, 1) // array size
+    let payload: u64 = 0
+    for m in 0..mips {
+        let mw = mip_dim(w, m).to_u64()
+        let mh = mip_dim(h, m).to_u64()
+        payload += ((mw + 3) / 4) * ((mh + 3) / 4) * block_bytes
+    }
+    for i in 0..payload {
+        bytes.push((i % 251).to_u8())
+    }
+    bytes
+}
+
+test "part_kind classifies every member" {
+    assert part_kind("a/x.dds") == .Some(("a/x.dds", PartKind.Main))
+    assert part_kind("a/x.DDS.A")
+        == .Some(("a/x.DDS", PartKind.AlphaMain))
+    assert part_kind("x.dds.12") == .Some(("x.dds", PartKind.Colour(12)))
+    assert part_kind("x.dds.3a") == .Some(("x.dds", PartKind.Alpha(3)))
+    assert part_kind("x.dds.0")
+        == .Some(("x.dds", PartKind.Inert { alpha: false }))
+    assert part_kind("x.dds.01a")
+        == .Some(("x.dds", PartKind.Inert { alpha: true }))
+    assert part_kind("x.dds.64")
+        == .Some(("x.dds", PartKind.Inert { alpha: false }))
+    assert part_kind("x.dds.bak") == .None
+    assert part_kind("x.png") == .None
+    assert PartKind.Colour(2).suffix() == ".2"
+    assert PartKind.Alpha(2).suffix() == ".2a"
+    assert PartKind.AlphaMain.is_alpha()
+    assert !PartKind.Colour(1).is_alpha()
+}
+
+test "format detection from header not name" {
+    // BC7 sRGB = DXGI 99, 16-byte blocks.
+    let srgb = synthetic_dds(64, 64, 99, 16)
+    let info = parse_header(srgb[..148], srgb.len(), false) ?? HeaderInfo {}
+    let format = info.format ?? DdsFormat {}
+    assert format.label == "BC7 sRGB"
+    assert format.bc == .Some(7)
+    assert format.srgb && format.has_alpha
+    assert info.width == 64 && info.height == 64
+    assert info.mips == .Some(7)
+    assert info.plain_chain
+
+    // BC5 UNORM = DXGI 83.
+    let normal = synthetic_dds(64, 64, 83, 16)
+    let info = parse_header(normal[..148], normal.len(), false) ?? HeaderInfo {}
+    let format = info.format ?? DdsFormat {}
+    assert format.label == "BC5 UNORM"
+    assert !format.srgb && !format.has_alpha
+
+    // Alpha companion: same header, magic trimmed.
+    // BC4 UNORM = DXGI 80, 8-byte blocks.
+    let alpha = synthetic_dds(64, 64, 80, 8)
+    let info = parse_header(
+        alpha[4..148],
+        alpha.len() - 4,
+        true,
+    ) ?? HeaderInfo {}
+    assert (info.format ?? DdsFormat {}).label == "BC4 UNORM"
+    assert info.header_len == 144
+}
+
+test "header notes name odd but legal shapes" {
+    let npot = synthetic_dds(100, 50, 77, 16)
+    let info = parse_header(npot[..148], npot.len(), false) ?? HeaderInfo {}
+    let noted = false
+    for note in info.notes {
+        if note.contains("non-power-of-two") {
+            noted = true
+        }
+    }
+    assert noted
+    // A healthy full chain has nothing odd to report.
+    let pot = synthetic_dds(64, 64, 77, 16)
+    let info = parse_header(pot[..148], pot.len(), false) ?? HeaderInfo {}
+    assert info.notes.is_empty()
+}
+
+test "header problems flag impossible shapes only" {
+    let good = synthetic_dds(64, 64, 99, 16)
+    assert header_problems(good[..148], good.len()) == .None
+    // Under a header: silent (truncated check's call).
+    assert header_problems(good[..40], 40) == .None
+    let bad = good.clone()
+    bad[0] = 'X'
+    assert (header_problems(bad[..148], bad.len()) ?? "")
+        .contains("bad magic")
+    let zero = good.clone()
+    put_u32(mut zero, 16, 0)
+    assert (header_problems(zero[..148], zero.len()) ?? "")
+        .contains("zero dimension")
+    let many_mips = good.clone()
+    put_u32(mut many_mips, 28, 99)
+    assert (header_problems(many_mips[..148], many_mips.len()) ?? "")
+        .contains("mip count 99 exceeds")
+}
+
+test "split then diagnose round trip is clean" {
+    // 256x256 BC7: mips 256..1, main holds <=64,
+    // parts .1/.2.
+    let bytes = synthetic_dds(256, 256, 98, 16)
+    let parts = split_parts(bytes, false)?
+    assert parts.len() == 3
+    assert parts[0].0 == "" && parts[1].0 == ".1" && parts[2].0 == ".2"
+    // Reassembly order (.2, .1, main tail) is the payload.
+    let payload: Vec<u8> = []
+    payload.push_bytes(parts[2].1)
+    payload.push_bytes(parts[1].1)
+    payload.push_bytes(parts[0].1[148..])
+    assert payload == bytes[148..].to_vec()
+
+    let members: Vec<(str, u64)> = []
+    for i in 0..parts.len() {
+        members.push((
+            "tex/x_dif.dds${parts[i].0}",
+            parts[i].1.len(),
+        ))
+    }
+    let (colour, alpha) = chains_from_members(
+        members,
+        .Some((parts[0].1[..148], parts[0].1.len())),
+        .None,
+    )
+    let header = colour.header ?? HeaderInfo {}
+    assert header.expected_parts(parts[0].1.len()) == .Some(2)
+    assert diagnose_set(colour, alpha, .Report, []).is_empty()
+
+    // Alpha split: magic trimmed, a-suffixed parts.
+    let alpha_parts = split_parts(bytes, true)?
+    assert alpha_parts[0].0 == ".a"
+    assert alpha_parts[0].1.len() == parts[0].1.len() - 4
+    assert alpha_parts[1].0 == ".1a"
+}
+
+test "diagnosis names missing extra inert and orphan" {
+    let bytes = synthetic_dds(256, 256, 98, 16)
+    let parts = split_parts(bytes, false)?
+    let main = parts[0].1
+    // Ship main + .2 only, plus an inert .0: .1 is
+    // missing, .0 never loads.
+    let (colour, alpha) = chains_from_members(
+        [
+            ("x.dds", main.len()),
+            ("x.dds.2", parts[2].1.len()),
+            ("x.dds.0", 16),
+        ],
+        .Some((main[..148], main.len())),
+        .None,
+    )
+    let problems = diagnose_set(colour, alpha, .Report, [])
+    let saw_inert = false
+    let saw_missing = false
+    for problem in problems {
+        let text = problem.display()
+        if text.contains(".0 is never loaded") {
+            saw_inert = true
+        }
+        if text.contains("missing part(s) .1") {
+            saw_missing = true
+        }
+    }
+    assert saw_inert && saw_missing
+    // Supplied by another origin: no missing warning.
+    let problems = diagnose_set(
+        colour,
+        alpha,
+        .Report,
+        [(false, 1)],
+    )
+    for problem in problems {
+        assert !(problem is .MissingParts { .. })
+    }
+
+    // Wrong-sized and extra parts.
+    let (colour, alpha) = chains_from_members(
+        [
+            ("x.dds", main.len()),
+            ("x.dds.1", 8),
+            ("x.dds.2", parts[2].1.len()),
+            ("x.dds.3", 8),
+        ],
+        .Some((main[..148], main.len())),
+        .None,
+    )
+    let problems = diagnose_set(colour, alpha, .Report, [])
+    let saw_wrong = false
+    let saw_extra = false
+    for problem in problems {
+        if problem is .WrongPartSize { n: 1, .. } {
+            saw_wrong = true
+        }
+        if problem is .ExtraPart { n: 3, .. } {
+            saw_extra = true
+        }
+    }
+    assert saw_wrong && saw_extra
+
+    // Orphans: reported for a chosen set, silent for
+    // the validator's partial-override policy.
+    let (colour, alpha) = chains_from_members(
+        [("x.dds.1", 8), ("x.dds.a", 200)],
+        .None,
+        .None,
+    )
+    let reported = diagnose_set(colour, alpha, .Report, [])
+    let saw_orphan = false
+    for problem in reported {
+        if problem is .OrphanParts { alpha: false, .. } {
+            saw_orphan = true
+        }
+    }
+    assert saw_orphan
+    assert diagnose_set(colour, alpha, .PartialOverrideOk, [])
+        .is_empty()
+}
+
+test "alpha dimension mismatch and short alpha" {
+    let colour_bytes = synthetic_dds(64, 64, 98, 16)
+    let alpha_bytes = synthetic_dds(32, 32, 80, 8)
+    let (colour, alpha) = chains_from_members(
+        [
+            ("x.dds", colour_bytes.len()),
+            ("x.dds.a", alpha_bytes.len() - 4),
+        ],
+        .Some((colour_bytes[..148], colour_bytes.len())),
+        .Some((alpha_bytes[4..148], alpha_bytes.len() - 4)),
+    )
+    let problems = diagnose_set(colour, alpha, .Report, [])
+    let saw_mismatch = false
+    for problem in problems {
+        if problem is .AlphaDimensionMismatch { .. } {
+            saw_mismatch = true
+        }
+    }
+    assert saw_mismatch
+    let (colour, alpha) = chains_from_members(
+        [("x.dds", 200), ("x.dds.a", 40)],
+        .None,
+        .None,
+    )
+    let problems = diagnose_set(colour, alpha, .Report, [])
+    assert problems == [SetProblem.AlphaTooShort { size: 40 }]
+}

@@ -1,0 +1,1159 @@
+/// Raw-token JSON tree (round-trip stage 5): ordered
+/// keys, trailing commas, number/string spelling and
+/// layout preserved; an edited model diff-syncs into a
+/// clone of the original and verifies by reparse, like
+/// the XML trivia tree. Duplicate object keys refuse
+/// the backing (the model keeps only the last, so
+/// the raw tree would account for more than the model):
+/// canonical serialization is the named fallback.
+///
+/// Ported from `crates/modforge-parse/src/json_trivia.rs`
+/// in ModForge (Rust). The model type is `std.json.Value`
+/// where Rust used `serde_json::Value`; the two differ
+/// in equality (Blood: member order and number text
+/// count; serde: neither does), so comparisons here go
+/// through `value_eq`, which mirrors serde semantics.
+/// Likewise serde's map is a `BTreeMap` (no
+/// `preserve_order` feature), so members this module
+/// *builds* or *inserts* are emitted in sorted key
+/// order, exactly as the Rust original emits them;
+/// members already in the raw tree keep authored order.
+namespace modforge_parse.json_trivia
+
+priv const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_JSON_DEPTH: u64 = 256
+priv const MAX_JSON_NODES: u64 = 4000000
+
+@derive(Eq, Show)
+priv enum RawValue {
+    Scalar { raw: str },
+    Array {
+        elements: Vec<RawElement>,
+        trailing_ws: str,
+        trailing_comma: bool,
+    },
+    Object {
+        members: Vec<RawMember>,
+        trailing_ws: str,
+        trailing_comma: bool,
+    },
+}
+
+@derive(Eq, Show)
+priv struct RawElement {
+    before: str,
+    value: RawValue,
+    after: str,
+}
+
+@derive(Eq, Show)
+priv struct RawMember {
+    before: str,
+    key_raw: str,
+    key: str,
+    before_colon: str,
+    after_colon: str,
+    value: RawValue,
+    after: str,
+}
+
+@derive(Eq, Show)
+priv struct RawDoc {
+    leading: str,
+    root: RawValue,
+    trailing: str,
+    encoding: modforge_parse.xml.trivia.TriviaEncoding,
+    bom: bool,
+}
+
+priv fn RawDoc.render(doc: RawDoc) -> str {
+    let out = ""
+    if doc.bom && doc.encoding == .Utf8 {
+        out.push("\u{feff}")
+    }
+    out.push(doc.leading)
+    render_value(doc.root, mut out)
+    out.push(doc.trailing)
+    out
+}
+
+priv fn RawDoc.encode(doc: RawDoc, text: str) -> Vec<u8> {
+    match doc.encoding {
+        .Utf8 => {
+            let bytes: [u8] = text
+            let out: Vec<u8> = []
+            for b in bytes { out.push(b) }
+            out
+        },
+        _ => {
+            let out: Vec<u8> = []
+            if doc.bom {
+                if doc.encoding == .Utf16Le {
+                    out.push(0xFF)
+                    out.push(0xFE)
+                } else {
+                    out.push(0xFE)
+                    out.push(0xFF)
+                }
+            }
+            for unit in modforge_parse.util.utf16_units(text) {
+                if doc.encoding == .Utf16Le {
+                    out.push((unit % 256).to_u8())
+                    out.push((unit / 256).to_u8())
+                } else {
+                    out.push((unit / 256).to_u8())
+                    out.push((unit % 256).to_u8())
+                }
+            }
+            out
+        },
+    }
+}
+
+
+
+priv fn render_value(value: RawValue, mut out: str) {
+    match value {
+        .Scalar { raw } => out.push(raw),
+        .Array { elements, trailing_ws, trailing_comma } => {
+            out.push("[")
+            for i in 0..elements.len() {
+                let element = elements[i]
+                out.push(element.before)
+                render_value(element.value, mut out)
+                out.push(element.after)
+                if i + 1 < elements.len() || trailing_comma {
+                    out.push(",")
+                }
+            }
+            out.push(trailing_ws)
+            out.push("]")
+        },
+        .Object { members, trailing_ws, trailing_comma } => {
+            out.push("{")
+            for i in 0..members.len() {
+                let member = members[i]
+                out.push(member.before)
+                out.push(member.key_raw)
+                out.push(member.before_colon)
+                out.push(":")
+                out.push(member.after_colon)
+                render_value(member.value, mut out)
+                out.push(member.after)
+                if i + 1 < members.len() || trailing_comma {
+                    out.push(",")
+                }
+            }
+            out.push(trailing_ws)
+            out.push("}")
+        },
+    }
+}
+
+priv struct Parser {
+    text: str,
+    pos: u64,
+    nodes: u64,
+}
+
+priv fn Parser.peek(p: Parser) -> Option<u8> {
+    let bytes: [u8] = p.text
+    if p.pos < bytes.len() { .Some(bytes[p.pos]) } else { .None }
+}
+
+priv fn Parser.bump(mut p: Parser) -> Option<u8> {
+    let bytes: [u8] = p.text
+    if p.pos < bytes.len() {
+        let b = bytes[p.pos]
+        // Advance past the whole scalar, like Rust's
+        // `chars().next()`: positions stay on scalar
+        // boundaries, which string slicing relies on.
+        p.pos += modforge_parse.util.decode_utf8_scalar(bytes, p.pos).1
+        .Some(b)
+    } else {
+        .None
+    }
+}
+
+priv fn Parser.ws(mut p: Parser) -> str {
+    let start = p.pos
+    loop {
+        match p.peek() {
+            .Some(b) if b == ' ' || b == '\t' || b == '\n' || b == '\r' => p.pos += 1,
+            _ => break,
+        }
+    }
+    p.text[start..p.pos].clone()
+}
+
+priv fn Parser.expect(mut p: Parser, want: u8) -> bool {
+    // `want` is always ASCII, so comparing the first
+    // byte of the bumped scalar is exact.
+    p.bump() == .Some(want)
+}
+
+priv fn Parser.node(mut p: Parser) -> bool {
+    p.nodes += 1
+    p.nodes <= MAX_JSON_NODES
+}
+
+priv fn Parser.value(mut p: Parser, depth: u64) -> Option<RawValue> {
+    if depth > MAX_JSON_DEPTH {
+        return .None
+    }
+    if !p.node() {
+        return .None
+    }
+    match p.peek() {
+        .Some('{') => p.object(depth),
+        .Some('[') => p.array(depth),
+        .Some('"') => match p.string() {
+            .Some(raw) => .Some(.Scalar { raw }),
+            .None => .None,
+        },
+        .Some('t') => p.literal("true"),
+        .Some('f') => p.literal("false"),
+        .Some('n') => p.literal("null"),
+        .Some(b) if b == '-' || (b >= '0' && b <= '9') => p.number(),
+        _ => .None,
+    }
+}
+
+priv fn Parser.literal(mut p: Parser, word: str) -> Option<RawValue> {
+    if std.text.starts_with(p.text[p.pos..], word) {
+        p.pos += word.len()
+        .Some(.Scalar { raw: word.clone() })
+    } else {
+        .None
+    }
+}
+
+priv fn Parser.number(mut p: Parser) -> Option<RawValue> {
+    // Strict JSON number grammar; spelling preserved.
+    let start = p.pos
+    if p.peek() == .Some('-') {
+        p.pos += 1
+    }
+    match p.peek() {
+        .Some('0') => p.pos += 1,
+        .Some(b) if b >= '1' && b <= '9' => {
+            while is_digit(p.peek()) { p.pos += 1 }
+        },
+        _ => return .None,
+    }
+    if p.peek() == .Some('.') {
+        p.pos += 1
+        if !is_digit(p.peek()) {
+            return .None
+        }
+        while is_digit(p.peek()) { p.pos += 1 }
+    }
+    match p.peek() {
+        .Some(b) if b == 'e' || b == 'E' => {
+            p.pos += 1
+            match p.peek() {
+                .Some(s) if s == '+' || s == '-' => p.pos += 1,
+                _ => {},
+            }
+            if !is_digit(p.peek()) {
+                return .None
+            }
+            while is_digit(p.peek()) { p.pos += 1 }
+        },
+        _ => {},
+    }
+    .Some(.Scalar { raw: p.text[start..p.pos].clone() })
+}
+
+priv fn is_digit(b: Option<u8>) -> bool {
+    match b {
+        .Some(d) => d >= '0' && d <= '9',
+        .None => false,
+    }
+}
+
+/// Whether any string in `text` carries a lone
+/// `\uXXXX` surrogate escape: a high surrogate not
+/// immediately followed by a `\uDC00`–`\uDFFF` escape,
+/// or a low surrogate on its own. serde_json refuses
+/// both; Blood's `std.json` accepts them, so every
+/// parse entry point here checks first. Escaped
+/// backslashes are consumed as escapes, so
+/// `"\\ud800"` (literal text) does not count, and
+/// `\u` outside a string is left for the parser to
+/// refuse as invalid JSON.
+priv fn has_lone_surrogate_escape(text: str) -> bool {
+    let bytes: [u8] = text
+    let i = 0
+    let in_string = false
+    while i < bytes.len() {
+        let b = bytes[i]
+        if !in_string {
+            if b == '"' {
+                in_string = true
+            }
+            i += 1
+        } else if b == '"' {
+            in_string = false
+            i += 1
+        } else if b != '\\' {
+            i += 1
+        } else if i + 1 >= bytes.len() || bytes[i + 1] != 'u' {
+            // Any other escape (or a trailing backslash
+            // the parser refuses): consume it whole.
+            i += 2
+        } else {
+            let code = match hex4(bytes, i + 2) {
+                .Some(code) => code,
+                // Bad hex: the parser refuses it anyway.
+                .None => {
+                    i += 2
+                    continue
+                },
+            }
+            if code >= 0xD800 && code < 0xDC00 {
+                // High surrogate: only an immediately
+                // following low-surrogate escape pairs.
+                let paired = i + 11 < bytes.len()
+                    && bytes[i + 6] == '\\' && bytes[i + 7] == 'u'
+                    && match hex4(bytes, i + 8) {
+                        .Some(low) => low >= 0xDC00 && low < 0xE000,
+                        .None => false,
+                    }
+                if !paired {
+                    return true
+                }
+                i += 12
+            } else if code >= 0xDC00 && code < 0xE000 {
+                return true
+            } else {
+                i += 6
+            }
+        }
+    }
+    false
+}
+
+/// The four hex digits at `bytes[at..at + 4]` as a
+/// value, `.None` when short or non-hex.
+priv fn hex4(bytes: [u8], at: u64) -> Option<u64> {
+    if at + 4 > bytes.len() {
+        return .None
+    }
+    let value: u64 = 0
+    for j in 0..4 {
+        let b = bytes[at + j]
+        let digit = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a').to_u64() + 10
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        value = value * 16 + digit
+    }
+    .Some(value)
+}
+
+/// Raw string token including quotes; escapes
+/// validated by the JSON decoder on the token itself,
+/// plus the lone-surrogate check serde would make.
+priv fn Parser.string(mut p: Parser) -> Option<str> {
+    let start = p.pos
+    if !p.expect('"') {
+        return .None
+    }
+    loop {
+        match p.bump() {
+            .None => return .None,
+            .Some('"') => break,
+            .Some('\\') => {
+                if p.bump() == .None {
+                    return .None
+                }
+            },
+            // A control character is a single byte below
+            // 0x20; multi-byte scalars start at 0xC2.
+            .Some(b) if b < 0x20 => return .None,
+            .Some(_) => {},
+        }
+    }
+    let raw: str = p.text[start..p.pos].clone()
+    if has_lone_surrogate_escape(raw) {
+        return .None
+    }
+    let decoded: Option<str> = try std.json.decode<str>(raw)
+    match decoded {
+        .Some(_) => .Some(raw),
+        .None => .None,
+    }
+}
+
+priv fn Parser.array(mut p: Parser, depth: u64) -> Option<RawValue> {
+    if !p.expect('[') {
+        return .None
+    }
+    let elements: Vec<RawElement> = []
+    let trailing_comma = false
+    loop {
+        let before = p.ws()
+        if p.peek() == .Some(']') {
+            p.pos += 1
+            return .Some(.Array { elements, trailing_ws: before, trailing_comma })
+        }
+        if trailing_comma {
+            return .None
+        }
+        let value = match p.value(depth + 1) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let after = p.ws()
+        elements.push(RawElement { before, value, after })
+        match p.peek() {
+            .Some(',') => {
+                p.pos += 1
+                let save = p.pos
+                let _ = p.ws()
+                trailing_comma = p.peek() == .Some(']')
+                // Rewind: the loop's ws captures the
+                // layout after the comma either way.
+                p.pos = save
+            },
+            .Some(']') => {},
+            _ => return .None,
+        }
+    }
+}
+
+priv fn Parser.object(mut p: Parser, depth: u64) -> Option<RawValue> {
+    if !p.expect('{') {
+        return .None
+    }
+    let members: Vec<RawMember> = []
+    let keys: Vec<str> = []
+    let trailing_comma = false
+    loop {
+        let before = p.ws()
+        if p.peek() == .Some('}') {
+            p.pos += 1
+            return .Some(.Object { members, trailing_ws: before, trailing_comma })
+        }
+        if trailing_comma {
+            return .None
+        }
+        let key_raw = match p.string() {
+            .Some(raw) => raw,
+            .None => return .None,
+        }
+        let key: Option<str> = try std.json.decode<str>(key_raw)
+        let key = match key {
+            .Some(k) => k,
+            .None => return .None,
+        }
+        for seen in keys {
+            if seen == key {
+                return .None // duplicate key: no backing
+            }
+        }
+        keys.push(key.clone())
+        let before_colon = p.ws()
+        if !p.expect(':') {
+            return .None
+        }
+        let after_colon = p.ws()
+        let value = match p.value(depth + 1) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let after = p.ws()
+        members.push(RawMember {
+            before,
+            key_raw,
+            key,
+            before_colon,
+            after_colon,
+            value,
+            after,
+        })
+        match p.peek() {
+            .Some(',') => {
+                p.pos += 1
+                let save = p.pos
+                let _ = p.ws()
+                trailing_comma = p.peek() == .Some('}')
+                p.pos = save
+            },
+            .Some('}') => {},
+            _ => return .None,
+        }
+    }
+}
+
+priv fn decode_input(bytes: [u8]) -> Option<(str, modforge_parse.xml.trivia.TriviaEncoding, bool)> {
+    if bytes.len() > MAX_JSON_BYTES {
+        return .None
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        let text: Option<str> = try std.text.from_utf8_slice(bytes[3..])
+        return match text {
+            .Some(t) => .Some((t, .Utf8, true)),
+            .None => .None,
+        }
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        return match modforge_parse.util.decode_utf16(bytes[2..], true) {
+            .Some(t) => .Some((t, .Utf16Le, true)),
+            .None => .None,
+        }
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        return match modforge_parse.util.decode_utf16(bytes[2..], false) {
+            .Some(t) => .Some((t, .Utf16Be, true)),
+            .None => .None,
+        }
+    }
+    let text: Option<str> = try std.text.from_utf8_slice(bytes)
+    match text {
+        .Some(t) => .Some((t, .Utf8, false)),
+        .None => .None,
+    }
+}
+
+
+
+priv fn parse_doc(text: str, encoding: modforge_parse.xml.trivia.TriviaEncoding, bom: bool) -> Option<RawDoc> {
+    let parser = Parser { text: text.clone(), pos: 0, nodes: 0 }
+    let leading = parser.ws()
+    let root = match parser.value(0) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let trailing = parser.ws()
+    if parser.pos != text.len() {
+        return .None
+    }
+    .Some(RawDoc { leading, root, trailing, encoding, bom })
+}
+
+/// Serde-semantics equality for model values: object
+/// member order does not count, duplicate keys keep
+/// only the last, and numbers compare by value, not
+/// spelling (`1.50` equals `1.5`, `1` equals `1.0`).
+pub fn value_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.Number { value: x }, .Number { value: y }) => number_eq(x.text, y.text),
+        (.Str { value: x }, .Str { value: y }) => x == y,
+        (.List { items: xs }, .List { items: ys }) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            for i in 0..xs.len() {
+                if !value_eq(xs[i], ys[i]) {
+                    return false
+                }
+            }
+            true
+        },
+        (.Object { keys: xk, values: xv }, .Object { keys: yk, values: yv }) => {
+            let x_keys = distinct_keys(xk)
+            if x_keys.len() != distinct_keys(yk).len() {
+                return false
+            }
+            for key in x_keys {
+                match (get_last(xk, xv, key), get_last(yk, yv, key)) {
+                    (.Some(x), .Some(y)) if value_eq(x, y) => {},
+                    _ => return false,
+                }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Number equality as serde_json does it: exact when
+/// both sides are integers that fit, otherwise by
+/// `f64` value.
+priv fn number_eq(a: str, b: str) -> bool {
+    if a == b {
+        return true
+    }
+    let ai: Option<i64> = try std.text.parse_i64(a)
+    let bi: Option<i64> = try std.text.parse_i64(b)
+    match (ai, bi) {
+        (.Some(x), .Some(y)) => return x == y,
+        _ => {},
+    }
+    let au: Option<u64> = try std.text.parse_u64(a)
+    let bu: Option<u64> = try std.text.parse_u64(b)
+    match (au, bu) {
+        (.Some(x), .Some(y)) => return x == y,
+        _ => {},
+    }
+    let af: Option<f64> = try std.num.parse_f64(a)
+    let bf: Option<f64> = try std.num.parse_f64(b)
+    match (af, bf) {
+        (.Some(x), .Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Distinct keys of an object value, in first-seen order.
+priv fn distinct_keys(keys: buf<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let seen = false
+        for key in out {
+            if key == keys[i] {
+                seen = true
+            }
+        }
+        if !seen {
+            out.push(keys[i].clone())
+        }
+    }
+    out
+}
+
+/// The value a key maps to, last occurrence winning
+/// (serde's map keeps only the last duplicate).
+priv fn get_last(
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+    want: str,
+) -> Option<std.json.Value> {
+    let found: Option<std.json.Value> = .None
+    for i in 0..keys.len() {
+        if keys[i] == want {
+            found = .Some(values[i].clone())
+        }
+    }
+    found
+}
+
+/// Distinct keys in sorted order: the order serde's
+/// `BTreeMap` iterates, which is the order built and
+/// inserted members are emitted in.
+priv fn sorted_keys(keys: buf<str>) -> Vec<str> {
+    let out = distinct_keys(keys)
+    // Insertion sort; member counts here are the size
+    // of one edited object, and keys are short.
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 && std.text.cmp(out[j], out[j - 1]) == .Less {
+            let tmp = out[j].clone()
+            out[j] = out[j - 1].clone()
+            out[j - 1] = tmp
+            j -= 1
+        }
+    }
+    out
+}
+
+/// Canonical raw tree for an inserted/replaced value:
+/// compact separators, standard string escaping.
+priv fn build_raw(value: std.json.Value) -> RawValue {
+    match value {
+        .List { items } => {
+            let elements: Vec<RawElement> = []
+            for i in 0..items.len() {
+                elements.push(RawElement {
+                    before: if i == 0 { "" } else { " " },
+                    value: build_raw(items[i]),
+                    after: "",
+                })
+            }
+            .Array { elements, trailing_ws: "", trailing_comma: false }
+        },
+        .Object { keys, values } => {
+            let members: Vec<RawMember> = []
+            let sorted = sorted_keys(keys)
+            for i in 0..sorted.len() {
+                let key = sorted[i].clone()
+                let item = match get_last(keys, values, key) {
+                    .Some(v) => v,
+                    .None => std.json.Value.Null,
+                }
+                members.push(RawMember {
+                    before: if i == 0 { "" } else { " " },
+                    key_raw: std.json.encode(key),
+                    key,
+                    before_colon: "",
+                    after_colon: " ",
+                    value: build_raw(item),
+                    after: "",
+                })
+            }
+            .Object { members, trailing_ws: "", trailing_comma: false }
+        },
+        scalar => .Scalar { raw: scalar.encode() },
+    }
+}
+
+/// Diff-sync `raw` from `baseline` to `current`,
+/// returning the updated tree (the Rust original
+/// mutates in place; the result is the same tree).
+/// Only edited values/members change spelling.
+priv fn sync(
+    move raw: RawValue,
+    move baseline: std.json.Value,
+    move current: std.json.Value,
+) -> RawValue {
+    if value_eq(baseline, current) {
+        return raw
+    }
+    match (raw, baseline, current) {
+        (
+            .Object { members, trailing_ws, trailing_comma },
+            .Object { keys: base_keys, values: base_values },
+            .Object { keys: cur_keys, values: cur_values },
+        ) => {
+            let kept: Vec<RawMember> = []
+            for member in members {
+                match get_last(cur_keys, cur_values, member.key) {
+                    .Some(cur_value) => {
+                        let value: RawValue = match get_last(base_keys, base_values, member.key) {
+                            .Some(base_value) => sync(member.value.clone(), base_value.clone(), cur_value.clone()),
+                            .None => member.value.clone(),
+                        }
+                        kept.push(RawMember { value, ..member.clone() })
+                    },
+                    .None => {},
+                }
+            }
+            for key in sorted_keys(cur_keys) {
+                if get_last(base_keys, base_values, key) == .None {
+                    let cur_value = match get_last(cur_keys, cur_values, key) {
+                        .Some(v) => v,
+                        .None => std.json.Value.Null,
+                    }
+                    let before = ""
+                    let after_colon = " "
+                    if kept.len() > 0 {
+                        let last = kept[kept.len() - 1]
+                        before = last.before.clone()
+                        after_colon = last.after_colon.clone()
+                    }
+                    kept.push(RawMember {
+                        before,
+                        key_raw: std.json.encode(key),
+                        key: key.clone(),
+                        before_colon: "",
+                        after_colon,
+                        value: build_raw(cur_value),
+                        after: "",
+                    })
+                }
+            }
+            .Object { members: kept, trailing_ws, trailing_comma }
+        },
+        (
+            .Array { elements, trailing_ws, trailing_comma },
+            .List { items: base_items },
+            .List { items: cur_items },
+        ) if elements.len() == base_items.len() => {
+            sync_array(elements, base_items, cur_items, trailing_ws, trailing_comma)
+        },
+        (_, _, cur) => build_raw(cur),
+    }
+}
+
+priv fn sync_array(
+    elements: Vec<RawElement>,
+    base_items: buf<std.json.Value>,
+    cur_items: buf<std.json.Value>,
+    trailing_ws: str,
+    trailing_comma: bool,
+) -> RawValue {
+    let prefix = 0
+    while prefix < base_items.len() && prefix < cur_items.len()
+        && value_eq(base_items[prefix], cur_items[prefix]) {
+        prefix += 1
+    }
+    let suffix = 0
+    while suffix < base_items.len() - prefix && suffix < cur_items.len() - prefix
+        && value_eq(
+            base_items[base_items.len() - 1 - suffix],
+            cur_items[cur_items.len() - 1 - suffix],
+        ) {
+        suffix += 1
+    }
+    let base_mid_len = base_items.len() - suffix - prefix
+    let cur_mid_len = cur_items.len() - suffix - prefix
+    // The raw middle, each slot taken at most once.
+    let raw_mid: Vec<Option<RawElement>> = []
+    for i in 0..base_mid_len {
+        raw_mid.push(.Some(elements[prefix + i].clone()))
+    }
+    // Exact matches move with their raw spelling,
+    // collected in current order.
+    let placed: Vec<RawElement> = []
+    let paired: Vec<bool> = []
+    for cur_index in 0..cur_mid_len {
+        paired.push(false)
+        let cur_item = cur_items[prefix + cur_index]
+        for base_index in 0..base_mid_len {
+            if raw_mid[base_index] != .None
+                && value_eq(base_items[prefix + base_index], cur_item) {
+                match raw_mid[base_index] {
+                    .Some(element) => placed.push(element.clone()),
+                    .None => {},
+                }
+                raw_mid[base_index] = .None
+                paired[cur_index] = true
+                break
+            }
+        }
+    }
+    // Remaining current items pair with remaining
+    // baseline items in order (edits), then insert.
+    // The Rust original drains the middle first, so the
+    // style anchors come from what remains: the prefix
+    // and suffix elements.
+    let style_before = " "
+    let first_before = ""
+    if suffix > 0 {
+        style_before = elements[elements.len() - 1].before
+    } else if prefix > 0 {
+        style_before = elements[prefix - 1].before
+    }
+    if prefix > 0 {
+        first_before = elements[0].before
+    } else if suffix > 0 {
+        first_before = elements[elements.len() - suffix].before
+    }
+    let middle: Vec<RawElement> = []
+    let placed_index = 0
+    let remaining_index = 0
+    for cur_index in 0..cur_mid_len {
+        let cur_item = cur_items[prefix + cur_index]
+        if paired[cur_index] {
+            middle.push(placed[placed_index].clone())
+            placed_index += 1
+        } else {
+            // Next remaining baseline slot, if any.
+            while remaining_index < base_mid_len
+                && raw_mid[remaining_index] == .None {
+                remaining_index += 1
+            }
+            if remaining_index < base_mid_len {
+                let base_index = remaining_index
+                remaining_index += 1
+                match raw_mid[base_index] {
+                    .Some(element) => {
+                        let value = sync(
+                            element.value.clone(),
+                            base_items[prefix + base_index].clone(),
+                            cur_item.clone(),
+                        )
+                        middle.push(RawElement { value, ..element.clone() })
+                    },
+                    .None => {},
+                }
+            } else {
+                middle.push(RawElement {
+                    before: if prefix + cur_index == 0 {
+                        first_before.clone()
+                    } else {
+                        style_before.clone()
+                    },
+                    value: build_raw(cur_item),
+                    after: "",
+                })
+            }
+        }
+    }
+    let out: Vec<RawElement> = []
+    for i in 0..prefix {
+        out.push(elements[i].clone())
+    }
+    for element in middle {
+        out.push(element.clone())
+    }
+    for i in 0..suffix {
+        out.push(elements[elements.len() - suffix + i].clone())
+    }
+    .Array { elements: out, trailing_ws: trailing_ws.clone(), trailing_comma }
+}
+
+/// Lenient JSON parse, mirroring
+/// `formats::parse_json_lenient` in the Rust crate:
+/// game JSON allows trailing commas; strip commas
+/// directly before `]`/`}` outside strings, then parse
+/// strictly. `None` where serde would refuse,
+/// including numbers outside `f64` range, which
+/// `std.json.Value` would otherwise keep as text, and
+/// lone `\uXXXX` surrogate escapes, which `std.json`
+/// would otherwise accept.
+pub fn parse_json_lenient_str(text: str) -> Option<std.json.Value> {
+    if has_lone_surrogate_escape(text) {
+        return .None
+    }
+    let strict: Option<std.json.Value> = try std.json.Value.parse(text)
+    match strict {
+        .Some(value) => return check_numbers(value),
+        .None => {},
+    }
+    // The Rust original decodes bytes first, which
+    // strips a BOM, and refuses NUL in the fallback.
+    let body = text.strip_prefix("\u{feff}") ?? text
+    if std.text.contains(body, "\u{0}") {
+        return .None
+    }
+    let cleaned = strip_trailing_commas(body)
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(cleaned)
+    match parsed {
+        .Some(value) => check_numbers(value),
+        .None => .None,
+    }
+}
+
+/// Bytes form of `parse_json_lenient_str`, mirroring
+/// `formats::parse_json_lenient`: strict parse first,
+/// then BOM/UTF-16 decode (a trailing odd UTF-16 byte
+/// is dropped, as `xml::decode_bytes` drops it) and
+/// the trailing-comma cleanup.
+pub fn parse_json_lenient(bytes: [u8]) -> Option<std.json.Value> {
+    // Lone-surrogate escapes refuse before the strict
+    // parse can accept them; scan the decoded text so
+    // UTF-16 sources are covered too. Undecodable
+    // bytes fall through to the strict parse's verdict.
+    match modforge_parse.xml.decode_bytes(bytes) {
+        .Some(text) if has_lone_surrogate_escape(text) => return .None,
+        _ => {},
+    }
+    let strict: Option<std.json.Value> = try std.json.Value.parse_bytes(bytes)
+    match strict {
+        .Some(value) => return check_numbers(value),
+        .None => {},
+    }
+    let text = match modforge_parse.xml.decode_bytes(bytes) {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if std.text.contains(text, "\u{0}") {
+        return .None
+    }
+    let cleaned = strip_trailing_commas(text)
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(cleaned)
+    match parsed {
+        .Some(value) => check_numbers(value),
+        .None => .None,
+    }
+}
+
+
+/// Refuse numbers serde_json cannot represent: a
+/// float spelling whose `f64` value is not finite
+/// (`1e400`). Integers of any length stay, as serde
+/// falls back to `f64` for those.
+priv fn check_numbers(move value: std.json.Value) -> Option<std.json.Value> {
+    if numbers_representable(value) { .Some(value) } else { .None }
+}
+
+priv fn numbers_representable(value: std.json.Value) -> bool {
+    match value {
+        .Number { value: number } => {
+            let text = number.text
+            if std.text.contains(text, ".") || std.text.contains(text, "e")
+                || std.text.contains(text, "E") {
+                let parsed: Option<f64> = try std.num.parse_f64(text)
+                match parsed {
+                    .Some(f) => f == f && f != 1.0 / 0.0 && f != -1.0 / 0.0,
+                    .None => false,
+                }
+            } else {
+                true
+            }
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                if !numbers_representable(items[i]) {
+                    return false
+                }
+            }
+            true
+        },
+        .Object { values, .. } => {
+            for i in 0..values.len() {
+                if !numbers_representable(values[i]) {
+                    return false
+                }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// Remove commas directly before `]`/`}` (past
+/// whitespace) outside strings, byte for byte as the
+/// Rust original's char loop does.
+priv fn strip_trailing_commas(text: str) -> str {
+    let bytes: [u8] = text
+    let cleaned = ""
+    let in_string = false
+    let escaped = false
+    let i = 0
+    while i < bytes.len() {
+        let (scalar, width) = modforge_parse.util.decode_utf8_scalar(bytes, i)
+        let chunk: str = text[i..i + width]
+        if in_string {
+            cleaned.push(chunk)
+            if escaped {
+                escaped = false
+            } else if scalar == 0x5C {
+                escaped = true
+            } else if scalar == 0x22 {
+                in_string = false
+            }
+            i += width
+            continue
+        }
+        if scalar == 0x22 {
+            in_string = true
+            cleaned.push(chunk)
+        } else if scalar == 0x2C {
+            // Look ahead past whitespace for ] or }.
+            let j = i + width
+            let next: Option<u64> = .None
+            while j < bytes.len() {
+                let (s, w) = modforge_parse.util.decode_utf8_scalar(bytes, j)
+                if modforge_parse.util.is_unicode_whitespace(s) {
+                    j += w
+                } else {
+                    next = .Some(s)
+                    break
+                }
+            }
+            match next {
+                .Some(s) if s == 0x5D || s == 0x7D => {},
+                _ => cleaned.push(chunk),
+            }
+        } else {
+            cleaned.push(chunk)
+        }
+        i += width
+    }
+    cleaned
+}
+
+
+/// The backing an animation-JSON model carries: original
+/// raw-token document + baseline value. Edited renders
+/// diff-sync and verify by reparse; `None` = canonical.
+///
+/// The Rust original caches behind `Mutex`es so
+/// `render` takes `&self`; here the caches are plain
+/// fields and `render` takes `mut` — same results,
+/// no interior mutability.
+pub struct JsonTrivia {
+    priv doc: RawDoc,
+    priv baseline: std.json.Value,
+    priv cache: Option<(std.json.Value, Option<(str, Vec<u8>)>)>,
+    priv unedited: Option<(str, Vec<u8>)>,
+}
+
+/// Backing from source bytes when the raw tree
+/// accepts them (standard JSON + trailing commas, no
+/// duplicate keys) and decodes to `baseline`.
+pub fn JsonTrivia.parse_bytes(bytes: [u8], move baseline: std.json.Value) -> Option<JsonTrivia> {
+    let (text, encoding, bom) = match decode_input(bytes) {
+        .Some(parts) => parts,
+        .None => return .None,
+    }
+    from_text(text, encoding, bom, move baseline)
+}
+
+pub fn JsonTrivia.parse_str(text: str, move baseline: std.json.Value) -> Option<JsonTrivia> {
+    let bom = std.text.starts_with(text, "\u{feff}")
+    let body = if bom { text[3..] } else { text }
+    if body.len() > MAX_JSON_BYTES {
+        return .None
+    }
+    from_text(body, .Utf8, bom, move baseline)
+}
+
+/// Render `current`: unedited is the original bytes;
+/// edited diff-syncs (only edited values/members
+/// change spelling) and verifies by reparse.
+pub fn JsonTrivia.render(
+    mut trivia: JsonTrivia,
+    current: std.json.Value,
+) -> Option<(str, Vec<u8>)> {
+    trivia.render_with(current, verify_lenient)
+}
+
+/// `render` with a caller-supplied verify step, as
+/// the Rust original's `verify` closure parameter.
+/// A plain function: it cannot capture, so the
+/// expected value travels in the check itself
+/// (`verify_lenient` is the formats.rs closure with
+/// `current` folded in by `render`).
+pub fn JsonTrivia.render_with(
+    mut trivia: JsonTrivia,
+    current: std.json.Value,
+    verify: fn(str, std.json.Value) -> bool,
+) -> Option<(str, Vec<u8>)> {
+    if value_eq(current, trivia.baseline) {
+        match trivia.unedited {
+            .Some(rendered) => return .Some(rendered.clone()),
+            .None => {},
+        }
+        let text = trivia.doc.render()
+        let bytes = trivia.doc.encode(text)
+        trivia.unedited = .Some((text, bytes))
+        return trivia.unedited.clone()
+    }
+    match trivia.cache {
+        .Some((cached_current, rendered)) if value_eq(cached_current, current) => {
+            return rendered.clone()
+        },
+        _ => {},
+    }
+    let doc = RawDoc {
+        root: sync(trivia.doc.root.clone(), trivia.baseline.clone(), current.clone()),
+        ..trivia.doc.clone()
+    }
+    let text = doc.render()
+    let rendered = if verify(text, current) {
+        .Some((text, doc.encode(text)))
+    } else {
+        .None
+    }
+    trivia.cache = .Some((current.clone(), rendered.clone()))
+    rendered
+}
+
+priv fn from_text(
+    text: str,
+    encoding: modforge_parse.xml.trivia.TriviaEncoding,
+    bom: bool,
+    move baseline: std.json.Value,
+) -> Option<JsonTrivia> {
+    let doc = match parse_doc(text, encoding, bom) {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    // The raw tree must account for the model exactly.
+    let rendered = doc.render()
+    match parse_json_lenient_str(rendered) {
+        .Some(again) if value_eq(again, baseline) => {},
+        _ => return .None,
+    }
+    .Some(JsonTrivia { doc, baseline, cache: .None, unedited: .None })
+}
+
+/// The verify step `formats.rs` passes: lenient
+/// reparse must reproduce the edited model exactly.
+priv fn verify_lenient(text: str, current: std.json.Value) -> bool {
+    match parse_json_lenient_str(text) {
+        .Some(again) => value_eq(again, current),
+        .None => false,
+    }
+}

@@ -1,0 +1,223 @@
+/// Parity tests for the Blood port of `image.rs`.
+/// The cases mirror `crates/modforge-parse/src/image/tests.rs`
+/// in ModForge; BC7/BC5/RGBA8 imports all convert
+/// for real through the Blood BC encoders.
+namespace modforge_parse.image
+
+priv fn solid_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8>
+    fails { image.Error }
+{
+    let pixels: Vec<u8> = []
+    for _ in 0..w.to_u64() * h.to_u64() {
+        pixels.push(rgba[0])
+        pixels.push(rgba[1])
+        pixels.push(rgba[2])
+        pixels.push(rgba[3])
+    }
+    image.png_encode(image.Image { w, h, pixels: move pixels })?
+}
+
+priv fn any_warning_contains(result: TextureImportResult, needle: str) -> bool {
+    for w in result.warnings {
+        if w.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+test "profiles" {
+    assert FormatProfile.detect("rock_dif.dds") == .Diffuse
+    assert FormatProfile.detect("rock_NRM.png") == .Normal
+    assert FormatProfile.detect("thing_id.png") == .Id
+    assert FormatProfile.detect("whatever.png") == .Unknown
+    assert FormatProfile.detect("x.png") == .Unknown
+    // Table order: _ddna is Normal even though it also
+    // ends in _d-ish spellings; _d alone is Diffuse.
+    assert FormatProfile.detect("rock_ddna.png") == .Normal
+    assert FormatProfile.detect("rock_d.png") == .Diffuse
+    assert FormatProfile.all().len() == 9
+    assert FormatProfile.default() == .Unknown
+    assert FormatProfile.Diffuse.display_name() == "Diffuse"
+    assert FormatProfile.AmbientOcclusion.display_name() == "Ambient Occlusion"
+    assert FormatProfile.Id.display_name() == "ID"
+    assert FormatProfile.Diffuse.target() == .Bc7 && FormatProfile.Diffuse.is_srgb()
+    assert FormatProfile.Normal.target() == .Bc5 && !FormatProfile.Normal.is_srgb()
+    assert FormatProfile.Id.target() == .Rgba8
+    assert FormatProfile.target_label(.Bc7) == "BC7"
+    assert FormatProfile.target_label(.Rgba8) == "RGBA8"
+    assert ProfileSelection.default().profile() == .Unknown
+    assert ProfileSelection.Manual { profile: .Mask }.profile() == .Mask
+}
+
+test "import png and garbage" {
+    let png = solid_png(8, 8, [255, 0, 0, 255])?
+    let result = import_texture("rock_dif.png", png, .None)
+    // Rust: Converted BC7 sRGB DDS — same here now
+    // that the BC7 encoder has landed.
+    assert result.detected_source_format == "Png"
+    assert result.source_width == 8 && result.source_height == 8
+    assert result.profile == .AutoDetected { profile: .Diffuse }
+    assert result.outcome is .Converted { .. }
+    assert result.converted_dds() is .Some(_)
+    assert !any_warning_contains(result, "DDS encode failed")
+    assert result.summary().contains("Source: Png (8×8)")
+    assert result.summary().contains("Profile: Diffuse [auto]")
+    assert result.summary().contains("Output: BC7")
+    assert !result.summary().contains("Action needed")
+    // The converted DDS decodes back to (near-)solid red.
+    match result.converted_dds() {
+        .Some(dds) => {
+            let back = decode_dds(dds)?
+            assert back.width == 8 && back.height == 8
+            assert back.pixels[0] >= 253
+            assert back.pixels[1] <= 2 && back.pixels[2] <= 2
+            assert back.pixels[3] == 255
+        },
+        .None => assert false,
+    }
+    // Undetected is not "manual".
+    let plain = import_texture("whatever.png", png, .None)
+    assert plain.summary().contains("[auto, undetected]")
+    assert plain.profile == .Undetected
+    // Manual pick is named manual, wins over detection,
+    // and converts (BC5 has an encoder).
+    let manual = import_texture("rock_dif.png", png, .Some(.Normal))
+    assert manual.summary().contains("Profile: Normal [manual]")
+    assert manual.outcome is .Converted { .. }
+    assert manual.summary().contains("Output: BC5")
+    assert manual.converted_dds() is .Some(_)
+    // A tiny texture falls back to RGBA8 as its target
+    // and converts, plus the smaller-than-4x4 warning.
+    let tiny_png = solid_png(2, 8, [0, 255, 0, 255])?
+    let tiny = import_texture("rock_dif.png", tiny_png, .None)
+    assert tiny.outcome is .Converted { .. }
+    assert tiny.summary().contains("Output: RGBA8")
+    assert any_warning_contains(tiny, "smaller than 4×4")
+    // Non-power-of-two sizing warning at normal size.
+    let odd_png = solid_png(6, 8, [0, 0, 255, 255])?
+    let odd = import_texture("rock_dif.png", odd_png, .None)
+    assert any_warning_contains(odd, "Dimensions 6×8 are not power-of-two")
+    // Garbage is a failed result, not an error, with the
+    // Rust default shape (Unknown format, undetected).
+    let bad = import_texture("rock_dif.png", b"garbage", .None)
+    assert bad.outcome is .Failed { .. }
+    assert bad.detected_source_format == "Unknown"
+    assert bad.profile == .Undetected
+    assert any_warning_contains(bad, "Cannot read image")
+    // Garbage DDS input fails at decode, same shape.
+    let dds = import_texture("rock_dif.dds", b"DDS garbage", .None)
+    assert dds.outcome is .Failed { .. }
+    assert dds.detected_source_format == "Unknown"
+    assert any_warning_contains(dds, "Cannot read DDS")
+    // The seam delegates: BC7 and BC5 both encode
+    // real DX10 DDS files (BC7 sRGB = DXGI 99).
+    let enc = encode_dds_srgb([255, 0, 0, 255], 1, 1, .Bc7, true)?
+    assert enc[..4].eq(b"DDS ")
+    assert enc[128] == 99 && enc[129] == 0
+    let px: Vec<u8> = []
+    for _ in 0..4 * 4 {
+        px.push_bytes([128, 128, 255, 255])
+    }
+    let dds = encode_dds(px, 4, 4, .Bc5, true)?
+    assert dds[..4].eq(b"DDS ")
+    let back = decode_dds(dds)?
+    assert back.width == 4 && back.height == 4
+    let dec: Result<Rgba, modforge_parse.tex.TexError> = try decode_dds(b"DDS ")
+    assert dec is .Err(_)
+}
+
+test "decode raster pixels" {
+    let png = solid_png(4, 4, [10, 20, 30, 40])?
+    let (rgba, format) = decode_raster(png)?
+    assert format == "Png"
+    assert rgba.width == 4 && rgba.height == 4
+    assert rgba.pixels.len() == 64
+    assert rgba.pixels[0..4].eq(b"\x0a\x14\x1e\x28")
+}
+
+test "kcd prefs round trip" {
+    provide { std.sys.Host } {
+        let dir = modforge_parse.util.temp_dir("kcdprefs")?
+        let path = "${dir}/kcd-converter.properties"
+        let prefs = KcdPrefs {
+            input: "/in",
+            output: "/out",
+            save_raw: true,
+            remember_paths: false,
+            ..KcdPrefs.default()
+        }
+        prefs.save(path)?
+        let back = KcdPrefs.load(path)
+        assert back.input == "" // rememberPaths=false drops paths
+        assert back.save_raw
+        assert !back.remember_paths
+        assert back.direction == .Exporter
+        assert back.format == .Tiff
+        let _ = try std.sys.Fs.remove_tree(dir)
+    }
+}
+
+test "kcd prefs legacy bools and defaults" {
+    // Missing file -> defaults, never an error.
+    provide { std.sys.Host } {
+        let missing = KcdPrefs.load("/nonexistent/kcd-converter.properties")
+        assert missing == KcdPrefs.default()
+        assert missing.remember_paths
+    }
+    // Legacy importer/png/tga bools, case-insensitive true,
+    // tga wins over png (Rust checks png first, then tga).
+    let props = modforge_parse.props.Properties.parse(
+        "importer=TRUE\npng=true\ntga=true\ninput=/a\noutput=/b\nrecursive=yes\n",
+    ) ?? modforge_parse.props.Properties {}
+    let prefs = KcdPrefs.from_properties(props)
+    assert prefs.direction == .Importer
+    assert prefs.format == .Tga
+    assert prefs.input == "/a" && prefs.output == "/b"
+    assert !prefs.recursive // only "true" counts
+    // Round trip through the properties map keeps order
+    // and values, paths included when remembered.
+    let back = KcdPrefs.from_properties(prefs.to_properties())
+    assert back == prefs
+    let text = prefs.to_properties().store_at(
+        "ModForge KCD converter",
+        "2027-01-01 00:00:00",
+    )
+    assert text.contains("#ModForge KCD converter\n")
+    assert text.contains("importer=true\n")
+    assert text.contains("png=false\n")
+    assert text.contains("tga=true\n")
+}
+
+test "decode raster format names" {
+    // Every format Rust enabled (png/jpeg/tiff/bmp/webp/tga)
+    // round-trips through pkg/image encode -> decode_raster
+    // with the Rust ImageFormat spelling.
+    let pixels: Vec<u8> = []
+    for _ in 0..16 {
+        pixels.push(200)
+        pixels.push(100)
+        pixels.push(50)
+        pixels.push(255)
+    }
+    let src = image.Image { w: 4, h: 4, pixels: move pixels }
+    let cases: Vec<(Vec<u8>, str)> = [
+        (image.jpeg_encode(src, 90)?, "Jpeg"),
+        (image.bmp_encode(src)?, "Bmp"),
+        (image.webp_encode(src)?, "WebP"),
+        (image.tiff_encode(src)?, "Tiff"),
+        (image.tga_encode(src)?, "Tga"),
+    ]
+    for (bytes, name) in cases {
+        let (rgba, format) = decode_raster(bytes)?
+        assert format == name
+        assert rgba.width == 4 && rgba.height == 4
+        assert rgba.pixels.len() == 64
+    }
+    // Footerless TGA 1.0 (strip the 26-byte TGA 2.0 footer):
+    // Rust's load_from_memory could not sniff this at all.
+    let tga = image.tga_encode(src)?
+    let (rgba, format) = decode_raster(tga[..tga.len() - 26])?
+    assert format == "Tga"
+    assert rgba.pixels[0..4].eq(b"\xc8\x64\x32\xff")
+}

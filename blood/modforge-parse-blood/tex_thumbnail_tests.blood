@@ -1,0 +1,160 @@
+/// Parity tests for the Blood port of
+/// `tex/thumbnail.rs`. The cases mirror
+/// `crates/modforge-parse/src/tex/thumbnail/tests.rs`
+/// in ModForge, decoding for real through `tex.bc`.
+/// Downscale and the cache bound port exactly.
+namespace modforge_parse.tex.thumbnail
+
+priv fn thumb_put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// DX10 BC3 (DXGI 77) header + tail payload.
+priv fn thumb_dds(size: u32, mips: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 0..148 {
+        bytes.push(0)
+    }
+    bytes[0] = 'D'
+    bytes[1] = 'D'
+    bytes[2] = 'S'
+    bytes[3] = ' '
+    thumb_put_u32(mut bytes, 4, 124)
+    thumb_put_u32(mut bytes, 8, 0x2_1007)
+    thumb_put_u32(mut bytes, 12, size)
+    thumb_put_u32(mut bytes, 16, size)
+    thumb_put_u32(mut bytes, 28, mips)
+    thumb_put_u32(mut bytes, 76, 32)
+    thumb_put_u32(mut bytes, 80, 0x4)
+    bytes[84] = 'D'
+    bytes[85] = 'X'
+    bytes[86] = '1'
+    bytes[87] = '0'
+    thumb_put_u32(mut bytes, 128, 77)
+    thumb_put_u32(mut bytes, 132, 3)
+    thumb_put_u32(mut bytes, 140, 1)
+    for _ in 0..4096 {
+        bytes.push(128)
+    }
+    bytes
+}
+
+test "chosen mip is first at or below ceiling" {
+    // 512 chain: 512,256,128,64 -> mip 3.
+    assert chosen_mip(512, 512, 10) == 3
+    // Already small: mip 0.
+    assert chosen_mip(64, 32, 7) == 0
+    // Chain stops above the ceiling: last mip.
+    assert chosen_mip(512, 512, 2) == 1
+    assert mip_dims(512, 256, 3) == (64, 32)
+}
+
+test "thumbnail decodes split main tail mip" {
+    // 512x512 BC3 chain, payload = only the 64x64
+    // tail mip (4096 bytes): complete decode cannot
+    // reach mip 3, so the re-headed tail path decodes
+    // it, then downscales to the row size.
+    let dds = thumb_dds(512, 10)
+    let result: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try decode_thumbnail_dds(dds, false, 48)
+    match result {
+        .Ok(rgba) => {
+            assert rgba.width == 48 && rgba.height == 48
+            assert rgba.pixels.len() == 48 * 48 * 4
+        },
+        .Err(_) => assert false,
+    }
+    // Alpha main, trimmed magic: same tail decode.
+    let alpha = thumb_dds(256, 9)
+    let result: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try decode_thumbnail_dds(alpha[4..], true, 32)
+    match result {
+        .Ok(rgba) => assert rgba.width == 32 && rgba.height == 32,
+        .Err(_) => assert false,
+    }
+    // Complete small DDS decodes mip 0 directly.
+    let small = thumb_dds(64, 1)
+    let result: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try decode_thumbnail_dds(small, false, 64)
+    match result {
+        .Ok(rgba) => assert rgba.width == 64 && rgba.height == 64,
+        .Err(_) => assert false,
+    }
+    // No payload at all: the Rust message.
+    let empty = thumb_dds(64, 7)[..148].to_vec()
+    let result: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try decode_thumbnail_dds(empty, false, 48)
+    match result {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display()
+            == "DDS main part has no mip payload",
+    }
+}
+
+test "downscale box average" {
+    let pixels: Vec<u8> = []
+    for i in 0..16 {
+        pixels.push_bytes([(i * 16).to_u8(), 0, 0, 255])
+    }
+    let img = modforge_parse.tex.codec.Rgba {
+        width: 4,
+        height: 4,
+        pixels,
+    }
+    let small = downscale(img, 2)
+    assert small.width == 2 && small.height == 2
+    // Top-left 2x2 average of 0,16,64,80 = 40.
+    assert small.pixels[0] == 40
+    // Already small: passes through, never upscaled.
+    let same = downscale(small, 48)
+    assert same.width == 2 && same.height == 2
+}
+
+test "cache bounded under synthetic scroll" {
+    // Measured synthetic: 5,000 thumbnails scrolled
+    // past a 128-entry / 1 MiB cache (48x48 RGBA =
+    // 9,216 B each). The bound is the assertion.
+    let cache = LruCache.new<str, Vec<u8>>(128, 1024 * 1024)
+    for i in 0..5000 {
+        let key = "tex${i}.dds"
+        if cache.get(key.clone()) is .None {
+            let value: Vec<u8> = []
+            for _ in 0..48 * 48 * 4 {
+                value.push(0)
+            }
+            assert cache.insert(key, move value, 48 * 48 * 4)
+        }
+        assert cache.len() <= 128
+        assert cache.bytes() <= 1024 * 1024
+    }
+    // Byte budget binds first: 113 x 9,216 B in 1 MiB.
+    assert cache.len() == 113
+    assert cache.evictions == 5000 - 113
+    // LRU: touching the oldest survivor keeps it.
+    let oldest = "tex${5000u64 - 113}.dds"
+    assert cache.get(oldest.clone()) is .Some(_)
+    let small: Vec<u8> = []
+    for _ in 0..16 {
+        small.push(0)
+    }
+    assert cache.insert("new.dds", move small, 16)
+    assert cache.contains(oldest.clone())
+    // Oversize value refused, cache intact.
+    let huge: Vec<u8> = []
+    for _ in 0..8 {
+        huge.push(0)
+    }
+    assert !cache.insert("huge.dds", move huge, 2 * 1024 * 1024)
+    assert cache.contains(oldest)
+}

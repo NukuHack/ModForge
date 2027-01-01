@@ -1,0 +1,984 @@
+/// Parity tests for the Blood port of `xml/trivia.rs`.
+/// Mirrors `crates/modforge-parse/src/xml/trivia/tests.rs`
+/// in ModForge, case for case.
+namespace modforge_parse.xml.trivia
+
+priv fn must_doc(text: str) -> TriviaDoc {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_str(text)
+    match doc {
+        .Some(doc) => doc,
+        .None => {
+            assert false
+            TriviaDoc {}
+        },
+    }
+}
+
+priv fn must_doc_bytes(bytes: [u8]) -> TriviaDoc {
+    let doc: Option<TriviaDoc> = try TriviaDoc.parse_bytes(bytes)
+    match doc {
+        .Some(doc) => doc,
+        .None => {
+            assert false
+            TriviaDoc {}
+        },
+    }
+}
+
+priv fn doc_err(text: str) -> TriviaError {
+    let _ = TriviaDoc.parse_str(text) catch { e => return e }
+    // Parsed when it should have refused.
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn doc_bytes_err(bytes: [u8]) -> TriviaError {
+    let _ = TriviaDoc.parse_bytes(bytes) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn set_attr_err(mut el: TriviaElement, name: str, value: str) -> TriviaError {
+    el.set_attr(name, value) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn root_of(doc: TriviaDoc) -> TriviaElement {
+    match doc.root() {
+        .Some(root) => root,
+        .None => {
+            assert false
+            TriviaElement {}
+        },
+    }
+}
+
+/// Synthetic shape corpus: every entry must render
+/// byte-identical unedited and project to the semantic
+/// model the existing parser produces.
+priv fn shapes() -> Vec<(str, str)> {
+    [
+        ("bare root", "<root/>"),
+        ("paired empty", "<root></root>"),
+        ("paired space", "<root> </root>"),
+        ("self-closing spacing", "<root  \n/>"),
+        (
+            "declaration",
+            "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<root/>\n",
+        ),
+        (
+            "declaration variants",
+            "<?xml version='1.1' encoding='windows-1250' standalone='yes'?><root/>",
+        ),
+        ("bom", "\u{feff}<?xml version=\"1.0\"?><root/>"),
+        ("crlf", "<?xml version=\"1.0\"?>\r\n<root>\r\n\t<a/>\r\n</root>\r\n"),
+        ("cr only", "<root>\r<a/>\r</root>"),
+        ("comment before root", "<!-- helper --><root/>"),
+        ("comment after root", "<root/><!-- tail -->"),
+        (
+            "comments everywhere",
+            "<!-- a --><root><!-- b --><a/><!-- c --></root><!-- d -->",
+        ),
+        ("pi before root", "<?target data?><root/>"),
+        ("pi after root", "<root/><?target?>"),
+        ("pi inside", "<root><?go now?><a/></root>"),
+        ("doctype", "<!DOCTYPE root><root/>"),
+        (
+            "doctype subset",
+            "<!DOCTYPE root [ <!ENTITY x \"a>b\"> <!-- c > --> ]><root>&x;</root>",
+        ),
+        (
+            "doctype conditional in subset",
+            "<!DOCTYPE root [ <![INCLUDE[ <!ENTITY x \"y\"> ]]> ]><root/>",
+        ),
+        ("attr order and quoting", "<root b='2' a=\"1\" c = '3' d= \"4\" />"),
+        ("attr newline spacing", "<root\n\ta=\"1\"\n\tb=\"2\"\n/>"),
+        ("attr entities", "<root a=\"&quot;&amp;&#65;&#x42;\" b='&apos;'/>"),
+        ("attr tab newline", "<root a=\"p\tq\nr\"/>"),
+        ("text entities", "<root>&lt;tag&gt; &amp; &#65; &#x42; &nbsp;end</root>"),
+        ("unknown entity text", "<root>&custom; stays</root>"),
+        ("cdata", "<root><![CDATA[<not> & markup]]></root>"),
+        ("cdata beside text", "<root>pre<![CDATA[mid]]>post</root>"),
+        // Literal CRLF/CR in text normalize to LF in
+        // the semantic projection; raw bytes render back.
+        ("crlf in text", "<root>line one\r\nline two\rline three</root>"),
+        ("cr character reference", "<root>a&#13;b</root>"),
+        ("mixed text", "<root>before<a/>between<b/>after</root>"),
+        (
+            "mixed with comment",
+            "<root>before<!-- note --><a/>after</root>",
+        ),
+        (
+            "interleaved unknowns",
+            "<root><known a=\"1\"/><mystery x=\"y\">deep<deeper/></mystery><known a=\"2\"/></root>",
+        ),
+        ("namespaced names", "<x:root xmlns:x=\"urn:y\"><x:a-b.c_d/></x:root>"),
+        ("deep nesting", "<a><b><c><d><e>text</e></d></c></b></a>"),
+        ("close tag spacing", "<root><a></a  ></root >"),
+        ("unicode", "<root a=\"příliš\">žluťoučký 🐾</root>"),
+        ("empty attr and text", "<root a=\"\"><a></a></root>"),
+        (
+            "table shape",
+            "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<database>\n\t<perks>\n\t\t<!-- keep -->\n\t\t<perk perk_id=\"p1\" price=\"10\" />\n\t</perks>\n</database>\n",
+        ),
+        ("blank lines", "<root>\n\n\n<a/>\n\n</root>"),
+        ("trailing whitespace", "<root/>  \n\t"),
+        ("leading whitespace", "  \n<root/>"),
+    ]
+}
+
+test "shape corpus byte identity and projection" {
+    for (name, source) in shapes() {
+        let doc = must_doc(source)
+        assert doc.render() == source
+        // Render -> parse is a fixed point.
+        let again = must_doc(doc.render())
+        assert again == doc
+        // Semantic identity with the existing model.
+        match modforge_parse.xml.parse_str(source) {
+            .Some(semantic) => {
+                let expected = modforge_parse.xml.clean_node(semantic)
+                assert root_of(doc).projection_eq(expected)
+                let mutated = expected.clone()
+                mutated.tag.push("x")
+                assert !root_of(doc).projection_eq(mutated)
+                assert root_of(doc).to_xml_node() == expected
+            },
+            .None => {},
+        }
+        let _ = name
+    }
+}
+
+priv fn utf16_bytes(text: str, little_endian: bool) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    if little_endian {
+        bytes.push(0xFF)
+        bytes.push(0xFE)
+    } else {
+        bytes.push(0xFE)
+        bytes.push(0xFF)
+    }
+    for unit in modforge_parse.util.utf16_units(text) {
+        if little_endian {
+            bytes.push((unit % 256).to_u8())
+            bytes.push((unit / 256).to_u8())
+        } else {
+            bytes.push((unit / 256).to_u8())
+            bytes.push((unit % 256).to_u8())
+        }
+    }
+    bytes
+}
+
+test "byte identity encodings" {
+    let text = "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<root a=\"ž\">text</root>"
+    for encoding in [TriviaEncoding.Utf16Le, TriviaEncoding.Utf16Be] {
+        let bytes = utf16_bytes(text, encoding == .Utf16Le)
+        let doc = must_doc_bytes(bytes)
+        assert doc.encoding() == encoding
+        assert doc.has_bom()
+        assert doc.declaration_encoding() == .Some("utf-16")
+        assert doc.render_bytes() == bytes
+        // An edit re-encodes in the same encoding.
+        let root = root_of(doc)
+        root.set_attr("a", "y")?
+        assert doc.set_root(root)
+        let reparsed = must_doc_bytes(doc.render_bytes())
+        assert root_of(reparsed).attr("a") == .Some("y")
+    }
+    let bom_utf8: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    for b in std.bytes.of_str("<root/>") {
+        bom_utf8.push(b)
+    }
+    let doc = must_doc_bytes(bom_utf8)
+    assert doc.render_bytes() == bom_utf8
+    let plain: [u8] = "<root/>"
+    let plain_bytes: Vec<u8> = []
+    for b in plain {
+        plain_bytes.push(b)
+    }
+    assert must_doc_bytes(plain_bytes).render_bytes() == plain_bytes
+    let bad16: Vec<u8> = [0xFF, 0xFE, 0x3C]
+    let e = doc_bytes_err(bad16)
+    assert e.kind == .InvalidUtf16
+    let bad8: Vec<u8> = []
+    for b in std.bytes.of_str("<root>") {
+        bad8.push(b)
+    }
+    bad8.push(0xFF)
+    for b in std.bytes.of_str("</root>") {
+        bad8.push(b)
+    }
+    let e = doc_bytes_err(bad8)
+    assert e.kind == .InvalidUtf8
+}
+
+test "attr edits touch only the value" {
+    let doc = must_doc("<root  b = '2'   a=\"1\" c=\"&quot;x&quot;\" />")
+    let root = root_of(doc)
+    root.set_attr("a", "9")?
+    assert doc.set_root(root)
+    assert doc.render() == "<root  b = '2'   a=\"9\" c=\"&quot;x&quot;\" />"
+    // New attribute appends; untouched spelling survives.
+    let root = root_of(doc)
+    root.set_attr("d", "a\"b\tc")?
+    assert doc.set_root(root)
+    assert doc.render()
+        == "<root  b = '2'   a=\"9\" c=\"&quot;x&quot;\" d=\"a&quot;b&#9;c\" />"
+    let root = root_of(doc)
+    assert root.remove_attr("b")
+    assert doc.set_root(root)
+    assert doc.render()
+        == "<root   a=\"9\" c=\"&quot;x&quot;\" d=\"a&quot;b&#9;c\" />"
+    let root = root_of(doc)
+    assert !root.remove_attr("nope")
+    let e = set_attr_err(mut root, "bad name", "x")
+    assert e.kind == .InvalidName
+    // Decoded view.
+    assert root_of(doc).attr("c") == .Some("\"x\"")
+    assert root_of(doc).attr("d") == .Some("a\"b\tc")
+}
+
+test "text and child edits preserve neighbours" {
+    let source = "<root>before<!-- note --><a x=\"1\"/>mid<![CDATA[raw]]>after</root>"
+    let doc = must_doc(source)
+    assert root_of(doc).text_content() == "beforemidrawafter"
+    let root = root_of(doc)
+    root.set_text("new <text>")
+    assert doc.set_root(root)
+    assert doc.render() == "<root>new &lt;text&gt;<!-- note --><a x=\"1\"/></root>"
+
+    // Self-closing gains a child -> paired; paired loses
+    // children -> stays paired.
+    let doc = must_doc("<root><a /></root>")
+    let root = root_of(doc)
+    let a = root.element_children()[0].clone()
+    a.push_child(trivia_node_comment(" inside ")?)
+    let kids = root.children()
+    kids[0] = .Element { element: a }
+    root.set_children(move kids)
+    assert doc.set_root(root)
+    assert doc.render() == "<root><a><!-- inside --></a></root>"
+    let root = root_of(doc)
+    let a = root.element_children()[0].clone()
+    let _ = a.remove_child(0)?
+    let kids = root.children()
+    kids[0] = .Element { element: a }
+    root.set_children(move kids)
+    assert doc.set_root(root)
+    assert doc.render() == "<root><a></a></root>"
+
+    // set_text on self-closing, then clear it.
+    let doc = must_doc("<root/>")
+    let root = root_of(doc)
+    root.set_text("hi")
+    assert doc.set_root(root)
+    assert doc.render() == "<root>hi</root>"
+    let root = root_of(doc)
+    root.set_text("")
+    assert doc.set_root(root)
+    assert doc.render() == "<root></root>"
+}
+
+test "comment attachment rules" {
+    let source = "<root>\n<!-- for a -->\n<a/> <!-- trailing -->\n<!-- for b -->\n<b/>\n</root>"
+    let doc = must_doc(source)
+    let root = root_of(doc)
+    // children: ws, comment, ws, a, ws, comment, ws,
+    // comment, ws, b, ws
+    assert root.attached_range(3) == (1, 6)
+    assert root.attached_range(9) == (7, 10)
+    // Plain remove leaves comments behind.
+    let plain = doc.clone()
+    let plain_root = root_of(plain)
+    let _ = plain_root.remove_child(3)?
+    assert plain.set_root(plain_root)
+    assert plain.render().contains("<!-- for a -->")
+    assert plain.render().contains("<!-- trailing -->")
+    // Attached remove takes them.
+    let root = root_of(doc)
+    let removed = root.remove_child_attached(3)?
+    assert doc.set_root(root)
+    assert removed.len() == 5
+    assert doc.render() == "<root>\n\n<!-- for b -->\n<b/>\n</root>"
+    // Attached move carries the block.
+    let doc = must_doc(source)
+    let root = root_of(doc)
+    let b_index = 0
+    for i in 0..root.children().len() {
+        match root.children()[i].clone() {
+            .Element { element } if element.tag() == "b" => b_index = i,
+            _ => {},
+        }
+    }
+    root.move_child_attached(b_index, 3)?
+    assert doc.set_root(root)
+    let rendered = doc.render()
+    assert find_at(rendered, "<!-- for b -->") < find_at(rendered, "<b/>")
+    assert find_at(rendered, "<b/>") < find_at(rendered, "<!-- for a -->")
+    // Exact move does not carry comments.
+    let doc = must_doc(source)
+    let root = root_of(doc)
+    root.move_child(9, 3)?
+    assert doc.set_root(root)
+    let rendered = doc.render()
+    assert find_at(rendered, "<b/>") < find_at(rendered, "<a/>")
+    assert find_at(rendered, "<!-- for b -->") > find_at(rendered, "<a/>")
+    // Out-of-bounds is a named error, never a panic.
+    let root = root_of(doc)
+    assert remove_child_err(mut root, 99).kind == .IndexOutOfBounds
+    assert move_child_err(mut root, 0, 99).kind == .IndexOutOfBounds
+    assert insert_child_err(mut root, 99).kind == .IndexOutOfBounds
+}
+
+priv fn find_at(text: str, needle: str) -> u64 {
+    let at: Option<u64> = try text.find(needle)
+    match at {
+        .Some(at) => at,
+        .None => {
+            assert false
+            0
+        },
+    }
+}
+
+priv fn remove_child_err(mut el: TriviaElement, index: u64) -> TriviaError {
+    let _ = el.remove_child(index) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn move_child_err(mut el: TriviaElement, from: u64, to: u64) -> TriviaError {
+    el.move_child(from, to) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn insert_child_err(mut el: TriviaElement, index: u64) -> TriviaError {
+    el.insert_child(index, trivia_node_text("x")) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+test "defensive named errors" {
+    let cases: Vec<(str, TriviaErrorKind)> = [
+        ("<!-- a -- b --><root/>", .InvalidComment),
+        ("<!-- a ---><root/>", .InvalidComment),
+        ("<root><![INCLUDE[<a/>]]></root>", .UnsupportedMarkup),
+        ("<![CDATA[x]]><root/>", .CDataOutsideRoot),
+        ("text<root/>", .TextOutsideRoot),
+        ("<root/>text", .TextOutsideRoot),
+        ("<a/><b/>", .SecondRoot),
+        ("", .NoRoot),
+        ("<!-- only -->", .NoRoot),
+        (
+            "<a><b></a></b>",
+            .MismatchedClose { expected: "b", found: "a" },
+        ),
+        ("</a>", .StrayClose { tag: "a" }),
+        ("<a><b>", .UnclosedElement { tag: "b" }),
+        ("<a x=\"1\" x=\"2\"/>", .DuplicateAttribute { name: "x" }),
+        ("<a>&bare</a>", .InvalidEntity),
+        ("<a>&#xD800;</a>", .InvalidEntity),
+        ("<a>&#0;</a>", .InvalidEntity),
+        ("<?xml version=\"1.0\"?><?xml v?><a/>", .ReservedPiTarget),
+        (" <?xml version=\"1.0\"?><a/>", .ReservedPiTarget),
+        ("<a/><!DOCTYPE a>", .DoctypeAfterRoot),
+        ("<a>]]></a>", .UnexpectedChar { what: "text" }),
+        ("<a x=\"<\"/>", .UnexpectedChar { what: "attribute value" }),
+        ("<!-- open", .Unterminated { what: "comment" }),
+        ("<a", .Unterminated { what: "tag" }),
+        ("<1a/>", .InvalidName),
+    ]
+    for (source, kind) in cases {
+        assert doc_err(source).kind == kind
+    }
+    // Depth cap: named error, no stack overflow.
+    let deep = repeat_str("<a>", MAX_TRIVIA_DEPTH + 10)
+    assert doc_err(deep).kind == .TooDeep
+let at_cap = "${repeat_str("<a>", MAX_TRIVIA_DEPTH)}x${repeat_str("</a>", MAX_TRIVIA_DEPTH)}"
+    assert must_doc(at_cap).render() == at_cap
+}
+
+priv fn repeat_str(piece: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count {
+        out.push(piece)
+    }
+    out
+}
+
+test "constructors validate" {
+    assert comment_err("a -- b").kind == .InvalidComment
+    let _ = cdata_err("a ]]> b")
+    assert pi_err("xml", "x").kind == .ReservedPiTarget
+    let _ = element_err("bad name")
+    let el = TriviaElement.new("row")?
+    el.set_attr("id", "1")?
+    el.push_child(trivia_node_text("a & b"))
+    let doc = must_doc("<root/>")
+    let root = root_of(doc)
+    root.push_child(.Element { element: el })
+    assert doc.set_root(root)
+    assert doc.render() == "<root><row id=\"1\">a &amp; b</row></root>"
+}
+
+priv fn comment_err(content: str) -> TriviaError {
+    let _ = trivia_node_comment(content) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn cdata_err(content: str) -> TriviaError {
+    let _ = trivia_node_cdata(content) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn pi_err(target: str, data: str) -> TriviaError {
+    let _ = trivia_node_pi(target, data) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+priv fn element_err(tag: str) -> TriviaError {
+    let _ = trivia_node_element(tag) catch { e => return e }
+    assert false
+    err(.NoRoot, 0)
+}
+
+// ── Projection sync ─────────────────────────────────────────
+
+priv fn baseline_of(source: str) -> modforge_parse.xml.XmlNode {
+    root_of(must_doc(source)).to_xml_node()
+}
+
+priv fn sync_render(
+    source: str,
+    current: modforge_parse.xml.XmlNode,
+) -> str {
+    let doc = must_doc(source)
+    let baseline = root_of(doc).to_xml_node()
+    assert doc.sync_from_projection(baseline, current)
+    assert root_of(doc).to_xml_node() == current
+    doc.render()
+}
+
+test "sync preserves comments mixed text and unknowns" {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<root>\r\n\t<!-- keep me -->\r\n\t<known a='1'>before<mystery/>after</known>\r\n</root>\r\n"
+    let current = baseline_of(source)
+    current.children[0].set_attr("a", "2")
+    let rendered = sync_render(source, current)
+    assert rendered == std.text.replace(source, "a='1'", "a='2'")
+    // Text edit: comment and unknown child stay in place.
+    let source2 = "<root><!-- c --><row>old<unknown/></row></root>"
+    let current = baseline_of(source2)
+    current.children[0].text = "new"
+    assert sync_render(source2, current)
+        == "<root><!-- c --><row>new<unknown/></row></root>"
+    // Attr removal + addition + reorder.
+    let source3 = "<root a=\"1\" b='2' c=\"3\"/>"
+    let current = baseline_of(source3)
+    current.attrs = [("c", "3"), ("a", "9"), ("d", "4")]
+    assert sync_render(source3, current) == "<root c=\"3\" a=\"9\" d=\"4\"/>"
+    // Root rename keeps children/comments.
+    let source4 = "<old><!-- c --><a/></old>"
+    let current = baseline_of(source4)
+    current.tag = "new"
+    assert sync_render(source4, current) == "<new><!-- c --><a/></new>"
+}
+
+test "sync insert remove move children" {
+    let source = "<root>\n\t<!-- for a -->\n\t<a id=\"a\"/>\n\t<b id=\"b\"/>\n</root>"
+    // Delete a: its comment stays (never silent loss).
+    let current = baseline_of(source)
+    let _ = current.children.remove(0) ?? modforge_parse.xml.XmlNode {}
+    assert sync_render(source, current)
+        == "<root>\n\t<!-- for a -->\n\t\n\t<b id=\"b\"/>\n</root>"
+    // Insert between, with replicated indentation.
+    let current = baseline_of(source)
+    let row = modforge_parse.xml.XmlNode.new("row")
+    row.set_attr("id", "x")
+    current.children.insert(1, row) ?? {}
+    assert sync_render(source, current)
+        == "<root>\n\t<!-- for a -->\n\t<a id=\"a\"/>\n\t<row id=\"x\" />\n\t<b id=\"b\"/>\n</root>"
+    // Insert before the first: ahead of its attached
+    // comment, so the comment still describes <a>.
+    let current = baseline_of(source)
+    current.children.insert(0, modforge_parse.xml.XmlNode.new("row")) ?? {}
+    assert sync_render(source, current)
+        == "<root>\n\t<row />\n\t<!-- for a -->\n\t<a id=\"a\"/>\n\t<b id=\"b\"/>\n</root>"
+    // Move b before a: b has no comment; a's comment
+    // travels with a.
+    let current = baseline_of(source)
+    let tmp = current.children[0].clone()
+    current.children[0] = current.children[1].clone()
+    current.children[1] = tmp
+    assert sync_render(source, current)
+        == "<root>\n\t<b id=\"b\"/>\n\t<!-- for a -->\n\t<a id=\"a\"/>\n</root>"
+    // Consecutive inserts keep their order.
+    let source2 = "<root><a/></root>"
+    let current = baseline_of(source2)
+    current.children.insert(1, modforge_parse.xml.XmlNode.new("x")) ?? {}
+    current.children.insert(2, modforge_parse.xml.XmlNode.new("y")) ?? {}
+    assert sync_render(source2, current) == "<root><a/><x /><y /></root>"
+    // Insert into empty paired / self-closing roots.
+    let current = baseline_of("<root>\n</root>")
+    current.children.push(modforge_parse.xml.XmlNode.new("a"))
+    assert sync_render("<root>\n</root>", current) == "<root><a />\n</root>"
+    let current = baseline_of("<root/>")
+    current.children.push(modforge_parse.xml.XmlNode.new("a"))
+    assert sync_render("<root/>", current) == "<root><a /></root>"
+    // Renamed child: remove+insert, comment stays
+    // adjacent.
+    let current = baseline_of(source)
+    current.children[0].tag = "renamed"
+    let rendered = sync_render(source, current)
+    assert rendered.contains("<!-- for a -->")
+    assert rendered.contains("<renamed id=\"a\" />")
+}
+
+// ── Seeded fuzz ─────────────────────────────────────────────
+
+@derive(Copy)
+priv struct Rng {
+    state: u64 = 0,
+}
+
+priv fn Rng.next(mut rng: Rng) -> u64 {
+    let x = rng.state
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    rng.state = x
+    x
+}
+
+priv fn Rng.below(mut rng: Rng, n: u64) -> u64 {
+    rng.next() % n
+}
+
+test "truncation and flip fuzz never panics and partitions" {
+    let bases: Vec<str> = []
+    for (_, source) in shapes() {
+        bases.push(source.clone())
+    }
+    let rng = Rng { state: 0x5eed123456789abc }
+    let flips = std.bytes.of_str("<>\"'/=!?-[]&;# \n\tabc")
+    let accepted: u64 = 0
+    for _ in 0..4000 {
+        let base = bases[rng.below(bases.len())].clone()
+        let mutated = std.bytes.of_str(base)
+        match rng.below(3) {
+            0 => {
+                let keep = rng.below(mutated.len() + 1)
+                let kept: Vec<u8> = []
+                for i in 0..keep {
+                    kept.push(mutated[i])
+                }
+                mutated = kept
+            },
+            1 => {
+                if !mutated.is_empty() {
+                    let at = rng.below(mutated.len())
+                    mutated[at] = flips[rng.below(18)]
+                }
+            },
+            _ => {
+                if mutated.len() > 1 {
+                    let at = rng.below(mutated.len())
+                    let _ = mutated.remove(at) ?? 0
+                }
+            },
+        }
+        // Byte-level entry point too (BOM/UTF-16
+        // sniffing).
+        let doc: Option<TriviaDoc> = try TriviaDoc.parse_bytes(mutated.view_of())
+        match doc {
+            .Some(doc) => {
+                accepted += 1
+                assert doc.render_bytes() == mutated
+            },
+            .None => {},
+        }
+        let text: Option<str> = try std.text.from_utf8_slice(mutated.view_of())
+        match text {
+            .Some(text) => {
+                let doc: Option<TriviaDoc> = try TriviaDoc.parse_str(text)
+                match doc {
+                    .Some(doc) => {
+                        assert doc.render() == text
+                        let again = must_doc(doc.render())
+                        assert again == doc
+                    },
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+    }
+    assert accepted > 0
+}
+
+test "generated docs and random projection edits" {
+    let rng = Rng { state: 0xabcdef0123456789 }
+    for _round in 0..300 {
+        // Generate a document from shape pieces.
+        let source = ""
+        if rng.below(2) == 0 {
+            source.push("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n")
+        }
+        if rng.below(3) == 0 {
+            source.push("<!-- header -->\n")
+        }
+        source.push("<root>\n")
+        let rows = 1 + rng.below(6)
+        for row in 0..rows {
+            if rng.below(3) == 0 {
+                source.push("\t<!-- row ${row} -->\n")
+            }
+            match rng.below(4) {
+                0 => source.push("\t<row id=\"r${row}\" v='${row}'/>\n"),
+                1 => source.push(
+                    "\t<row id=\"r${row}\">text ${row}<unknown a=\"&amp;\"/></row>\n",
+                ),
+                2 => source.push(
+                    "\t<row id=\"r${row}\">pre<![CDATA[<raw>]]>post</row>\n",
+                ),
+                _ => source.push("\t<other id=\"r${row}\"><?pi d?></other>\n"),
+            }
+        }
+        source.push("</root>\n")
+        let doc = must_doc(source)
+        assert doc.render() == source
+        let baseline = root_of(doc).to_xml_node()
+        let current = baseline.clone()
+        // Random projection edits.
+        for _ in 0..rng.below(4) + 1 {
+            if current.children.is_empty() {
+                break
+            }
+            let at = rng.below(current.children.len())
+            match rng.below(6) {
+                0 => current.children[at].set_attr("v", "${rng.below(100)}"),
+                1 => {
+                    let kept: Vec<(str, str)> = []
+                    for (name, value) in current.children[at].attrs {
+                        if name != "v" {
+                            kept.push((name.clone(), value.clone()))
+                        }
+                    }
+                    current.children[at].attrs = kept
+                },
+                2 => current.children[at].text = "edited ${rng.below(100)}",
+                3 => {
+                    let row = modforge_parse.xml.XmlNode.new("inserted")
+                    row.set_attr("id", "i${rng.below(1000)}")
+                    current.children.insert(at, row) ?? {}
+                },
+                4 => {
+                    let _ = current.children.remove(at)
+                        ?? modforge_parse.xml.XmlNode {}
+                },
+                _ => {
+                    let to = rng.below(current.children.len())
+                    let row = current.children[at].clone()
+                    let _ = current.children.remove(at)
+                        ?? modforge_parse.xml.XmlNode {}
+                    current.children.insert(to, row) ?? {}
+                },
+            }
+        }
+        let comments_before = std.text.count(source, "<!--")
+        assert doc.sync_from_projection(baseline, current)
+        assert root_of(doc).to_xml_node() == current
+        let rendered = doc.render()
+        assert std.text.count(rendered, "<!--") == comments_before
+        // Rendered output reparses to the same
+        // projection.
+        let reparsed = must_doc(rendered)
+        assert root_of(reparsed).to_xml_node() == current
+        assert reparsed.render() == rendered
+    }
+}
+
+// ── Typed-projection diff sync (stage 3) ───────────────────
+
+priv fn typed_node(
+    tag: str,
+    attrs: Vec<(str, str)>,
+    children: Vec<modforge_parse.xml.XmlNode>,
+) -> modforge_parse.xml.XmlNode {
+    modforge_parse.xml.XmlNode {
+        tag: tag.clone(),
+        attrs: attrs.clone(),
+        children: children.clone(),
+        text: "",
+    }
+}
+
+priv fn verify_always(_text: str, _current: modforge_parse.xml.XmlNode) -> bool {
+    true
+}
+
+priv fn verify_never(_text: str, _current: modforge_parse.xml.XmlNode) -> bool {
+    false
+}
+
+priv fn verify_panic(_text: str, _current: modforge_parse.xml.XmlNode) -> bool {
+    // Unedited/cached renders must skip verify.
+    assert false
+    false
+}
+
+priv fn must_backing(
+    source: str,
+    move baseline: modforge_parse.xml.XmlNode,
+) -> TypedTrivia {
+    match TypedTrivia.parse_str(source, move baseline) {
+        .Some(backing) => backing,
+        .None => {
+            assert false
+            TypedTrivia { doc: TriviaDoc {}, baseline: .None }
+        },
+    }
+}
+
+priv fn must_render(
+    mut backing: TypedTrivia,
+    current: modforge_parse.xml.XmlNode,
+    verify: fn(str, modforge_parse.xml.XmlNode) -> bool,
+) -> (str, Vec<u8>) {
+    match backing.render(current, verify) {
+        .Some(rendered) => rendered,
+        .None => {
+            assert false
+            ("", [])
+        },
+    }
+}
+
+test "typed sync preserves what the model cannot see" {
+    // Typed projection: known attrs first, extra child
+    // after typed ones, direct text dropped, an empty
+    // default invented, a wrapper attribute dropped.
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<!-- head -->\r\n<Root B='2' A=\"1\">mixed<!-- keep --><Extra x=\"1\"/>between<Typed Name=\"t\" Dropped=\"gone\"/>tail</Root>\r\n"
+    let baseline = typed_node(
+        "Root",
+        [("A", "1"), ("B", "2")],
+        [
+            typed_node("Typed", [("Name", "t"), ("Missing", "")], []),
+            typed_node("Extra", [("x", "1")], []),
+        ],
+    )
+    let backing = must_backing(source, baseline.clone())
+    // Unedited: byte-identical, no invented default.
+    let (text, bytes) = must_render(mut backing, baseline, verify_panic)
+    assert text == source
+    assert bytes == std.bytes.of_str(source)
+    // Edited attr: only that value changes; order,
+    // quoting, comments, mixed text, interleaved extra,
+    // dropped attribute and encoding spelling all
+    // survive.
+    let current = baseline.clone()
+    current.children[0].set_attr("Name", "edited")
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert text == std.text.replace(source, "Name=\"t\"", "Name=\"edited\"")
+    // Setting the invented default adds it; removing a
+    // known attribute removes only it.
+    let current = baseline.clone()
+    current.children[0].set_attr("Missing", "now")
+    let kept: Vec<(str, str)> = []
+    for (name, value) in current.attrs {
+        if name != "B" {
+            kept.push((name.clone(), value.clone()))
+        }
+    }
+    current.attrs = kept
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert text.contains("Missing=\"now\"")
+    assert !text.contains("B='2'")
+    assert text.contains("Dropped=\"gone\"")
+    // Verification failure is a named fallback, cached.
+    let current = baseline.clone()
+    current.set_attr("A", "9")
+    assert backing.render(current, verify_never) is .None
+    assert backing.render(current, verify_panic) is .None
+}
+
+test "typed sync delete keeps comments move carries them" {
+    let source = "<Root>\n\t<!-- about a -->\n\t<Item Name=\"a\"/>\n\t<!-- about b -->\n\t<Item Name=\"b\"/>\n</Root>\n"
+    let baseline = typed_node(
+        "Root",
+        [],
+        [
+            typed_node("Item", [("Name", "a")], []),
+            typed_node("Item", [("Name", "b")], []),
+        ],
+    )
+    let backing = must_backing(source, baseline.clone())
+    // Delete a: its comment stays in place.
+    let current = baseline.clone()
+    let _ = current.children.remove(0) ?? modforge_parse.xml.XmlNode {}
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert text.contains("<!-- about a -->")
+    assert !text.contains("Name=\"a\"")
+    assert text.contains("<!-- about b -->")
+    // Move b before a: comments travel with their items.
+    let current = baseline.clone()
+    let tmp = current.children[0].clone()
+    current.children[0] = current.children[1].clone()
+    current.children[1] = tmp
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert find_at(text, "about b") < find_at(text, "Name=\"b\"")
+    assert find_at(text, "Name=\"b\"") < find_at(text, "about a")
+    assert find_at(text, "about a") < find_at(text, "Name=\"a\"")
+    // Insert between: canonical node, neighbours
+    // untouched.
+    let current = baseline.clone()
+    current.children.insert(1, typed_node("Item", [("Name", "new")], [])) ?? {}
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert text.contains("<Item Name=\"new\" />")
+    assert text.contains("<!-- about a -->")
+    assert text.contains("<!-- about b -->")
+}
+
+test "typed gate rejects unaccounted shapes" {
+    let baseline = typed_node(
+        "Root",
+        [("A", "1")],
+        [typed_node("Item", [], [])],
+    )
+    // Extra element the projection does not account for.
+    assert TypedTrivia.parse_str(
+        "<Root A=\"1\"><Item/><Other/></Root>",
+        baseline.clone(),
+    ) is .None
+    // Attribute value the projection disagrees with.
+    assert TypedTrivia.parse_str("<Root A=\"2\"><Item/></Root>", baseline.clone())
+        is .None
+    // Non-empty projection text the document does not
+    // have.
+    let texty = baseline.clone()
+    texty.text = "hello"
+    assert TypedTrivia.parse_str("<Root A=\"1\"><Item/></Root>", texty) is .None
+    // Forgiving-loader-only shape: invalid comment.
+    assert TypedTrivia.parse_str(
+        "<!-- a -- b --><Root A=\"1\"><Item/></Root>",
+        baseline,
+    ) is .None
+}
+
+test "typed fragment keeps fragment form" {
+    let source = "<!-- cmds -->\n<Wait seconds=\"1\"/>\n<Console command=\"x\"/>\n"
+    let baseline = typed_node(
+        "",
+        [],
+        [
+            typed_node("Wait", [("seconds", "1")], []),
+            typed_node("Console", [("command", "x")], []),
+        ],
+    )
+    let backing = match TypedTrivia.parse_fragment_str(source, baseline.clone()) {
+        .Some(backing) => backing,
+        .None => {
+            assert false
+            TypedTrivia { doc: TriviaDoc {}, baseline: .None }
+        },
+    }
+    assert backing.doc().is_rootless()
+    let (text, _) = must_render(mut backing, baseline, verify_panic)
+    assert text == source
+    let current = baseline.clone()
+    current.children[0].set_attr("seconds", "5")
+    current.children.push(typed_node("WaitSingleFrame", [], []))
+    let (text, _) = must_render(mut backing, current, verify_always)
+    assert text
+        == "<!-- cmds -->\n<Wait seconds=\"5\"/>\n<Console command=\"x\"/>\n<WaitSingleFrame />\n"
+}
+
+// ── Grafts + exact backing (API surface) ───────────────────
+
+test "insertion grafts carry source comments" {
+    let base_source = "<root>\n\t<a id=\"a\"/>\n</root>"
+    let source_source = "<root>\n\t<!-- about row -->\n\t<row id=\"x\" v=\"1\"/>\n</root>"
+    let base = baseline_of(base_source)
+    let current = base.clone()
+    let row = modforge_parse.xml.XmlNode.new("row")
+    row.set_attr("id", "x")
+    row.set_attr("v", "2")
+    current.children.push(row)
+    let source_doc = must_doc(source_source)
+    let source_projection = root_of(source_doc).to_xml_node()
+    let grafts = collect_insertion_grafts(
+        base,
+        current,
+        [(source_doc, source_projection)],
+    )
+    assert grafts.len() == 1
+    assert grafts[0].comments == 1
+    let doc = must_doc(base_source)
+    assert doc.sync_from_projection_with_grafts(base, current, grafts)
+    let rendered = doc.render()
+    assert rendered.contains("<!-- about row -->")
+    // Merged field pick wins over source spelling.
+    assert rendered.contains("v=\"2\"")
+}
+
+test "exact backing renders unedited and edited" {
+    let source = "<root>\n\t<!-- keep -->\n\t<row id=\"a\" v='1'/>\n</root>\n"
+    let backing = match TypedTrivia.parse_str_exact(source) {
+        .Some(backing) => backing,
+        .None => {
+            assert false
+            TypedTrivia { doc: TriviaDoc {}, baseline: .None }
+        },
+    }
+    assert backing.is_exact()
+    assert backing.baseline() is .None
+    let projection = match backing.projection() {
+        .Some(projection) => projection,
+        .None => {
+            assert false
+            modforge_parse.xml.XmlNode {}
+        },
+    }
+    // Unedited: original bytes, verify skipped.
+    let rendered = backing.render_exact(projection, verify_panic)
+    match rendered {
+        .Some((text, bytes)) => {
+            assert text == source
+            assert bytes == std.bytes.of_str(source)
+        },
+        .None => assert false,
+    }
+    // Edited: only the touched value changes.
+    let current = projection.clone()
+    current.children[0].set_attr("v", "2")
+    match backing.render_exact(current, verify_always) {
+        .Some((text, _)) =>
+            assert text == std.text.replace(source, "v='1'", "v='2'"),
+        .None => assert false,
+    }
+    // The stored-baseline render refuses exact backings.
+    assert backing.render(current, verify_always) is .None
+    // Refusal shapes refuse the backing.
+    assert TypedTrivia.parse_str_exact("<!-- a -- b --><root/>") is .None
+}
+
+test "fragment doc and declaration accessors" {
+    let doc = TriviaDoc.parse_fragment_str("<a/>\n<!-- c -->\n<b/>")?
+    assert doc.is_rootless()
+    assert doc.root() is .None
+    assert doc.render() == "<a/>\n<!-- c -->\n<b/>"
+    let doc = must_doc("<?xml version=\"1.0\" encoding='windows-1250'?><root/>")
+    assert doc.has_declaration()
+    assert doc.declaration_encoding() == .Some("windows-1250")
+    let doc = must_doc("<root/>")
+    assert !doc.has_declaration()
+    assert doc.declaration_encoding() is .None
+    // Error description matches Rust Display.
+    assert doc_err("").describe() == "byte 0: empty document: expected one root element"
+}

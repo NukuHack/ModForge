@@ -1,0 +1,209 @@
+/// A game language, ported from
+/// `crates/modforge-parse/src/language.rs` in ModForge (Rust).
+///
+/// Rust holds a `&'static LanguageInfo` reference into the
+/// `LANGUAGES` table — not an index that could point
+/// anywhere. A Blood view of a const cannot escape its
+/// borrow (see the note in `data_tables.blood`), so this
+/// holds a refined index instead: `LanguageIndex` proves
+/// `index < 19` at construction, which makes an
+/// out-of-table `Language` unrepresentable, the same
+/// guarantee the Rust reference gives. The bound is the
+/// table length; a test pins it to `LANGUAGES.len()` so
+/// adding a row without bumping it fails loudly.
+///
+/// Rust compares, orders and hashes by the row's `value`;
+/// the derived impls here compare the index. Those agree
+/// because every row's `value` equals its index — also
+/// pinned by a test. `all()`/`valid()` materialize a
+/// `Vec` where Rust returns an iterator.
+namespace modforge_parse.language
+
+priv type LanguageIndex = u64 where self < 19
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Language {
+    priv index: LanguageIndex,
+}
+
+/// Row 4 of the table, as in Rust (`&LANGUAGES[4]`).
+pub const ENGLISH: Language = Language { index: 4 }
+
+/// Rust's `Default` impl.
+pub fn Language.default() -> Language {
+    ENGLISH
+}
+
+priv fn at(index: u64) -> Language {
+    Language { index: LanguageIndex(index) }
+}
+
+priv fn Language.info(lang: Language) -> modforge_parse.data_tables.LanguageInfo {
+    modforge_parse.data_tables.LANGUAGES[lang.index].clone()
+}
+
+/// Every table row, including the not-valid entry.
+pub fn Language.all() -> Vec<Language> {
+    let out: Vec<Language> = []
+    for i in 0..modforge_parse.data_tables.LANGUAGES.len() {
+        out.push(at(i))
+    }
+    out
+}
+
+/// Game languages + Hungarian/Slovak/Vietnamese extras,
+/// without the not-valid entry.
+pub fn Language.valid() -> Vec<Language> {
+    let out: Vec<Language> = []
+    for i in 1..modforge_parse.data_tables.LANGUAGES.len() {
+        out.push(at(i))
+    }
+    out
+}
+
+pub fn Language.constant(lang: Language) -> str {
+    lang.info().constant
+}
+
+/// English name, used in `<Name>_xml.pak` file names.
+pub fn Language.name(lang: Language) -> str {
+    lang.info().name
+}
+
+pub fn Language.display_name(lang: Language) -> str {
+    lang.info().display_name
+}
+
+pub fn Language.iso_code(lang: Language) -> str {
+    lang.info().iso_code
+}
+
+/// The row's `value`: the identity Rust's Eq/Ord/Hash use.
+/// (No Rust accessor; exposed for the C-ABI boundary.)
+pub fn Language.value(lang: Language) -> i64 {
+    lang.info().value
+}
+
+/// Stem of the game's `<stem>_xml.pak` localization pak.
+/// `CryEngine` uses `Chineses`/`Chineset`, not the display
+/// names.
+pub fn Language.pak_stem(lang: Language) -> str {
+    match lang.constant() {
+        "CHINESE_SIMPLIFIED" => "Chineses",
+        "CHINESE_TRADITIONAL" => "Chineset",
+        _ => lang.name(),
+    }
+}
+
+/// Any identity spelling a file/folder/config may carry:
+/// constant, English name, display name, pak stem or ISO
+/// code, case-insensitive, with `_`/`-`/parentheses
+/// treated as spaces (`CHINESE_SIMPLIFIED`,
+/// `chinese traditional`, `Čeština`, `en`). Valid
+/// languages only — the picker identity home, so
+/// `english.pak`, `ENGLISH_XML.PAK` and `czech/` all
+/// resolve to the one canonical `Language`.
+pub fn Language.from_any(name: str) -> Option<Language> {
+    let want = normalize_identity(name)
+    if want.is_empty() {
+        return .None
+    }
+    for lang in Language.valid() {
+        let candidates = [
+            lang.constant(),
+            lang.name(),
+            lang.display_name(),
+            lang.pak_stem(),
+            lang.iso_code(),
+        ]
+        for candidate in candidates {
+            if normalize_identity(candidate) == want {
+                return .Some(lang)
+            }
+        }
+    }
+    .None
+}
+
+pub fn Language.from_iso_code(code: str) -> Option<Language> {
+    for lang in Language.all() {
+        if std.text.eq_ignore_ascii_case(lang.iso_code(), code) {
+            return .Some(lang)
+        }
+    }
+    .None
+}
+
+/// Identity comparison form: lowercased, `_`/`-`/parens as
+/// spaces, runs collapsed (`Chinese (Simplified)` and
+/// `CHINESE_SIMPLIFIED` both become `chinese simplified`).
+///
+/// Mirrors the Rust original exactly, which the Blood
+/// stdlib alone would not: Rust `trim` strips Unicode
+/// Pattern_White_Space (`util.is_pattern_whitespace`;
+/// Blood `trim` is ASCII-only), and
+/// Rust per-char `to_lowercase` expands `İ` (U+0130) to
+/// `i` + combining dot above (Blood `lower_char` is the
+/// simple mapping, plain `i`). U+0130 is the only
+/// multi-char unconditional lowercase mapping in Unicode,
+/// so special-casing it makes this exact. Per-char
+/// mapping also means no final-sigma context: `ΣΣ`
+/// becomes `σσ`, as in Rust.
+priv fn normalize_identity(name: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in name.chars() {
+        chars.push(c)
+    }
+    let start = 0
+    while start < chars.len() && modforge_parse.util.is_pattern_whitespace(chars[start]) {
+        start += 1
+    }
+    let end = chars.len()
+    while end > start && modforge_parse.util.is_pattern_whitespace(chars[end - 1]) {
+        end -= 1
+    }
+    let out = std.text.Builder.new()
+    let last_was_space = true
+    for i in start..end {
+        let c = chars[i]
+        let code: u32 = c
+        if code == 0x130 {
+            // İ: the one expanding lowercase (see above).
+            out.push_byte('i')
+            out.push_char(0x307)
+            last_was_space = false
+            continue
+        }
+        let mapped: std.text.Char = if c == '_' || c == '-' || c == '(' || c == ')' {
+            ' '
+        } else {
+            std.text.lower_char(c)
+        }
+        if mapped == ' ' && last_was_space {
+            continue
+        }
+        out.push_char(mapped)
+        last_was_space = mapped == ' '
+    }
+    // Rust `trim_end` on the result: only Pattern_White_Space
+    // other than ' ' can still trail (a trailing ' ' run was
+    // already collapsed, but one may remain after a word).
+    let result = out.finish()
+    let kept: Vec<std.text.Char> = []
+    for c in result.chars() {
+        kept.push(c)
+    }
+    let keep = kept.len()
+    while keep > 0 && modforge_parse.util.is_pattern_whitespace(kept[keep - 1]) {
+        keep -= 1
+    }
+    if keep == kept.len() {
+        result
+    } else {
+        let trimmed = std.text.Builder.new()
+        for i in 0..keep {
+            trimmed.push_char(kept[i])
+        }
+        trimmed.finish()
+    }
+}

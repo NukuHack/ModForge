@@ -1,0 +1,135 @@
+/// Tests for the Blood port of `tex/kcd.rs` (Rust had
+/// no dedicated test file; assembly was covered
+/// through convert/replace round trips, which are
+/// codec-blocked here, so the split assembly is
+/// exercised directly on synthetic sets).
+namespace modforge_parse.tex.kcd
+
+priv fn kcd_put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// 256x256 BC7 (DXGI 98) full chain, pattern payload.
+priv fn kcd_synthetic() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for _ in 0..148 {
+        bytes.push(0)
+    }
+    bytes[0] = 'D'
+    bytes[1] = 'D'
+    bytes[2] = 'S'
+    bytes[3] = ' '
+    kcd_put_u32(mut bytes, 4, 124)
+    kcd_put_u32(mut bytes, 8, 0x2_1007)
+    kcd_put_u32(mut bytes, 12, 256)
+    kcd_put_u32(mut bytes, 16, 256)
+    kcd_put_u32(mut bytes, 28, 9)
+    kcd_put_u32(mut bytes, 76, 32)
+    kcd_put_u32(mut bytes, 80, 0x4)
+    bytes[84] = 'D'
+    bytes[85] = 'X'
+    bytes[86] = '1'
+    bytes[87] = '0'
+    kcd_put_u32(mut bytes, 128, 98)
+    kcd_put_u32(mut bytes, 132, 3)
+    kcd_put_u32(mut bytes, 140, 1)
+    let payload: u64 = 0
+    for m in 0..9 {
+        let dim = modforge_parse.tex.set.mip_dim(256u32, m.to_u32()).to_u64()
+        payload += ((dim + 3) / 4) * ((dim + 3) / 4) * 16
+    }
+    for i in 0..payload {
+        bytes.push((i % 251).to_u8())
+    }
+    bytes
+}
+
+test "header len magic and dx10" {
+    let bytes = kcd_synthetic()
+    assert header_len(bytes)? == 148
+    let bad: Result<u64, modforge_parse.tex.TexError> = try header_len([1, 2, 3])
+    match bad {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display().contains("not a DDS file"),
+    }
+    let cut: Result<u64, modforge_parse.tex.TexError> = try header_len(bytes[..140])
+    match cut {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display().contains("truncated DX10"),
+    }
+}
+
+test "assemble parts reassembles split set" {
+    let bytes = kcd_synthetic()
+    let parts = modforge_parse.tex.set.split_parts(bytes, false)?
+    assert parts.len() == 3
+    // Chunks largest first (.2, .1), as collect_mips
+    // returns them.
+    let assembled = assemble_parts(
+        parts[0].1.clone(),
+        false,
+        [parts[2].1.clone(), parts[1].1.clone()],
+    )?
+    assert assembled.to_bytes() == bytes
+    assert assembled.width() == 256
+    assert assembled.mip_count() == 9
+
+    // Alpha companion: magic trimmed main.
+    let alpha_parts = modforge_parse.tex.set.split_parts(bytes, true)?
+    let alpha = assemble_parts(
+        alpha_parts[0].1.clone(),
+        true,
+        [alpha_parts[2].1.clone(), alpha_parts[1].1.clone()],
+    )?
+    assert alpha.to_bytes() == bytes
+}
+
+test "assemble refuses truncated payload" {
+    let bytes = kcd_synthetic()
+    let parts = modforge_parse.tex.set.split_parts(bytes, false)?
+    // Main alone: larger mips missing.
+    let result: Result<
+        modforge_parse.tex.Dds,
+        modforge_parse.tex.TexError,
+    > = try assemble_parts(parts[0].1.clone(), false, [])
+    match result {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.display()
+            .contains("failed to load all necessary MIP levels"),
+    }
+}
+
+test "load walks sibling parts and alpha" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-kcd")?
+        defer dir.close_quiet()
+        let base = modforge_parse.tex.join_path(dir.path(), "rock.dds")
+        let bytes = kcd_synthetic()
+        let parts = modforge_parse.tex.set.split_parts(bytes, false)?
+        for i in 0..parts.len() {
+            std.sys.Fs.write(
+                "${base}${parts[i].0}",
+                parts[i].1,
+            )?
+        }
+        let alpha_parts = modforge_parse.tex.set.split_parts(
+            bytes,
+            true,
+        )?
+        for i in 0..alpha_parts.len() {
+            std.sys.Fs.write(
+                "${base}${alpha_parts[i].0}",
+                alpha_parts[i].1,
+            )?
+        }
+        let tex = load(base)?
+        assert tex.color.to_bytes() == bytes
+        assert tex.color_mips.len() == 2
+        assert tex.alpha is .Some(_)
+        assert tex.alpha_mips.len() == 2
+        assert tex.alpha_base == .Some("${base}.a")
+    }
+}

@@ -1,0 +1,492 @@
+/// Typed summary delta for the generic-registry families
+/// where the raw XML tree is demonstrably painful:
+/// `<BehaviorTrees>`, level `<Objects>`, unregistered
+/// `<database>` tables, and Mannequin companion XML
+/// (`<ControllerDef>`, `<TagDefinition>`, `<FragmentDefs>`,
+/// `<mannequinConfig>`, `<MannequinPreview>`). Ported from
+/// `crates/modforge-parse/src/formats/typed.rs` in ModForge
+/// (Rust). Same shape as the Prefab/`.cdf` scene delta:
+/// named rows with a whitelist of safely editable
+/// attributes (present in the file only — never invented),
+/// classified clickable references, and shape warnings
+/// (duplicate identities, non-numeric transforms, a tree
+/// with no `<Root>`). Nothing here rewrites the document:
+/// rows carry the child-index path of their element so the
+/// GUI edits attributes in place in the same DOM the raw
+/// Form/Text section serializes (trivia included), and
+/// unknown elements/attributes are preserved by
+/// construction.
+namespace modforge_parse.formats.typed
+
+/// Which generic-registry family a root belongs to.
+@derive(Copy, Eq, Show)
+pub enum TypedKind {
+    BehaviorTrees,
+    LevelObjects,
+    DatabaseTable,
+    MannequinCompanion,
+}
+
+pub fn TypedKind.of_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<TypedKind> {
+    match root.tag {
+        "BehaviorTrees" => .Some(.BehaviorTrees),
+        "Objects" => .Some(.LevelObjects),
+        // Lowercase <database> is the unregistered-table
+        // container; capital <Database> is Skald.
+        "database" => .Some(.DatabaseTable),
+        "ControllerDef" | "TagDefinition" | "FragmentDefs" |
+            "mannequinConfig" | "MannequinPreview" =>
+            .Some(.MannequinCompanion),
+        _ => .None,
+    }
+}
+
+/// Short family label for the detail title.
+pub fn TypedKind.label(kind: TypedKind) -> str {
+    match kind {
+        .BehaviorTrees => "Behavior trees",
+        .LevelObjects => "Level objects",
+        .DatabaseTable => "Database tables",
+        .MannequinCompanion => "Mannequin companion",
+    }
+}
+
+/// Bounded typed view of one registry document (the scene
+/// summary's shape, family-tagged).
+@derive(Eq, Show)
+pub struct TypedSummary {
+    pub kind: TypedKind = .BehaviorTrees,
+    /// Root identity line (`BehaviorTrees`, `database`, …).
+    pub title: str = "",
+    pub root_fields: Vec<modforge_parse.formats.scene.SceneField> = [],
+    /// (label, count) pairs in display order.
+    pub counts: Vec<(str, u64)> = [],
+    pub rows: Vec<modforge_parse.formats.scene.SceneRow> = [],
+    /// Rows in the document, before the display limit.
+    pub total_rows: u64 = 0,
+    pub warnings: Vec<str> = [],
+}
+
+priv const TREE_FIELDS: [str; 4] = ["name", "Name", "id", "Id"]
+priv const OBJECT_FIELDS: [str; 9] = [
+    "Name",
+    "name",
+    "Type",
+    "EntityClass",
+    "Id",
+    "id",
+    "Pos",
+    "Rotate",
+    "Scale",
+]
+priv const SECTION_FIELDS: [str; 6] = [
+    "name",
+    "Name",
+    "id",
+    "Id",
+    "version",
+    "Version",
+]
+priv const COMPANION_FIELDS: [str; 8] = [
+    "name",
+    "Name",
+    "id",
+    "Id",
+    "file",
+    "File",
+    "type",
+    "Type",
+]
+
+priv fn identity(node: modforge_parse.xml.XmlNode) -> Option<str> {
+    for attr in ["name", "Name", "Id", "id", "AName"] {
+        if node.attr(attr) is .Some(value) {
+            if !value.trim().is_empty() {
+                return .Some(value)
+            }
+        }
+    }
+    .None
+}
+
+priv fn make_row(
+    path: Vec<u64>,
+    node: modforge_parse.xml.XmlNode,
+    label: str,
+    detail: str,
+    whitelist: [str],
+) -> modforge_parse.formats.scene.SceneRow {
+    let refs: Vec<modforge_parse.formats.scene.SceneRef> = []
+    modforge_parse.formats.scene.collect_refs(node, mut refs)
+    modforge_parse.formats.scene.SceneRow {
+        path: path.clone(),
+        label: label.clone(),
+        detail: detail.clone(),
+        fields: modforge_parse.formats.scene.fields_of(node, whitelist),
+        refs,
+        child_sections: modforge_parse.formats.scene.child_sections(node),
+    }
+}
+
+priv fn dup_check(
+    mut seen: Vec<str>,
+    mut warnings: Vec<str>,
+    what: str,
+    name: str,
+) {
+    if seen.contains(name) {
+        modforge_parse.formats.scene.push_warning(
+            mut warnings,
+            "duplicate ${what} \"${name}\"",
+        )
+    } else {
+        seen.push(name.clone())
+    }
+}
+
+/// Summarize a registry-family root, keeping at most
+/// `limit` rows (counts and warnings cover the whole
+/// document). `.None` for any other root — the generic
+/// tree stays the editor there.
+pub fn typed_summary(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> Option<TypedSummary> {
+    match TypedKind.of_root(root) {
+        .Some(.BehaviorTrees) => .Some(behavior_trees(root, limit)),
+        .Some(.LevelObjects) => .Some(level_objects(root, limit)),
+        .Some(.DatabaseTable) => .Some(database_table(root, limit)),
+        .Some(.MannequinCompanion) => .Some(mannequin_companion(root, limit)),
+        .None => .None,
+    }
+}
+
+priv fn behavior_trees(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> TypedSummary {
+    let rows: Vec<modforge_parse.formats.scene.SceneRow> = []
+    let warnings: Vec<str> = []
+    let seen: Vec<str> = []
+    let variables: u64 = 0
+    let parameters: u64 = 0
+    for index in 0..root.children.len() {
+        let tree = root.children[index]
+        if tree.tag != "BehaviorTree" {
+            continue
+        }
+        let name = identity(tree)
+        match name {
+            .Some(found) => dup_check(
+                mut seen,
+                mut warnings,
+                "behavior tree name",
+                found,
+            ),
+            .None => modforge_parse.formats.scene.push_warning(
+                mut warnings,
+                "a <BehaviorTree> has no name/id",
+            ),
+        }
+        let has_root = false
+        for section in tree.children {
+            match section.tag {
+                "Root" => has_root = true,
+                "Variables" => variables += section.children.len(),
+                "Parameters" => parameters += section.children.len(),
+                _ => {},
+            }
+        }
+        if !has_root {
+            let shown = name ?? "(unnamed)"
+            modforge_parse.formats.scene.push_warning(
+                mut warnings,
+                "behavior tree ${shown} has no <Root>",
+            )
+        }
+        if rows.len() < limit {
+            let detail_parts: Vec<str> = []
+            for section in tree.children {
+                detail_parts.push(section.tag.clone())
+            }
+            rows.push(make_row(
+                [index],
+                tree,
+                name ?? "<BehaviorTree>",
+                std.text.join(detail_parts, " · "),
+                TREE_FIELDS,
+            ))
+        }
+    }
+    let total_rows: u64 = 0
+    for tree in root.children {
+        if tree.tag == "BehaviorTree" {
+            total_rows += 1
+        }
+    }
+    if total_rows == 0 {
+        modforge_parse.formats.scene.push_warning(
+            mut warnings,
+            "no <BehaviorTree> entries",
+        )
+    }
+    let counts: Vec<(str, u64)> = [("trees", total_rows)]
+    if variables > 0 {
+        counts.push(("variables", variables))
+    }
+    if parameters > 0 {
+        counts.push(("parameters", parameters))
+    }
+    TypedSummary {
+        kind: .BehaviorTrees,
+        title: "BehaviorTrees",
+        root_fields: modforge_parse.formats.scene.fields_of(
+            root,
+            SECTION_FIELDS,
+        ),
+        counts,
+        rows,
+        total_rows,
+        warnings,
+    }
+}
+
+priv fn level_objects(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> TypedSummary {
+    let rows: Vec<modforge_parse.formats.scene.SceneRow> = []
+    let warnings: Vec<str> = []
+    let seen_ids: Vec<str> = []
+    let entities: u64 = 0
+    let objects: u64 = 0
+    for index in 0..root.children.len() {
+        let node = root.children[index]
+        match node.tag {
+            "Entity" => entities += 1,
+            "Object" => objects += 1,
+            _ => continue,
+        }
+        let name = identity(node)
+        let id = node.attr("Id") ?? node.attr("id") ?? ""
+        if !id.trim().is_empty() {
+            dup_check(mut seen_ids, mut warnings, "object Id", id)
+        }
+        for attr in ["Pos", "Rotate", "Scale"] {
+            if node.attr(attr) is .Some(value) {
+                if !modforge_parse.formats.scene.valid_transform(value) {
+                    let shown = name ?? "(unnamed)"
+                    modforge_parse.formats.scene.push_warning(
+                        mut warnings,
+                        "${node.tag} ${shown}: ${attr}=\"${value}\" is not a numeric vector",
+                    )
+                }
+            }
+        }
+        if node.tag == "Entity" && node.attr("EntityClass") is .None {
+            let shown = name ?? "(unnamed)"
+            modforge_parse.formats.scene.push_warning(
+                mut warnings,
+                "entity ${shown} has no EntityClass",
+            )
+        }
+        if rows.len() < limit {
+            let detail_parts: Vec<str> = [node.tag.clone()]
+            if node.attr("EntityClass") is .Some(part) {
+                detail_parts.push(part)
+            }
+            if node.attr("Type") is .Some(part) {
+                detail_parts.push(part)
+            }
+            if node.attr("Pos") is .Some(_) {
+                detail_parts.push("placed")
+            }
+            rows.push(make_row(
+                [index],
+                node,
+                name ?? "<${node.tag}>",
+                std.text.join(detail_parts, " · "),
+                OBJECT_FIELDS,
+            ))
+        }
+    }
+    let total_rows = entities + objects
+    if total_rows == 0 {
+        modforge_parse.formats.scene.push_warning(
+            mut warnings,
+            "no <Entity>/<Object> entries",
+        )
+    }
+    let counts: Vec<(str, u64)> = []
+    if entities > 0 {
+        counts.push(("entities", entities))
+    }
+    if objects > 0 {
+        counts.push(("objects", objects))
+    }
+    TypedSummary {
+        kind: .LevelObjects,
+        title: "Objects (level)",
+        root_fields: modforge_parse.formats.scene.fields_of(
+            root,
+            SECTION_FIELDS,
+        ),
+        counts,
+        rows,
+        total_rows,
+        warnings,
+    }
+}
+
+priv fn database_table(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> TypedSummary {
+    let rows: Vec<modforge_parse.formats.scene.SceneRow> = []
+    let warnings: Vec<str> = []
+    let seen: Vec<str> = []
+    let total_inner: u64 = 0
+    for index in 0..root.children.len() {
+        let section = root.children[index]
+        dup_check(mut seen, mut warnings, "database section", section.tag)
+        total_inner += section.children.len()
+        if section.children.is_empty() && section.text.trim().is_empty() {
+            modforge_parse.formats.scene.push_warning(
+                mut warnings,
+                "database section <${section.tag}> is empty",
+            )
+        }
+        if rows.len() < limit {
+            // Section rows can be huge; references scan
+            // the section element's own attributes plus a
+            // bounded prefix of its rows (the raw tree
+            // shows the rest). Shallow copy: section
+            // attributes only, so a base-game-size table
+            // is never subtree-scanned per section just to
+            // classify references.
+            let shallow = modforge_parse.xml.XmlNode {
+                tag: section.tag.clone(),
+                attrs: section.attrs.clone(),
+                children: [],
+                text: "",
+            }
+            let row = make_row(
+                [index],
+                shallow,
+                section.tag,
+                "${section.children.len()} row(s)",
+                SECTION_FIELDS,
+            )
+            let child_sections: Vec<(str, u64)> = []
+            for i in 0..section.children.len() {
+                if i >= 24 {
+                    break
+                }
+                let child = section.children[i]
+                child_sections.push((child.tag.clone(), child.children.len()))
+            }
+            row.child_sections = child_sections
+            rows.push(row)
+        }
+    }
+    let total_rows = root.children.len()
+    if total_rows == 0 {
+        modforge_parse.formats.scene.push_warning(
+            mut warnings,
+            "database has no sections",
+        )
+    }
+    TypedSummary {
+        kind: .DatabaseTable,
+        title: match identity(root) {
+            .Some(name) => "database ${name}",
+            .None => "database",
+        },
+        root_fields: modforge_parse.formats.scene.fields_of(
+            root,
+            SECTION_FIELDS,
+        ),
+        counts: [("sections", total_rows), ("rows", total_inner)],
+        rows,
+        total_rows,
+        warnings,
+    }
+}
+
+priv fn mannequin_companion(
+    root: modforge_parse.xml.XmlNode,
+    limit: u64,
+) -> TypedSummary {
+    let rows: Vec<modforge_parse.formats.scene.SceneRow> = []
+    let warnings: Vec<str> = []
+    let counts: Vec<(str, u64)> = []
+    let total_rows: u64 = 0
+    // Rows are the grandchildren (section entries); a
+    // root whose children are leaf entries (FragmentDefs)
+    // rows those directly. Section names stay in the
+    // detail so the grouping is never lost.
+    for section_index in 0..root.children.len() {
+        let section = root.children[section_index]
+        if section.children.is_empty() {
+            total_rows += 1
+            if rows.len() < limit {
+                rows.push(make_row(
+                    [section_index],
+                    section,
+                    identity(section) ?? section.tag,
+                    root.tag,
+                    COMPANION_FIELDS,
+                ))
+            }
+            continue
+        }
+        counts.push((section.tag.clone(), section.children.len()))
+        let seen: Vec<str> = []
+        for index in 0..section.children.len() {
+            let entry = section.children[index]
+            total_rows += 1
+            // Fragment/tag identity is often the tag
+            // itself (ControllerDef
+            // FragmentDefs/<FragmentName>).
+            let name = identity(entry) ?? entry.tag.clone()
+            dup_check(
+                mut seen,
+                mut warnings,
+                "${section.tag} entry",
+                name,
+            )
+            if rows.len() < limit {
+                rows.push(make_row(
+                    [section_index, index],
+                    entry,
+                    name,
+                    section.tag,
+                    COMPANION_FIELDS,
+                ))
+            }
+        }
+    }
+    if total_rows == 0 {
+        modforge_parse.formats.scene.push_warning(
+            mut warnings,
+            "<${root.tag}> has no entries",
+        )
+    }
+    if counts.is_empty() {
+        counts.push(("entries", total_rows))
+    }
+    TypedSummary {
+        kind: .MannequinCompanion,
+        title: root.tag.clone(),
+        root_fields: modforge_parse.formats.scene.fields_of(
+            root,
+            COMPANION_FIELDS,
+        ),
+        counts,
+        rows,
+        total_rows,
+        warnings,
+    }
+}

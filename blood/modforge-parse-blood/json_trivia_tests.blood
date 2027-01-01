@@ -1,0 +1,312 @@
+/// Parity tests for the Blood port of `json_trivia.rs`.
+/// The module has no inline Rust tests; its behavior is
+/// pinned by `anim_json_trivia_patches_original` in
+/// `crates/modforge-parse/src/formats/tests.rs`, mirrored
+/// first below, plus direct cases for the rest of the
+/// surface (encodings, limits, sync shapes).
+namespace modforge_parse.json_trivia
+
+priv fn model(text: str) -> std.json.Value {
+    match parse_json_lenient_str(text) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            std.json.Value.Null
+        },
+    }
+}
+
+priv fn backing(source: str) -> JsonTrivia {
+    match JsonTrivia.parse_str(source, model(source)) {
+        .Some(trivia) => trivia,
+        .None => {
+            assert false
+            match JsonTrivia.parse_str("null", std.json.Value.Null) {
+                .Some(trivia) => trivia,
+                .None => {
+                    assert false
+                    backing("null")
+                },
+            }
+        },
+    }
+}
+
+priv fn rendered(mut trivia: JsonTrivia, current: std.json.Value) -> str {
+    match trivia.render(current) {
+        .Some((text, _)) => text,
+        .None => {
+            assert false
+            ""
+        },
+    }
+}
+
+priv fn refuses(trivia: Option<JsonTrivia>) -> bool {
+    match trivia {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
+test "anim json trivia patches original" {
+    // Stage 5: key order, trailing commas, number
+    // spelling, string escapes and unknown keys survive;
+    // only the edited value changes. (Mirror of the
+    // formats.rs test, at the JsonTrivia level.)
+    let source = "{\n  \"zeta\": 1.50,\n  \"entries\": [\n    {\"path\": \"a.dba\", \"weight\": 1e2, \"note\": \"caf\\u00e9\", \"custom\": true,},\n    {\"name\": \"b\", \"condition\": {\"inFolder\": {\"path\": \"x/\"},},},\n  ],\n  \"alpha\": [1, 2,],\n}\n"
+    let trivia = backing(source)
+    let unedited = trivia.render(model(source))
+    match unedited {
+        .Some((text, bytes)) => {
+            assert text == source
+            assert bytes == bytes_of(source)
+        },
+        .None => assert false,
+    }
+    // Edit entries[0].weight to 2.5.
+    let edited = model(
+        "{\"zeta\": 1.5, \"entries\": [{\"path\": \"a.dba\", \"weight\": 2.5, \"note\": \"café\", \"custom\": true}, {\"name\": \"b\", \"condition\": {\"inFolder\": {\"path\": \"x/\"}}}], \"alpha\": [1, 2]}",
+    )
+    let out = rendered(mut trivia, edited)
+    assert out == std.text.replace(source, "\"weight\": 1e2", "\"weight\": 2.5")
+    // Add/remove entry and top-level key: trailing
+    // commas stay consistent, order preserved.
+    let edited2 = model(
+        "{\"zeta\": 1.5, \"entries\": [{\"path\": \"a.dba\", \"weight\": 2.5, \"note\": \"café\", \"custom\": true}], \"omega\": {\"n\": 1}}",
+    )
+    let out2 = rendered(mut trivia, edited2)
+    assert value_eq(model(out2), edited2)
+    let zeta_at: Option<u64> = try std.text.find(out2, "\"zeta\"")
+    let entries_at: Option<u64> = try std.text.find(out2, "\"entries\"")
+    match (zeta_at, entries_at) {
+        (.Some(z), .Some(e)) => assert z < e,
+        _ => assert false,
+    }
+    assert std.text.contains(out2, "1.50")
+    assert std.text.contains(out2, "caf\\u00e9")
+    // Duplicate keys: model parses (last wins), no backing.
+    let dup = "{\"entries\": [], \"entries\": [{\"name\": \"x\"}]}"
+    assert refuses(JsonTrivia.parse_str(dup, model(dup)))
+    // A baseline the raw tree does not account for refuses.
+    assert refuses(JsonTrivia.parse_str("{\"a\": 1}", model("{\"a\": 2}")))
+    assert refuses(JsonTrivia.parse_str("not json", std.json.Value.Null))
+}
+
+test "unedited render is byte exact in every encoding" {
+    let source = " { \"a\" : [ 1.50 , \"é😀\" , ] , } \r\n"
+    // UTF-8, plain and BOM.
+    let plain = backing(source)
+    match plain.render(model(source)) {
+        .Some((text, bytes)) => {
+            assert text == source
+            assert bytes == bytes_of(source)
+        },
+        .None => assert false,
+    }
+    let bom_source = "\u{feff}"
+    bom_source.push(source)
+    let bommed = backing(bom_source)
+    match bommed.render(model(source)) {
+        .Some((text, bytes)) => {
+            assert text == bom_source
+            assert bytes == bytes_of(bom_source)
+        },
+        .None => assert false,
+    }
+    // UTF-16LE and BE with BOM, built byte by byte.
+    for little in [true, false] {
+        let input: Vec<u8> = []
+        if little {
+            input.push(0xFF)
+            input.push(0xFE)
+        } else {
+            input.push(0xFE)
+            input.push(0xFF)
+        }
+        for unit in modforge_parse.util.utf16_units(source) {
+            if little {
+                input.push((unit % 256).to_u8())
+                input.push((unit / 256).to_u8())
+            } else {
+                input.push((unit / 256).to_u8())
+                input.push((unit % 256).to_u8())
+            }
+        }
+        let trivia = match JsonTrivia.parse_bytes(input, model(source)) {
+            .Some(t) => t,
+            .None => {
+                assert false
+                backing("null")
+            },
+        }
+        match trivia.render(model(source)) {
+            .Some((text, bytes)) => {
+                assert text == source
+                assert bytes == input
+            },
+            .None => assert false,
+        }
+        // An edit re-encodes in the same encoding.
+        let edited_text = std.text.replace(source, "1.50", "2")
+        match trivia.render(model("{\"a\": [2, \"é😀\"]}")) {
+            .Some((text, bytes)) => {
+                assert text == edited_text
+                assert bytes.len() == input.len() - 6
+            },
+            .None => assert false,
+        }
+    }
+    // Odd UTF-16 byte count and unpaired surrogates refuse.
+    assert refuses(JsonTrivia.parse_bytes([0xFF, 0xFE, 0x7B], model("{}")))
+    assert refuses(JsonTrivia.parse_bytes(
+        [0xFF, 0xFE, 0x22, 0x00, 0x00, 0xD8, 0x22, 0x00],
+        model("\"\""),
+    ))
+    // Invalid UTF-8 refuses.
+    assert refuses(JsonTrivia.parse_bytes([0x7B, 0xFF, 0x7D], model("{}")))
+}
+
+test "array sync moves edits inserts and deletes" {
+    // Exact matches move with their raw spelling.
+    let trivia = backing("[1.50, 2, 3]")
+    assert rendered(mut trivia, model("[3, 1.5, 2]")) == "[ 3,1.50, 2]"
+    // Insert between kept elements borrows the style.
+    let trivia2 = backing("[1, 2]")
+    assert rendered(mut trivia2, model("[1, 9, 2]")) == "[1, 9, 2]"
+    // Delete from the middle.
+    let trivia3 = backing("[1, 2, 3]")
+    assert rendered(mut trivia3, model("[1, 3]")) == "[1, 3]"
+    // Edit in place keeps layout, changes the value.
+    let trivia4 = backing("[ 1 ,\n 2 ]")
+    assert rendered(mut trivia4, model("[1, 5]")) == "[ 1 ,\n 5 ]"
+    // Append and prepend.
+    let trivia5 = backing("[1]")
+    assert rendered(mut trivia5, model("[1, 2]")) == "[1,2]"
+    let trivia6 = backing("[1]")
+    assert rendered(mut trivia6, model("[0, 1]")) == "[0,1]"
+    // Trailing comma survives an edit.
+    let trivia7 = backing("[1, 2,]")
+    assert rendered(mut trivia7, model("[1, 3]")) == "[1, 3,]"
+}
+
+test "object sync inserts sorted and builds canonical" {
+    // Inserted keys emit in serde BTreeMap (sorted)
+    // order, borrowing the last member's style.
+    let trivia = backing("{\"b\": 1}")
+    assert rendered(mut trivia, model("{\"b\": 1, \"a\": 2, \"c\": 3}"))
+        == "{\"b\": 1,\"a\": 2,\"c\": 3}"
+    // A built nested object is canonical: sorted keys,
+    // compact separators.
+    let trivia2 = backing("{}")
+    assert rendered(mut trivia2, model("{\"z\": {\"y\": 1, \"x\": [true, null]}}"))
+        == "{\"z\": {\"x\": [true, null], \"y\": 1}}"
+    // Removal keeps the rest byte-exact.
+    let trivia3 = backing("{ \"a\" : 1.50 , \"b\" : 2 }")
+    assert rendered(mut trivia3, model("{\"a\": 1.5}")) == "{ \"a\" : 1.50 }"
+    // Scalar root: layout kept, spelling replaced.
+    let trivia4 = backing(" 1.50 ")
+    assert rendered(mut trivia4, model("2")) == " 2 "
+    // Type change at a member rebuilds that member only.
+    let trivia5 = backing("{\"a\": [1, 2], \"b\": 1.50}")
+    assert rendered(mut trivia5, model("{\"a\": {\"x\": 1}, \"b\": 1.5}"))
+        == "{\"a\": {\"x\": 1}, \"b\": 1.50}"
+}
+
+test "parser refusals mirror the rust original" {
+    // Duplicate keys at any depth.
+    assert refuses(JsonTrivia.parse_str("{\"a\": {\"b\": 1, \"b\": 2}}", model("{}")))
+    // Bad numbers, literals, strings.
+    for bad in [
+        "01", "1.", ".5", "+1", "1e", "-", "tru", "nulL", "\"\\x\"",
+        "\"\\ud800\"", "[1,,2]", "{\"a\" 1}", "{\"a\": }", "[1] extra",
+        "", "   ", "[1,2", "{\"a\":1",
+    ] {
+        assert refuses(JsonTrivia.parse_str(bad, std.json.Value.Null))
+    }
+    // Control character inside a string.
+    assert refuses(JsonTrivia.parse_str("\"a\u{1}b\"", model("\"a\"")))
+    // Lone surrogate escapes refuse everywhere serde
+    // would: lenient str/bytes and the trivia backing,
+    // even with a baseline std.json itself produced.
+    for bad in [
+        "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800x\\udc00\"",
+        "\"\\ud800\\n\\udc00\"", "\"\\ud800\\ud800\"",
+        "{\"\\ud800\": 1}", "[\"ok\", \"\\udfff\"]",
+    ] {
+        assert parse_json_lenient_str(bad) == .None
+        assert parse_json_lenient(bytes_of(bad)) == .None
+        assert refuses(JsonTrivia.parse_str(bad, std.json.Value.Null))
+        let std_parsed: Option<std.json.Value> = try std.json.Value.parse(bad)
+        match std_parsed {
+            .Some(value) => assert refuses(JsonTrivia.parse_str(bad, value)),
+            .None => {},
+        }
+    }
+    // A valid pair decodes; an escaped backslash before
+    // `u` is literal text, not an escape.
+    assert value_eq(model("\"\\ud83d\\ude00\""), model("\"😀\""))
+    assert parse_json_lenient_str("\"\\\\ud800\"") != .None
+    let pair_trivia = backing("\"\\ud83d\\ude00\"")
+    assert rendered(mut pair_trivia, model("\"😀\"")) == "\"\\ud83d\\ude00\""
+    // Number outside f64 range: the model itself refuses.
+    assert parse_json_lenient_str("1e400") == .None
+    let huge: Option<std.json.Value> = try std.json.Value.parse("1e400")
+    match huge {
+        .Some(value) => assert refuses(JsonTrivia.parse_str("1e400", value)),
+        .None => {},
+    }
+    // Nesting past the model parser's depth refuses.
+    let deep = ""
+    for _ in 0..200 { deep.push("[") }
+    for _ in 0..200 { deep.push("]") }
+    assert refuses(JsonTrivia.parse_str(deep, std.json.Value.Null))
+}
+
+test "lenient parse and value equality semantics" {
+    // Trailing commas strip outside strings only.
+    assert value_eq(model("[1, 2,]"), model("[1, 2]"))
+    assert value_eq(model("{\"a\": \",]\"}"), model("{\"a\": \",]\"}"))
+    assert parse_json_lenient_str("[1,,]") == .None
+    assert parse_json_lenient_str("\u{feff}[1,]") != .None
+    assert parse_json_lenient(bytes_of("[1,]")) != .None
+    // Serde equality: order and number spelling free,
+    // duplicate keys last-wins.
+    assert value_eq(model("{\"a\": 1.50, \"b\": 2}"), model("{\"b\": 2.0, \"a\": 1.5}"))
+    assert value_eq(model("1"), model("1.0"))
+    assert !value_eq(model("1"), model("2"))
+    assert !value_eq(model("[1, 2]"), model("[2, 1]"))
+    let dup: Option<std.json.Value> = try std.json.Value.parse("{\"a\": 1, \"a\": 2}")
+    match dup {
+        .Some(value) => assert value_eq(value, model("{\"a\": 2}")),
+        .None => assert false,
+    }
+}
+
+priv fn never_verify(text: str, current: std.json.Value) -> bool {
+    false
+}
+
+test "verify failure and cache" {
+    let trivia = backing("{\"a\": 1}")
+    assert trivia.render_with(model("{\"a\": 2}"), never_verify) == .None
+    // The failed render is cached too, as in Rust:
+    // the same current value stays refused.
+    assert trivia.render(model("{\"a\": 2}")) == .None
+    // Edited render is cached; second call agrees.
+    let trivia2 = backing("{\"a\": 1}")
+    let first = trivia2.render(model("{\"a\": 2}"))
+    let second = trivia2.render(model("{\"a\": 2}"))
+    assert first == second
+    match first {
+        .Some((text, _)) => assert text == "{\"a\": 2}",
+        .None => assert false,
+    }
+}

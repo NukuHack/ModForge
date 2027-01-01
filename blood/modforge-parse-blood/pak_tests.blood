@@ -1,0 +1,399 @@
+/// Parity tests for the Blood port of `pak.rs`. Cases
+/// mirror `crates/modforge-parse/src/pak/tests.rs`;
+/// `MemFs` replaces the temp dir. The Windows junction
+/// test has no counterpart here (MemFs symlinks cover
+/// the same escape rules; junction behavior is a host
+/// filesystem property).
+namespace modforge_parse.pak
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { PakError } {
+    write_atomic(path, std.bytes.of_str(text))?
+}
+
+priv fn write_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { PakError } {
+    write_atomic(path, bytes)?
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+priv fn find_bytes(haystack: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() == 0 || haystack.len() < needle.len() {
+        return .None
+    }
+    for i in 0..haystack.len() - needle.len() + 1 {
+        let matched = true
+        for j in 0..needle.len() {
+            if haystack[i + j] != needle[j] {
+                matched = false
+            }
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Compression method of one entry, read straight from
+/// the central directory (Rust's test asked the `zip`
+/// crate; this port has no such accessor).
+priv fn method_of(pak_bytes: [u8], want_name: str) -> Option<u16> {
+    let at: u64 = 0
+    while at + 46 <= pak_bytes.len() {
+        if read_u32(pak_bytes, at) == 0x02014b50 {
+            let name_len = read_u16(pak_bytes, at + 28).to_u64()
+            let extra_len = read_u16(pak_bytes, at + 30).to_u64()
+            let comment_len = read_u16(pak_bytes, at + 32).to_u64()
+            let name: Option<str> =
+                try std.text.from_utf8_slice(pak_bytes[at + 46..at + 46 + name_len])
+            if name is .Some(found) && found == want_name {
+                return .Some(read_u16(pak_bytes, at + 10))
+            }
+            at += 46 + name_len + extra_len + comment_len
+        } else {
+            at += 1
+        }
+    }
+    .None
+}
+
+test "map entries counts skipped and budget parity" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let pak = "/pak-map-counted/x.pak"
+        let entries: Vec<(str, Vec<u8>)> = []
+        for i in 0..20 {
+            entries.push((
+                "Libs/Tables/t${i}.xml",
+                std.bytes.of_str("<x>${i}</x>"),
+            ))
+        }
+        write_pak(pak, entries)?
+        let (all, skipped) = map_entries_parallel(pak, { _ => true }, { name, _ =>
+            name.clone()
+        })
+        assert all.len() == 20 && skipped == 0
+        // Sequential (budget 1) and parallel agree.
+        let (one, skipped_one) = map_entries_parallel_budget(
+            pak,
+            { _ => true },
+            { name, _ => name.clone() },
+            1,
+        )
+        assert one == all
+        assert skipped_one == 0
+        // Unopenable pak is one skipped, not a clean empty.
+        let (none, skipped_missing) = map_entries_parallel(
+            "/pak-map-counted/missing.pak",
+            { _ => true },
+            { name, _ => name.clone() },
+        )
+        assert none.is_empty()
+        assert skipped_missing == 1
+    }
+}
+
+test "pack unpack round trip" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let src = "/pak/src"
+        write_text("${src}/Libs/Tables/item__x.xml", "<a/>")?
+        write_text("${src}/readme.txt", "hi")?
+        let pak = "/pak/out.pak"
+        pack_folder(src, pak, { _ => true })?
+        assert is_zip_like(pak)
+        assert entry_names(pak)? == ["Libs/Tables/item__x.xml", "readme.txt"]
+        let dest = "/pak/dest"
+        assert unpack_archive(pak, dest, { _ => true }, true)?
+        assert read_text("${dest}/readme.txt")? == "hi"
+        assert safe_join(dest, "../evil") is .None
+        // leading slash stripped into dest
+        assert safe_join(dest, "/abs") is .Some(_)
+    }
+}
+
+/// Symlinks inside a mod folder must not let
+/// collect/copy/delete/pack/unpack escape it, and a link
+/// loop must not hang the walk.
+test "symlinks never escape" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let outside = "/pak-symlinks/outside"
+        write_text("${outside}/secret.txt", "secret")?
+        let mod_dir = "/pak-symlinks/Mods/my_mod"
+        write_text("${mod_dir}/mod.manifest", "<kcd_mod/>")?
+        write_text("${mod_dir}/Data/real.txt", "real")?
+        std.sys.Fs.symlink("${outside}/secret.txt", "${mod_dir}/Data/link.txt")?
+        std.sys.Fs.symlink(outside, "${mod_dir}/Data/linkdir")?
+        std.sys.Fs.symlink(mod_dir, "${mod_dir}/Data/loop")?
+        std.sys.Fs.symlink("/pak-symlinks/missing", "${mod_dir}/Data/dangling")?
+
+        // collect: only real files, loop does not hang.
+        let files: Vec<str> = []
+        collect_files(mod_dir, mut files)
+        let names: Vec<str> = []
+        for file in files {
+            names.push(file_name_of(file))
+        }
+        assert names == ["real.txt", "mod.manifest"]
+
+        // copy: links skipped, outside content not pulled in.
+        let dest = "/pak-symlinks/copy"
+        copy_tree(mod_dir, dest)?
+        assert modforge_parse.util.path_exists("${dest}/Data/real.txt")
+        assert lstat_kind("${dest}/Data/link.txt") is .None
+        assert lstat_kind("${dest}/Data/linkdir") is .None
+
+        // copy into/through a symlinked dest is refused.
+        let link_dest = "/pak-symlinks/link-dest"
+        std.sys.Fs.symlink(outside, link_dest)?
+        let refused: Option<()> = try copy_tree(mod_dir, link_dest)
+        assert refused is .None
+        let dest2 = "/pak-symlinks/copy2"
+        std.sys.Fs.make_dir_all(dest2)?
+        std.sys.Fs.symlink(outside, "${dest2}/Data")?
+        let refused2: Option<()> = try copy_tree(mod_dir, dest2)
+        assert refused2 is .None
+        assert !modforge_parse.util.path_exists("${outside}/real.txt")
+
+        // pack: no secret in the pak.
+        let pak = "/pak-symlinks/out.pak"
+        pack_folder(mod_dir, pak, { _ => true })?
+        assert entry_names(pak)? == ["Data/real.txt", "mod.manifest"]
+
+        // unpack: a pre-existing symlinked dir in dest is
+        // not written through.
+        let unpack_dest = "/pak-symlinks/unpack"
+        std.sys.Fs.make_dir_all(unpack_dest)?
+        std.sys.Fs.symlink(outside, "${unpack_dest}/Data")?
+        assert unpack_archive(pak, unpack_dest, { _ => true }, true)?
+        assert !modforge_parse.util.path_exists("${outside}/real.txt")
+        assert modforge_parse.util.path_exists("${unpack_dest}/mod.manifest")
+
+        // delete: tree with links deletes links, outside
+        // intact; deleting a link itself unlinks only it.
+        delete_recursively(mod_dir)?
+        assert !modforge_parse.util.path_exists(mod_dir)
+        assert read_text("${outside}/secret.txt")? == "secret"
+        let lone = "/pak-symlinks/lone-link"
+        std.sys.Fs.symlink(outside, lone)?
+        delete_recursively(lone)?
+        assert modforge_parse.util.path_exists("${outside}/secret.txt")
+    }
+}
+
+test "safe join windows names" {
+    let base = "base"
+    let bad: [str; 21] = [
+        "CON", "con.txt", "NUL.pak", "PRN", "AUX/Data/x.txt", "COM0",
+        "com9.txt", "LPT0", "lpt1.txt", "CONIN$", "conout$.txt", "con .txt",
+        "Data/trailing.", "Data/trailing ", "Data./x.txt", "Data /x.txt",
+        "C:evil", "file:stream",
+        // Superscript reserved variants and the dotless-ı
+        // uppercase-to-I alias stay rejected.
+        "com\u{b9}.txt", "lpt\u{b3}", "con\u{131}n$",
+    ]
+    for name in bad {
+        assert safe_join(base, name) is .None
+    }
+    let good: [str; 6] = [
+        "console.txt", "com10.txt", "lpt.txt", "Data/x.pak", "a.b/c",
+        "con\u{17f}.txt",
+    ]
+    for name in good {
+        assert safe_join(base, name) is .Some(_)
+    }
+}
+
+test "write pak is deterministic" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let perk = std.bytes.of_str("<perk/>")
+        let repeated: Vec<u8> = []
+        for _ in 0..500 {
+            for byte in perk {
+                repeated.push(byte)
+            }
+        }
+        let voice: Vec<u8> = []
+        for i in 0..4096 {
+            voice.push((i % 256).to_u8())
+        }
+        let entries: Vec<(str, Vec<u8>)> = [
+            ("Libs/Tables/perk.xml", repeated),
+            ("audio/voice.ogg", voice.clone()),
+            ("Scripts/main.lua", std.bytes.of_str("print('hi')")),
+            ("empty.txt", []),
+        ]
+        let a = "/pak-determinism/a.pak"
+        let b = "/pak-determinism/b.pak"
+        let c = "/pak-determinism/c.pak"
+        write_pak(a, entries)?
+        // Shuffled input order and backslash separators:
+        // same bytes.
+        let shuffled: Vec<(str, Vec<u8>)> = [
+            entries[2].clone(),
+            ("audio\\voice.ogg", voice),
+            entries[3].clone(),
+            entries[0].clone(),
+        ]
+        write_pak(b, shuffled)?
+        write_pak(c, entries)?
+        let bytes_a = read_bytes(a)?
+        assert bytes_a == read_bytes(b)?
+        assert bytes_a == read_bytes(c)?
+    }
+}
+
+test "partial filtered read keeps good entries" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let entries: Vec<(str, Vec<u8>)> = [
+            ("a.txt", std.bytes.of_str("alpha")),
+            ("audio/voice.ogg", std.bytes.of_str("VOICEDATA-0123456789")),
+        ]
+        let pak = "/pak-partial/out.pak"
+        write_pak(pak, entries)?
+        let bytes = read_bytes(pak)?
+        let at = find_bytes(bytes, b"VOICEDATA") ?? 0
+        assert at > 0
+        bytes[at] ^= 0xff
+        write_bytes(pak, bytes)?
+        // Strict read fails whole-pak; partial keeps a.txt
+        // and names the corrupt entry.
+        let strict: Option<Vec<PakEntry>> =
+            try read_entries_filtered(pak, { _ => true })
+        assert strict is .None
+        let (kept, failures) =
+            read_entries_filtered_partial(pak, { _ => true }, { _ => .None })?
+        assert kept.len() == 1
+        assert kept[0].name == "a.txt"
+        assert failures.len() == 1
+        assert failures[0].0 == "audio/voice.ogg"
+    }
+}
+
+test "verify pak catches mismatch and corruption" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let entries: Vec<(str, Vec<u8>)> = [
+            ("a.txt", std.bytes.of_str("alpha")),
+            // Stored (uncompressed) so a flipped byte is a
+            // content change, not a decompression error.
+            ("audio/voice.ogg", std.bytes.of_str("VOICEDATA-0123456789")),
+        ]
+        let pak = "/pak-verify/out.pak"
+        write_pak(pak, entries)?
+        verify_pak(pak, entries)?
+
+        // Staged content differs from what is in the pak.
+        let altered: Vec<(str, Vec<u8>)> = [
+            ("a.txt", std.bytes.of_str("omega")),
+            entries[1].clone(),
+        ]
+        let mismatch: Option<()> = try verify_pak(pak, altered)
+        assert mismatch is .None
+        let missing: Option<()> = try verify_pak(pak, [entries[0].clone()])
+        assert missing is .None
+        let extra: Vec<(str, Vec<u8>)> = [
+            entries[0].clone(),
+            entries[1].clone(),
+            ("z.txt", std.bytes.of_str("z")),
+        ]
+        let extra_result: Option<()> = try verify_pak(pak, extra)
+        assert extra_result is .None
+
+        // Flip a byte inside the stored entry's payload.
+        let bytes = read_bytes(pak)?
+        let at = find_bytes(bytes, b"VOICEDATA") ?? 0
+        assert at > 0
+        bytes[at] ^= 0xff
+        let corrupt = "/pak-verify/corrupt.pak"
+        write_bytes(corrupt, bytes)?
+        let flipped: Option<()> = try verify_pak(corrupt, entries)
+        assert flipped is .None
+
+        // Truncated pak cannot verify.
+        let truncated = "/pak-verify/truncated.pak"
+        write_bytes(truncated, bytes[..bytes.len() / 2].to_vec())?
+        let truncated_result: Option<()> = try verify_pak(truncated, entries)
+        assert truncated_result is .None
+
+        // A failed write leaves the previous pak untouched.
+        let before = read_bytes(pak)?
+        let dup: Vec<(str, Vec<u8>)> = [
+            ("a.txt", std.bytes.of_str("1")),
+            ("A.TXT", std.bytes.of_str("2")),
+        ]
+        let dup_result: Option<()> = try write_pak(pak, dup)
+        assert dup_result is .None
+        assert read_bytes(pak)? == before
+    }
+}
+
+test "write pak verbatim files preserves names and stores ogg" {
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let dir = "/pak-verbatim"
+        let xml = "${dir}/item.xml"
+        let ogg = "${dir}/voice.ogg"
+        write_text(xml, "<x/>")?
+        write_text(ogg, "OggS")?
+        let pak = "${dir}/out.pak"
+        // Lowercase libs/tables stays lowercase (write_pak
+        // would canonicalize it to Libs/Tables); entries
+        // come out sorted.
+        write_pak_verbatim_files(pak, [
+            ("libs/tables/item__x.xml", xml.clone()),
+            ("Sounds/voice.ogg", ogg.clone()),
+        ])?
+        assert entry_names(pak)? == ["Sounds/voice.ogg", "libs/tables/item__x.xml"]
+        let pak_bytes = read_bytes(pak)?
+        assert method_of(pak_bytes, "Sounds/voice.ogg") == .Some(0)
+        assert method_of(pak_bytes, "libs/tables/item__x.xml") == .Some(8)
+        // Unsafe and case-duplicate names are still rejected.
+        let src = "${dir}/src.txt"
+        write_text(src, "s")?
+        let unsafe_result: Option<()> =
+            try write_pak_verbatim_files(pak, [("../evil.txt", src.clone())])
+        assert unsafe_result is .None
+        let dup_result: Option<()> = try write_pak_verbatim_files(pak, [
+            ("A.txt", src.clone()),
+            ("a.txt", src.clone()),
+        ])
+        assert dup_result is .None
+    }
+}
+
+test "large pack is byte identical across writes" {
+    // Above Rust's parallel threshold (8+ entries, 8+
+    // MiB): per-entry parallel deflate + raw_copy there
+    // must produce exactly the sequential writer's bytes,
+    // stored media included. This port has one writer;
+    // the pinned property is determinism at that scale
+    // plus read-back verification of every entry.
+    provide { modforge_parse.util.Statvfs, std.sys.MemFs, std.sys.Env.Test } {
+        let entries: Vec<(str, Vec<u8>)> = []
+        for i in 0..9 {
+            let data = std.bytes.Bytes.new()
+            let state: u64 = 0x12345678 + i
+            while data.len() < 1024 * 1024 {
+                state = (state * 1664525 + 1013904223) & 0xffffffff
+                data.push_str("<perk perk_id=\"p${state}\"/>")
+            }
+            entries.push(("Libs/Tables/perk_${i}.xml", data.into_vec()))
+        }
+        let line: Vec<u8> = []
+        for _ in 0..4096 {
+            line.push(7)
+        }
+        entries.push(("Sounds/line.ogg", line))
+        let dest = "/pak-parallel/parallel.pak"
+        write_pak(dest, entries)?
+        let actual = read_bytes(dest)?
+        let again = "/pak-parallel/again.pak"
+        write_pak(again, entries)?
+        assert actual == read_bytes(again)?
+        verify_pak(dest, entries)?
+        assert entry_names(dest)?.len() == 10
+    }
+}

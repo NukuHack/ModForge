@@ -1,0 +1,403 @@
+/// Pure-Blood Deflate64 decoder, written for the Blood
+/// port of ModForge's `archive` module: the 7z Deflate64
+/// coder (method ID `04 01 09`, no properties) carries a
+/// raw enhanced-deflate stream, which Rust named through
+/// `sevenz-rust2`'s method table but could not decode.
+/// Blood's `std.compress.deflate` is RFC 1951 only, so
+/// the format is decoded here directly.
+///
+/// Deflate64 is DEFLATE with three differences, and only
+/// three: the sliding window is 64 KiB instead of 32 KiB,
+/// length symbol 285 carries 16 extra bits (lengths
+/// 3..=65538, base 3) instead of meaning the fixed length
+/// 258, and distance symbols 30 and 31 are valid (bases
+/// 32769 and 49153, 14 extra bits each, reaching back
+/// 65536 bytes). Block shapes (stored / fixed Huffman /
+/// dynamic Huffman), the code-length alphabet, and every
+/// other length/distance table entry are RFC 1951's.
+/// Literal/length symbols 286 and 287 remain invalid.
+///
+/// Whole-input shape, like the rest of the archive port:
+/// the caller hands over the packed bytes and a hard
+/// output cap; decoding either returns the exact bytes
+/// or a typed refusal. Trailing bytes after the final
+/// block are ignored, matching `std`'s raw inflate (the
+/// 7z folder shape is exact anyway, and the folder's
+/// declared size and CRC are verified by the caller).
+namespace modforge_parse.archive.deflate64
+
+/// Why a Deflate64 stream was refused.
+@derive(Eq, Show)
+pub enum Deflate64Error {
+    /// Not a Deflate64 stream, or a block shape no
+    /// encoder writes (reserved block type, stored-block
+    /// length complement mismatch, over-subscribed
+    /// Huffman table, undefined Huffman code, invalid
+    /// literal/length symbol, distance reaching before
+    /// the start of the output, …). Message says which.
+    Malformed { message: str },
+    /// Input ends before the final block does.
+    Truncated { message: str },
+    /// Decoded output would exceed the caller's cap.
+    TooLarge { max_out: u64 },
+}
+
+pub fn Deflate64Error.display(e: Deflate64Error) -> str {
+    match e {
+        .Malformed { message } => message.clone(),
+        .Truncated { message } => message.clone(),
+        .TooLarge { max_out } =>
+            "deflate64 stream expands beyond the allowed size (${max_out} bytes)",
+    }
+}
+
+priv fn malformed(move message: str) -> Deflate64Error {
+    .Malformed { message }
+}
+
+priv fn truncated(move message: str) -> Deflate64Error {
+    .Truncated { message }
+}
+
+/// Length bases for symbols 257..=285. The last entry is
+/// the Deflate64 change: symbol 285 is base 3 with 16
+/// extra bits, not RFC 1951's fixed 258.
+priv const LENGTH_BASE: [u64; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27,
+    31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195,
+    227, 3,
+]
+priv const LENGTH_EXTRA: [u64; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3,
+    3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16,
+]
+
+/// Distance bases for symbols 0..=31. Symbols 30 and 31
+/// are the Deflate64 extension past RFC 1951's 32768.
+priv const DIST_BASE: [u64; 32] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97,
+    129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+    3073, 4097, 6145, 8193, 12289, 16385, 24577, 32769,
+    49153,
+]
+priv const DIST_EXTRA: [u64; 32] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7,
+    7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14,
+    14,
+]
+
+/// Code-length-code order in a dynamic block header.
+priv const CL_ORDER: [u64; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13,
+    2, 14, 1, 15,
+]
+
+/// Decode a whole raw Deflate64 stream from `data`,
+/// refusing output past `max_out`.
+pub fn decode(data: [u8], max_out: u64) -> Vec<u8> fails { Deflate64Error } {
+    if data.is_empty() {
+        fail truncated("deflate64 stream is truncated (empty input)")
+    }
+    let reader = BitReader { bytes: data.to_vec(), at: 0, bitbuf: 0, bitcnt: 0 }
+    let out: Vec<u8> = []
+    loop {
+        let is_final = reader.bits(1)? == 1
+        let btype = reader.bits(2)?
+        if btype == 0 {
+            decode_stored(mut reader, mut out, max_out)?
+        } else if btype == 1 {
+            let (lit, dist) = fixed_tables()?
+            decode_compressed(mut reader, lit, dist, mut out, max_out)?
+        } else if btype == 2 {
+            let (lit, dist) = dynamic_tables(mut reader)?
+            decode_compressed(mut reader, lit, dist, mut out, max_out)?
+        } else {
+            fail malformed("deflate64 block has reserved block type 3")
+        }
+        if is_final {
+            return out
+        }
+    }
+}
+
+/// Stored block: skip to a byte boundary, then LEN and
+/// its one's complement, then LEN literal bytes.
+priv fn decode_stored(
+    mut reader: BitReader,
+    mut out: Vec<u8>,
+    max_out: u64,
+) -> () fails { Deflate64Error } {
+    reader.align_byte()
+    let len = reader.bits(16)?
+    let nlen = reader.bits(16)?
+    if len != (nlen ^ 0xffff) {
+        fail malformed("deflate64 stored block length complement mismatch")
+    }
+    if out.len() + len > max_out {
+        fail .TooLarge { max_out }
+    }
+    for _ in 0..len {
+        out.push(reader.bits(8)?.to_u8())
+    }
+}
+
+/// One compressed block under the given Huffman tables,
+/// ending at the end-of-block symbol (256). Matches may
+/// reach back across block boundaries into everything
+/// decoded so far, up to the 64 KiB window the distance
+/// alphabet can name; a distance past the output start
+/// is malformed, never a read of invented history.
+priv fn decode_compressed(
+    mut reader: BitReader,
+    lit: Huff,
+    dist: Huff,
+    mut out: Vec<u8>,
+    max_out: u64,
+) -> () fails { Deflate64Error } {
+    while true {
+        let symbol = decode_symbol(mut reader, lit)?
+        if symbol < 256 {
+            if out.len() >= max_out {
+                fail .TooLarge { max_out }
+            }
+            out.push(symbol.to_u8())
+        } else if symbol == 256 {
+            return
+        } else if symbol <= 285 {
+            let at = symbol - 257
+            let length = LENGTH_BASE[at]
+                + reader.bits(LENGTH_EXTRA[at])?
+            let dist_symbol = decode_symbol(mut reader, dist)?
+            if dist_symbol > 31 {
+                fail malformed("deflate64 distance symbol ${dist_symbol} is invalid")
+            }
+            let distance = DIST_BASE[dist_symbol]
+                + reader.bits(DIST_EXTRA[dist_symbol])?
+            if distance > out.len() {
+                fail malformed("deflate64 match distance ${distance} reaches before the start of the output (${out.len()} bytes decoded)")
+            }
+            if out.len() + length > max_out {
+                fail .TooLarge { max_out }
+            }
+            // Byte-by-byte: overlapping matches repeat the
+            // last `distance` bytes, which is the format's
+            // run-length mechanism.
+            let start = out.len() - distance
+            for i in 0..length {
+                let byte = out[start + i]
+                out.push(byte)
+            }
+        } else {
+            fail malformed("deflate64 literal/length symbol ${symbol} is invalid")
+        }
+    }
+}
+
+/// RFC 1951 fixed Huffman tables. The distance table
+/// carries all 32 five-bit codes; in plain DEFLATE codes
+/// 30/31 are never valid data, in Deflate64 they are the
+/// 64 KiB window extension.
+priv fn fixed_tables() -> (Huff, Huff) fails { Deflate64Error } {
+    let lit_lengths: Vec<u64> = Vec.filled(288, 0)
+    for i in 0..144 {
+        lit_lengths[i] = 8
+    }
+    for i in 144..256 {
+        lit_lengths[i] = 9
+    }
+    for i in 256..280 {
+        lit_lengths[i] = 7
+    }
+    for i in 280..288 {
+        lit_lengths[i] = 8
+    }
+    let dist_lengths: Vec<u64> = Vec.filled(32, 5)
+    // Both tables are complete by construction, so the
+    // builds cannot refuse; `?` is shape, not a path.
+    let lit = build_huff(lit_lengths)?
+    let dist = build_huff(dist_lengths)?
+    (lit, dist)
+}
+
+/// Dynamic block header: HLIT/HDIST/HCLEN, the
+/// code-length code, then the literal/length and
+/// distance code lengths with 16/17/18 repeat codes.
+priv fn dynamic_tables(
+    mut reader: BitReader,
+) -> (Huff, Huff) fails { Deflate64Error } {
+    let hlit = reader.bits(5)? + 257
+    if hlit > 286 {
+        fail malformed("deflate64 dynamic block has ${hlit} literal/length codes, expected at most 286")
+    }
+    let hdist = reader.bits(5)? + 1
+    let hclen = reader.bits(4)? + 4
+    let cl_lengths: Vec<u64> = Vec.filled(19, 0)
+    for i in 0..hclen {
+        cl_lengths[CL_ORDER[i]] = reader.bits(3)?
+    }
+    let cl = build_huff(cl_lengths)?
+    let total = hlit + hdist
+    let lengths: Vec<u64> = Vec.filled(total, 0)
+    let at: u64 = 0
+    while at < total {
+        let symbol = decode_symbol(mut reader, cl)?
+        if symbol < 16 {
+            lengths[at] = symbol
+            at += 1
+        } else if symbol == 16 {
+            if at == 0 {
+                fail malformed("deflate64 code-length repeat has no previous length")
+            }
+            let repeat = 3 + reader.bits(2)?
+            if at + repeat > total {
+                fail malformed("deflate64 code-length repeat overruns the length table")
+            }
+            let prev = lengths[at - 1]
+            for _ in 0..repeat {
+                lengths[at] = prev
+                at += 1
+            }
+        } else if symbol == 17 {
+            let repeat = 3 + reader.bits(3)?
+            if at + repeat > total {
+                fail malformed("deflate64 code-length repeat overruns the length table")
+            }
+            at += repeat
+        } else if symbol == 18 {
+            let repeat = 11 + reader.bits(7)?
+            if at + repeat > total {
+                fail malformed("deflate64 code-length repeat overruns the length table")
+            }
+            at += repeat
+        } else {
+            fail malformed("deflate64 code-length symbol ${symbol} is invalid")
+        }
+    }
+    if lengths[256] == 0 {
+        fail malformed("deflate64 dynamic block has no end-of-block code")
+    }
+    let lit = build_huff(lengths[..hlit].to_vec())?
+    let dist = build_huff(lengths[hlit..].to_vec())?
+    (lit, dist)
+}
+
+// ---- Huffman ----
+
+/// Canonical Huffman decode table: per-length code
+/// counts plus symbols sorted by (length, symbol), the
+/// puff.c shape. Decoding walks bit by bit; these
+/// streams are folder payloads, not a hot path, and the
+/// simple walk keeps incomplete-table handling exact
+/// (an undefined code is a refusal, never a guess).
+priv struct Huff {
+    counts: Vec<u64> = [],
+    symbols: Vec<u64> = [],
+    max_len: u64 = 0,
+}
+
+priv fn build_huff(lengths: Vec<u64>) -> Huff fails { Deflate64Error } {
+    let counts: Vec<u64> = Vec.filled(16, 0)
+    let max_len: u64 = 0
+    for len in lengths {
+        if len > 15 {
+            fail malformed("deflate64 Huffman code length ${len} is invalid")
+        }
+        counts[len] += 1
+        if len > max_len {
+            max_len = len
+        }
+    }
+    // Kraft check: over-subscribed tables cannot be
+    // assigned canonical codes at all. Incomplete tables
+    // (a single distance code is the common case) are
+    // left to fail at decode time if an undefined code
+    // is actually read.
+    let left: i64 = 1
+    for len in 1..16 {
+        left = left * 2 - counts[len].to_i64()
+        if left < 0 {
+            fail malformed("deflate64 Huffman table is over-subscribed")
+        }
+    }
+    // Symbol offsets per length, then symbols in
+    // (length, symbol) order.
+    let offsets: Vec<u64> = Vec.filled(16, 0)
+    for len in 1..15 {
+        offsets[len + 1] = offsets[len] + counts[len]
+    }
+    let symbols: Vec<u64> = Vec.filled(lengths.len() - counts[0], 0)
+    for symbol in 0..lengths.len() {
+        let len = lengths[symbol]
+        if len != 0 {
+            symbols[offsets[len]] = symbol
+            offsets[len] += 1
+        }
+    }
+    Huff { counts, symbols, max_len }
+}
+
+priv fn decode_symbol(
+    mut reader: BitReader,
+    table: Huff,
+) -> u64 fails { Deflate64Error } {
+    let code: u64 = 0
+    let first: u64 = 0
+    let index: u64 = 0
+    for len in 1..table.max_len + 1 {
+        code = (code << 1) | reader.bits(1)?
+        let count = table.counts[len]
+        if code - first < count {
+            return table.symbols[index + (code - first)]
+        }
+        index += count
+        first = (first + count) << 1
+    }
+    fail malformed("deflate64 Huffman code is undefined")
+}
+
+// ---- bit reader ----
+
+/// LSB-first bit reader (DEFLATE packs Huffman codes
+/// most-significant-bit first within a least-significant
+/// -bit-first byte stream; `decode_symbol` accumulates
+/// accordingly, extra-bit fields read straight).
+priv struct BitReader {
+    bytes: Vec<u8>,
+    at: u64 = 0,
+    bitbuf: u64 = 0,
+    bitcnt: u64 = 0,
+}
+
+priv fn BitReader.bits(
+    mut reader: BitReader,
+    count: u64,
+) -> u64 fails { Deflate64Error } {
+    while reader.bitcnt < count {
+        if reader.at >= reader.bytes.len() {
+            fail truncated("deflate64 stream is truncated")
+        }
+        reader.bitbuf |= reader.bytes[reader.at].to_u64()
+            << reader.bitcnt
+        reader.at += 1
+        reader.bitcnt += 8
+    }
+    let value = if count == 0 {
+        0
+    } else {
+        reader.bitbuf & ((1 << count) - 1)
+    }
+    reader.bitbuf >>= count
+    reader.bitcnt -= count
+    value
+}
+
+/// Drop bits up to the next byte boundary (stored
+/// blocks). Buffered bits beyond the current byte were
+/// never read ahead: `bitcnt` is under 8 here only if
+/// the caller read fewer than a byte since the last
+/// alignment, which block headers guarantee (3 bits).
+priv fn BitReader.align_byte(mut reader: BitReader) {
+    let drop = reader.bitcnt % 8
+    reader.bitbuf >>= drop
+    reader.bitcnt -= drop
+}

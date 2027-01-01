@@ -1,0 +1,598 @@
+/// Parity tests for the Blood port of `cfg.rs`.
+/// Mirrors `crates/modforge-parse/src/cfg/tests.rs` in
+/// ModForge, same fixtures and assertions. Filesystem
+/// tests run against the pure cores instead
+/// (`CfgDocument.parse_bytes`/`render_bytes`,
+/// `plan_save_mod_config`): the bytes a save would
+/// write are asserted exactly; only the write itself
+/// and path casing resolution are untested here.
+namespace modforge_parse.cfg
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    std.text.into_bytes(s.clone()).into_vec()
+}
+
+priv fn text_of(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn assert_fixpoint(text: str) {
+    let rendered = CfgDocument.parse(text).render()
+    assert CfgDocument.parse(rendered).render() == rendered
+}
+
+test "system_cfg_is_readonly_by_name" {
+    for (path, want) in [
+        ("system.cfg", true),
+        ("C:/Games/KCD2/System.CFG", true),
+        ("user.cfg", false),
+        ("autoexec.cfg", false),
+        ("my_system.cfg", false),
+        ("system.cfg.bak", false),
+    ] {
+        assert is_system_cfg(path) == want
+    }
+}
+
+test "syntax_problems_are_conservative" {
+    // Valid: settings, binds, commands, comments, parked
+    // block, apostrophe, command with = in arguments.
+    let valid = "; note\nr_VSync=1 ; vsync\nbind f1 \"wh_cheat_money 100\"\necho don't\nwh_set a=b\n/* parked\nr_Old=1\n*/\nkey = --flag\n"
+    assert syntax_problems(valid).is_empty()
+    for (text, needle) in [
+        ("/* parked\nr_VSync=1\n", "unterminated"),
+        ("= 5\n", "invalid setting key"),
+        ("9lives=1\n", "invalid setting key"),
+        ("my-key=1\n", "invalid setting key"),
+        ("bind f1\n", "incomplete bind"),
+        ("bind\n", "incomplete bind"),
+        ("name = \"unterminated\n", "unmatched double quote"),
+    ] {
+        let problems = syntax_problems(text)
+        let found = false
+        for problem in problems {
+            if problem.contains(needle) {
+                found = true
+            }
+        }
+        assert found
+    }
+    assert ini_syntax_problems("[video]\nwidth = 1920\nmy key.x-1 = v\n").is_empty()
+    assert ini_syntax_problems("[video\nwidth=1\n").len() == 1
+    assert ini_syntax_problems("= v\n").len() == 1
+}
+
+test "value_starting_with_dashes_survives_rerender" {
+    // Fuzz-nightly 2026-12-17: `key=\r--x ; note` rendered
+    // `key=--x ; note`, which re-parsed with the value eaten
+    // as a comment. A leading -- after `=` is the value.
+    let doc = CfgDocument.parse("key=\r--x ; note\n")
+    let rendered = doc.render()
+    assert CfgDocument.parse(rendered).render() == rendered
+    assert rendered.contains("--x")
+    assert_fixpoint("key=val;--note\n")
+    // Fuzz-nightly 2026-12-23 (seed 51308128619185248): a
+    // `\r` before a leading quote hid the quote boundary,
+    // so the `;` inside the quotes split differently on
+    // each render. `\r` is whitespace in split_comment.
+    assert_fixpoint("a=\r'x ; c' d;e\n")
+    // Fuzz-nightly 2026-12-24 (seed 51567077614029903):
+    // `x=a;--` rendered `x=a -- `, which re-parsed as an
+    // empty dashes comment and vanished. A bare marker
+    // after `;` is an empty comment, like `x=a;` itself.
+    for text in ["x=a;--\n", "x=a;//\n", "x=a; --\n"] {
+        assert_fixpoint(text)
+    }
+    // Fuzz-nightly 2026-12-29 (seed 52508846077326822): an
+    // empty value with a `;--note` comment rendered
+    // `a= -- note`, which re-parsed with `-- note` as the
+    // value. The comment stays behind `;` when there is no
+    // value for it to trail. (An empty bind command is not
+    // a typed bind at all; it stays a raw line verbatim.)
+    let rendered = CfgDocument.parse("a=;--note\n").render()
+    assert CfgDocument.parse(rendered).render() == rendered
+    assert rendered.contains("-- note")
+    // cargo-fuzz 2026-12-31: `--note` behind `#`/`//` (not
+    // just `;`) rendered behind `;` verbatim, then
+    // re-parsed as a dashes comment. Same normalization
+    // for every non-dashes marker, bare `--` included.
+    for text in [
+        "x=a #--note\n",
+        "x=a //--note\n",
+        "x=a #--\n",
+        "x=a //--\n",
+        "x=a #--#3#c\n",
+    ] {
+        assert_fixpoint(text)
+    }
+}
+
+test "leading_marker_value_is_spacing_independent" {
+    // `key = --flag` used to eat the value as a comment
+    // while `key=--flag` kept it: position (first token
+    // after `=`), not spacing, decides.
+    for text in [
+        "key = --flag\n",
+        "key=--flag\n",
+        "key =\t--flag ; note\n",
+        "key = //server/path\n",
+    ] {
+        let cfg = parse_config(text)
+        match cfg.get("key") {
+            .Some(value) => assert value.starts_with("--") || value.starts_with("//"),
+            .None => assert false,
+        }
+        assert_fixpoint(text)
+    }
+    assert parse_config("key = --flag ; note\n").get("key") == .Some("--flag")
+    // A marker after value content is still a comment, and
+    // the document keeps it as the comment (not duplicated).
+    assert CfgDocument.parse("key = --flag ; note\n").render()
+        == "key=--flag ; note\n"
+    let doc = CfgDocument.parse("key = val -- note\n")
+    assert doc.get("key") == .Some("val")
+    assert doc.render() == "key=val -- note\n"
+    // Bind command is a value position too.
+    assert CfgDocument.parse("bind f1 --flag ; note\n").render()
+        == "bind f1 --flag ; note\n"
+    assert CfgDocument.parse("bind f1 cmd -- note\n").render()
+        == "bind f1 cmd -- note\n"
+}
+
+test "apostrophe_does_not_swallow_comment" {
+    // Only paired quotes protect markers: `don't` and an
+    // unmatched quote are literal, `'a;b'` is quoted.
+    let cfg = parse_config(
+        "key = don't ; note\nother = 'a;b' ; note\nthird = \"open ; note\n",
+    )
+    assert cfg.get("key") == .Some("don't")
+    assert cfg.get("other") == .Some("'a;b'")
+    assert cfg.get("third") == .Some("\"open")
+    assert CfgDocument.parse("key = don't ; note\n").render()
+        == "key=don't ; note\n"
+    assert CfgDocument.parse("key = 'a;b' ; note\n").render()
+        == "key='a;b' ; note\n"
+}
+
+test "bom_and_non_utf8_and_case_variant_merge" {
+    let cfg = parse_config("\u{feff}foo = 1\nbar = 2\n")
+    assert cfg.get("foo") == .Some("1")
+    let doc = CfgDocument.parse("\u{feff}foo = 1\n")
+    assert doc.get("foo") == .Some("1")
+    assert doc.render() == "foo=1\n"
+
+    // Legacy-codepage byte in a comment: settings survive.
+    let legacy: Vec<u8> = [59, 32, 99, 97, 102, 0xe9, 10]
+    legacy.append_copy(bytes_of("foo = 1\n"))
+    assert parse_config_bytes(legacy).get("foo") == .Some("1")
+    assert CfgDocument.parse_bytes(legacy).get("foo") == .Some("1")
+    // autoexec/user case variants merge into one cvar.
+    let game = merge_configs(
+        parse_config("Foo = 1\nbar = 1\n"),
+        parse_config("foo = 2\n"),
+    )
+    assert game.len() == 2
+    assert game.get("foo") == .Some("2")
+}
+
+test "unedited_save_is_byte_exact_edited_save_patches_touched_lines" {
+    // BOM + CRLF + spacing + no trailing newline.
+    let original = "\u{feff}foo = 1 ; note\r\nbind  f1   cmd\r\n; tail"
+    let doc = CfgDocument.parse_bytes(bytes_of(original))
+    assert doc.is_unedited()
+    assert doc.lossy_warnings().is_empty()
+    assert doc.render_bytes()? == bytes_of(original)
+    // Edited: only the touched line is rewritten; BOM,
+    // CRLF, spacing and the no-trailing-newline tail are
+    // byte-preserved.
+    doc.set("foo", "2", .None)
+    assert !doc.is_unedited()
+    assert doc.render_bytes()?
+        == bytes_of("\u{feff}foo=2 ; note\r\nbind  f1   cmd\r\n; tail")
+    // Non-UTF8: unedited byte-exact; an edit elsewhere
+    // byte-patches (legacy bytes untouched); an edit
+    // touching the non-UTF8 line itself is refused.
+    let legacy: Vec<u8> = [59, 32, 99, 97, 102, 0xe9, 10]
+    legacy.append_copy(bytes_of("foo = 1\n"))
+    let doc = CfgDocument.parse_bytes(legacy)
+    let warned = false
+    for warning in doc.lossy_warnings() {
+        if warning.contains("not UTF-8") {
+            warned = true
+            // Exact Rust text, space runs included.
+            assert warning
+                == "file is not UTF-8: untouched lines byte-patch exactly; an edit                  touching a line with non-UTF8 bytes is refused instead of                  mangling it"
+        }
+    }
+    assert warned
+    assert doc.render_bytes()? == legacy
+    doc.set("foo", "2", .None)
+    let patched: Vec<u8> = [59, 32, 99, 97, 102, 0xe9, 10]
+    patched.append_copy(bytes_of("foo=2\n"))
+    assert doc.render_bytes()? == patched
+    let doc = CfgDocument.parse_bytes(patched)
+    doc.lines[0] = .Raw("; cafe")
+    let result: Result<Vec<u8>, CfgError> = try doc.render_bytes()
+    match result {
+        .Err(.Message { text }) => {
+            assert text.contains("non-UTF8") && text.contains("line 1")
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "parse_and_save" {
+    let cfg = parse_config(
+        "; comment\n# hash\n// slashes\nfoo = bar ; inline\nbad-line = 1\n123 = x\nfoo = baz // trailing\nurl = http://example.com\n",
+    )
+    assert cfg.get("url") == .Some("http://example.com")
+    assert cfg.get("foo") == .Some("baz")
+    assert cfg.len() == 2
+    let config = Config.new()
+    config.insert("foo", "new")
+    let plan = plan_save_mod_config(
+        .Some(bytes_of("; keep me\nfoo = old\n")),
+        "mymod",
+        config,
+    )?
+    match plan {
+        .Write { bytes } => {
+            let text = text_of(bytes)
+            assert text.contains("; keep me\nfoo=new")
+            // Patching an existing file does not inject the
+            // generated header into the user's own file.
+            assert !text.contains("Generated by ModForge")
+            // Clearing settings keeps the comment, drops foo.
+            let cleared = plan_save_mod_config(
+                .Some(bytes.clone()),
+                "mymod",
+                Config.new(),
+            )?
+            match cleared {
+                .Write { bytes } => assert !text_of(bytes).contains("foo="),
+                .NoWrite => assert false,
+            }
+        },
+        .NoWrite => assert false,
+    }
+}
+
+test "save_without_existing_cfg_and_empty_config_creates_nothing" {
+    // A mod that never had a mod.cfg must not gain a
+    // header-only one from a manifest save/export syncing
+    // its (empty) config.
+    let plan = plan_save_mod_config(.None, "mymod", Config.new())?
+    assert plan is .NoWrite
+}
+
+test "new_cfg_carries_settings_without_generated_header" {
+    // Real settings for a mod without a mod.cfg (merged /
+    // new mod) still create the file — silently dropping
+    // them would lose config — but with the settings alone,
+    // not the ~200-byte generated header. The header is
+    // written only when an existing file is cleared.
+    let config = Config.new()
+    config.insert("foo", "bar")
+    let plan = plan_save_mod_config(.None, "mymod", config)?
+    match plan {
+        .Write { bytes } => {
+            assert text_of(bytes) == "foo=bar\n"
+            // Clearing that existing file leaves the header marker.
+            let cleared = plan_save_mod_config(
+                .Some(bytes.clone()),
+                "mymod",
+                Config.new(),
+            )?
+            match cleared {
+                .Write { bytes } => {
+                    let text = text_of(bytes)
+                    assert text.contains("Generated by ModForge")
+                    assert !text.contains("foo=")
+                },
+                .NoWrite => assert false,
+            }
+        },
+        .NoWrite => assert false,
+    }
+}
+
+test "save_preserves_binds_raw_and_comments" {
+    let original = "; header comment\nbind f1 wh_cheat_money 1000 ; cheat\nfoo = old ; inline\n/* parked\nbar = 1\n*/\n;baz = 2\nconsole_command arg\nfoo = older\n"
+    // Unedited save: byte-identical.
+    let loaded = parse_config(original)
+    let plan = plan_save_mod_config(.Some(bytes_of(original)), "mymod", loaded)?
+    assert plan is .NoWrite
+    // Edited save: setting patched in place, everything
+    // the model does not represent survives.
+    let config = parse_config(original)
+    config.insert("foo", "new")
+    config.insert("added", "1")
+    let plan = plan_save_mod_config(.Some(bytes_of(original)), "mymod", config)?
+    match plan {
+        .Write { bytes } => {
+            let text = text_of(bytes)
+            for kept in [
+                "; header comment",
+                "bind f1 wh_cheat_money 1000",
+                "/* parked",
+                "bar = 1",
+                ";baz = 2",
+                "console_command arg",
+                // Untouched duplicate keeps its exact spacing
+                // (edited-line preservation, not canonicalized).
+                "foo = old ; inline",
+                "foo=new",
+                "added=1",
+            ] {
+                assert text.contains(kept)
+            }
+            // Clearing settings keeps binds/comments.
+            let cleared = plan_save_mod_config(
+                .Some(bytes.clone()),
+                "mymod",
+                Config.new(),
+            )?
+            match cleared {
+                .Write { bytes } => {
+                    let text = text_of(bytes)
+                    assert !text.contains("foo=") && !text.contains("foo =")
+                    assert text.contains("bind f1")
+                },
+                .NoWrite => assert false,
+            }
+        },
+        .NoWrite => assert false,
+    }
+    // Non-UTF8 is refused, not overwritten.
+    let config = Config.new()
+    config.insert("foo", "new")
+    let result: Result<SaveModConfigPlan, CfgError> =
+        try plan_save_mod_config(.Some([0xe9u8, 10u8]), "mymod", config)
+    assert result.is_err()
+}
+
+test "invalid_comment_markers_parse_warn_and_rewrite_as_semicolon" {
+    // Game log 2026-12-24: `//` lines are "invalid
+    // configuration line" errors; `#` is the same class.
+    // Both parse as comments, warn once per kind, and
+    // render/save as `;`.
+    let text = "// header\n# old style\n; fine\nr_VSync=1 // vsync\nr_Foo=2 # foo\nbind f1 cmd // bind note\n//r_Old=3\n"
+    let doc = CfgDocument.parse(text)
+    assert doc.get("r_VSync") == .Some("1")
+    assert doc.get("r_Foo") == .Some("2")
+    assert doc.get("r_Old") == .None
+    let rendered = doc.render()
+    assert rendered
+        == "; header\n; old style\n; fine\nr_VSync=1 ; vsync\nr_Foo=2 ; foo\nbind f1 cmd ; bind note\n;r_Old=3\n"
+    // Render is a fixpoint.
+    assert CfgDocument.parse(rendered).render() == rendered
+    // One warning per kind, not per line.
+    let warnings = invalid_comment_warnings(text)
+    assert warnings.len() == 2
+    assert warnings[0].contains("'//'")
+    assert warnings[1].contains("'#'")
+    for warning in warnings {
+        assert warning.contains("undefined behaviour")
+    }
+    // The editor surface carries the same warnings.
+    let carried = false
+    for warning in doc.lossy_warnings() {
+        if warning.contains("'//' comments are not valid") {
+            carried = true
+        }
+    }
+    assert carried
+    // Valid-only comments warn about nothing.
+    assert invalid_comment_warnings("; a\nkey=1 ; b\nkey2=2 -- c\n").is_empty()
+}
+
+test "invalid_markers_convert_on_unedited_save_valid_stays_byte_exact" {
+    // Unedited save: markers convert surgically, spacing /
+    // CRLF / BOM otherwise byte-for-byte.
+    let doc = CfgDocument.parse_bytes(
+        bytes_of("\u{feff}// header\r\nkey = 1 // note\r\n# tail\r\n"),
+    )
+    assert doc.render_bytes()?
+        == bytes_of("\u{feff}; header\r\nkey = 1 ; note\r\n; tail\r\n")
+    // Only valid `;` comments: byte-exact, untouched.
+    let valid = "; header\r\nkey = 1 ; note\r\n"
+    let doc = CfgDocument.parse_bytes(bytes_of(valid))
+    assert text_of(doc.render_bytes()?) == valid
+    // save_mod_config with matching settings still converts.
+    let existing = "// hi\nr_VSync=1 # on\n"
+    let config = parse_config(existing)
+    let plan = plan_save_mod_config(.Some(bytes_of(existing)), "mymod", config)?
+    match plan {
+        .Write { bytes } => assert text_of(bytes) == "; hi\nr_VSync=1 ; on\n",
+        .NoWrite => assert false,
+    }
+}
+
+test "marker_lookalikes_in_values_are_not_comments" {
+    // Leading markers after `=` are values, quoted markers
+    // are text, `;//` is a valid comment whose text starts
+    // with slashes, block comments are left alone.
+    for text in [
+        "key = //server/path\n",
+        "key = #fff\n",
+        "key = 'a // b' ; note\n",
+        "key=1 ; // slashes are the comment text\n",
+        "/* parked\n// not a cfg comment\n*/\nkey=1\n",
+    ] {
+        assert invalid_comment_warnings(text).is_empty()
+        assert rewrite_invalid_comment_markers(text) == text
+        assert_fixpoint(text)
+    }
+    assert parse_config("key = #fff\n").get("key") == .Some("#fff")
+    // Trailing `#` after value content is a comment, like `//`.
+    assert parse_config("key = val # note\n").get("key") == .Some("val")
+}
+
+test "edited_save_preserves_untouched_spacing_markers_and_endings" {
+    // Mixed spacing/markers/endings; edit one setting,
+    // delete one, append one.
+    let original = "; head  \r\nfoo   =   1 ; keep\nbar=2 -- dashes\r\n// invalid\nbaz = 3"
+    let doc = CfgDocument.parse_bytes(bytes_of(original))
+    doc.set("bar", "20", .None)
+    doc.remove("baz")
+    doc.set("added", "1", .None)
+    assert doc.render_bytes()?
+        == bytes_of(
+            // foo line byte-identical, bar rewritten with its
+            // CRLF, invalid marker converted surgically, baz
+            // gone, appended line takes the dominant ending
+            // and no trailing newline is invented.
+            "; head  \r\nfoo   =   1 ; keep\nbar=20 -- dashes\r\n; invalid\nadded=1",
+        )
+    // Scattered duplicate resolution: untouched lines
+    // between the duplicates keep their spacing.
+    let doc = CfgDocument.parse_bytes(bytes_of("foo = 1\nkeep   =   x\nfoo = 2\n"))
+    doc.remove_earlier_duplicates()
+    assert text_of(doc.render_bytes()?) == "keep   =   x\nfoo = 2\n"
+    // save_mod_config patches only the synced lines.
+    let config = Config.new()
+    config.insert("foo", "new")
+    config.insert("added", "1")
+    let plan = plan_save_mod_config(
+        .Some(bytes_of("; keep  me\r\nfoo   =   old\r\nbind  f1  cmd\r\n")),
+        "mymod",
+        config,
+    )?
+    match plan {
+        .Write { bytes } => assert bytes
+            == bytes_of("; keep  me\r\nfoo=new\r\nbind  f1  cmd\r\nadded=1\r\n"),
+        .NoWrite => assert false,
+    }
+}
+
+test "render_fixpoint_over_generated_documents" {
+    // Deterministic pseudo-random documents assembled
+    // from cfg-significant pieces: the render fixpoint
+    // and byte-render stability the fuzz seeds pinned
+    // individually must hold for all of them.
+    let pieces = [
+        "key", "r_VSync", "=", "val", "1", ";", "//", "#", "--", "'", "\"",
+        " ", "\t", "\r", "bind", "f1", "/*", "*/", "a", "\n", "don't",
+        "--flag", ";note", "http://x", "empty", ";;", "(", ")", "[",
+    ]
+    let state: u64 = 51567077614029903 % 2147483648
+    for _round in 0..400 {
+        let text = ""
+        for _piece in 0..40 {
+            state = (state * 1103515245 + 12345) % 2147483648
+            text.push(pieces[(state / 65536) % pieces.len()])
+        }
+        let rendered = CfgDocument.parse(text).render()
+        assert CfgDocument.parse(rendered).render() == rendered
+        let bytes = CfgDocument.parse(text).render_bytes()?
+        assert CfgDocument.parse_bytes(bytes).render_bytes()? == bytes
+    }
+}
+
+test "filesystem load and save wrappers" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        // Missing file / blank game dir load empty.
+        assert load_config_file("/nope/mod.cfg").is_empty()
+        assert load_game_config("  ").is_empty()
+        assert load_mod_config("/nope").is_empty()
+        // Lossy load: legacy-codepage byte in a comment,
+        // settings survive.
+        std.sys.Fs.make_dir_all("/game")?
+        std.sys.Fs.write("/game/mod.cfg", b"; caf\xe9\nfoo = 1\n")?
+        assert load_config_file("/game/mod.cfg").get("foo") == .Some("1")
+        // autoexec/user case variants merge into one cvar.
+        std.sys.Fs.write("/game/autoexec.cfg", std.bytes.of_str("Foo = 1\nbar = 1\n"))?
+        std.sys.Fs.write("/game/user.cfg", std.bytes.of_str("foo = 2\n"))?
+        let game = load_game_config("/game")
+        assert game.len() == 2
+        assert game.get("foo") == .Some("2")
+        // Save patches in place, no header injected.
+        std.sys.Fs.make_dir_all("/mod")?
+        std.sys.Fs.write("/mod/mod.cfg", std.bytes.of_str("; keep me\nfoo = old\n"))?
+        let cfg = Config.new()
+        cfg.insert("foo", "new")
+        save_mod_config("/mod", "mymod", cfg)?
+        let text = std.sys.Fs.read_text("/mod/mod.cfg")?
+        assert text.contains("; keep me\nfoo=new")
+        assert !text.contains("Generated by ModForge")
+        // Clearing removes the setting; the user's
+        // comment stays (no header needed as marker).
+        save_mod_config("/mod", "mymod", Config.new())?
+        let cleared = std.sys.Fs.read_text("/mod/mod.cfg")?
+        assert cleared.contains("; keep me")
+        assert !cleared.contains("foo=")
+    }
+}
+
+test "save without existing cfg creates nothing on disk" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/empty-mod")?
+        save_mod_config("/empty-mod", "mymod", Config.new())?
+        let stat: Option<std.sys.Stat> =
+            try std.sys.Fs.lstat("/empty-mod/mod.cfg")
+        assert stat.is_none()
+        // Nor the folder, when it does not exist yet.
+        save_mod_config("/empty-mod/new_mod", "mymod", Config.new())?
+        let folder: Option<std.sys.Stat> =
+            try std.sys.Fs.lstat("/empty-mod/new_mod")
+        assert folder.is_none()
+        // Real settings create folder + file, settings
+        // alone, no generated header.
+        let cfg = Config.new()
+        cfg.insert("foo", "bar")
+        save_mod_config("/empty-mod/new_mod", "mymod", cfg)?
+        assert std.sys.Fs.read_text("/empty-mod/new_mod/mod.cfg")?
+            == "foo=bar\n"
+    }
+}
+
+test "save preserves binds and case variant name" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/preserve")?
+        let original = "; header comment\nbind f1 wh_cheat_money 1000 ; cheat\nfoo = old ; inline\n/* parked\nbar = 1\n*/\n;baz = 2\nconsole_command arg\nfoo = older\n"
+        std.sys.Fs.write("/preserve/Mod.CFG", std.bytes.of_str(original))?
+        // Unedited save: byte-identical, casing kept, no
+        // second mod.cfg invented beside it.
+        let loaded = load_mod_config("/preserve")
+        save_mod_config("/preserve", "mymod", loaded)?
+        assert std.sys.Fs.read_text("/preserve/Mod.CFG")? == original
+        let lower: Option<std.sys.Stat> =
+            try std.sys.Fs.lstat("/preserve/mod.cfg")
+        assert lower.is_none()
+        // Edited save patches in place; binds/raw survive.
+        let cfg = loaded.clone()
+        cfg.insert("foo", "new")
+        cfg.insert("added", "1")
+        save_mod_config("/preserve", "mymod", cfg)?
+        let text = std.sys.Fs.read_text("/preserve/Mod.CFG")?
+        for kept in [
+            "; header comment",
+            "bind f1 wh_cheat_money 1000",
+            "/* parked",
+            "bar = 1",
+            ";baz = 2",
+            "console_command arg",
+            "foo = old ; inline",
+            "foo=new",
+            "added=1",
+        ] {
+            assert text.contains(kept)
+        }
+        // Non-UTF8 is refused, not overwritten.
+        std.sys.Fs.write("/preserve/Mod.CFG", b"\xe9\n")?
+        let refused: Option<()> =
+            try save_mod_config("/preserve", "mymod", cfg)
+        assert refused.is_none()
+        assert std.sys.Fs.read("/preserve/Mod.CFG")? == b"\xe9\n"
+        // Validation happens before disk: blank mod id
+        // and newline keys fail even with no file.
+        let blank: Option<()> =
+            try save_mod_config("/preserve", " ", cfg)
+        assert blank.is_none()
+        let bad = Config.new()
+        bad.insert("a\nb", "1")
+        let bad_key: Option<()> =
+            try save_mod_config("/preserve", "mymod", bad)
+        assert bad_key.is_none()
+    }
+}

@@ -1,0 +1,171 @@
+/// Parity tests for the Blood port of `paths.rs`.
+/// Pure cases mirror the `paths` tests in
+/// `crates/modforge-core/src/paths/tests.rs` (where the
+/// Rust tests for this module live); filesystem cases
+/// run on `MemFs` instead of a temp dir.
+namespace modforge_parse.paths
+
+test "stage paths are only data stage" {
+    assert is_stage_inner("_stage/Tables/Libs/Tables/x.xml")
+    assert is_stage_inner("_STAGE/x.pak")
+    assert !is_stage_inner("Scripts/_stage/x.lua")
+    assert !is_stage_inner("_stage2/x.lua")
+    assert !is_stage_inner("x_stage.pak")
+    assert is_stage_rel("Data/_stage/Tables/x.xml")
+    assert is_stage_rel("data/_STAGE/x.pak")
+    assert !is_stage_rel("Data/Scripts/_stage/x.lua")
+    assert !is_stage_rel("Data/x_stage.pak")
+    assert !is_stage_rel("Localization/_stage/x.xml")
+    assert !is_stage_rel("_stage/x.xml")
+}
+
+test "canonical casing" {
+    assert canonical_inner_path("libs/tables/rpg/perk.xml")
+        == "Libs/Tables/rpg/perk.xml"
+    assert canonical_inner_path("LIBS\\UI\\textures\\ICONS\\Perks\\a.dds")
+        == "Libs/UI/Textures/Icons/Perks/a.dds"
+    assert canonical_inner_path("scripts/mods/my_mod.lua")
+        == "Scripts/Mods/my_mod.lua"
+    assert canonical_inner_path("localization/english/dialog/line.ogg")
+        == "Localization/English/Dialog/line.ogg"
+    // Unknown segments and the file name stay verbatim.
+    assert canonical_inner_path("Objects/MyThing/Custom.XML")
+        == "Objects/MyThing/Custom.XML"
+    assert canonical_inner_path("readme.txt") == "readme.txt"
+    // Context-free segments are not canonicalized.
+    assert canonical_inner_path("tables/items.tbl") == "tables/items.tbl"
+    assert canonical_pak_stem("tables") == .Some("Tables")
+    assert canonical_pak_stem("TABLES") == .Some("Tables")
+    assert canonical_pak_stem("ipl_gamedata") == .Some("IPL_GameData")
+    assert canonical_pak_stem("data") == .Some("data")
+    assert canonical_pak_stem("my_mod") == .None
+}
+
+test "canonical path cross platform edges" {
+    // Windows reserved names, long segments and
+    // non-ASCII (NFC/NFD) file names pass through
+    // verbatim: canonicalization only respells known
+    // directory segments, it never renames user files.
+    assert canonical_inner_path("libs/tables/CON.xml")
+        == "Libs/Tables/CON.xml"
+    assert canonical_inner_path("Objects/NUL.dds") == "Objects/NUL.dds"
+    let long = std.text.repeat("a", 200)
+    assert canonical_inner_path("libs/tables/${long}.xml")
+        == "Libs/Tables/${long}.xml"
+    // NFC and NFD spellings stay distinct and untouched.
+    let nfc = "Libs/Tables/caf\u{e9}.xml"
+    let nfd = "Libs/Tables/cafe\u{301}.xml"
+    assert canonical_inner_path(nfc) == nfc
+    assert canonical_inner_path(nfd) == nfd
+    assert canonical_inner_path(nfc) != canonical_inner_path(nfd)
+    // Backslash separators normalize; mixed case known
+    // segments canonicalize regardless of parent case.
+    assert canonical_inner_path("LiBs\\TaBlEs\\rpg\\perk.xml")
+        == "Libs/Tables/rpg/perk.xml"
+}
+
+test "canonical path single pass edges" {
+    // Empty segments and trailing separators keep their
+    // shape; only directory segments canonicalize.
+    assert canonical_inner_path("") == ""
+    assert canonical_inner_path("libs/tables/") == "Libs/Tables/"
+    assert canonical_inner_path("libs//tables/x.xml")
+        == "Libs//tables/x.xml"
+    assert canonical_inner_path("/libs/tables/x.xml")
+        == "/Libs/Tables/x.xml"
+    // Language identity under Localization, any spelling
+    // (Dialog only canonicalizes under the pak-stem
+    // spelling, so `en/dialog` keeps its lowercase dialog).
+    assert canonical_inner_path("localization/en/dialog/line.ogg")
+        == "Localization/English/dialog/line.ogg"
+    assert canonical_inner_path("Localization/ENGLISH_XML/DIALOG/line.ogg")
+        == "Localization/English_xml/Dialog/line.ogg"
+    // Non-ASCII parent identity is full Unicode
+    // lowercasing, not ASCII folding: KELVIN SIGN
+    // lowercases to `k`, so this is the Turkish folder
+    // and Dialog canonicalizes.
+    assert canonical_inner_path("localization/tur\u{212a}ish/dialog/line.ogg")
+        == "Localization/Turkish/Dialog/line.ogg"
+}
+
+test "child dirs ci canonical first" {
+    provide { std.sys.MemFs } {
+        for name in ["Data", "data", "DATA", "Other"] {
+            std.sys.Fs.make_dir_all("/mod/${name}")?
+        }
+        let folder = std.path.OsPath.from_str("/mod")
+        let dirs = child_dirs_ci(folder, "Data")
+        assert dirs.len() == 3
+        assert dirs[0].to_str_lossy() == "/mod/Data"
+        for dir in dirs {
+            let leaf = dir.file_name() ?? []
+            let leaf_text = std.text.from_utf8_lossy(leaf)
+            assert std.text.eq_ignore_ascii_case(leaf_text, "Data")
+        }
+        assert child_dirs_ci(folder, "Localization").is_empty()
+        assert has_child_dir_ci(folder, "data")
+        assert !has_child_dir_ci(folder, "Localization")
+        // A symlink to a folder counts as a child dir
+        // (Rust `is_dir` follows links); a plain file
+        // with a matching name does not.
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.Fs.symlink("/elsewhere", "/mod/LinkData")?
+        assert has_child_dir_ci(folder, "linkdata")
+        std.sys.write_text("/mod/PlainData", "x")?
+        assert !has_child_dir_ci(folder, "plaindata")
+    }
+}
+
+test "existing child ci finds lowercase dirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/Mods/my_mod/data")?
+        std.sys.Fs.make_dir_all("/Mods/my_mod/localization")?
+        let mod_folder = std.path.OsPath.from_str("/Mods/my_mod")
+        assert existing_child_ci(mod_folder, "Data").to_str_lossy()
+            == "/Mods/my_mod/data"
+        assert existing_child_ci(mod_folder, "Localization").to_str_lossy()
+            == "/Mods/my_mod/localization"
+        // Nothing on disk yet: canonical spelling.
+        assert existing_child_ci(mod_folder, "Scripts").to_str_lossy()
+            == "/Mods/my_mod/Scripts"
+        // Exact spelling present wins over variants.
+        std.sys.Fs.make_dir_all("/Mods/my_mod/Data")?
+        assert existing_child_ci(mod_folder, "Data").to_str_lossy()
+            == "/Mods/my_mod/Data"
+    }
+}
+
+test "existing child ci non utf8 child" {
+    // Real filesystem: MemFs stores names as `str`, so
+    // it cannot hold a non-UTF-8 child at all.
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("paths-nonutf8")?
+        defer dir.close_quiet()
+        let parent = std.path.OsPath.from_str(dir.path())
+        // A child whose name is not UTF-8: Rust compared
+        // the lossy spelling, so U+FFFD finds it and the
+        // returned path keeps the raw bytes.
+        let raw: Vec<u8> = []
+        let parent_bytes: [u8] = dir.path()
+        for b in parent_bytes {
+            raw.push(b)
+        }
+        raw.push('/')
+        raw.push(255)
+        std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_bytes(raw), 493)?
+        let found = existing_child_ci(parent, "\u{fffd}")
+        assert found.eq_bytes(raw)
+    }
+}
+
+test "home dir from env" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/alice")
+        std.sys.Env.Test.set("USERPROFILE", "C:\\Users\\alice")
+        let home = home_dir().to_str_lossy()
+        assert home == "/home/alice" || home == "C:\\Users\\alice"
+        std.sys.Env.Test.unset("HOME")
+        std.sys.Env.Test.unset("USERPROFILE")
+        assert home_dir().is_empty()
+    }
+}

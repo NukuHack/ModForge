@@ -1,0 +1,190 @@
+/// Tests for `rar` against hand-crafted fixtures
+/// (scripts/make-rar-fixtures.py, from the RAR4/RAR5
+/// technotes; no reference archiver in the sandbox):
+/// stored listing/extraction, unicode names, symlink
+/// shapes, compressed/encrypted/split refusals by name,
+/// CRC and truncation refusals.
+namespace modforge_parse.archive.rar
+
+priv const BIG: u64 = 64 * 1024 * 1024
+
+priv fn extract_all(
+    data: Vec<u8>,
+    index: u64,
+) -> Vec<u8> fails { RarError } {
+    let archive = parse(data)?
+    archive.extract(data, index, BIG)?
+}
+
+priv fn extract_err(data: Vec<u8>, index: u64) -> str {
+    let archive = parse(data) catch {
+        e => return e.display()
+    }
+    let result: Result<Vec<u8>, RarError> =
+        try archive.extract(data, index, BIG)
+    match result {
+        .Ok(_) => "extracted ok",
+        .Err(e) => e.display(),
+    }
+}
+
+priv fn parse_err(data: Vec<u8>) -> str {
+    let result: Result<Archive, RarError> = try parse(data)
+    match result {
+        .Ok(_) => "parsed ok",
+        .Err(e) => e.display(),
+    }
+}
+
+test "rar4 stored entries list and extract" {
+    let data = modforge_parse.archive.rar_fixtures.rar4_stored()
+    let archive = parse(data)?
+    assert archive.version == 4
+    assert archive.is_solid
+    assert archive.entries.len() == 4
+    assert archive.entries[0].name == "cool_mod/"
+    assert archive.entries[0].is_directory
+    // Backslash separators normalized to `/`.
+    assert archive.entries[1].name == "cool_mod/hello.txt"
+    assert archive.entries[1].size
+        == modforge_parse.archive.rar_fixtures.expected_hello().len()
+    assert archive.entries[1].packed_size == archive.entries[1].size
+    assert archive.entries[1].method == 0
+    assert archive.entries[1].crc32.is_some()
+    assert archive.entries[3].name == "cool_mod/empty.txt"
+    assert !archive.entries[3].is_directory
+    assert extract_all(data, 1)?
+        == modforge_parse.archive.rar_fixtures.expected_hello()
+    assert extract_all(data, 2)?
+        == modforge_parse.archive.rar_fixtures.expected_manifest()
+    assert extract_all(data, 3)? == []
+    assert extract_all(data, 0)? == []
+}
+
+test "rar4 unicode name and unix symlink" {
+    let data = modforge_parse.archive.rar_fixtures.rar4_unicode()
+    let archive = parse(data)?
+    assert archive.entries.len() == 2
+    assert archive.entries[0].name == "über.txt"
+    assert extract_all(data, 0)?
+        == modforge_parse.archive.rar_fixtures.expected_uber()
+    assert archive.entries[1].name == "link.txt"
+    assert archive.entries[1].is_symlink
+    // RAR4 symlink data is the target path.
+    assert std.text.from_utf8_lossy(extract_all(data, 1)?) == "über.txt"
+}
+
+test "rar4 compressed lists and refuses extraction by method" {
+    let data = modforge_parse.archive.rar_fixtures.rar4_compressed()
+    let archive = parse(data)?
+    assert archive.entries.len() == 1
+    assert archive.entries[0].method == 3
+    assert archive.entries[0].size
+        == modforge_parse.archive.rar_fixtures.expected_hello().len() * 40
+    let err = extract_err(data, 0)
+    assert err.contains("compression method 3 (normal)")
+    assert err.contains("only stored entries extract")
+}
+
+test "rar4 encrypted file and encrypted headers refuse by name" {
+    let data = modforge_parse.archive.rar_fixtures.rar4_encrypted_file()
+    let archive = parse(data)?
+    assert archive.entries[0].is_encrypted
+    assert extract_err(data, 0).contains("is encrypted")
+    let headers =
+        modforge_parse.archive.rar_fixtures.rar4_encrypted_headers()
+    assert parse_err(headers).contains("encrypted headers")
+}
+
+test "rar5 stored entries list and extract" {
+    let data = modforge_parse.archive.rar_fixtures.rar5_stored()
+    let archive = parse(data)?
+    assert archive.version == 5
+    assert archive.is_solid
+    assert archive.entries.len() == 6
+    assert archive.entries[0].name == "cool_mod/"
+    assert archive.entries[0].is_directory
+    assert archive.entries[1].name == "cool_mod/hello.txt"
+    assert archive.entries[1].is_solid
+    assert archive.entries[2].name == "cool_mod/über.txt"
+    assert extract_all(data, 1)?
+        == modforge_parse.archive.rar_fixtures.expected_hello()
+    assert extract_all(data, 2)?
+        == modforge_parse.archive.rar_fixtures.expected_uber()
+    assert extract_all(data, 3)?
+        == modforge_parse.archive.rar_fixtures.expected_manifest()
+    // Redirection record: symlink with the target in
+    // the extra area, no data of its own.
+    assert archive.entries[4].name == "link.txt"
+    assert archive.entries[4].is_symlink
+    assert archive.entries[4].link_target == .Some("über.txt")
+    assert extract_all(data, 4)? == []
+    assert archive.entries[5].name == "cool_mod/empty.txt"
+    assert extract_all(data, 5)? == []
+}
+
+test "rar5 compressed lists and refuses extraction by method" {
+    let data = modforge_parse.archive.rar_fixtures.rar5_compressed()
+    let archive = parse(data)?
+    assert archive.entries.len() == 1
+    assert archive.entries[0].method == 3
+    assert extract_err(data, 0).contains("compression method 3 (normal)")
+}
+
+test "rar5 encrypted header and file refuse by name" {
+    let header =
+        modforge_parse.archive.rar_fixtures.rar5_encrypted_header()
+    assert parse_err(header).contains("encrypted headers")
+    let data = modforge_parse.archive.rar_fixtures.rar5_encrypted_file()
+    let archive = parse(data)?
+    assert archive.entries[0].is_encrypted
+    assert extract_err(data, 0).contains("is encrypted")
+}
+
+test "rar crc mismatch and truncation refuse" {
+    let bad4 = modforge_parse.archive.rar_fixtures.rar4_bad_crc()
+    assert extract_err(bad4, 0).contains("CRC mismatch")
+    let bad5 = modforge_parse.archive.rar_fixtures.rar5_bad_crc()
+    assert extract_err(bad5, 0).contains("CRC mismatch")
+    // Cut inside the last entry's data.
+    let stored = modforge_parse.archive.rar_fixtures.rar4_stored()
+    let cut = stored[..stored.len() - 30].to_vec()
+    assert parse_err(cut).contains("truncated")
+    let stored5 = modforge_parse.archive.rar_fixtures.rar5_stored()
+    let cut5 = stored5[..stored5.len() - 30].to_vec()
+    assert parse_err(cut5).contains("truncated")
+    // Header CRC corruption: flip a main-header byte.
+    let corrupt = modforge_parse.archive.rar_fixtures.rar5_stored()
+    corrupt[12] = corrupt[12] ^ 0xff
+    assert parse_err(corrupt).contains("CRC mismatch")
+    let corrupt4 = modforge_parse.archive.rar_fixtures.rar4_stored()
+    corrupt4[10] = corrupt4[10] ^ 0xff
+    assert parse_err(corrupt4).contains("CRC mismatch")
+    // Not RAR at all, and signature-only.
+    assert parse_err(b"Rar!junk").contains("unsupported RAR signature")
+    assert parse_err(b"Rar!").contains("truncated")
+    let sig_only: Vec<u8> = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]
+    assert parse_err(sig_only).contains("no main header")
+}
+
+test "rar5 unknown unpacked size stored extracts" {
+    let data = modforge_parse.archive.rar_fixtures.rar5_unknown_size()
+    let archive = parse(data)?
+    assert !archive.entries[0].size_known
+    assert archive.entries[0].size == archive.entries[0].packed_size
+    assert extract_all(data, 0)?
+        == modforge_parse.archive.rar_fixtures.expected_hello()
+}
+
+test "rar extract cap and index refuse" {
+    let data = modforge_parse.archive.rar_fixtures.rar5_stored()
+    let archive = parse(data)?
+    let capped: Result<Vec<u8>, RarError> =
+        try archive.extract(data, 1, 4)
+    assert capped is .Err(e)
+        && e.display().contains("expands beyond the allowed size")
+    let out_of_range: Result<Vec<u8>, RarError> =
+        try archive.extract(data, 99, BIG)
+    assert out_of_range is .Err(e2)
+        && e2.display().contains("out of range")
+}

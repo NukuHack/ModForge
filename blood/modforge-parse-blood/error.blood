@@ -1,0 +1,95 @@
+/// Core error type, ported from
+/// `crates/modforge-parse/src/error.rs` in ModForge (Rust).
+///
+/// Blood-native shape: Blood functions declare their own
+/// `fails { … }` rows, so there is no single `Result<T>`
+/// alias to port. This enum is the shared vocabulary a
+/// caller matches on when a failure crosses a module (or
+/// C ABI) boundary and must be presented, localized, or
+/// acted on by kind — exactly the role the Rust enum
+/// plays. A function that can only fail one way should
+/// name that variant's payload type in its `fails` row
+/// and let the boundary wrap it into `Error`.
+///
+/// Variant mapping from Rust:
+/// - `Io(std::io::Error)` -> `Io { error: std.sys.IoError }`
+/// - `Msg(Cow<'static, str>)` -> `Msg { message: str }`
+///   (Blood `str` has no borrowed/owned split to preserve)
+/// - `Zip(zip::ZipError)`, `Tex(TexError)`,
+///   `Image(image::ImageError)` -> message-carrying
+///   variants: the typed source error is replaced by its
+///   Display text (pak/image have typed errors in their
+///   own modules).
+///   Wiring the payloads to those types is a boundary
+///   decision for whoever owns the caller; `display`
+///   text would be unchanged.
+/// - `DiskSpace`, `UnsafePath`, `LimitExceeded`,
+///   `Cancelled`, `Parse` -> same names and fields;
+///   `path` is a lossless `std.path.OsPath`, matching
+///   Rust's `PathBuf`.
+namespace modforge_parse.error
+
+/// Core error. The typed variants are the kinds a caller
+/// can act on or present differently (the GUI localizes
+/// them); everything else stays `Msg` until a caller
+/// needs its kind. Display text is the English fallback.
+@derive(Eq, Show)
+pub enum Error {
+    Io { error: std.sys.IoError },
+    Msg { message: str },
+    Zip { message: str },
+    Tex { message: str },
+    Image { message: str },
+    /// Precheck failed: `needed` bytes do not fit on the
+    /// filesystem holding `path` (`free` bytes available).
+    DiskSpace {
+        what: str,
+        needed: u64,
+        free: u64,
+        path: std.path.OsPath,
+    },
+    /// An archive/pak entry name that would escape its root.
+    UnsafePath { name: str },
+    /// A safety cap (entries, expanded size, …) was
+    /// exceeded. `detail` is the English explanation.
+    LimitExceeded { detail: str },
+    /// The user cancelled at a progress checkpoint
+    /// (export / pak merge). Callers match this to report
+    /// a cancellation as such, not as a failure; `detail`
+    /// is the exact English explanation, unchanged from
+    /// the old `Msg` text.
+    Cancelled { detail: str },
+    /// A file that exists but does not parse.
+    Parse { file: str, detail: str },
+}
+
+pub fn Error.msg(move message: str) -> Error {
+    .Msg { message }
+}
+
+/// Whether this is a user cancellation at a progress
+/// checkpoint (see `Cancelled`).
+pub fn Error.is_cancelled(e: Error) -> bool {
+    e is .Cancelled { .. }
+}
+
+/// English fallback text, byte-identical to the Rust
+/// `Display` impl for every variant whose payload is
+/// fully ported. `Io` renders the kind and path Blood
+/// carries (Rust rendered the OS error string, which
+/// Blood's `IoError` does not retain).
+pub fn Error.display(e: Error) -> str {
+    match e {
+        .Io { error } => "io error (${error.kind}) at ${error.path}",
+        .Msg { message } => message.clone(),
+        .Zip { message } => message.clone(),
+        .Tex { message } => message.clone(),
+        .Image { message } => message.clone(),
+        .DiskSpace { what, needed, free, path } =>
+            "Not enough disk space for ${what}: needs ${modforge_parse.util.human_bytes(needed)}, only ${modforge_parse.util.human_bytes(free)} free on ${path.to_str_lossy()}",
+        .UnsafePath { name } => "Blocked unsafe entry: ${name}",
+        .LimitExceeded { detail } => detail.clone(),
+        .Cancelled { detail } => detail.clone(),
+        .Parse { file, detail } => "${file}: ${detail}",
+    }
+}

@@ -1,0 +1,352 @@
+/// DDS list thumbnails, ported from
+/// `crates/modforge-parse/src/tex/thumbnail.rs` in
+/// ModForge (Rust): smallest-mip decode + bounded
+/// multi-entry cache.
+///
+/// A list row never decodes full resolution: the decode
+/// picks the first mip whose larger dimension is ≤64
+/// (exactly the mip a KCD split set's main `.dds`
+/// starts with, so a thumbnail needs only the main part
+/// — the `.1..N` larger mips are never read), decodes
+/// that one mip, and box-downscales to the row size.
+/// Off-screen rows decode nothing: the GUI only asks for
+/// visible rows, on a worker.
+///
+/// The cache is bounded by entries *and* bytes with LRU
+/// eviction; synthetic measurement (tests) pins the
+/// bound under a 5,000-entry scroll so it earns its RAM
+/// before real Data does.
+///
+/// The mip decode runs through `tex.codec`/`tex.bc`;
+/// `chosen_mip` exposes the mip choice so it stays
+/// tested directly. `downscale` and `LruCache` port
+/// in full. Raster thumbnails decode via
+/// `tex.codec.decode_raster` + `downscale`.
+namespace modforge_parse.tex.thumbnail
+
+/// Largest mip dimension a thumbnail decode touches.
+pub const THUMB_MIP_MAX: u32 = 64
+
+/// The mip a thumbnail decode would touch: first mip
+/// at/below the thumbnail ceiling; the last mip when
+/// the chain stops above it.
+pub fn chosen_mip(width: u32, height: u32, mips: u32) -> u32 {
+    let levels = if mips < 1 { 1 } else { mips }
+    let chosen = levels - 1
+    for mip in 0..levels {
+        let (w, h) = mip_dims(width, height, mip)
+        if (if w > h { w } else { h }) <= THUMB_MIP_MAX {
+            chosen = mip
+            break
+        }
+    }
+    chosen
+}
+
+pub fn mip_dims(width: u32, height: u32, mip: u32) -> (u32, u32) {
+    (
+        modforge_parse.tex.set.mip_dim(width, mip),
+        modforge_parse.tex.set.mip_dim(height, mip),
+    )
+}
+
+/// Decode a thumbnail from a complete DDS or a split
+/// set's main part alone (`trimmed_magic` for
+/// `.dds.a`). Result's larger dimension is ≤ `max_dim`
+/// (never upscaled). Only the chosen small mip is
+/// decoded.
+pub fn decode_thumbnail_dds(
+    bytes_in: [u8],
+    trimmed_magic: bool,
+    max_dim: u32,
+) -> modforge_parse.tex.codec.Rgba
+    fails { modforge_parse.tex.TexError }
+{
+    let owned: Vec<u8> = []
+    let bytes: [u8] = if trimmed_magic {
+        owned.push_bytes(b"DDS ")
+        owned.push_bytes(bytes_in)
+        owned
+    } else {
+        bytes_in
+    }
+    let info = modforge_parse.tex.set.parse_header(
+        bytes,
+        bytes.len(),
+        false,
+    ) ?? fail modforge_parse.tex.TexError.Dds {
+        message: "invalid DDS header",
+    }
+    let mips = info.mips ?? 1
+    let mips = if mips < 1 { 1 } else { mips }
+    if info.width == 0 || info.height == 0 {
+        fail modforge_parse.tex.TexError.msg("DDS has zero dimensions")
+    }
+    let chosen = chosen_mip(info.width, info.height, mips)
+    let hl = modforge_parse.tex.kcd.header_len(bytes)?
+    let complete = modforge_parse.tex.Dds {
+        header_bytes: bytes[..hl].to_vec(),
+        data: bytes[hl..].to_vec(),
+    }
+    let decoded: Result<
+        modforge_parse.tex.codec.Rgba,
+        modforge_parse.tex.TexError,
+    > = try modforge_parse.tex.codec.decode_dds_mip_obj(complete, chosen)
+    let rgba = match decoded {
+        .Ok(rgba) => rgba,
+        .Err(_) => {
+            // Split-set main part: payload is only the
+            // tail mips from `chosen` down. Re-head it
+            // as a DDS whose mip 0 is that tail start
+            // and decode there — the larger mips are
+            // absent by design, never read.
+            if bytes.len() <= hl {
+                fail modforge_parse.tex.TexError.msg(
+                    "DDS main part has no mip payload",
+                )
+            }
+            let (w, h) = mip_dims(info.width, info.height, chosen)
+            let header = bytes[..hl].to_vec()
+            put_u32(mut header, 12, h)
+            put_u32(mut header, 16, w)
+            put_u32(mut header, 28, mips - chosen)
+            // Pitch/linear-size describe mip 0 of the
+            // original; clear them like Rust's
+            // header.pitch/linear_size = None.
+            put_u32(mut header, 20, 0)
+            let tail = modforge_parse.tex.Dds {
+                header_bytes: header,
+                data: bytes[hl..].to_vec(),
+            }
+            let retried: Result<
+                modforge_parse.tex.codec.Rgba,
+                modforge_parse.tex.TexError,
+            > = try modforge_parse.tex.codec.decode_dds_mip_obj(tail, 0)
+            match retried {
+                .Ok(rgba) => rgba,
+                .Err(e) => fail e,
+            }
+        },
+    }
+    downscale(rgba, if max_dim < 1 { 1 } else { max_dim })
+}
+
+priv fn put_u32(mut bytes: Vec<u8>, off: u64, value: u32) {
+    bytes[off] = (value & 0xff).to_u8()
+    bytes[off + 1] = ((value >> 8) & 0xff).to_u8()
+    bytes[off + 2] = ((value >> 16) & 0xff).to_u8()
+    bytes[off + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// Box-average downscale so the larger dimension is
+/// ≤ `max_dim`; already-small images pass through.
+pub fn downscale(
+    move img: modforge_parse.tex.codec.Rgba,
+    max_dim: u32,
+) -> modforge_parse.tex.codec.Rgba {
+    let w = img.width
+    let h = img.height
+    let max_wh = if w > h { w } else { h }
+    if max_wh <= max_dim || w == 0 || h == 0 {
+        return img
+    }
+    let scale = max_dim.to_f64() / max_wh.to_f64()
+    let out_w = max_u32(std.f64.round(w.to_f64() * scale).to_u32(), 1)
+    let out_h = max_u32(std.f64.round(h.to_f64() * scale).to_u32(), 1)
+    let pixels: Vec<u8> = []
+    for _ in 0..out_w.to_u64() * out_h.to_u64() * 4 {
+        pixels.push(0)
+    }
+    for oy in 0..out_h {
+        let y0 = oy.to_u64() * h.to_u64() / out_h.to_u64()
+        let y1 = min_u64(
+            max_u64((oy.to_u64() + 1) * h.to_u64() / out_h.to_u64(), y0 + 1),
+            h.to_u64(),
+        )
+        for ox in 0..out_w {
+            let x0 = ox.to_u64() * w.to_u64() / out_w.to_u64()
+            let x1 = min_u64(
+                max_u64((ox.to_u64() + 1) * w.to_u64() / out_w.to_u64(), x0 + 1),
+                w.to_u64(),
+            )
+            let sum: Vec<u64> = [0, 0, 0, 0]
+            let count: u64 = 0
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let at = (y * w.to_u64() + x) * 4
+                    if at + 4 <= img.pixels.len() {
+                        for c in 0..4 {
+                            sum[c] += img.pixels[at + c].to_u64()
+                        }
+                        count += 1
+                    }
+                }
+            }
+            let at = (oy.to_u64() * out_w.to_u64() + ox.to_u64()) * 4
+            for c in 0..4 {
+                pixels[at + c] = if count == 0 {
+                    0
+                } else {
+                    (sum[c] / count).to_u8()
+                }
+            }
+        }
+    }
+    modforge_parse.tex.codec.Rgba {
+        width: out_w,
+        height: out_h,
+        pixels,
+    }
+}
+
+priv fn max_u32(a: u32, b: u32) -> u32 {
+    if a > b { a } else { b }
+}
+
+priv fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+/// Bounded LRU cache: entry-count and byte budgets,
+/// LRU eviction on insert, touch on get. The caller
+/// prices a value (`size` on insert); a value larger
+/// than the whole byte budget is refused (`insert`
+/// returns false) rather than evicting everything for
+/// one entry.
+///
+/// Blood has no `HashMap<K, (V, usize)>` + `VecDeque<K>`
+/// pair to mirror literally; entries live in one
+/// ordered `Vec` (oldest first), which is the same
+/// observable behaviour — `touch` is a move-to-back,
+/// eviction pops the front. The synthetic-scroll test
+/// pins the bound exactly as in Rust.
+pub struct LruCache<K, V> {
+    priv entries: Vec<(K, V, u64)> = [],
+    priv bytes_count: u64 = 0,
+    priv max_entries: u64 = 1,
+    priv max_bytes: u64 = 0,
+    pub hits: u64 = 0,
+    pub misses: u64 = 0,
+    pub evictions: u64 = 0,
+}
+
+pub fn LruCache.new<K, V>(
+    max_entries: u64,
+    max_bytes: u64,
+) -> LruCache<K, V> {
+    LruCache {
+        max_entries: if max_entries < 1 { 1 } else { max_entries },
+        max_bytes,
+        ..LruCache {}
+    }
+}
+
+pub fn LruCache.len<K, V>(cache: LruCache<K, V>) -> u64 {
+    cache.entries.len()
+}
+
+pub fn LruCache.is_empty<K, V>(cache: LruCache<K, V>) -> bool {
+    cache.entries.is_empty()
+}
+
+pub fn LruCache.bytes<K, V>(cache: LruCache<K, V>) -> u64 {
+    cache.bytes_count
+}
+
+priv fn position<K: std.Eq, V>(
+    cache: LruCache<K, V>,
+    key: K,
+) -> Option<u64> {
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].0 == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Look up and touch (recency). Returns a clone of the
+/// value where Rust returned `&mut V`; callers that
+/// mutated through the reference re-insert instead.
+pub fn LruCache.get<K: std.Eq, V: std.Clone>(
+    mut cache: LruCache<K, V>,
+    key: K,
+) -> Option<V> {
+    match position(cache, key) {
+        .Some(i) => {
+            cache.hits += 1
+            touch(mut cache, i)
+            .Some(cache.entries[cache.entries.len() - 1].1.clone())
+        },
+        .None => {
+            cache.misses += 1
+            .None
+        },
+    }
+}
+
+pub fn LruCache.contains<K: std.Eq, V>(
+    cache: LruCache<K, V>,
+    key: K,
+) -> bool {
+    position(cache, key) is .Some(_)
+}
+
+/// Look without touching LRU order (render paths hold
+/// only a shared reference; recency updates on
+/// insert/landing).
+pub fn LruCache.peek<K: std.Eq, V: std.Clone>(
+    cache: LruCache<K, V>,
+    key: K,
+) -> Option<V> {
+    match position(cache, key) {
+        .Some(i) => .Some(cache.entries[i].1.clone()),
+        .None => .None,
+    }
+}
+
+priv fn touch<K, V>(mut cache: LruCache<K, V>, i: u64) {
+    let entry = cache.entries.remove(i) ?? return
+    cache.entries.push(move entry)
+}
+
+/// Insert; evicts LRU entries until both budgets fit.
+/// False = value alone exceeds the byte budget.
+pub fn LruCache.insert<K: std.Eq, V>(
+    mut cache: LruCache<K, V>,
+    move key: K,
+    move value: V,
+    size: u64,
+) -> bool {
+    if size > cache.max_bytes {
+        return false
+    }
+    if position(cache, key) is .Some(i) {
+        let removed = cache.entries.remove(i) ?? return false
+        let (_old_key, _old_value, old_size) = removed
+        cache.bytes_count -= old_size
+    }
+    while cache.entries.len() >= cache.max_entries
+        || cache.bytes_count + size > cache.max_bytes
+    {
+        if cache.entries.is_empty() {
+            break
+        }
+        let removed = cache.entries.remove(0) ?? break
+        let (_old_key, _old_value, old_size) = removed
+        cache.bytes_count -= old_size
+        cache.evictions += 1
+    }
+    cache.bytes_count += size
+    cache.entries.push((move key, move value, size))
+    true
+}
+
+pub fn LruCache.clear<K, V>(mut cache: LruCache<K, V>) {
+    cache.entries.clear()
+    cache.bytes_count = 0
+}

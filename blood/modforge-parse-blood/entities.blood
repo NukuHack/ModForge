@@ -1,0 +1,507 @@
+/// Entity definitions (`.ent`): tiny XML files, one per
+/// entity class, living at `Entities/<Name>.ent` in a pak
+/// (loose mirror: `Data/Entities/<Name>.ent`, which export
+/// packs into `data.pak`). The `Script` attribute points at
+/// the class's Lua file, e.g.
+/// `Scripts/Entities/Triggers/AreaTrigger.lua`. Script is
+/// optional in vanilla (area/volume classes have none), and
+/// a mod may reference a script that does not exist yet —
+/// that is a warning, never a reason to reject the `.ent`,
+/// so authors can create the definition first and the Lua
+/// second (or the other way round).
+///
+/// Ported from `crates/modforge-parse/src/entities.rs` in
+/// ModForge (Rust).
+///
+/// Sits on the real `modforge_parse.xml` forgiving
+/// loader plus `modforge_parse.xml.trivia.TriviaDoc`
+/// (strict, byte-exact backing), like Rust: an unedited
+/// render is the original byte-for-byte; an edited render
+/// patches only the changed attributes into the original
+/// document (comments, children, CRLF and layout elsewhere
+/// survive) and is verified by reparsing; a shape the
+/// trivia tree refuses renders canonically when edited,
+/// with `lossy` naming the drops (`xml::lossy_warnings`
+/// strings).
+///
+/// One scanner-driven difference from Rust (the xml
+/// slice's, shared by every typed module): Blood's
+/// scanner rejects `--` in comments outright, where
+/// Rust's forgiving loader parses them and only the
+/// trivia backing refuses — so an invalid-comment `.ent`
+/// does not parse here at all instead of falling back
+/// canonical with warnings.
+///
+/// `collect_entities` walks a mod folder (loose
+/// `Data/**.ent` + top-level `Data/*.pak` entries) via
+/// `pak.collect_mod_files`, like Rust: first inner path
+/// wins case-insensitively (a loose file that fails to
+/// parse still shadows the pak version), unparseable
+/// skipped, sorted by lowercase name.
+namespace modforge_parse.entities
+
+/// One `.ent` file belonging to a mod, loose or inside a
+/// pak. Equality ignores the original snapshot
+/// (provenance for byte-exact render, not content).
+/// `loose`/`pak` are paths as strings (Blood paths are
+/// `str`-based; Rust uses `PathBuf`).
+@derive(Show)
+pub struct EntityDef {
+    /// Path inside the mod's Data mirror, e.g.
+    /// `Entities/MyThing.ent`.
+    pub inner: str = "",
+    /// Loose file on disk when present (editable in place).
+    pub loose: Option<str> = .None,
+    /// Pak it was found in, when not loose.
+    pub pak: Option<str> = .None,
+    /// Entity class name (`Name` attribute).
+    pub name: str = "",
+    /// Lua script path (`Script` attribute), normalised
+    /// to forward slashes. May point at a file that does
+    /// not exist yet.
+    pub script: Option<str> = .None,
+    /// `Invisible="1"` — editor-only helper entities
+    /// (areas, volumes).
+    pub invisible: bool = false,
+    /// Any other attributes, preserved verbatim on save
+    /// (e.g. `NoEntityTableInGame`, `BBoxSelection`).
+    pub extra_attrs: Vec<(str, str)> = [],
+    /// Original text + parsed-field snapshot, when parsed
+    /// from a file: an unedited `render` returns the
+    /// original byte-for-byte (CRLF, comments, children
+    /// and all); an edited render patches only the
+    /// changed attributes into the original document,
+    /// falling back to canonical — with `lossy` naming
+    /// what it drops — only for shapes the trivia tree
+    /// refuses. `.None` for a newly created ent.
+    pub original: Option<OriginalEnt> = .None,
+}
+
+/// Snapshot of a parsed `.ent` (see `EntityDef.original`).
+@derive(Eq, Show)
+pub struct OriginalEnt {
+    pub text: str = "",
+    pub name: str = "",
+    pub script: Option<str> = .None,
+    pub invisible: bool = false,
+    pub extra_attrs: Vec<(str, str)> = [],
+    /// What an edited save drops/moves (comments, child
+    /// elements, CRLF, …), as warning strings. Empty when
+    /// the trivia backing patches edits in place.
+    pub lossy: Vec<str> = [],
+    /// Backing for in-place edited renders; `.None` for
+    /// forgiving-loader-only shapes (canonical edited
+    /// render + `lossy` warnings).
+    pub trivia: Option<modforge_parse.xml.trivia.TriviaDoc> = .None,
+}
+
+/// Rust `PartialEq for EntityDef`: everything but the
+/// original snapshot.
+impl std.Eq for EntityDef {
+    fn eq(a: Self, b: Self) -> bool {
+        a.inner == b.inner &&
+            a.loose == b.loose &&
+            a.pak == b.pak &&
+            a.name == b.name &&
+            a.script == b.script &&
+            a.invisible == b.invisible &&
+            a.extra_attrs == b.extra_attrs
+    }
+}
+
+pub fn EntityDef.new() -> EntityDef {
+    EntityDef {}
+}
+
+/// Parse `.ent` contents. `.None` when it is not an
+/// `<Entity>` with a `Name`. Unknown attributes are kept
+/// in `extra_attrs`.
+pub fn EntityDef.parse(
+    text: str,
+    inner: str,
+    loose: Option<str>,
+    pak: Option<str>,
+) -> Option<EntityDef> {
+    let node = modforge_parse.xml.parse_str(text) ?? return .None
+    if !std.text.eq_ignore_ascii_case(node.tag, "Entity") {
+        return .None
+    }
+    let name: Option<str> = .None
+    let script: Option<str> = .None
+    let invisible = false
+    let extra_attrs: Vec<(str, str)> = []
+    for (attr, value) in node.attrs {
+        match attr {
+            "Name" => name = .Some(value.clone()),
+            "Script" => script = normalize_script_path(value),
+            "Invisible" =>
+                invisible = value == "1" ||
+                    std.text.eq_ignore_ascii_case(value, "true"),
+            _ => extra_attrs.push((attr.clone(), value.clone())),
+        }
+    }
+    if name is .None {
+        return .None
+    }
+    let parsed_name = name ?? ""
+    // Trivia backing: edited renders patch changed
+    // attributes into the original document, so
+    // comments/children/CRLF/layout survive. Only a shape
+    // the strict tree refuses (mismatched close, …) falls
+    // back to canonical + warnings.
+    let parsed_doc: Option<modforge_parse.xml.trivia.TriviaDoc> =
+        try modforge_parse.xml.trivia.TriviaDoc.parse_str(text)
+    let trivia: Option<modforge_parse.xml.trivia.TriviaDoc> =
+        match parsed_doc {
+            .Some(doc) => match doc.root() {
+                .Some(root) if std.text.eq_ignore_ascii_case(
+                    root.tag(),
+                    "Entity",
+                ) => .Some(doc),
+                _ => .None,
+            },
+            .None => .None,
+        }
+    let text_bytes: [u8] = text
+    let lossy: Vec<str> = if trivia is .Some(_) {
+        []
+    } else {
+        modforge_parse.xml.lossy_warnings(text_bytes)
+    }
+    if trivia is .None &&
+        (!node.children.is_empty() || !node.text.trim().is_empty()) {
+        lossy.push("child elements/text inside <Entity> dropped")
+    }
+    .Some(EntityDef {
+        inner: inner.clone(),
+        loose: loose.clone(),
+        pak: pak.clone(),
+        name: parsed_name,
+        script,
+        invisible,
+        extra_attrs,
+        original: .Some(OriginalEnt {
+            text: text.clone(),
+            name: parsed_name.clone(),
+            script: script.clone(),
+            invisible,
+            extra_attrs: extra_attrs.clone(),
+            lossy,
+            trivia,
+        }),
+    })
+}
+
+/// True when the fields still match the parsed snapshot:
+/// `render` is then the original byte-for-byte.
+pub fn EntityDef.is_unedited(def: EntityDef) -> bool {
+    if def.original is .Some(o) {
+        o.name == def.name &&
+            o.script == def.script &&
+            o.invisible == def.invisible &&
+            o.extra_attrs == def.extra_attrs
+    } else {
+        false
+    }
+}
+
+/// What an edited save drops/moves vs the original; empty
+/// for a new ent or a canonically-shaped original.
+pub fn EntityDef.lossy_warnings(def: EntityDef) -> Vec<str> {
+    if def.original is .Some(o) { o.lossy } else { [] }
+}
+
+/// Whether an edited render patches the original
+/// document in place (comments/children/CRLF survive)
+/// rather than re-rendering canonically.
+pub fn EntityDef.preserves_trivia(def: EntityDef) -> bool {
+    if def.original is .Some(o) { o.trivia is .Some(_) } else { false }
+}
+
+/// Render: the original byte-for-byte when unedited;
+/// edited, only the changed attributes are patched into
+/// the original document (comments, children, CRLF and
+/// layout elsewhere survive); canonical vanilla layout
+/// for a new ent or a shape the trivia tree refuses
+/// (`lossy_warnings` names the drops).
+pub fn EntityDef.render(def: EntityDef) -> str {
+    if def.is_unedited() && def.original is .Some(original) {
+        return original.text.clone()
+    }
+    if def.original is .Some(original) &&
+        original.trivia is .Some(trivia) &&
+        render_patched(def, original, trivia) is .Some(rendered) {
+        return rendered
+    }
+    let out = "<Entity\n"
+    out.push("\tName=\"${modforge_parse.util.escape_xml(def.name)}\"\n")
+    if def.script is .Some(script) {
+        out.push("\tScript=\"${modforge_parse.util.escape_xml(script)}\"\n")
+    }
+    if def.invisible {
+        out.push("\tInvisible=\"1\"\n")
+    }
+    for (attr, value) in def.extra_attrs {
+        out.push("\t${attr}=\"${modforge_parse.util.escape_xml(value)}\"\n")
+    }
+    out.push("/>\n")
+    out
+}
+
+/// Patch changed fields into a clone of the original
+/// trivia document. Only attributes whose semantic value
+/// changed are rewritten (an untouched
+/// `Invisible="true"` or backslash `Script` spelling
+/// survives an edit elsewhere); removed fields lose
+/// their attribute, new ones append. `.None` when the
+/// patched text does not reparse to exactly these fields
+/// — the caller then renders canonically with the lossy
+/// warnings, never a silently wrong file.
+priv fn render_patched(
+    def: EntityDef,
+    original: OriginalEnt,
+    trivia: modforge_parse.xml.trivia.TriviaDoc,
+) -> Option<str> {
+    let doc = trivia.clone()
+    let root = doc.root() ?? return .None
+    if def.name != original.name &&
+        !patch_set(mut root, "Name", .Some(def.name.clone())) {
+        return .None
+    }
+    if def.script != original.script &&
+        !patch_set(mut root, "Script", def.script) {
+        return .None
+    }
+    if def.invisible != original.invisible {
+        let value: Option<str> = if def.invisible { .Some("1") } else { .None }
+        if !patch_set(mut root, "Invisible", value) {
+            return .None
+        }
+    }
+    // Extra attributes by name: changed/new set in place
+    // (original position kept), removed dropped.
+    for (name, value) in def.extra_attrs {
+        let before: Option<str> = .None
+        for (n, v) in original.extra_attrs {
+            if n == name && before is .None {
+                before = .Some(v.clone())
+            }
+        }
+        if before != .Some(value.clone()) &&
+            !patch_set(mut root, name, .Some(value.clone())) {
+            return .None
+        }
+    }
+    for (name, _) in original.extra_attrs {
+        let kept = false
+        for (n, _) in def.extra_attrs {
+            if n == name {
+                kept = true
+            }
+        }
+        if !kept {
+            root.remove_attr(name)
+        }
+    }
+    if !doc.set_root(root) {
+        return .None
+    }
+    let rendered = doc.render()
+    // Verify: reparse must yield exactly these fields
+    // (extra-attr order may differ where a new attr
+    // appended; compare as a set by name).
+    if EntityDef.parse(rendered, def.inner, .None, .None) is .Some(again) {
+        let extras_match = again.extra_attrs.len() ==
+            def.extra_attrs.len()
+        if extras_match {
+            for (name, value) in def.extra_attrs {
+                let found = false
+                for (n, v) in again.extra_attrs {
+                    if n == name && v == value {
+                        found = true
+                    }
+                }
+                if !found {
+                    extras_match = false
+                }
+            }
+        }
+        if again.name == def.name &&
+            again.script == def.script &&
+            again.invisible == def.invisible &&
+            extras_match {
+            return .Some(rendered)
+        }
+    }
+    .None
+}
+
+/// Set one attribute on the trivia root: rewrite its raw
+/// value in place (position/spacing/quote kept), append
+/// it when absent, remove it when `value` is `.None`.
+/// False when the name is not a valid XML name (the
+/// trivia tree refuses the set).
+priv fn patch_set(
+    mut root: modforge_parse.xml.trivia.TriviaElement,
+    name: str,
+    value: Option<str>,
+) -> bool {
+    match value {
+        .Some(v) => {
+            let set: Option<()> = try root.set_attr(name, v)
+            set is .Some(_)
+        },
+        .None => {
+            root.remove_attr(name)
+            true
+        },
+    }
+}
+
+/// Normalise a user-typed or picked script path to the
+/// inner form stored in `Script="..."`: forward slashes,
+/// no leading `Data/` or `./`, and a `.lua` extension
+/// appended when missing. Made-up paths are fine; only
+/// empty paths and `..` escapes (which would write
+/// outside the mod) return `.None`.
+pub fn normalize_script_path(input: str) -> Option<str> {
+    let path = input.trim().replace("\\", "/")
+    while path.starts_with("./") {
+        path = path[2..].clone()
+    }
+    if path.starts_with("/") {
+        path = path[1..].clone()
+    }
+    // Byte-wise prefix check, not a slice: a multi-byte
+    // char straddling byte 5 made the Rust slice panic on
+    // user-typed paths before it switched to `get(..5)`.
+    if path.len() > 5 && modforge_parse.util.starts_with_ignore_case(path, "Data/") {
+        path = path[5..].clone()
+    }
+    if path.is_empty() {
+        return .None
+    }
+    for part in path.split("/") {
+        if part == ".." || part.is_empty() {
+            return .None
+        }
+    }
+    if !modforge_parse.util.ends_with_ignore_case(path, ".lua") {
+        path.push(".lua")
+    }
+    .Some(path)
+}
+
+/// Default script path for a new entity class.
+pub fn default_script_path(entity_name: str) -> str {
+    "Scripts/Entities/${entity_name}.lua"
+}
+
+/// An entity name is usable as a class/file name when it
+/// is non-empty and contains no path separators or other
+/// filename-hostile characters. It does not need to exist
+/// anywhere — made-up names are the point.
+pub fn entity_name_valid(name: str) -> bool {
+    let trimmed = name.trim()
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return false
+    }
+    for c in trimmed.chars() {
+        if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+            c == '"' || c == '<' || c == '>' || c == '|' || c == '\0' {
+            return false
+        }
+    }
+    true
+}
+
+/// All `.ent` definitions of a mod folder: loose under
+/// `Data/` plus entries inside top-level `Data/*.pak`
+/// (loose wins on duplicate inner paths, case-variant
+/// duplicates deduped by `pak.collect_mod_files`).
+/// Unparseable files are skipped, not fatal: a loose
+/// file that is not valid UTF-8 or not an `<Entity>`
+/// still shadows its pak copy (the inner path is marked
+/// seen before the loose callback runs), and a pak that
+/// cannot be read contributes nothing. Sorted by
+/// lowercase name, like Rust.
+pub fn collect_entities(
+    mod_folder: str,
+) -> Vec<EntityDef> needs { std.sys.Fs } {
+    let entities = modforge_parse.pak.collect_mod_files(
+        mod_folder,
+        "ent",
+        { inner, file =>
+            // Rust `read_to_string`: invalid UTF-8 skips.
+            let text: Option<str> = try std.sys.Fs.read_text(file)
+            match text {
+                .Some(text) => EntityDef.parse(
+                    text,
+                    inner,
+                    .Some(file.clone()),
+                    .None,
+                ),
+                .None => .None,
+            }
+        },
+        { pak, wanted =>
+            // `wanted` holds this pak's exact entry names
+            // (already deduped case-insensitively against
+            // loose files and earlier paks), so membership
+            // is an exact set lookup, as in Rust.
+            let wanted_set: Set<str> = Set.new()
+            for name in wanted {
+                wanted_set.insert(name.clone())
+            }
+            let read: Option<Vec<modforge_parse.pak.PakEntry>> =
+                try modforge_parse.pak.read_entries_filtered(
+                    pak,
+                    { name => wanted_set.contains(name) },
+                )
+            let out: Vec<EntityDef> = []
+            for entry in read ?? [] {
+                // Rust decodes pak entries lossily.
+                let text = std.text.from_utf8_lossy(entry.data)
+                if EntityDef.parse(
+                    text,
+                    entry.name,
+                    .None,
+                    .Some(pak.clone()),
+                ) is .Some(def) {
+                    out.push(def)
+                }
+            }
+            out
+        },
+    )
+    entities.sort_by { (a: EntityDef, b: EntityDef) -> Ordering =>
+        std.text.lower(a.name).cmp(std.text.lower(b.name))
+    }
+    entities
+}
+
+/// Starter Lua for a new entity class, following the
+/// vanilla shape: a class table with `Properties`,
+/// `Client`/`Server` tables, and the usual lifecycle
+/// callbacks. Non-identifier characters in the class name
+/// are replaced so the template always parses.
+pub fn entity_script_template(entity_name: str) -> str {
+    let class = ""
+    for c in entity_name.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' {
+            class.push_char(c)
+        } else {
+            class.push("_")
+        }
+    }
+    let first_ok = false
+    for c in class.chars() {
+        first_ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        break
+    }
+    if !first_ok {
+        class = "_${class}"
+    }
+    "-- ${entity_name} entity class. Properties show up in the editor;\n-- the .ent file (Entities/${entity_name}.ent) points here.\n\n${class} =\n{\n    Properties =\n    {\n        bEnabled = true,\n        object_Model = \"\",\n    },\n\n    Client = {},\n    Server = {},\n}\n\nfunction ${class}:OnInit()\n    self:OnReset()\nend\n\nfunction ${class}:OnReset()\nend\n\nfunction ${class}:OnPropertyChange()\n    self:OnReset()\nend\n"
+}

@@ -1,0 +1,613 @@
+/// Texture import profiles and KCD converter prefs, ported
+/// from `crates/modforge-parse/src/image.rs` in ModForge
+/// (Rust).
+///
+/// Ported in full: `FormatProfile` (table, suffix
+/// detection), `ProfileSelection`, `TextureImportResult`
+/// (+ `summary`), the raster half of `import_texture`
+/// (decode + sizing warnings + profile choice, via Blood
+/// `pkg/image`), and `KcdPrefs` load/save over the ported
+/// `props` format core.
+///
+/// DDS decode and encode are real (`decode_dds` /
+/// `encode_dds` / `encode_dds_srgb` delegate to
+/// `tex.codec`, whose `Target` enum is mirrored here),
+/// so `import_texture` converts end to end, BC7
+/// targets included (`tex.bc_encode`).
+///
+/// Differences from the Rust original:
+/// - Raster decode accepts every `pkg/image` format
+///   (PNG/JPEG/GIF/WebP/BMP/QOI/PPM/TGA/TIFF). Rust's
+///   `image` crate was built with png/jpeg/tiff/bmp/
+///   webp/tga only, and its `load_from_memory` could not
+///   even sniff footerless TGA; here footerless TGA is
+///   retried through `image.tga_decode`. Format names in
+///   summaries keep the Rust `ImageFormat` Debug spelling
+///   (`WebP`, `Pnm` for PPM).
+/// - Decode is capped at `image.MAX_RASTER_PIXELS`
+///   (67,108,864 px, a 256 MiB RGBA buffer) where Rust's
+///   default allocation limit was 512 MiB.
+/// - `converted_dds` returns a clone (`Option<Vec<u8>>`)
+///   where Rust returned `Option<&[u8]>`.
+/// - `KcdPrefs.load` does not emit the properties-version
+///   log warning (that lived in Rust `Properties::load`,
+///   whose file half the `props` port omitted); parsing
+///   and defaults are identical. `save` fails with the
+///   `util.write_atomic` error row instead of Rust's
+///   unified `Error`.
+namespace modforge_parse.image
+
+/// DDS encode target, mirrored from Rust `tex::codec::Target`
+/// (the real home is `tex.codec.Target`; see module docs).
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Bc1,
+    Bc3,
+    Bc5,
+    Bc7,
+    Rgba8,
+    Bc4,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FormatProfile {
+    Diffuse,
+    Normal,
+    Specular,
+    Gloss,
+    AmbientOcclusion,
+    Emissive,
+    Mask,
+    Id,
+    Unknown,
+}
+
+/// Every profile, in table order (manual-override pickers).
+pub fn FormatProfile.all() -> Vec<FormatProfile> {
+    [
+        .Diffuse,
+        .Normal,
+        .Specular,
+        .Gloss,
+        .AmbientOcclusion,
+        .Emissive,
+        .Mask,
+        .Id,
+        .Unknown,
+    ]
+}
+
+/// Rust's `Default` impl.
+pub fn FormatProfile.default() -> FormatProfile {
+    .Unknown
+}
+
+pub fn FormatProfile.display_name(profile: FormatProfile) -> str {
+    match profile {
+        .Diffuse => "Diffuse",
+        .Normal => "Normal",
+        .Specular => "Specular",
+        .Gloss => "Gloss",
+        .AmbientOcclusion => "Ambient Occlusion",
+        .Emissive => "Emissive",
+        .Mask => "Mask",
+        .Id => "ID",
+        .Unknown => "Unknown",
+    }
+}
+
+pub fn FormatProfile.target(profile: FormatProfile) -> Target {
+    match profile {
+        .Diffuse => .Bc7,
+        .Normal => .Bc5,
+        .Specular => .Bc5,
+        .Gloss => .Bc3,
+        .AmbientOcclusion => .Bc1,
+        .Emissive => .Bc1,
+        .Mask => .Bc3,
+        .Id => .Rgba8,
+        .Unknown => .Bc7,
+    }
+}
+
+/// Colour data the game samples as sRGB.
+pub fn FormatProfile.is_srgb(profile: FormatProfile) -> bool {
+    match profile {
+        .Diffuse | .Emissive | .Unknown => true,
+        _ => false,
+    }
+}
+
+/// Filename suffixes in detection order (first table
+/// match wins; within a row the order is irrelevant
+/// because any suffix match selects the row).
+pub fn FormatProfile.suffixes(profile: FormatProfile) -> Vec<str> {
+    match profile {
+        .Diffuse => ["_dif", "_d", "_diffuse", "_albedo", "_color", "_colour"],
+        .Normal => ["_ddna", "_ddn", "_nrm", "_n", "_normal", "_nor"],
+        .Specular => ["_spec", "_s", "_specular", "_rough", "_roughness"],
+        .Gloss => ["_gloss", "_g"],
+        .AmbientOcclusion => ["_ao", "_ambientocclusion", "_occlusion"],
+        .Emissive => ["_emissive", "_e", "_emit"],
+        .Mask => ["_mask", "_msk", "_m"],
+        .Id => ["_id"],
+        .Unknown => [],
+    }
+}
+
+/// Label for an actual encode target (the import path
+/// can fall back to RGBA8 for tiny textures, and the
+/// summary must name what was written, not the profile).
+pub fn FormatProfile.target_label(target: Target) -> str {
+    match target {
+        .Bc1 => "BC1",
+        .Bc3 => "BC3",
+        .Bc5 => "BC5",
+        .Bc7 => "BC7",
+        .Rgba8 => "RGBA8",
+        .Bc4 => "BC4",
+    }
+}
+
+/// Suffix detection by filename suffix, first table
+/// match wins.
+pub fn FormatProfile.detect(file_name: str) -> FormatProfile {
+    // Suffixes are ASCII: compare case-insensitively in
+    // place instead of lowercasing a copy of the stem.
+    let stem = modforge_parse.util.stem_of(file_name)
+    for profile in FormatProfile.all() {
+        for suffix in profile.suffixes() {
+            if modforge_parse.util.ends_with_ignore_case(stem, suffix) {
+                return profile
+            }
+        }
+    }
+    .Unknown
+}
+
+/// How the import profile was chosen. `Undetected` (auto-detect
+/// found no suffix) is distinct from a manual Unknown pick: the
+/// summary calls only the latter "manual".
+@derive(Copy, Eq, Show)
+pub enum ProfileSelection {
+    AutoDetected { profile: FormatProfile },
+    Manual { profile: FormatProfile },
+    Undetected,
+}
+
+/// Rust's `Default` impl.
+pub fn ProfileSelection.default() -> ProfileSelection {
+    .Undetected
+}
+
+pub fn ProfileSelection.profile(selection: ProfileSelection) -> FormatProfile {
+    match selection {
+        .AutoDetected { profile } => profile,
+        .Manual { profile } => profile,
+        .Undetected => .Unknown,
+    }
+}
+
+/// Conversion outcome: the DDS bytes exist exactly when conversion
+/// succeeded, and the action hint exactly when it did not.
+@derive(Eq, Show)
+pub enum TextureImportOutcome {
+    Converted { dds: Vec<u8>, output_format: str },
+    Failed { action_required: str },
+}
+
+@derive(Eq, Show)
+pub struct TextureImportResult {
+    pub warnings: Vec<str> = [],
+    pub detected_source_format: str = "",
+    pub source_width: u32 = 0,
+    pub source_height: u32 = 0,
+    pub profile: ProfileSelection = .Undetected,
+    pub outcome: TextureImportOutcome = .Failed {
+        action_required: "select a readable texture file",
+    },
+}
+
+/// Rust's `Default` impl.
+pub fn TextureImportResult.default() -> TextureImportResult {
+    TextureImportResult {}
+}
+
+/// The converted DDS, when conversion succeeded.
+/// (A clone; Rust returned a borrowed slice.)
+pub fn TextureImportResult.converted_dds(result: TextureImportResult) -> Option<Vec<u8>> {
+    match result.outcome {
+        .Converted { dds, .. } => .Some(dds.clone()),
+        .Failed { .. } => .None,
+    }
+}
+
+pub fn TextureImportResult.summary(result: TextureImportResult) -> str {
+    let how = match result.profile {
+        .AutoDetected { .. } => "auto",
+        .Manual { .. } => "manual",
+        // Distinct from a manual Unknown pick, as
+        // ProfileSelection documents.
+        .Undetected => "auto, undetected",
+    }
+    let out = "Source: ${result.detected_source_format} (${result.source_width}×${result.source_height})\nProfile: ${result.profile.profile().display_name()} [${how}]\n"
+    match result.outcome {
+        .Converted { dds, output_format } => {
+            out.push("Output: ${output_format} — ${dds.len()} bytes\n")
+        }
+        .Failed { .. } => {}
+    }
+    if !result.warnings.is_empty() {
+        out.push("Warnings:\n")
+        for w in result.warnings {
+            out.push("  ⚠ ${w}\n")
+        }
+    }
+    match result.outcome {
+        .Failed { action_required } => {
+            out.push("Action needed: ${action_required}\n")
+        }
+        .Converted { .. } => {}
+    }
+    out.trim()
+}
+
+// ── DDS: decode + encode via tex.codec ──────────────────────
+
+/// Typed refusal for targets with no encoder yet
+/// (BC7). Kept for shape parity with
+/// `tex.codec.DdsUnavailable`; the encode entry points
+/// below surface it inside `TexError`'s message, as
+/// Rust surfaced rusty_dds' errors.
+@derive(Copy, Eq, Show)
+pub enum DdsUnavailable {
+    Decode,
+    Encode { target: Target, srgb: bool },
+}
+
+pub fn DdsUnavailable.message(e: DdsUnavailable) -> str {
+    match e {
+        .Decode => "DDS decoding is not available in the Blood port (no encoder for it yet)",
+        .Encode { target, .. } =>
+            "DDS encoding to ${FormatProfile.target_label(target)} is not available in the Blood port (no encoder for it yet)",
+    }
+}
+
+/// Decoded RGBA8 image, mirroring Rust `tex::codec::Rgba`.
+@derive(Eq, Show)
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Rust `tex::codec::decode_dds`, delegated to the
+/// real decoder (BC1–BC7 + BC6H tonemap + uncompressed).
+pub fn decode_dds(bytes: [u8]) -> Rgba
+    fails { modforge_parse.tex.TexError }
+{
+    let rgba = modforge_parse.tex.codec.decode_dds(bytes)?
+    Rgba {
+        width: rgba.width,
+        height: rgba.height,
+        pixels: move rgba.pixels,
+    }
+}
+
+/// Rust `tex::codec::encode_dds`, delegated to the
+/// real encoder (DX10 container, box-filtered mips).
+pub fn encode_dds(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    target: Target,
+    mips: bool,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    modforge_parse.tex.codec.encode_dds(
+        rgba,
+        width,
+        height,
+        modforge_parse.tex.codec.Target.from_image(target),
+        mips,
+    )?
+}
+
+/// Rust `tex::codec::encode_dds_srgb`, delegated.
+pub fn encode_dds_srgb(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    target: Target,
+    mips: bool,
+) -> Vec<u8> fails { modforge_parse.tex.TexError } {
+    modforge_parse.tex.codec.encode_dds_srgb(
+        rgba,
+        width,
+        height,
+        modforge_parse.tex.codec.Target.from_image(target),
+        mips,
+    )?
+}
+
+// ── Raster decode + import ───────────────────────────────────
+
+/// Rust `image::ImageFormat` Debug spelling, so summaries
+/// read the same as the Rust build's.
+priv fn format_name(format: image.Format) -> str {
+    match format {
+        .Png => "Png",
+        .Jpeg => "Jpeg",
+        .Gif => "Gif",
+        .Webp => "WebP",
+        .Bmp => "Bmp",
+        .Qoi => "Qoi",
+        .Ppm => "Pnm",
+        .Tga => "Tga",
+        .Tiff => "Tiff",
+    }
+}
+
+priv fn decode_caps() -> image.Caps {
+    image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
+}
+
+/// Decode any raster `pkg/image` understands to RGBA8,
+/// with the detected format name. Footerless TGA (which
+/// `image.decode` cannot sniff) is retried explicitly.
+pub fn decode_raster(bytes: [u8]) -> (Rgba, str)
+    fails { image.Error }
+{
+    let caps = decode_caps()
+    let decoded = try image.decode(bytes, caps)
+    match decoded {
+        .Ok(img) => {
+            let name = match image.probe(bytes, caps) {
+                .Some(header) => format_name(header.format),
+                .None => "Raster",
+            }
+            (Rgba { width: img.w, height: img.h, pixels: move img.pixels }, name)
+        }
+        .Err(e) => {
+            // TGA 1.0 has no magic bytes; only the explicit
+            // entry point can read it.
+            let tga = try image.tga_decode(bytes, caps)
+            match tga {
+                .Ok(img) =>
+                    (Rgba { width: img.w, height: img.h, pixels: move img.pixels }, "Tga"),
+                .Err(_) => fail e,
+            }
+        }
+    }
+}
+
+/// Import any supported image (DDS or raster) and re-encode as KCD DDS with
+/// a full mip chain. Unreadable input -> failed result, not an error.
+/// BC7-profile imports still fail at encode (no BC7
+/// encoder yet); everything else converts.
+pub fn import_texture(
+    file_name: str,
+    bytes: [u8],
+    manual_profile: Option<FormatProfile>,
+) -> TextureImportResult {
+    let result = TextureImportResult {
+        detected_source_format: "Unknown",
+        ..TextureImportResult.default()
+    }
+    let decoded: Result<(u32, u32, Vec<u8>, str), str> =
+        if bytes.len() >= 4 && bytes[0..4].eq(b"DDS ") {
+            match try decode_dds(bytes) {
+                .Ok(r) => .Ok((r.width, r.height, move r.pixels, "DDS")),
+                .Err(e) => .Err("Cannot read DDS: ${e.display()}"),
+            }
+        } else {
+            match try decode_raster(bytes) {
+                .Ok((r, format)) => .Ok((r.width, r.height, move r.pixels, format)),
+                .Err(e) => .Err("Cannot read image: ${e}"),
+            }
+        }
+    let (width, height, pixels, format) = match decoded {
+        .Ok(d) => d,
+        .Err(e) => {
+            result.warnings.push(e)
+            return result
+        }
+    }
+    result.detected_source_format = format
+    result.source_width = width
+    result.source_height = height
+    let detected = FormatProfile.detect(file_name)
+    result.profile = match manual_profile {
+        .Some(p) => .Manual { profile: p },
+        .None if detected != .Unknown => .AutoDetected { profile: detected },
+        .None => .Undetected,
+    }
+    if !is_power_of_two(width) || !is_power_of_two(height) {
+        result.warnings.push(
+            "Dimensions ${width}×${height} are not power-of-two; the game may reject this texture.",
+        )
+    }
+    if width < 4 || height < 4 {
+        result.warnings.push(
+            "Texture is smaller than 4×4; block compression needs at least 4×4.",
+        )
+    }
+    if width > 8192 || height > 8192 {
+        result.warnings.push("Texture is very large (${width}×${height}).")
+    }
+    let profile = result.profile.profile()
+    let target: Target = if width < 4 { .Rgba8 } else { profile.target() }
+    let encoded = if profile.is_srgb() {
+        try encode_dds_srgb(pixels, width, height, target, true)
+    } else {
+        try encode_dds(pixels, width, height, target, true)
+    }
+    match encoded {
+        .Ok(dds) => {
+            result.outcome = .Converted {
+                dds: move dds,
+                output_format: FormatProfile.target_label(target),
+            }
+        }
+        .Err(e) => {
+            result.warnings.push("DDS encode failed: ${e.display()}")
+            result.outcome = .Failed {
+                action_required: "try a different profile",
+            }
+        }
+    }
+    result
+}
+
+priv fn is_power_of_two(n: u32) -> bool {
+    n != 0 && n & (n - 1) == 0
+}
+
+// ── KCD converter prefs ──────────────────────────────────────
+
+/// Converter direction. Serialized as the legacy `importer` bool.
+@derive(Copy, Eq, Show)
+pub enum KcdDirection {
+    /// Split DDS -> TIFF/PNG.
+    Exporter,
+    /// TIFF/PNG -> split DDS.
+    Importer,
+}
+
+/// Rust's `Default` impl.
+pub fn KcdDirection.default() -> KcdDirection {
+    .Exporter
+}
+
+/// Raster format for export output / import input. Serialized as
+/// the legacy `png` bool.
+@derive(Copy, Eq, Show)
+pub enum KcdRasterFormat {
+    Tiff,
+    Png,
+    Tga,
+}
+
+/// Rust's `Default` impl.
+pub fn KcdRasterFormat.default() -> KcdRasterFormat {
+    .Tiff
+}
+
+@derive(Eq, Show)
+pub struct KcdPrefs {
+    pub input: str = "",
+    pub output: str = "",
+    pub save_raw: bool = false,
+    pub separate_gloss: bool = false,
+    pub delete_source: bool = false,
+    pub recursive: bool = false,
+    pub remember_paths: bool = true,
+    pub direction: KcdDirection = .Exporter,
+    pub format: KcdRasterFormat = .Tiff,
+}
+
+/// Rust's `Default` impl.
+pub fn KcdPrefs.default() -> KcdPrefs {
+    KcdPrefs {}
+}
+
+/// The pure half of Rust `KcdPrefs::load`: prefs from
+/// already-parsed properties.
+pub fn KcdPrefs.from_properties(props: modforge_parse.props.Properties) -> KcdPrefs {
+    let prefs = KcdPrefs.default()
+    // Rust zips BOOL_KEYS with bool_fields(); Blood has
+    // no mutable field references, so spell the pairs.
+    prefs.save_raw = bool_prop(props, "saveRaw", prefs.save_raw)
+    prefs.separate_gloss =
+        bool_prop(props, "separateGloss", prefs.separate_gloss)
+    prefs.delete_source =
+        bool_prop(props, "deleteSource", prefs.delete_source)
+    prefs.recursive = bool_prop(props, "recursive", prefs.recursive)
+    prefs.remember_paths =
+        bool_prop(props, "rememberPaths", prefs.remember_paths)
+    if is_true(props.get("importer")) {
+        prefs.direction = .Importer
+    }
+    if is_true(props.get("png")) {
+        prefs.format = .Png
+    }
+    if is_true(props.get("tga")) {
+        prefs.format = .Tga
+    }
+    if prefs.remember_paths {
+        prefs.input = props.get("input") ?? ""
+        prefs.output = props.get("output") ?? ""
+    }
+    prefs
+}
+
+/// The pure half of Rust `KcdPrefs::save`: the
+/// properties map, in Rust's insertion order.
+pub fn KcdPrefs.to_properties(prefs: KcdPrefs) -> modforge_parse.props.Properties {
+    let props = modforge_parse.props.Properties {}
+    if prefs.remember_paths {
+        props.set("input", prefs.input.clone())
+        props.set("output", prefs.output.clone())
+    }
+    props.set("saveRaw", bool_text(prefs.save_raw))
+    props.set("separateGloss", bool_text(prefs.separate_gloss))
+    props.set("deleteSource", bool_text(prefs.delete_source))
+    props.set("recursive", bool_text(prefs.recursive))
+    props.set("rememberPaths", bool_text(prefs.remember_paths))
+    props.set("importer", bool_text(prefs.direction == .Importer))
+    props.set("png", bool_text(prefs.format == .Png))
+    props.set("tga", bool_text(prefs.format == .Tga))
+    props
+}
+
+/// Rust `KcdPrefs::load`: unreadable or malformed file
+/// -> defaults, never an error.
+pub fn KcdPrefs.load(path: str) -> KcdPrefs needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let props = match text {
+        .Some(t) =>
+            modforge_parse.props.Properties.parse(t) ??
+                modforge_parse.props.Properties {},
+        .None => modforge_parse.props.Properties {},
+    }
+    KcdPrefs.from_properties(props)
+}
+
+/// Rust `KcdPrefs::save`: atomic write of the
+/// properties text with the converter comment.
+pub fn KcdPrefs.save(prefs: KcdPrefs, path: str) -> ()
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails {
+        std.sys.IoError,
+        std.os.Errno,
+        modforge_parse.util.FolderInWay,
+    }
+{
+    let text = prefs.to_properties().store_at(
+        "ModForge KCD converter",
+        modforge_parse.util.datetime_string(),
+    )
+    let bytes: [u8] = text
+    modforge_parse.util.write_atomic(path, bytes)?
+}
+
+priv fn is_true(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => std.text.eq_ignore_ascii_case(v, "true"),
+        .None => false,
+    }
+}
+
+priv fn bool_prop(
+    props: modforge_parse.props.Properties,
+    key: str,
+    current: bool,
+) -> bool {
+    match props.get(key) {
+        .Some(v) => std.text.eq_ignore_ascii_case(v, "true"),
+        .None => current,
+    }
+}
+
+priv fn bool_text(value: bool) -> str {
+    if value { "true" } else { "false" }
+}

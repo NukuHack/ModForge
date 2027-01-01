@@ -1,0 +1,319 @@
+/// Parity tests for the Blood port of
+/// `tex/convert.rs`. The pixel-conversion case mirrors
+/// `crates/modforge-parse/src/tex/convert/tests.rs` in
+/// ModForge; the pipeline cases assert the shape that
+/// survives the blocked codec (decode/profile/warnings
+/// run, encode/decode refuse, nothing is written).
+namespace modforge_parse.tex.convert
+
+test "pixels into rgba8 per variant" {
+    // Already RGBA8: bytes pass through untouched.
+    assert Pixels.Rgba8([1, 2, 3, 4, 5, 6, 7, 8]).into_rgba8()
+        == [1, 2, 3, 4, 5, 6, 7, 8]
+    // Float: clamp + round, NaN maps to 255 (image
+    // crate rule).
+    assert Pixels.FloatRgba([
+        0.0,
+        0.5,
+        1.0,
+        std.f32.NAN,
+        -1.0,
+        2.0,
+        0.25,
+        1.0,
+    ]).into_rgba8() == [0, 128, 255, 255, 0, 255, 64, 255]
+}
+
+test "normal pack unpack round trip" {
+    // Flat normal x=0,y=0,z=1 packs to
+    // pack(0),pack(0),pack(1) = 0.5^2.2, 0.5^2.2, 1.
+    let packed = normal_to_float_rgba([0.0, 0.0, 1.0, 1.0])
+    assert packed[2] == 1.0
+    assert packed[3] == 1.0
+    // Unpack (float path) returns x/y near 128.
+    let unpacked = unpack_normal(1, 1, [], .Some(packed))
+    assert unpacked[0] >= 126 && unpacked[0] <= 130
+    assert unpacked[1] >= 126 && unpacked[1] <= 130
+    assert unpacked[2] == 128 && unpacked[3] == 255
+    // Byte LUT path agrees on the swapped channels.
+    let lut = unpack_normal(1, 1, [55, 55, 255, 255], .None)
+    assert lut[0] >= 126 && lut[0] <= 130
+    assert lut[2] == 128 && lut[3] == 255
+}
+
+test "encode raster round trips" {
+    let pixels: Vec<u8> = []
+    for i in 0..4 * 4 {
+        pixels.push_bytes([(i * 16).to_u8(), 90, 40, 255])
+    }
+    let rgba = modforge_parse.tex.codec.Rgba {
+        width: 4,
+        height: 4,
+        pixels,
+    }
+    for format in [ImageFormat.Tiff, .Png, .Tga] {
+        let bytes = encode_raster(rgba, format)?
+        let back = modforge_parse.tex.codec.decode_raster(bytes)?
+        assert back.width == 4 && back.height == 4
+        assert back.pixels[..4].eq([0, 90, 40, 255])
+    }
+    assert ImageFormat.Tiff.extension() == "tif"
+    assert ImageFormat.default() == .Tiff
+    assert Options.default().output == .BesideInput
+}
+
+test "encode normal float png tga and tiff" {
+    let floats: Vec<f32> = []
+    for _ in 0..4 * 4 {
+        push_bytes_f32(mut floats, [0.5, 0.5, 1.0, 1.0])
+    }
+    let png = encode_normal_float(4, 4, floats, .None, .Png)?
+    assert png[..8].eq([137, 80, 78, 71, 13, 10, 26, 10])
+    let tga = encode_normal_float(4, 4, floats, .None, .Tga)?
+    assert !tga.is_empty()
+    // Float TIFF: 32-bit float, byte shape pinned in
+    // tiff_write_tests; here just the header/strip.
+    let tif = encode_normal_float(4, 4, floats, .None, .Tiff)?
+    assert tif[..4].eq([73, 73, 42, 0])
+    // Strip at offset 8: packed normal (pack(0.5),
+    // pack(0.5), pack(1), 1) as f32 bits.
+    let first = tif[8].to_u64()
+        | tif[9].to_u64() << 8
+        | tif[10].to_u64() << 16
+        | tif[11].to_u64() << 24
+    let packed = normal_to_float_rgba([0.5, 0.5, 1.0, 1.0])
+    assert first == packed[0].to_bits().to_u64()
+}
+
+priv fn push_bytes_f32(mut values: Vec<f32>, quad: [f32; 4]) {
+    for v in quad {
+        values.push(v)
+    }
+}
+
+test "collect inputs skips split parts and alpha companions" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-collect")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        for name in [
+            "a.dds",
+            "a.dds.1",
+            "a.dds.a",
+            "b_dif.png",
+            "b_dif_alpha.png",
+            "c.tif",
+            "notes.txt",
+        ] {
+            std.sys.Fs.write(
+                modforge_parse.tex.join_path(base, name),
+                b"x",
+            )?
+        }
+        let dds = collect_inputs(base, false)?
+        assert dds.len() == 1 && dds[0].ends_with("a.dds")
+        let images = collect_import_inputs(base, false)?
+        assert images.len() == 2
+    }
+}
+
+test "encode import converts bc7 after decode" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-import")?
+        defer dir.close_quiet()
+        let input = modforge_parse.tex.join_path(
+            dir.path(),
+            "rock_dif.png",
+        )
+        let pixels: Vec<u8> = []
+        for _ in 0..128 * 128 {
+            pixels.push_bytes([200, 90, 40, 255])
+        }
+        let png = image.png_encode(image.Image {
+            w: 128,
+            h: 128,
+            pixels,
+        })?
+        std.sys.Fs.write(input, png)?
+        let result: Result<
+            EncodedImport,
+            modforge_parse.tex.TexError,
+        > = try encode_import(
+            input,
+            Options.default(),
+            "rock_dif.dds",
+        )
+        match result {
+            .Ok(encoded) => {
+                assert encoded.width == 128
+                    && encoded.height == 128
+                assert encoded.profile == .Diffuse
+                assert encoded.target_label == "BC7"
+                // KCD split shape: main file (header +
+                // mips from 64px down) plus the 128px
+                // mip as the ".1" companion.
+                assert encoded.files.len() == 2
+                assert encoded.files[0].0 == ""
+                assert encoded.files[1].0 == ".1"
+                let main = encoded.files[0].1
+                assert main[..4].eq(b"DDS ")
+                // BC7 sRGB DXGI id at the DX10 header.
+                assert main[128] == 99 && main[129] == 0
+                let mip0 = encoded.files[1].1
+                assert mip0.len() == 32 * 32 * 16
+                let pixels = modforge_parse.tex.bc.decode(
+                    .Bc7,
+                    mip0,
+                    128,
+                    128,
+                )?
+                // Solid (200,90,40) survives BC7 closely.
+                assert pixels[0] >= 196 && pixels[0] <= 204
+                assert pixels[1] >= 86 && pixels[1] <= 94
+                assert pixels[2] >= 36 && pixels[2] <= 44
+                assert pixels[3] == 255
+            },
+            .Err(_) => assert false,
+        }
+        // Alpha size mismatch is named before encoding.
+        let alpha_input = modforge_parse.tex.join_path(
+            dir.path(),
+            "rock_dif_alpha.png",
+        )
+        let small: Vec<u8> = []
+        for _ in 0..32 * 32 {
+            small.push_bytes([128, 128, 128, 255])
+        }
+        std.sys.Fs.write(
+            alpha_input,
+            image.png_encode(image.Image {
+                w: 32,
+                h: 32,
+                pixels: small,
+            })?,
+        )?
+        let opts = Options {
+            separate_gloss: true,
+            ..Options.default()
+        }
+        let result: Result<
+            EncodedImport,
+            modforge_parse.tex.TexError,
+        > = try encode_import(input, opts, "rock_dif.dds")
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                == "alpha map is 32x32, colour is 128x128",
+        }
+    }
+}
+
+test "batch empty folder errors name the folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-batch")?
+        defer dir.close_quiet()
+        let result: Result<
+            Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)>,
+            modforge_parse.tex.TexError,
+        > = try batch(dir.path(), .None, Options.default(), false)
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                .contains("No .dds files found"),
+        }
+        let result: Result<
+            Vec<(str, Result<Vec<str>, modforge_parse.tex.TexError>)>,
+            modforge_parse.tex.TexError,
+        > = try import_batch(
+            dir.path(),
+            .None,
+            Options.default(),
+            false,
+        )
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                .contains("No .tif/.png/.tga/.jpg files found"),
+        }
+    }
+}
+test "encode export bc5 normal float tiff end to end" {
+    // A BC5 header from the encoder, payload replaced
+    // with a hand-built block: R endpoints 255->0 at
+    // index 2 (six-step palette: x = 6/7 exactly, not
+    // the presented byte 219/255), G endpoints 0->255
+    // at index 2 (four-step: y = 1/5). Rust fed those
+    // f32 rationals to the normal packing.
+    let px: Vec<u8> = Vec.filled(4 * 4 * 4, 128)
+    let bytes = modforge_parse.tex.codec.encode_dds(
+        px,
+        4,
+        4,
+        .Bc5,
+        false,
+    )?
+    let idx: Vec<u8> = [0x92, 0x24, 0x49, 0x92, 0x24, 0x49]
+    let data: Vec<u8> = [255, 0]
+    data.push_bytes(idx)
+    data.push_bytes([0, 255])
+    data.push_bytes(idx)
+    let color = modforge_parse.tex.Dds {
+        header_bytes: bytes[..148].to_vec(),
+        data,
+    }
+    assert is_bc5_normal(color)
+    // Gloss companion merges into alpha (200/255).
+    let gloss_px: Vec<u8> = []
+    for _ in 0..4 * 4 {
+        gloss_px.push_bytes([200, 0, 0, 255])
+    }
+    let gloss_bytes = modforge_parse.tex.codec.encode_dds(
+        gloss_px,
+        4,
+        4,
+        .Rgba8,
+        false,
+    )?
+    let gloss = modforge_parse.tex.Dds {
+        header_bytes: gloss_bytes[..148].to_vec(),
+        data: gloss_bytes[148..].to_vec(),
+    }
+    let outputs = encode_export(
+        color,
+        .Some(gloss),
+        false,
+        .Tiff,
+        false,
+    )?
+    assert outputs.len() == 1 && outputs[0].0.is_empty()
+    let tif = outputs[0].1
+    assert tif[..4].eq([73, 73, 42, 0])
+    let packed = normal_to_float_rgba([6.0 / 7.0, 0.2, 0.0, 1.0])
+    assert tif_f32_bits(tif, 8) == packed[0].to_bits().to_u64()
+    assert tif_f32_bits(tif, 12) == packed[1].to_bits().to_u64()
+    assert tif_f32_bits(tif, 16) == packed[2].to_bits().to_u64()
+    let alpha: f32 = 200.0 / 255.0
+    assert tif_f32_bits(tif, 20) == alpha.to_bits().to_u64()
+
+    // SNORM twin (DXGI 83 -> 84): zero endpoints decode
+    // to x = y = 0, the flat normal pack(0), pack(0), 1.
+    let snorm_header = bytes[..148].to_vec()
+    snorm_header[128] = 84
+    let snorm = modforge_parse.tex.Dds {
+        header_bytes: snorm_header,
+        data: Vec.filled(16, 0),
+    }
+    let outputs = encode_export(snorm, .None, false, .Tiff, false)?
+    let tif = outputs[0].1
+    let flat = normal_to_float_rgba([0.0, 0.0, 0.0, 1.0])
+    assert tif_f32_bits(tif, 8) == flat[0].to_bits().to_u64()
+    assert tif_f32_bits(tif, 16) == flat[2].to_bits().to_u64()
+    assert tif_f32_bits(tif, 20) == 1.0f32.to_bits().to_u64()
+}
+
+priv fn tif_f32_bits(tif: [u8], at: u64) -> u64 {
+    tif[at].to_u64()
+        | tif[at + 1].to_u64() << 8
+        | tif[at + 2].to_u64() << 16
+        | tif[at + 3].to_u64() << 24
+}

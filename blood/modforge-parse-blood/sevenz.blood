@@ -1,0 +1,1359 @@
+/// 7z container reader/extractor, written for the Blood
+/// port of ModForge's `archive` module (Rust used
+/// `sevenz-rust2`). Pure Blood, no capabilities: the caller
+/// hands over the whole archive bytes (the archive slice
+/// already reads archives whole for zip), lists entries,
+/// then extracts entry by entry through its own guards.
+///
+/// Supported coders (decode): Copy, LZMA1, LZMA2, Delta,
+/// Deflate, Deflate64 and BZip2 (pure-Blood decoders in
+/// `archive.deflate64` / `archive.bzip2`; the folder
+/// payloads are the standard raw streams) and the BCJ
+/// branch filters (x86, PowerPC,
+/// IA64, ARM, ARM-Thumb, SPARC, ARM64, RISC-V) in any
+/// chain order the container declares, via `pkg/xz` raw
+/// decoders and BCJ transforms (the same Bra conversion
+/// 7-Zip applies; BCJ properties are absent or a 4-byte
+/// little-endian start offset), and AES-256 encryption
+/// (pure-Blood AES-256-CBC + 7z SHA-256 key derivation
+/// in `archive.aes256`) when the caller supplies a
+/// password via `parse_with_password` /
+/// `extract_with_password` — the archive layer does not
+/// plumb passwords into install, so that stays a caller
+/// decision. That covers the chain shapes 7-Zip itself
+/// writes for ordinary data (LZMA1 solid blocks by
+/// default; LZMA2 when selected; BCJ ahead of LZMA for
+/// executables; Delta only when the user adds it; AES
+/// last when a password is set, including an encrypted
+/// header). Everything else — BCJ2, PPMd,
+/// Zstandard/LZ4 plugin coders, and AES-256 without a
+/// password — is a typed `UnsupportedCoder` refusal
+/// naming the coder, never a fake extraction. Listing
+/// works for every well-formed archive regardless of
+/// coders (unless the header itself is encrypted), so
+/// the caller can report what it cannot extract.
+///
+/// Container coverage: signature header + start-header
+/// CRC, plain and encoded (compressed) headers, solid and
+/// non-solid folders, substream sizes/CRCs, empty-stream /
+/// empty-file / anti items, UTF-16LE names (inline or
+/// external), Windows attributes (unix mode in the high
+/// half, as `sevenz-rust2` exposes it), folder and file
+/// CRC32 verification. Multi-volume archives are refused
+/// by name. Timestamps are skipped, not surfaced (the Rust
+/// extractor never read them).
+///
+/// Safety: every count/size from the header is checked
+/// against the bytes actually present before use; folder
+/// decode output is capped by the caller (`max_folder_out`)
+/// and by the folder's declared unpack size, which the
+/// decoded bytes must match exactly. A lying header gains
+/// nothing: CRCs and sizes are verified on the real bytes.
+namespace modforge_parse.archive.sevenz
+
+/// Why a 7z archive was refused. `display()` is the text
+/// the archive slice wraps as `Cannot read 7z archive: …`,
+/// matching the Rust error shape.
+@derive(Eq, Show)
+pub enum SevenZError {
+    /// Not a 7z file, or a header shape this reader
+    /// cannot make sense of. Message says which.
+    Malformed { message: str },
+    /// Archive or header ends before its declared size.
+    Truncated { message: str },
+    /// A folder uses a coder with no Blood decoder.
+    /// `coder` is the human name (`BCJ2`, `PPMd`,
+    /// `AES-256`, …) or the hex coder ID when unknown.
+    UnsupportedCoder { coder: str },
+    /// CRC32 mismatch: header, folder digest, or file.
+    CrcMismatch { what: str },
+    /// Declared/decoded size over the caller's cap, or
+    /// decoded size disagreeing with the header.
+    SizeMismatch { message: str },
+}
+
+pub fn SevenZError.display(e: SevenZError) -> str {
+    match e {
+        .Malformed { message } => message.clone(),
+        .Truncated { message } => message.clone(),
+        .UnsupportedCoder { coder } =>
+            "unsupported 7z coder: ${coder} (no Blood decoder for it)",
+        .CrcMismatch { what } => "CRC mismatch in ${what}",
+        .SizeMismatch { message } => message.clone(),
+    }
+}
+
+priv fn malformed(move message: str) -> SevenZError {
+    .Malformed { message }
+}
+
+priv fn truncated(move message: str) -> SevenZError {
+    .Truncated { message }
+}
+
+/// One listed entry, mirroring the `sevenz-rust2` fields
+/// the Rust extractor read (`name`, `is_directory`,
+/// `size`, `windows_attributes`) plus extraction routing.
+@derive(Eq, Show)
+pub struct Entry {
+    pub name: str,
+    /// Declared unpacked size (0 for empty-stream items).
+    pub size: u64 = 0,
+    pub is_directory: bool = false,
+    /// Anti item: marks a file for deletion in update
+    /// archives. Extractors skip these.
+    pub is_anti: bool = false,
+    /// Raw Windows attributes; unix mode in the high
+    /// half when the archiver stored one. 0 when absent.
+    pub windows_attributes: u32 = 0,
+    /// File CRC32 when the header carries one.
+    pub crc32: Option<u32> = .None,
+    /// Coder names of the folder holding this entry's
+    /// bytes, in container order; empty for empty-stream
+    /// items. Lets callers census/refuse before decoding.
+    pub coders: Vec<str> = [],
+    /// Folder index, or `.None` for empty-stream items.
+    priv folder: Option<u64> = .None,
+    /// Byte range of this entry inside its folder's
+    /// decoded output.
+    priv offset: u64 = 0,
+}
+
+/// A parsed archive: entry list plus the folder table
+/// extraction needs. Packed bytes stay with the caller;
+/// `extract` takes the same archive bytes `parse` saw.
+pub struct Archive {
+    pub entries: Vec<Entry> = [],
+    priv folders: Vec<Folder> = [],
+    /// Last decoded folder, so extracting a solid block
+    /// entry by entry decodes it once.
+    priv cache_folder: Option<u64> = .None,
+    priv cache_bytes: Vec<u8> = [],
+    /// Password the cached folder was decoded with, so a
+    /// later passwordless extract cannot reuse decrypted
+    /// bytes it never unlocked.
+    priv cache_password: str = "",
+}
+
+priv struct Coder {
+    id: Vec<u8> = [],
+    props: Vec<u8> = [],
+    /// Declared size of this coder's output stream.
+    unpack_size: u64 = 0,
+}
+
+priv struct Folder {
+    coders: Vec<Coder> = [],
+    /// Packed byte range inside the archive.
+    pack_offset: u64 = 0,
+    pack_size: u64 = 0,
+    /// Declared decoded size (final coder output).
+    unpack_size: u64 = 0,
+    digest: Option<u32> = .None,
+    /// Substream (file) sizes/CRCs when declared.
+    sub_sizes: Vec<u64> = [],
+    sub_crcs: Vec<Option<u32>> = [],
+}
+
+/// Hard caps against hostile headers, independent of the
+/// caller's extraction budget. Real mod archives are
+/// orders of magnitude below these.
+priv const MAX_FILES: u64 = 1_000_000
+priv const MAX_FOLDERS: u64 = 1_000_000
+priv const MAX_CODERS_PER_FOLDER: u64 = 16
+priv const MAX_HEADER_SIZE: u64 = 512 * 1024 * 1024
+
+/// Parse the container: signature, start header, plain or
+/// encoded header, entry list. Decodes nothing but the
+/// header itself; unsupported coders list fine and only
+/// refuse at `extract`.
+pub fn parse(data: [u8]) -> Archive fails { SevenZError } {
+    parse_with_password(data, "")?
+}
+
+/// `parse` with a password for AES-256-encrypted
+/// archives. The password is only needed here when the
+/// header itself is encrypted (7-Zip's "encrypt file
+/// names"); otherwise listing needs no password and it
+/// can be supplied at `extract_with_password` instead.
+/// An empty password is no password, matching
+/// `sevenz-rust2`'s `Password::empty()`.
+pub fn parse_with_password(
+    data: [u8],
+    password: str,
+) -> Archive fails { SevenZError } {
+    if data.len() < 32 {
+        fail truncated("7z archive is truncated (shorter than the signature header)")
+    }
+    let sig: [u8] = [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]
+    if !bytes_eq(data[..6], sig) {
+        fail malformed("not a 7z archive (bad signature)")
+    }
+    // Signature header: 6 sig + 2 version + 4 start-header
+    // CRC + start header (next-header offset/size/CRC).
+    let start_crc = read_u32(data, 8)
+    if std.hash.crc32(data[12..32]) != start_crc {
+        fail .CrcMismatch { what: "7z start header" }
+    }
+    let next_offset = read_u64(data, 12)
+    let next_size = read_u64(data, 20)
+    let next_crc = read_u32(data, 28)
+    if next_size > MAX_HEADER_SIZE {
+        fail malformed("7z header is implausibly large (${next_size} bytes)")
+    }
+    let header_at = checked_add(32, next_offset)?
+    let header_end = checked_add(header_at, next_size)?
+    if header_end > data.len() {
+        fail truncated("7z archive is truncated (header overruns the file)")
+    }
+    let header = data[header_at..header_end]
+    if std.hash.crc32(header) != next_crc {
+        fail .CrcMismatch { what: "7z header" }
+    }
+    let reader = Reader { bytes: header.to_vec(), at: 0 }
+    parse_header(data, mut reader, 0, password)?
+}
+
+/// Extract one entry's bytes, verifying folder digest and
+/// file CRC when present. `max_out` caps this entry;
+/// `max_folder_out` caps the whole (solid) folder decode
+/// behind it — pass the caller's remaining budget. Empty
+/// files and directories return empty bytes; anti items
+/// refuse (callers skip them, as Rust did).
+pub fn Archive.extract(
+    mut archive: Archive,
+    data: [u8],
+    index: u64,
+    max_out: u64,
+    max_folder_out: u64,
+) -> Vec<u8> fails { SevenZError } {
+    archive.extract_with_password(data, index, max_out, max_folder_out, "")?
+}
+
+/// `extract` with a password for AES-256-encrypted
+/// folders. A wrong password decrypts to garbage and
+/// is caught by the next coder, the folder digest, or
+/// the file CRC — a typed refusal, never silent junk
+/// (unless the archive carries no CRCs at all, where
+/// Rust behaved the same).
+pub fn Archive.extract_with_password(
+    mut archive: Archive,
+    data: [u8],
+    index: u64,
+    max_out: u64,
+    max_folder_out: u64,
+    password: str,
+) -> Vec<u8> fails { SevenZError } {
+    if index >= archive.entries.len() {
+        fail malformed("7z entry index ${index} is out of range")
+    }
+    let entry = archive.entries[index]
+    if entry.is_anti {
+        fail malformed("7z entry ${entry.name} is an anti item (deletion marker)")
+    }
+    if entry.folder is .None {
+        return []
+    }
+    if entry.size > max_out {
+        fail .SizeMismatch {
+            message: "7z entry ${entry.name} expands beyond the allowed size",
+        }
+    }
+    let folder_index = entry.folder ?? 0
+    let folder_bytes = archive.decode_folder(data, folder_index, max_folder_out, password)?
+    let end = entry.offset + entry.size
+    if end > folder_bytes.len() {
+        fail .SizeMismatch {
+            message: "7z entry ${entry.name} overruns its folder's decoded data",
+        }
+    }
+    let out = folder_bytes[entry.offset..end].to_vec()
+    if entry.crc32 is .Some(crc) && std.hash.crc32(out) != crc {
+        fail .CrcMismatch { what: "7z entry ${entry.name}" }
+    }
+    out
+}
+
+/// Decode (or reuse) one folder's full output, verifying
+/// declared size and folder digest.
+priv fn Archive.decode_folder(
+    mut archive: Archive,
+    data: [u8],
+    index: u64,
+    max_folder_out: u64,
+    password: str,
+) -> Vec<u8> fails { SevenZError } {
+    if archive.cache_folder is .Some(cached) && cached == index
+        && archive.cache_password == password {
+        if archive.cache_bytes.len() > max_folder_out {
+            fail .SizeMismatch {
+                message: "7z folder expands beyond the allowed size",
+            }
+        }
+        return archive.cache_bytes.clone()
+    }
+    let folder = archive.folders[index]
+    if folder.unpack_size > max_folder_out {
+        fail .SizeMismatch {
+            message: "7z folder expands beyond the allowed size (${folder.unpack_size} bytes declared)",
+        }
+    }
+    let pack_end = folder.pack_offset + folder.pack_size
+    if pack_end > data.len() {
+        fail truncated("7z archive is truncated (packed data overruns the file)")
+    }
+    let packed = data[folder.pack_offset..pack_end].to_vec()
+    let decoded = decode_folder_bytes(folder, move packed, password)?
+    if decoded.len() != folder.unpack_size {
+        fail .SizeMismatch {
+            message: "7z folder decoded to ${decoded.len()} bytes, header declares ${folder.unpack_size}",
+        }
+    }
+    if folder.digest is .Some(digest) && std.hash.crc32(decoded) != digest {
+        fail .CrcMismatch { what: "7z folder data" }
+    }
+    archive.cache_folder = .Some(index)
+    archive.cache_bytes = decoded.clone()
+    archive.cache_password = password.clone()
+    decoded
+}
+
+/// Run a folder's coder chain. Coders are listed in
+/// encoding order; decoding applies them in reverse,
+/// starting from the packed stream. Each intermediate
+/// stream must match its coder's declared unpack size.
+priv fn decode_folder_bytes(
+    folder: Folder,
+    move packed: Vec<u8>,
+    password: str,
+) -> Vec<u8> fails { SevenZError } {
+    // Refuse unsupported coders before touching data, so
+    // the error names the real blocker even when the
+    // packed bytes are also garbage.
+    for coder in folder.coders {
+        if !coder_supported(coder.id, password) {
+            fail .UnsupportedCoder { coder: coder_name(coder.id) }
+        }
+    }
+    let current = packed
+    let i = folder.coders.len()
+    while i > 0 {
+        i -= 1
+        let coder = folder.coders[i]
+        current = decode_coder(coder, move current, password)?
+        if current.len() != coder.unpack_size {
+            fail .SizeMismatch {
+                message: "7z ${coder_name(coder.id)} stream decoded to ${current.len()} bytes, header declares ${coder.unpack_size}",
+            }
+        }
+    }
+    current
+}
+
+priv fn decode_coder(coder: Coder, move input: Vec<u8>, password: str) -> Vec<u8> fails { SevenZError } {
+    if bytes_eq(coder.id, [0x00]) {
+        return input
+    }
+    if bytes_eq(coder.id, [0x03, 0x01, 0x01]) {
+        // LZMA1 properties: 1 byte lc/lp/pb + 4 byte dict.
+        if coder.props.len() != 5 {
+            fail malformed("7z LZMA1 coder has ${coder.props.len()} property bytes, expected 5")
+        }
+        let b = coder.props[0].to_u64()
+        if b >= 225 {
+            fail malformed("7z LZMA1 properties byte ${b} is invalid")
+        }
+        let lc = (b % 9).to_u8()
+        let rest = b / 9
+        let lp = (rest % 5).to_u8()
+        let pb = (rest / 5).to_u8()
+        let dict = read_u32(coder.props, 1).to_u64()
+        let opts = xz.Lzma1Options {
+            max_out: coder.unpack_size,
+            max_dict: max_dict_cap(),
+            dict_size: if dict == 0 { 4096 } else { dict },
+            lc,
+            lp,
+            pb,
+            uncompressed_size: .Some(coder.unpack_size),
+            single_stream: true,
+        }
+        return xz.decode_lzma1_raw(input, opts) catch {
+            e => fail malformed("7z LZMA1 stream is corrupt (${e})")
+        }
+    }
+    if bytes_eq(coder.id, [0x21]) {
+        if coder.props.len() != 1 {
+            fail malformed("7z LZMA2 coder has ${coder.props.len()} property bytes, expected 1")
+        }
+        let prop = coder.props[0].to_u64()
+        if prop > 40 {
+            fail malformed("7z LZMA2 dictionary property ${prop} is invalid")
+        }
+        let dict = if prop == 40 {
+            0xffff_ffff
+        } else {
+            (2 + (prop % 2)) << (prop / 2 + 11)
+        }
+        let opts = xz.Lzma2Options {
+            max_out: coder.unpack_size,
+            max_dict: max_dict_cap(),
+            dict_size: dict,
+            single_stream: true,
+        }
+        return xz.decode_lzma2_raw(input, opts) catch {
+            e => fail malformed("7z LZMA2 stream is corrupt (${e})")
+        }
+    }
+    if bytes_eq(coder.id, [0x03]) {
+        // Delta: 1 property byte, distance = byte + 1.
+        if coder.props.len() != 1 {
+            fail malformed("7z Delta coder has ${coder.props.len()} property bytes, expected 1")
+        }
+        let dist = coder.props[0].to_u64() + 1
+        let out = input.clone()
+        let i = dist
+        while i < out.len() {
+            out[i] = ((out[i].to_u64() + out[i - dist].to_u64()) % 256).to_u8()
+            i += 1
+        }
+        return out
+    }
+    if bytes_eq(coder.id, [0x04, 0x01, 0x08]) {
+        return std.compress.deflate.inflate_raw(input, coder.unpack_size) catch {
+            e => fail malformed("7z Deflate stream is corrupt (${e})")
+        }
+    }
+    if bytes_eq(coder.id, [0x04, 0x01, 0x09]) {
+        // Deflate64 carries no properties; the packed
+        // stream is a raw enhanced-deflate stream.
+        if coder.props.len() != 0 {
+            fail malformed("7z Deflate64 coder has ${coder.props.len()} property bytes, expected 0")
+        }
+        return modforge_parse.archive.deflate64.decode(input, coder.unpack_size) catch {
+            e => {
+                if e is .TooLarge(_) {
+                    fail .SizeMismatch {
+                        message: "7z Deflate64 stream decoded beyond the header-declared ${coder.unpack_size} bytes",
+                    }
+                }
+                fail malformed("7z Deflate64 stream is corrupt (${e.display()})")
+            }
+        }
+    }
+    if bytes_eq(coder.id, [0x04, 0x02, 0x02]) {
+        // BZip2 carries no properties; the packed stream
+        // is a standard bzip2 stream.
+        if coder.props.len() != 0 {
+            fail malformed("7z BZip2 coder has ${coder.props.len()} property bytes, expected 0")
+        }
+        return modforge_parse.archive.bzip2.decode(input, coder.unpack_size) catch {
+            e => {
+                if e is .TooLarge(_) {
+                    fail .SizeMismatch {
+                        message: "7z BZip2 stream decoded beyond the header-declared ${coder.unpack_size} bytes",
+                    }
+                }
+                fail malformed("7z BZip2 stream is corrupt (${e.display()})")
+            }
+        }
+    }
+    if bcj_kind(coder.id) is .Some(kind) {
+        // BCJ properties: absent (start offset 0) or the
+        // 4-byte little-endian start offset 7-Zip writes
+        // for a nonzero virtual address. The transform
+        // itself is pkg/xz's, matching XZ Utils / 7-Zip
+        // Bra conversion incl. the x86 false-positive
+        // mask and incomplete-instruction tail.
+        let start: u32 = 0
+        if coder.props.len() == 4 {
+            start = read_u32(coder.props, 0)
+        } else if coder.props.len() != 0 {
+            fail malformed("7z ${coder_name(coder.id)} coder has ${coder.props.len()} property bytes, expected 0 or 4")
+        }
+        let filter = xz.Filter.bcj(kind, start) catch {
+            e => fail malformed("7z ${coder_name(coder.id)} start offset ${start} is invalid (${e})")
+        }
+        return xz.Filter.reverse(filter, input) catch {
+            e => fail malformed("7z ${coder_name(coder.id)} stream is corrupt (${e})")
+        }
+    }
+    if bytes_eq(coder.id, [0x06, 0xf1, 0x07, 0x01]) {
+        return decode_aes(coder, input, password)?
+    }
+    fail .UnsupportedCoder { coder: coder_name(coder.id) }
+}
+
+/// AES-256-SHA256 coder: properties are a cycles/salt/IV
+/// size header plus salt and IV; the packed stream is
+/// AES-256-CBC ciphertext of the previous coder's output
+/// zero-padded to a block multiple, so the decrypted
+/// bytes truncate to the coder's declared unpack size.
+/// Property semantics mirror `sevenz-rust2` (including
+/// the one-byte-properties quirk and the raw-key mode at
+/// cycles power 0x3F). No password reaches here: the
+/// `coder_supported` pre-check refused it by name.
+priv fn decode_aes(
+    coder: Coder,
+    input: Vec<u8>,
+    password: str,
+) -> Vec<u8> fails { SevenZError } {
+    let props = coder.props.clone()
+    if props.len() == 0 {
+        fail malformed("7z AES-256 properties are too short")
+    }
+    if props.len() == 1 {
+        // Some encrypted files carry the kEnd symbol as a
+        // lone property byte; sevenz-rust2 pads it out.
+        props.push(0)
+    }
+    let b0 = props[0].to_u64()
+    let b1 = props[1].to_u64()
+    let cycles_power = b0 % 64
+    let iv_size = (b0 / 64) % 2 + b1 % 16
+    let salt_size = b0 / 128 + b1 / 16
+    if 2 + salt_size + iv_size > props.len() {
+        fail malformed("7z AES-256 salt size + IV size exceed the properties")
+    }
+    let salt = props[2..2 + salt_size].to_vec()
+    let iv: Vec<u8> = Vec.filled(16, 0)
+    let i: u64 = 0
+    while i < iv_size {
+        iv[i] = props[2 + salt_size + i]
+        i += 1
+    }
+    let key: Vec<u8> = []
+    if cycles_power == 63 {
+        // Raw-key mode: key is salt followed by the
+        // password's UTF-16LE bytes, truncated to 32.
+        for b in salt {
+            key.push(b)
+        }
+        for b in modforge_parse.archive.aes256.password_utf16le(password) {
+            if key.len() < 32 {
+                key.push(b)
+            }
+        }
+        if key.len() < 32 {
+            key.resize_u8(32, 0)
+        }
+    } else {
+        let derived = modforge_parse.archive.aes256.derive_key_7z(
+            password,
+            salt,
+            cycles_power,
+        ) catch {
+            e => fail malformed("7z AES-256 key derivation refused (${e.display()})")
+        }
+        for b in derived {
+            key.push(b)
+        }
+    }
+    if input.len() < coder.unpack_size
+        || input.len() > coder.unpack_size + 15 {
+        fail .SizeMismatch {
+            message: "7z AES-256 stream is ${input.len()} bytes for a declared ${coder.unpack_size}-byte plaintext",
+        }
+    }
+    let plain = modforge_parse.archive.aes256.cbc_decrypt(
+        key,
+        iv,
+        input,
+        input.len(),
+    ) catch {
+        e => fail malformed("7z AES-256 stream is corrupt (${e.display()})")
+    }
+    plain[..coder.unpack_size].to_vec()
+}
+
+/// BCJ architecture for a 7z coder ID, if it is one of
+/// the branch-filter coders. IDs are 7-Zip's method IDs
+/// (ARM64/RISC-V are the newer single-byte allocations).
+priv fn bcj_kind(id: [u8]) -> Option<xz.Bcj> {
+    if bytes_eq(id, [0x03, 0x03, 0x01, 0x03]) { return .Some(xz.Bcj.X86) }
+    if bytes_eq(id, [0x03, 0x03, 0x02, 0x05]) { return .Some(xz.Bcj.PowerPc) }
+    if bytes_eq(id, [0x03, 0x03, 0x04, 0x01]) { return .Some(xz.Bcj.Ia64) }
+    if bytes_eq(id, [0x03, 0x03, 0x05, 0x01]) { return .Some(xz.Bcj.Arm) }
+    if bytes_eq(id, [0x03, 0x03, 0x07, 0x01]) { return .Some(xz.Bcj.ArmThumb) }
+    if bytes_eq(id, [0x03, 0x03, 0x08, 0x05]) { return .Some(xz.Bcj.Sparc) }
+    if bytes_eq(id, [0x0a]) { return .Some(xz.Bcj.Arm64) }
+    if bytes_eq(id, [0x0b]) { return .Some(xz.Bcj.RiscV) }
+    .None
+}
+
+/// Dictionary cap handed to pkg/xz: 7-Zip's own maximum
+/// dictionary is 1.5 GiB; anything past that is a hostile
+/// or corrupt header, refused by the decoder as
+/// DictionaryTooLarge instead of allocating.
+priv fn max_dict_cap() -> u64 {
+    1536 * 1024 * 1024
+}
+
+priv fn coder_supported(id: [u8], password: str) -> bool {
+    // AES-256 is supported only with a password; without
+    // one it refuses by name like any unsupported coder.
+    if bytes_eq(id, [0x06, 0xf1, 0x07, 0x01]) {
+        return password.len() > 0
+    }
+    bytes_eq(id, [0x00])
+        || bytes_eq(id, [0x03, 0x01, 0x01])
+        || bytes_eq(id, [0x21])
+        || bytes_eq(id, [0x03])
+        || bytes_eq(id, [0x04, 0x01, 0x08])
+        || bytes_eq(id, [0x04, 0x01, 0x09])
+        || bytes_eq(id, [0x04, 0x02, 0x02])
+        || bcj_kind(id) is .Some(_)
+}
+
+/// Human coder name for refusals and entry census.
+pub fn coder_name(id: [u8]) -> str {
+    if bytes_eq(id, [0x00]) { return "Copy" }
+    if bytes_eq(id, [0x03, 0x01, 0x01]) { return "LZMA1" }
+    if bytes_eq(id, [0x21]) { return "LZMA2" }
+    if bytes_eq(id, [0x03]) { return "Delta" }
+    if bytes_eq(id, [0x03, 0x03, 0x01, 0x03]) { return "BCJ (x86)" }
+    if bytes_eq(id, [0x03, 0x03, 0x01, 0x1b]) { return "BCJ2" }
+    if bytes_eq(id, [0x03, 0x03, 0x02, 0x05]) { return "BCJ (PowerPC)" }
+    if bytes_eq(id, [0x03, 0x03, 0x04, 0x01]) { return "BCJ (IA64)" }
+    if bytes_eq(id, [0x03, 0x03, 0x05, 0x01]) { return "BCJ (ARM)" }
+    if bytes_eq(id, [0x03, 0x03, 0x07, 0x01]) { return "BCJ (ARM-Thumb)" }
+    if bytes_eq(id, [0x03, 0x03, 0x08, 0x05]) { return "BCJ (SPARC)" }
+    if bytes_eq(id, [0x0a]) { return "BCJ (ARM64)" }
+    if bytes_eq(id, [0x0b]) { return "BCJ (RISC-V)" }
+    if bytes_eq(id, [0x03, 0x04, 0x01]) { return "PPMd" }
+    if bytes_eq(id, [0x04, 0x01, 0x08]) { return "Deflate" }
+    if bytes_eq(id, [0x04, 0x01, 0x09]) { return "Deflate64" }
+    if bytes_eq(id, [0x04, 0x02, 0x02]) { return "BZip2" }
+    if bytes_eq(id, [0x06, 0xf1, 0x07, 0x01]) { return "AES-256 (encrypted)" }
+    if bytes_eq(id, [0x04, 0xf7, 0x11, 0x01]) { return "Zstandard" }
+    if bytes_eq(id, [0x04, 0xf7, 0x11, 0x02]) { return "LZ4" }
+    if bytes_eq(id, [0x04, 0xf7, 0x11, 0x03]) { return "Brotli" }
+    let name = "unknown coder 0x"
+    for b in id {
+        name.push(hex_byte(b))
+    }
+    name
+}
+
+priv fn hex_byte(b: u8) -> str {
+    let digits: [str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7",
+        "8", "9", "a", "b", "c", "d", "e", "f",
+    ]
+    "${digits[b.to_u64() / 16]}${digits[b.to_u64() % 16]}"
+}
+
+// ---- header parsing ----
+
+priv struct Reader {
+    bytes: Vec<u8> = [],
+    at: u64 = 0,
+}
+
+priv fn Reader.remaining(r: Reader) -> u64 {
+    r.bytes.len() - r.at
+}
+
+priv fn Reader.u8(mut r: Reader) -> u8 fails { SevenZError } {
+    if r.at >= r.bytes.len() {
+        fail truncated("7z header is truncated")
+    }
+    let b = r.bytes[r.at]
+    r.at += 1
+    b
+}
+
+priv fn Reader.bytes(mut r: Reader, n: u64) -> Vec<u8> fails { SevenZError } {
+    if n > r.remaining() {
+        fail truncated("7z header is truncated")
+    }
+    let out = r.bytes[r.at..r.at + n].to_vec()
+    r.at += n
+    out
+}
+
+priv fn Reader.skip(mut r: Reader, n: u64) -> () fails { SevenZError } {
+    if n > r.remaining() {
+        fail truncated("7z header is truncated")
+    }
+    r.at += n
+}
+
+/// 7z variable-length UINT64: leading ones in the first
+/// byte count the extra bytes; the first byte's remaining
+/// bits are the value's high bits.
+priv fn Reader.u64(mut r: Reader) -> u64 fails { SevenZError } {
+    let first = r.u8()?.to_u64()
+    if first < 0x80 {
+        return first
+    }
+    let mask: u64 = 0x80
+    let extra: u64 = 0
+    while extra < 8 && (first & mask) != 0 {
+        extra += 1
+        mask >>= 1
+    }
+    if extra == 8 {
+        // 0xFF prefix: plain little-endian u64 follows.
+        let raw = r.bytes(8)?
+        return read_u64(raw, 0)
+    }
+    let high = first & (mask - 1)
+    let low_bytes = r.bytes(extra)?
+    let value = high << (8 * extra)
+    let i: u64 = 0
+    while i < extra {
+        value |= low_bytes[i].to_u64() << (8 * i)
+        i += 1
+    }
+    value
+}
+
+/// Bit-packed booleans, MSB first.
+priv fn Reader.bool_vec(mut r: Reader, n: u64) -> Vec<bool> fails { SevenZError } {
+    let raw = r.bytes((n + 7) / 8)?
+    let out: Vec<bool> = []
+    let i: u64 = 0
+    while i < n {
+        out.push((raw[i / 8].to_u64() >> (7 - (i % 8))) & 1 == 1)
+        i += 1
+    }
+    out
+}
+
+/// "All defined" byte, then either every value or a
+/// defined-bitmap plus the defined values. CRC form.
+priv fn Reader.crc_vec(mut r: Reader, n: u64) -> Vec<Option<u32>> fails { SevenZError } {
+    let all = r.u8()?
+    let defined = if all != 0 {
+        let v: Vec<bool> = []
+        let i: u64 = 0
+        while i < n {
+            v.push(true)
+            i += 1
+        }
+        v
+    } else {
+        r.bool_vec(n)?
+    }
+    let out: Vec<Option<u32>> = []
+    for d in defined {
+        if d {
+            let raw = r.bytes(4)?
+            out.push(.Some(read_u32(raw, 0)))
+        } else {
+            out.push(.None)
+        }
+    }
+    out
+}
+
+priv struct StreamsInfo {
+    folders: Vec<Folder> = [],
+}
+
+/// Header body after the signature: kHeader, then either
+/// kEncodedHeader + StreamsInfo (decode and recurse once)
+/// or [kMainStreamsInfo StreamsInfo] [kFilesInfo …] kEnd.
+/// `depth` bounds encoded-header nesting.
+priv fn parse_header(
+    data: [u8],
+    mut r: Reader,
+    depth: u64,
+    password: str,
+) -> Archive fails { SevenZError } {
+    if depth > 4 {
+        fail malformed("7z header is nested too deeply")
+    }
+    let id = r.u8()?
+    if id != 0x01 {
+        fail malformed("7z header does not start with a header marker (0x${hex_byte(id)})")
+    }
+    let next = r.u8()?
+    if next == 0x17 {
+        // Encoded header: StreamsInfo describing where the
+        // real header lives in the packed data.
+        let info = parse_streams_info(mut r)?
+        if info.folders.len() != 1 {
+            fail malformed("7z encoded header has ${info.folders.len()} folders, expected 1")
+        }
+        let folder = info.folders[0]
+        if folder.unpack_size > MAX_HEADER_SIZE {
+            fail malformed("7z encoded header is implausibly large (${folder.unpack_size} bytes)")
+        }
+        let pack_end = folder.pack_offset + folder.pack_size
+        if pack_end > data.len() {
+            fail truncated("7z archive is truncated (encoded header overruns the file)")
+        }
+        let packed = data[folder.pack_offset..pack_end].to_vec()
+        let header = decode_folder_bytes(folder, move packed, password)?
+        if header.len() != folder.unpack_size {
+            fail .SizeMismatch {
+                message: "7z encoded header decoded to ${header.len()} bytes, header declares ${folder.unpack_size}",
+            }
+        }
+        if folder.digest is .Some(digest) && std.hash.crc32(header) != digest {
+            fail .CrcMismatch { what: "7z encoded header" }
+        }
+        let inner = Reader { bytes: header, at: 0 }
+        return parse_header(data, mut inner, depth + 1, password)?
+    }
+    let archive = Archive {}
+    let have_streams = false
+    let id = next
+    while id != 0x00 {
+        if id == 0x02 {
+            // ArchiveProperties: skip id/size pairs.
+            let count = r.u64()?
+            let i: u64 = 0
+            while i < count {
+                let _prop = r.u64()?
+                let size = r.u64()?
+                r.skip(size)?
+                i += 1
+            }
+        } else if id == 0x04 {
+            let info = parse_streams_info(mut r)?
+            archive.folders = info.folders
+            have_streams = true
+        } else if id == 0x05 {
+            parse_files_info(data, mut r, mut archive, have_streams)?
+        } else {
+            fail malformed("unknown 7z header section 0x${hex_byte(id)}")
+        }
+        id = r.u8()?
+    }
+    archive
+}
+
+/// StreamsInfo: [kPackInfo] [kUnpackInfo]
+/// [kSubStreamsInfo] kEnd. Pack offsets are relative to
+/// just after the 32-byte signature header.
+priv fn parse_streams_info(mut r: Reader) -> StreamsInfo fails { SevenZError } {
+    let info = StreamsInfo {}
+    let pack_pos: u64 = 0
+    let pack_sizes: Vec<u64> = []
+    let id = r.u8()?
+    while id != 0x00 {
+        if id == 0x06 {
+            pack_pos = r.u64()?
+            let num_pack = r.u64()?
+            if num_pack > MAX_FOLDERS {
+                fail malformed("7z archive declares ${num_pack} packed streams")
+            }
+            let sub = r.u8()?
+            while sub != 0x00 {
+                if sub == 0x09 {
+                    let i: u64 = 0
+                    while i < num_pack {
+                        pack_sizes.push(r.u64()?)
+                        i += 1
+                    }
+                } else if sub == 0x0a {
+                    let _digests = r.crc_vec(num_pack)?
+                } else {
+                    fail malformed("unknown 7z PackInfo section 0x${hex_byte(sub)}")
+                }
+                sub = r.u8()?
+            }
+        } else if id == 0x07 {
+            parse_unpack_info(mut r, mut info)?
+        } else if id == 0x08 {
+            parse_substreams_info(mut r, mut info)?
+        } else {
+            fail malformed("unknown 7z StreamsInfo section 0x${hex_byte(id)}")
+        }
+        id = r.u8()?
+    }
+    // Assign packed ranges in folder order.
+    if pack_sizes.len() != info.folders.len() {
+        fail malformed(
+            "7z header declares ${pack_sizes.len()} packed streams for ${info.folders.len()} folders",
+        )
+    }
+    // Folders without SubStreamsInfo hold exactly one
+    // file taking the whole decoded output.
+    for folder in mut info.folders {
+        if folder.sub_sizes.is_empty() {
+            folder.sub_sizes = [folder.unpack_size]
+        }
+    }
+    let at = checked_add(32, pack_pos)?
+    let i: u64 = 0
+    while i < info.folders.len() {
+        info.folders[i].pack_offset = at
+        info.folders[i].pack_size = pack_sizes[i]
+        at = checked_add(at, pack_sizes[i])?
+        i += 1
+    }
+    info
+}
+
+priv fn parse_unpack_info(
+    mut r: Reader,
+    mut info: StreamsInfo,
+) -> () fails { SevenZError } {
+    let id = r.u8()?
+    while id != 0x00 {
+        if id == 0x0b {
+            let num_folders = r.u64()?
+            if num_folders > MAX_FOLDERS {
+                fail malformed("7z archive declares ${num_folders} folders")
+            }
+            let external = r.u8()?
+            if external != 0 {
+                fail malformed("7z folders stored outside the header are not supported")
+            }
+            let f: u64 = 0
+            while f < num_folders {
+                info.folders.push(parse_folder(mut r)?)
+                f += 1
+            }
+        } else if id == 0x0c {
+            // CodersUnpackSize: one size per coder output
+            // stream, folder by folder.
+            for folder in mut info.folders {
+                let c: u64 = 0
+                while c < folder.coders.len() {
+                    folder.coders[c].unpack_size = r.u64()?
+                    c += 1
+                }
+                if folder.coders.len() > 0 {
+                    folder.unpack_size = folder.coders[0].unpack_size
+                }
+            }
+        } else if id == 0x0a {
+            let digests = r.crc_vec(info.folders.len())?
+            let i: u64 = 0
+            while i < digests.len() {
+                info.folders[i].digest = digests[i]
+                i += 1
+            }
+        } else {
+            fail malformed("unknown 7z UnpackInfo section 0x${hex_byte(id)}")
+        }
+        id = r.u8()?
+    }
+}
+
+/// One folder: coder list + bind pairs. Only linear chains
+/// (each coder one in / one out, bound in order) decode;
+/// BCJ2-style multi-stream folders parse for listing and
+/// refuse at extract via their coder ID. Bind pairs are
+/// validated for shape, not used for routing: with one
+/// stream per coder the chain order is the listing order.
+priv fn parse_folder(mut r: Reader) -> Folder fails { SevenZError } {
+    let folder = Folder {}
+    let num_coders = r.u64()?
+    if num_coders == 0 || num_coders > MAX_CODERS_PER_FOLDER {
+        fail malformed("7z folder declares ${num_coders} coders")
+    }
+    let total_in: u64 = 0
+    let total_out: u64 = 0
+    let c: u64 = 0
+    while c < num_coders {
+        let flags = r.u8()?
+        let id_size = (flags & 0x0f).to_u64()
+        if id_size == 0 || id_size > 16 {
+            fail malformed("7z coder ID size ${id_size} is invalid")
+        }
+        let coder = Coder { id: r.bytes(id_size)? }
+        let num_in: u64 = 1
+        let num_out: u64 = 1
+        if (flags & 0x10) != 0 {
+            num_in = r.u64()?
+            num_out = r.u64()?
+            if num_in > 8 || num_out > 8 {
+                fail malformed("7z coder declares ${num_in} input / ${num_out} output streams")
+            }
+        }
+        if (flags & 0x20) != 0 {
+            let props_size = r.u64()?
+            if props_size > 4096 {
+                fail malformed("7z coder properties are implausibly large (${props_size} bytes)")
+            }
+            coder.props = r.bytes(props_size)?
+        }
+        if (flags & 0xc0) != 0 {
+            fail malformed("7z coder flags 0x${hex_byte(flags)} use reserved bits")
+        }
+        total_in += num_in
+        total_out += num_out
+        folder.coders.push(move coder)
+        c += 1
+    }
+    if total_in == 0 || total_out == 0 || total_in > 64 || total_out > 64 {
+        fail malformed("7z folder stream counts are implausible")
+    }
+    // Bind pairs connect all but one input stream.
+    let binds = total_in - 1
+    let b: u64 = 0
+    while b < binds {
+        let in_index = r.u64()?
+        let out_index = r.u64()?
+        if in_index >= total_in || out_index >= total_out {
+            fail malformed("7z folder bind pair (${in_index}, ${out_index}) is out of range")
+        }
+        b += 1
+    }
+    // Packed stream indices when more than one input is
+    // left unbound (multi-stream folders like BCJ2).
+    let unbound_in = total_in - binds
+    if unbound_in > 1 {
+        let i: u64 = 0
+        while i < unbound_in {
+            let _packed_index = r.u64()?
+            i += 1
+        }
+    }
+    folder
+}
+
+priv fn parse_substreams_info(
+    mut r: Reader,
+    mut info: StreamsInfo,
+) -> () fails { SevenZError } {
+    let counts: Vec<u64> = []
+    let f: u64 = 0
+    while f < info.folders.len() {
+        counts.push(1)
+        f += 1
+    }
+    let id = r.u8()?
+    while id != 0x00 {
+        if id == 0x0d {
+            let i: u64 = 0
+            while i < counts.len() {
+                counts[i] = r.u64()?
+                if counts[i] > MAX_FILES {
+                    fail malformed("7z folder declares ${counts[i]} substreams")
+                }
+                i += 1
+            }
+        } else if id == 0x09 {
+            // Sizes for all but the last substream of each
+            // folder; the last is the remainder.
+            let i: u64 = 0
+            while i < info.folders.len() {
+                let sizes: Vec<u64> = []
+                let sum: u64 = 0
+                let s: u64 = 0
+                while s + 1 < counts[i] {
+                    let size = r.u64()?
+                    sizes.push(size)
+                    sum = checked_add(sum, size)?
+                    s += 1
+                }
+                if counts[i] > 0 {
+                    if sum > info.folders[i].unpack_size {
+                        fail malformed("7z substream sizes overrun their folder")
+                    }
+                    sizes.push(info.folders[i].unpack_size - sum)
+                }
+                info.folders[i].sub_sizes = move sizes
+                i += 1
+            }
+        } else if id == 0x0a {
+            // CRCs only for substreams not already covered:
+            // folders with != 1 substream, or no digest.
+            let needed: u64 = 0
+            for i in 0..info.folders.len() {
+                if counts[i] != 1 || info.folders[i].digest is .None {
+                    needed += counts[i]
+                }
+            }
+            let crcs = r.crc_vec(needed)?
+            let at: u64 = 0
+            for i in 0..info.folders.len() {
+                if counts[i] != 1 || info.folders[i].digest is .None {
+                    let mine: Vec<Option<u32>> = []
+                    let s: u64 = 0
+                    while s < counts[i] {
+                        mine.push(crcs[at])
+                        at += 1
+                        s += 1
+                    }
+                    info.folders[i].sub_crcs = move mine
+                }
+            }
+        } else {
+            fail malformed("unknown 7z SubStreamsInfo section 0x${hex_byte(id)}")
+        }
+        id = r.u8()?
+    }
+    // Folders with no explicit sizes: one substream takes
+    // the whole folder (the common non-solid shape).
+    for i in 0..info.folders.len() {
+        if info.folders[i].sub_sizes.is_empty() && counts[i] == 1 {
+            info.folders[i].sub_sizes = [info.folders[i].unpack_size]
+        }
+    }
+}
+
+/// FilesInfo: names, empty-stream/file/anti bitmaps,
+/// file CRCs, Windows attributes; timestamps and other
+/// properties skipped by size. Entries with streams are
+/// then routed onto folders/substreams in order.
+priv fn parse_files_info(
+    data: [u8],
+    mut r: Reader,
+    mut archive: Archive,
+    have_streams: bool,
+) -> () fails { SevenZError } {
+    let num_files = r.u64()?
+    if num_files > MAX_FILES {
+        fail malformed("7z archive declares ${num_files} files")
+    }
+    let names: Vec<str> = []
+    let empty_stream: Vec<bool> = repeat_bool(num_files, false)
+    let empty_file: Vec<bool> = []
+    let anti: Vec<bool> = []
+    let file_crcs: Vec<Option<u32>> = []
+    let attribs: Vec<u32> = repeat_u32(num_files, 0)
+    let id = r.u8()?
+    while id != 0x00 {
+        let size = r.u64()?
+        let section_end = checked_add(r.at, size)?
+        if section_end > r.bytes.len() {
+            fail truncated("7z FilesInfo section overruns the header")
+        }
+        if id == 0x0e {
+            empty_stream = r.bool_vec(num_files)?
+        } else if id == 0x0f {
+            empty_file = r.bool_vec(count_true(empty_stream))?
+        } else if id == 0x10 {
+            anti = r.bool_vec(count_true(empty_stream))?
+        } else if id == 0x11 {
+            names = parse_names(data, mut r, num_files)?
+        } else if id == 0x0a {
+            let with_stream = num_files - count_true(empty_stream)
+            file_crcs = r.crc_vec(with_stream)?
+        } else if id == 0x15 {
+            attribs = parse_attribs(mut r, num_files)?
+        } else if id == 0x12 || id == 0x13 || id == 0x14 {
+            // CTime/ATime/MTime: all-defined byte, external
+            // byte, then 8-byte FILETIMEs. Skipped whole.
+            r.skip(size)?
+        } else if id == 0x18 {
+            // StartPos: skipped (multi-volume positioning;
+            // a nonzero value is refused below by size
+            // checks on packed ranges anyway).
+            r.skip(size)?
+        } else if id == 0x19 {
+            r.skip(size)?
+        } else {
+            fail malformed("unknown 7z FilesInfo section 0x${hex_byte(id)}")
+        }
+        if r.at != section_end {
+            // Tolerate trailing padding inside a section,
+            // refuse overruns (already bounded above).
+            if r.at > section_end {
+                fail malformed("7z FilesInfo section 0x${hex_byte(id)} overran its declared size")
+            }
+            r.at = section_end
+        }
+        id = r.u8()?
+    }
+    if names.len() != num_files {
+        fail malformed("7z header lists ${names.len()} names for ${num_files} files")
+    }
+    // Assemble entries and route stream files onto
+    // folder substreams in order.
+    let stream_at: u64 = 0
+    let folder_at: u64 = 0
+    let sub_at: u64 = 0
+    let sub_offset: u64 = 0
+    let empty_at: u64 = 0
+    let i: u64 = 0
+    while i < num_files {
+        let entry = Entry { name: names[i].clone() }
+        entry.windows_attributes = attribs[i]
+        if empty_stream[i] {
+            let is_file = if empty_at < empty_file.len() {
+                empty_file[empty_at]
+            } else {
+                true
+            }
+            entry.is_anti = empty_at < anti.len() && anti[empty_at]
+            entry.is_directory = !is_file && !entry.is_anti
+            empty_at += 1
+        } else {
+            if !have_streams {
+                fail malformed("7z file ${entry.name} has a stream but the header has no StreamsInfo")
+            }
+            // Advance to the next folder with a substream
+            // left for this file.
+            while folder_at < archive.folders.len()
+                && sub_at >= archive.folders[folder_at].sub_sizes.len()
+            {
+                folder_at += 1
+                sub_at = 0
+                sub_offset = 0
+            }
+            if folder_at >= archive.folders.len() {
+                fail malformed("7z header has more stream files than folder substreams")
+            }
+            let folder = archive.folders[folder_at]
+            entry.folder = .Some(folder_at)
+            entry.offset = sub_offset
+            entry.size = folder.sub_sizes[sub_at]
+            for coder in folder.coders {
+                entry.coders.push(coder_name(coder.id))
+            }
+            if stream_at < file_crcs.len() {
+                entry.crc32 = file_crcs[stream_at]
+            }
+            if entry.crc32 is .None && sub_at < folder.sub_crcs.len() {
+                entry.crc32 = folder.sub_crcs[sub_at]
+            }
+            sub_offset += entry.size
+            sub_at += 1
+            stream_at += 1
+        }
+        if entry.name.ends_with("/") || entry.name.ends_with("\\") {
+            entry.is_directory = true
+        }
+        archive.entries.push(move entry)
+        i += 1
+    }
+}
+
+/// kName: external byte; inline UTF-16LE NUL-terminated
+/// names, or a data index into the packed area when
+/// external (names stored as a packed stream — rare).
+priv fn parse_names(
+    _data: [u8],
+    mut r: Reader,
+    num_files: u64,
+) -> Vec<str> fails { SevenZError } {
+    let external = r.u8()?
+    if external == 0 {
+        // Names run to the section end; the caller bounds
+        // the section, here we read name by name.
+        let names: Vec<str> = []
+        let i: u64 = 0
+        while i < num_files {
+            names.push(read_utf16_name(mut r)?)
+            i += 1
+        }
+        return names
+    }
+    let index = r.u64()?
+    // External names live in a packed stream this reader
+    // does not route (no folder table is attached to the
+    // name block in the files-info-only position). Refuse
+    // precisely rather than guessing.
+    fail malformed(
+        "7z file names are stored in an external stream (index ${index}), which is not supported",
+    )
+}
+
+priv fn read_utf16_name(mut r: Reader) -> str fails { SevenZError } {
+    let units: Vec<u16> = []
+    while true {
+        let lo = r.u8()?
+        let hi = r.u8()?
+        let unit = lo.to_u16() | (hi.to_u16() << 8)
+        if unit == 0 {
+            break
+        }
+        units.push(unit)
+        if units.len() > 32768 {
+            fail malformed("7z file name is implausibly long")
+        }
+    }
+    let decoded: Option<str> = try std.utf16.utf16_to_utf8_strict(units)
+    decoded ?? fail malformed("7z file name is not valid UTF-16")
+}
+
+/// kWinAttrib: all-defined byte or bitmap, external byte,
+/// then u32 per defined file.
+priv fn parse_attribs(
+    mut r: Reader,
+    num_files: u64,
+) -> Vec<u32> fails { SevenZError } {
+    let all = r.u8()?
+    let defined = if all != 0 {
+        repeat_bool(num_files, true)
+    } else {
+        r.bool_vec(num_files)?
+    }
+    let external = r.u8()?
+    if external != 0 {
+        fail malformed("7z attributes stored in an external stream are not supported")
+    }
+    let out: Vec<u32> = []
+    for d in defined {
+        if d {
+            let raw = r.bytes(4)?
+            out.push(read_u32(raw, 0))
+        } else {
+            out.push(0)
+        }
+    }
+    out
+}
+
+// ---- small helpers ----
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn read_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32()
+        | (bytes[at + 1].to_u32() << 8)
+        | (bytes[at + 2].to_u32() << 16)
+        | (bytes[at + 3].to_u32() << 24)
+}
+
+priv fn read_u64(bytes: [u8], at: u64) -> u64 {
+    read_u32(bytes, at).to_u64() | (read_u32(bytes, at + 4).to_u64() << 32)
+}
+
+priv fn checked_add(a: u64, b: u64) -> u64 fails { SevenZError } {
+    if b > std.u64.MAX - a {
+        fail malformed("7z header size arithmetic overflows")
+    }
+    a + b
+}
+
+priv fn repeat_bool(n: u64, value: bool) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let i: u64 = 0
+    while i < n {
+        out.push(value)
+        i += 1
+    }
+    out
+}
+
+priv fn repeat_u32(n: u64, value: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < n {
+        out.push(value)
+        i += 1
+    }
+    out
+}
+
+priv fn count_true(flags: [bool]) -> u64 {
+    let n: u64 = 0
+    for f in flags {
+        if f {
+            n += 1
+        }
+    }
+    n
+}

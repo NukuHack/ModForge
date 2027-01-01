@@ -1,0 +1,2102 @@
+/// Animation databases (`.adb`): Mannequin fragment
+/// definitions, ported from
+/// `crates/modforge-parse/src/adb.rs` in ModForge (Rust).
+///
+/// An `.adb` file is XML with a fixed skeleton:
+///
+/// ```xml
+/// <AnimDB FragDef="Animations/Mannequin/ADB/wh_female_fragmentids.xml"
+///         TagDef="Animations/Mannequin/ADB/wh_female_tags.xml">
+///   <FragmentList>
+///     <Door>                              <!-- fragment id -->
+///       <Fragment BlendOutDuration="0.2" GUID="…" Tags="…" FragTags="…">
+///         <AnimLayer>
+///           <Blend ExitTime="0" StartTime="0" Duration="0.35" />
+///           <Animation name="door_…" flags="Loop" />
+///         </AnimLayer>
+///         <ProcLayer>
+///           <Blend … />
+///           <Procedural type="ColliderMode">
+///             <ProceduralParams>
+///               <ColliderMode value="Interactive" />
+///             </ProceduralParams>
+///           </Procedural>
+///         </ProcLayer>
+///       </Fragment>
+///     </Door>
+///   </FragmentList>
+///   <FragmentBlendList>                   <!-- optional -->
+///     <Blend from="Door" to="MotionMovement">
+///       <Variant from="" to=""><Fragment … /></Variant>
+///     </Blend>
+///   </FragmentBlendList>
+/// </AnimDB>
+/// ```
+///
+/// The model is typed where the format is known and lossless
+/// where it is not: unknown elements/attributes are preserved
+/// verbatim, numeric fields keep their original text (vanilla
+/// writes values like `-0.5900002` and `1.192093e-07` that
+/// must round-trip exactly), and GUIDs/tags stay verbatim
+/// strings. Parsing is forgiving inside the skeleton — a
+/// missing attribute is `.None`, never a rejection — so a
+/// hand-edited or future-version file still loads.
+///
+/// Round-trip stage 3: a parsed database carries its
+/// trivia tree (`modforge_parse.xml.trivia.TypedTrivia`)
+/// when the typed projection accounts for the document,
+/// so an edited save patches only the edits into the
+/// original bytes — comments, mixed text, interleaved
+/// unknowns, declaration encoding, BOM, CRLF and UTF-16
+/// survive, deleted fragments leave their comments in
+/// place and moved ones carry theirs; unedited
+/// serialize is byte-identical. Forgiving-loader-only
+/// shapes fall back to the canonical serializer with
+/// stage-1 warnings. A merged database inherits the
+/// vanilla (else first source) backing
+/// (`inherit_trivia`), so merge output keeps that
+/// source's comments/layout the same way, and
+/// `inherit_trivia_grafted` additionally grafts
+/// inserted fragments' attached comments from their
+/// non-base sources. `TypedTrivia.render` takes `mut`
+/// (plain-field caches, where Rust used interior
+/// mutability), so `trivia_render` renders through a
+/// clone of the backing and `serialize` keeps its
+/// borrowed receiver.
+///
+/// Other differences from Rust, inherited from the xml slice:
+/// Blood's `pkg/xml` scanner rejects `--` inside comments, so
+/// a document Rust's forgiving loader accepted (and trivia
+/// refused, canonical fallback) does not parse here at all.
+/// Iterator accessors (`groups`, `blends`, `animation_names`,
+/// `FragmentGroup.fragments`) return owned `Vec`s; paths are
+/// `str`, not `PathBuf`; `held` is owned bytes, not `Arc`.
+namespace modforge_parse.adb
+
+/// One parsed `.adb` document. No `Show` derive: the
+/// trivia backing has none.
+pub struct AnimDb {
+    /// `FragDef` attribute: fragment-id definition file.
+    pub frag_def: Option<str> = .None,
+    /// `TagDef` attribute: tag definition file.
+    pub tag_def: Option<str> = .None,
+    /// Any other root attributes, preserved verbatim.
+    pub extra_attrs: Vec<(str, str)> = [],
+    /// Root children in file order.
+    pub sections: Vec<AnimDbSection> = [],
+    /// Original document as a trivia tree; `.None` on
+    /// canonical fallback (a model built from a
+    /// root/default, or a merge with no trivia-carrying
+    /// source).
+    trivia: Option<modforge_parse.xml.trivia.TypedTrivia> = .None,
+}
+
+/// Semantic equality: same typed model. Original
+/// layout/trivia is not identity — an edited database
+/// equals its reparse, and a merged one equals vanilla
+/// when the merge changed nothing.
+impl std.Eq for AnimDb {
+    fn eq(a: Self, b: Self) -> bool {
+        a.frag_def == b.frag_def &&
+            a.tag_def == b.tag_def &&
+            a.extra_attrs == b.extra_attrs &&
+            a.sections == b.sections
+    }
+}
+
+/// A root child of `AnimDb`.
+@derive(Eq, Show)
+pub enum AnimDbSection {
+    FragmentList(FragmentList),
+    FragmentBlendList(FragmentBlendList),
+    SubAdbs(SubAdbs),
+    /// Anything else, preserved verbatim.
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// `<FragmentList>`: fragment groups keyed by fragment id.
+@derive(Eq, Show)
+pub struct FragmentList {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub groups: Vec<FragmentGroup> = [],
+}
+
+/// `<SubADBs>`: fragment ids delegated to other `.adb` files.
+@derive(Eq, Show)
+pub struct SubAdbs {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub sub_dbs: Vec<SubAdb> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// One `<SubADB File="…">` with its `<FragmentID Name="…">` list.
+@derive(Eq, Show)
+pub struct SubAdb {
+    pub file: Option<str> = .None,
+    pub optional: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub fragment_ids: Vec<str> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<FragmentBlendList>`: transitions between fragment ids.
+@derive(Eq, Show)
+pub struct FragmentBlendList {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub blends: Vec<FragmentBlend> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// One fragment-id group: the element tag is the fragment id
+/// (`Door`, `HousekeeperMilking`, …), its children are the
+/// tag-selected fragment variants.
+@derive(Eq, Show)
+pub struct FragmentGroup {
+    pub id: str = "",
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub children: Vec<FragmentGroupChild> = [],
+}
+
+/// A child of a `FragmentGroup`.
+@derive(Eq, Show)
+pub enum FragmentGroupChild {
+    Fragment(Fragment),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// One `<Fragment>`: a tag-selected animation variant.
+@derive(Eq, Show)
+pub struct Fragment {
+    /// `BlendOutDuration`, verbatim.
+    pub blend_out_duration: Option<str> = .None,
+    /// `GUID`, verbatim.
+    pub guid: Option<str> = .None,
+    /// `Tags`: `+`-joined tag selection, verbatim.
+    pub tags: Option<str> = .None,
+    /// `FragTags`: `+`-joined fragment tags, verbatim.
+    pub frag_tags: Option<str> = .None,
+    /// Blend-variant timing attributes (`selectTime`/
+    /// `startTime`/`enterTime`), verbatim.
+    pub select_time: Option<str> = .None,
+    pub start_time: Option<str> = .None,
+    pub enter_time: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub layers: Vec<Layer> = [],
+}
+
+/// A layer inside a `Fragment`.
+@derive(Eq, Show)
+pub enum Layer {
+    Anim(AnimLayer),
+    Proc(ProcLayer),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// `<AnimLayer>`: blend/animation sequence.
+@derive(Eq, Show)
+pub struct AnimLayer {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub entries: Vec<AnimEntry> = [],
+}
+
+/// An entry inside an `AnimLayer`.
+@derive(Eq, Show)
+pub enum AnimEntry {
+    Blend(BlendTiming),
+    Animation(Animation),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// `<ProcLayer>`: blend/procedural sequence.
+@derive(Eq, Show)
+pub struct ProcLayer {
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub entries: Vec<ProcEntry> = [],
+}
+
+/// An entry inside a `ProcLayer`.
+@derive(Eq, Show)
+pub enum ProcEntry {
+    Blend(BlendTiming),
+    Procedural(Procedural),
+    Unknown(modforge_parse.xml.XmlNode),
+}
+
+/// `<Blend ExitTime StartTime Duration [terminal] />` timing.
+/// All values verbatim.
+@derive(Eq, Show)
+pub struct BlendTiming {
+    pub exit_time: Option<str> = .None,
+    pub start_time: Option<str> = .None,
+    pub duration: Option<str> = .None,
+    pub terminal: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<Animation name [flags] />`.
+@derive(Eq, Show)
+pub struct Animation {
+    pub name: str = "",
+    pub flags: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<Procedural type="…">` with its `<ProceduralParams>`
+/// children. `kind` is the `type` attribute verbatim and may
+/// be empty (vanilla uses that for a no-op layer).
+@derive(Eq, Show)
+pub struct Procedural {
+    pub kind: str = "",
+    pub extra_attrs: Vec<(str, str)> = [],
+    /// Whether a `<ProceduralParams>` element was present at
+    /// all (empty-type procedurals omit it; others keep it
+    /// even when it has no params).
+    pub has_params: bool = false,
+    pub params: Vec<ProceduralParam> = [],
+    /// Children other than `<ProceduralParams>`, preserved
+    /// verbatim.
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// One `<ProceduralParams>` child, e.g.
+/// `<ColliderMode value="…" />`.
+@derive(Eq, Show)
+pub struct ProceduralParam {
+    pub name: str = "",
+    pub value: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<Blend from="…" to="…">` inside `<FragmentBlendList>`.
+@derive(Eq, Show)
+pub struct FragmentBlend {
+    pub from: str = "",
+    pub to: str = "",
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub variants: Vec<BlendVariant> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// `<Variant from="…" to="…" [fromFrag="…"]>` holding blend
+/// fragments.
+@derive(Eq, Show)
+pub struct BlendVariant {
+    pub from: str = "",
+    pub to: str = "",
+    pub from_frag: Option<str> = .None,
+    pub extra_attrs: Vec<(str, str)> = [],
+    pub fragments: Vec<Fragment> = [],
+    pub extra_children: Vec<modforge_parse.xml.XmlNode> = [],
+}
+
+/// Unknown subtrees keep their structure/attrs/text, but
+/// whitespace-only text is indentation, not content —
+/// dropping it makes parse→serialize→parse an identity
+/// (`xml.clean_node_owned`).
+priv fn take_attr(mut attrs: Vec<(str, str)>, name: str) -> Option<str> {
+    for i in 0..attrs.len() {
+        if attrs[i].0 == name {
+            let taken = attrs.remove(i) ?? ("", "")
+            return .Some(taken.1.clone())
+        }
+    }
+    .None
+}
+
+pub fn AnimDb.new() -> AnimDb {
+    AnimDb {}
+}
+
+/// Parse `.adb` bytes. `.None` when the XML is malformed or
+/// the root is not `<AnimDB>`.
+pub fn AnimDb.parse(bytes: [u8]) -> Option<AnimDb> {
+    let root = modforge_parse.xml.parse(bytes) ?? return .None
+    let db = AnimDb.from_root_owned(move root) ?? return .None
+    db.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_bytes(bytes, db.to_node())
+    .Some(db)
+}
+
+/// Parse `.adb` text; see `AnimDb.parse`.
+pub fn AnimDb.parse_str(text: str) -> Option<AnimDb> {
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    let db = AnimDb.from_root_owned(move root) ?? return .None
+    db.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_str(text, db.to_node())
+    .Some(db)
+}
+
+/// Text-editor parse: detailed errors (line/column),
+/// wrong-root named, lossy shapes as warnings.
+pub fn AnimDb.parse_str_detailed(
+    text: str,
+) -> (AnimDb, Vec<str>) fails { modforge_parse.xml.XmlParseError } {
+    let (db, warnings) = modforge_parse.xml.parse_typed_detailed_owned(
+        text,
+        "AnimDB",
+        { move root => AnimDb.from_root_owned(move root) },
+    )?
+    db.trivia =
+        modforge_parse.xml.trivia.TypedTrivia.parse_str(text, db.to_node())
+    if db.preserves_trivia() {
+        warnings.clear()
+    }
+    (db, warnings)
+}
+
+/// Build from an already-parsed XML root (clones it; prefer
+/// `from_root_owned` when the root is freshly parsed and
+/// disposable).
+pub fn AnimDb.from_root(root: modforge_parse.xml.XmlNode) -> Option<AnimDb> {
+    AnimDb.from_root_owned(move root.clone())
+}
+
+/// Build consuming an already-parsed XML root: tags,
+/// attributes and unknown subtrees move into the model
+/// instead of cloning.
+pub fn AnimDb.from_root_owned(
+    move root: modforge_parse.xml.XmlNode,
+) -> Option<AnimDb> {
+    if root.tag != "AnimDB" {
+        return .None
+    }
+    let attrs = root.attrs.clone()
+    let sections: Vec<AnimDbSection> = []
+    for child in root.children {
+        sections.push(section_from_node(move child.clone()))
+    }
+    .Some(AnimDb {
+        frag_def: take_attr(mut attrs, "FragDef"),
+        tag_def: take_attr(mut attrs, "TagDef"),
+        extra_attrs: attrs,
+        sections,
+    })
+}
+
+/// All fragment groups across every `<FragmentList>` section.
+pub fn AnimDb.groups(db: AnimDb) -> Vec<FragmentGroup> {
+    let out: Vec<FragmentGroup> = []
+    for section in db.sections {
+        if section is .FragmentList(list) {
+            for group in list.groups {
+                out.push(group.clone())
+            }
+        }
+    }
+    out
+}
+
+/// All fragment blends across every `<FragmentBlendList>`
+/// section.
+pub fn AnimDb.blends(db: AnimDb) -> Vec<FragmentBlend> {
+    let out: Vec<FragmentBlend> = []
+    for section in db.sections {
+        if section is .FragmentBlendList(list) {
+            for blend in list.blends {
+                out.push(blend.clone())
+            }
+        }
+    }
+    out
+}
+
+/// `fragment_count` from a borrowed root: scan counting
+/// built the whole typed model just to count. `.None` for a
+/// wrong root, exactly like `from_root`.
+pub fn AnimDb.fragment_count_in_root(
+    root: modforge_parse.xml.XmlNode,
+) -> Option<u64> {
+    if root.tag != "AnimDB" {
+        return .None
+    }
+    let count: u64 = 0
+    for section in root.children {
+        match section.tag {
+            "FragmentList" => {
+                for group in section.children {
+                    for child in group.children {
+                        if child.tag == "Fragment" {
+                            count += 1
+                        }
+                    }
+                }
+            },
+            "FragmentBlendList" => {
+                for blend in section.children {
+                    if blend.tag != "Blend" {
+                        continue
+                    }
+                    for variant in blend.children {
+                        if variant.tag != "Variant" {
+                            continue
+                        }
+                        for child in variant.children {
+                            if child.tag == "Fragment" {
+                                count += 1
+                            }
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    .Some(count)
+}
+
+/// Total fragments: group variants plus blend-variant
+/// fragments.
+pub fn AnimDb.fragment_count(db: AnimDb) -> u64 {
+    let count: u64 = 0
+    for group in db.groups() {
+        count += group.fragments().len()
+    }
+    for blend in db.blends() {
+        for variant in blend.variants {
+            count += variant.fragments.len()
+        }
+    }
+    count
+}
+
+/// Every animation name referenced by any fragment, in file
+/// order (duplicates kept; empty names skipped).
+pub fn AnimDb.animation_names(db: AnimDb) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in db.groups() {
+        for fragment in group.fragments() {
+            animation_names_into(fragment, mut out)
+        }
+    }
+    for blend in db.blends() {
+        for variant in blend.variants {
+            for fragment in variant.fragments {
+                animation_names_into(fragment, mut out)
+            }
+        }
+    }
+    out
+}
+
+priv fn animation_names_into(fragment: Fragment, mut out: Vec<str>) {
+    for layer in fragment.layers {
+        if layer is .Anim(anim_layer) {
+            for entry in anim_layer.entries {
+                if entry is .Animation(animation) && !animation.name.is_empty() {
+                    out.push(animation.name.clone())
+                }
+            }
+        }
+    }
+}
+
+/// Whether an edited save preserves the original document's
+/// trivia instead of reserializing canonically.
+pub fn AnimDb.preserves_trivia(db: AnimDb) -> bool {
+    db.trivia is .Some(_)
+}
+
+/// Adopt another database's trivia backing (merge: the
+/// merged model serializes by diff-syncing into the
+/// vanilla/first source document, so its comments and layout
+/// survive, deleted entries leave their comments in place,
+/// moved entries carry theirs and inserted entries render
+/// canonically in position). A source without trivia leaves
+/// this database on the canonical serializer.
+pub fn AnimDb.inherit_trivia(mut db: AnimDb, source: AnimDb) {
+    db.trivia = source.trivia.clone()
+}
+
+/// `inherit_trivia` plus insertion grafts: fragments this
+/// (merged) database inserts relative to `base` carry their
+/// attached comments from the non-base `sources` into the
+/// render. Returns how many comment/PI nodes were carried
+/// (provenance).
+pub fn AnimDb.inherit_trivia_grafted(
+    mut db: AnimDb,
+    base: AnimDb,
+    sources: Vec<AnimDb>,
+) -> u64 {
+    db.inherit_trivia(base)
+    let base_trivia = base.trivia.clone() ?? return 0
+    let baseline = base_trivia.baseline() ?? return 0
+    let source_parts: Vec<(
+        modforge_parse.xml.trivia.TriviaDoc,
+        modforge_parse.xml.XmlNode,
+    )> = []
+    for source in sources {
+        if source.trivia is .Some(source_trivia) &&
+            source_trivia.baseline() is .Some(source_baseline)
+        {
+            source_parts.push((source_trivia.doc(), source_baseline))
+        }
+    }
+    if source_parts.is_empty() {
+        return 0
+    }
+    let grafts = modforge_parse.xml.trivia.collect_insertion_grafts(
+        baseline,
+        db.to_node(),
+        source_parts,
+    )
+    let comments: u64 = 0
+    for graft in grafts {
+        comments += graft.comments
+    }
+    if db.trivia is .Some(trivia) {
+        let updated = trivia.clone()
+        updated.set_grafts(grafts)
+        db.trivia = .Some(updated)
+    }
+    comments
+}
+
+/// The group's fragment variants (unknown children skipped).
+pub fn FragmentGroup.fragments(group: FragmentGroup) -> Vec<Fragment> {
+    let out: Vec<Fragment> = []
+    for child in group.children {
+        if child is .Fragment(fragment) {
+            out.push(fragment.clone())
+        }
+    }
+    out
+}
+
+priv fn section_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> AnimDbSection {
+    match node.tag {
+        "FragmentList" => {
+            let groups: Vec<FragmentGroup> = []
+            for child in node.children {
+                groups.push(group_from_node(move child.clone()))
+            }
+            .FragmentList(FragmentList {
+                extra_attrs: node.attrs.clone(),
+                groups,
+            })
+        },
+        "FragmentBlendList" => {
+            let blends: Vec<FragmentBlend> = []
+            let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+            for child in node.children {
+                if child.tag == "Blend" {
+                    blends.push(blend_from_node(move child.clone()))
+                } else {
+                    extra_children.push(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )
+                }
+            }
+            .FragmentBlendList(FragmentBlendList {
+                extra_attrs: node.attrs.clone(),
+                blends,
+                extra_children,
+            })
+        },
+        "SubADBs" => {
+            let sub_dbs: Vec<SubAdb> = []
+            let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+            for child in node.children {
+                if child.tag == "SubADB" {
+                    let attrs = child.attrs.clone()
+                    let file = take_attr(mut attrs, "File")
+                    let optional = take_attr(mut attrs, "Optional")
+                    let fragment_ids: Vec<str> = []
+                    let sub_extra: Vec<modforge_parse.xml.XmlNode> = []
+                    for grandchild in child.children {
+                        if grandchild.tag == "FragmentID" &&
+                            grandchild.attrs.len() == 1 &&
+                            grandchild.attrs[0].0 == "Name" &&
+                            grandchild.children.is_empty()
+                        {
+                            fragment_ids.push(grandchild.attrs[0].1.clone())
+                        } else {
+                            sub_extra.push(
+                                modforge_parse.xml.clean_node_owned(
+                                    move grandchild.clone(),
+                                ),
+                            )
+                        }
+                    }
+                    sub_dbs.push(SubAdb {
+                        file,
+                        optional,
+                        extra_attrs: attrs,
+                        fragment_ids,
+                        extra_children: sub_extra,
+                    })
+                } else {
+                    extra_children.push(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )
+                }
+            }
+            .SubAdbs(SubAdbs {
+                extra_attrs: node.attrs.clone(),
+                sub_dbs,
+                extra_children,
+            })
+        },
+        _ => .Unknown(modforge_parse.xml.clean_node_owned(move node)),
+    }
+}
+
+priv fn group_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> FragmentGroup {
+    let children: Vec<FragmentGroupChild> = []
+    for child in node.children {
+        if child.tag == "Fragment" {
+            children.push(.Fragment(fragment_from_node(move child.clone())))
+        } else {
+            children.push(.Unknown(
+                modforge_parse.xml.clean_node_owned(move child.clone()),
+            ))
+        }
+    }
+    FragmentGroup {
+        id: node.tag.clone(),
+        extra_attrs: node.attrs.clone(),
+        children,
+    }
+}
+
+priv fn fragment_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> Fragment {
+    let attrs = node.attrs.clone()
+    let layers: Vec<Layer> = []
+    for child in node.children {
+        layers.push(layer_from_node(move child.clone()))
+    }
+    Fragment {
+        blend_out_duration: take_attr(mut attrs, "BlendOutDuration"),
+        guid: take_attr(mut attrs, "GUID"),
+        tags: take_attr(mut attrs, "Tags"),
+        frag_tags: take_attr(mut attrs, "FragTags"),
+        select_time: take_attr(mut attrs, "selectTime"),
+        start_time: take_attr(mut attrs, "startTime"),
+        enter_time: take_attr(mut attrs, "enterTime"),
+        extra_attrs: attrs,
+        layers,
+    }
+}
+
+priv fn layer_from_node(move node: modforge_parse.xml.XmlNode) -> Layer {
+    match node.tag {
+        "AnimLayer" => {
+            let entries: Vec<AnimEntry> = []
+            for child in node.children {
+                match child.tag {
+                    "Blend" => entries.push(
+                        .Blend(blend_timing_from_node(move child.clone())),
+                    ),
+                    "Animation" => entries.push(
+                        .Animation(animation_from_node(move child.clone())),
+                    ),
+                    _ => entries.push(.Unknown(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )),
+                }
+            }
+            .Anim(AnimLayer { extra_attrs: node.attrs.clone(), entries })
+        },
+        "ProcLayer" => {
+            let entries: Vec<ProcEntry> = []
+            for child in node.children {
+                match child.tag {
+                    "Blend" => entries.push(
+                        .Blend(blend_timing_from_node(move child.clone())),
+                    ),
+                    "Procedural" => entries.push(
+                        .Procedural(procedural_from_node(move child.clone())),
+                    ),
+                    _ => entries.push(.Unknown(
+                        modforge_parse.xml.clean_node_owned(move child.clone()),
+                    )),
+                }
+            }
+            .Proc(ProcLayer { extra_attrs: node.attrs.clone(), entries })
+        },
+        _ => .Unknown(modforge_parse.xml.clean_node_owned(move node)),
+    }
+}
+
+priv fn clean_children(
+    children: Vec<modforge_parse.xml.XmlNode>,
+) -> Vec<modforge_parse.xml.XmlNode> {
+    let out: Vec<modforge_parse.xml.XmlNode> = []
+    for child in children {
+        out.push(modforge_parse.xml.clean_node_owned(move child.clone()))
+    }
+    out
+}
+
+priv fn blend_timing_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> BlendTiming {
+    let attrs = node.attrs.clone()
+    BlendTiming {
+        exit_time: take_attr(mut attrs, "ExitTime"),
+        start_time: take_attr(mut attrs, "StartTime"),
+        duration: take_attr(mut attrs, "Duration"),
+        terminal: take_attr(mut attrs, "terminal"),
+        extra_attrs: attrs,
+        children: clean_children(node.children),
+    }
+}
+
+priv fn animation_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> Animation {
+    let attrs = node.attrs.clone()
+    Animation {
+        name: take_attr(mut attrs, "name") ?? "",
+        flags: take_attr(mut attrs, "flags"),
+        extra_attrs: attrs,
+        children: clean_children(node.children),
+    }
+}
+
+priv fn procedural_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> Procedural {
+    let attrs = node.attrs.clone()
+    let kind = take_attr(mut attrs, "type") ?? ""
+    let has_params = false
+    let params: Vec<ProceduralParam> = []
+    let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in node.children {
+        if child.tag == "ProceduralParams" && !has_params {
+            has_params = true
+            for param in child.children {
+                params.push(param_from_node(move param.clone()))
+            }
+        } else {
+            extra_children.push(
+                modforge_parse.xml.clean_node_owned(move child.clone()),
+            )
+        }
+    }
+    Procedural {
+        kind,
+        extra_attrs: attrs,
+        has_params,
+        params,
+        extra_children,
+    }
+}
+
+priv fn param_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> ProceduralParam {
+    let attrs = node.attrs.clone()
+    ProceduralParam {
+        name: node.tag.clone(),
+        value: take_attr(mut attrs, "value"),
+        extra_attrs: attrs,
+        children: clean_children(node.children),
+    }
+}
+
+priv fn blend_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> FragmentBlend {
+    let attrs = node.attrs.clone()
+    let from = take_attr(mut attrs, "from") ?? ""
+    let to = take_attr(mut attrs, "to") ?? ""
+    let variants: Vec<BlendVariant> = []
+    let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in node.children {
+        if child.tag == "Variant" {
+            variants.push(variant_from_node(move child.clone()))
+        } else {
+            extra_children.push(
+                modforge_parse.xml.clean_node_owned(move child.clone()),
+            )
+        }
+    }
+    FragmentBlend {
+        from,
+        to,
+        extra_attrs: attrs,
+        variants,
+        extra_children,
+    }
+}
+
+priv fn variant_from_node(
+    move node: modforge_parse.xml.XmlNode,
+) -> BlendVariant {
+    let attrs = node.attrs.clone()
+    let from = take_attr(mut attrs, "from") ?? ""
+    let to = take_attr(mut attrs, "to") ?? ""
+    let from_frag = take_attr(mut attrs, "fromFrag")
+    let fragments: Vec<Fragment> = []
+    let extra_children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in node.children {
+        if child.tag == "Fragment" {
+            fragments.push(fragment_from_node(move child.clone()))
+        } else {
+            extra_children.push(
+                modforge_parse.xml.clean_node_owned(move child.clone()),
+            )
+        }
+    }
+    BlendVariant {
+        from,
+        to,
+        from_frag,
+        extra_attrs: attrs,
+        fragments,
+        extra_children,
+    }
+}
+
+priv fn make_node(
+    tag: str,
+    known: Vec<(str, Option<str>)>,
+    extra: Vec<(str, str)>,
+    children: Vec<modforge_parse.xml.XmlNode>,
+) -> modforge_parse.xml.XmlNode {
+    let attrs: Vec<(str, str)> = []
+    for (name, value) in known {
+        if value is .Some(v) {
+            attrs.push((name.clone(), v.clone()))
+        }
+    }
+    for (name, value) in extra {
+        attrs.push((name.clone(), value.clone()))
+    }
+    modforge_parse.xml.XmlNode {
+        tag: tag.clone(),
+        attrs,
+        children: children.clone(),
+        text: "",
+    }
+}
+
+/// The typed projection as an `XmlNode` tree, in the
+/// canonical serializer's order (known attributes first,
+/// typed children then extra children).
+pub fn AnimDb.to_node(db: AnimDb) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for section in db.sections {
+        children.push(section_to_node(section))
+    }
+    make_node(
+        "AnimDB",
+        [("FragDef", db.frag_def.clone()), ("TagDef", db.tag_def.clone())],
+        db.extra_attrs,
+        children,
+    )
+}
+
+priv fn section_to_node(
+    section: AnimDbSection,
+) -> modforge_parse.xml.XmlNode {
+    match section {
+        .FragmentList(list) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for group in list.groups {
+                children.push(group_to_node(group))
+            }
+            make_node("FragmentList", [], list.extra_attrs, children)
+        },
+        .FragmentBlendList(list) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for blend in list.blends {
+                children.push(blend_to_node(blend))
+            }
+            for child in list.extra_children {
+                children.push(child.clone())
+            }
+            make_node("FragmentBlendList", [], list.extra_attrs, children)
+        },
+        .SubAdbs(list) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for sub in list.sub_dbs {
+                let sub_children: Vec<modforge_parse.xml.XmlNode> = []
+                for name in sub.fragment_ids {
+                    sub_children.push(make_node(
+                        "FragmentID",
+                        [("Name", .Some(name.clone()))],
+                        [],
+                        [],
+                    ))
+                }
+                for child in sub.extra_children {
+                    sub_children.push(child.clone())
+                }
+                children.push(make_node(
+                    "SubADB",
+                    [
+                        ("File", sub.file.clone()),
+                        ("Optional", sub.optional.clone()),
+                    ],
+                    sub.extra_attrs,
+                    sub_children,
+                ))
+            }
+            for child in list.extra_children {
+                children.push(child.clone())
+            }
+            make_node("SubADBs", [], list.extra_attrs, children)
+        },
+        .Unknown(node) => node.clone(),
+    }
+}
+
+priv fn group_to_node(group: FragmentGroup) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for child in group.children {
+        match child {
+            .Fragment(fragment) => children.push(fragment_to_node(fragment)),
+            .Unknown(node) => children.push(node.clone()),
+        }
+    }
+    make_node(group.id, [], group.extra_attrs, children)
+}
+
+priv fn fragment_to_node(fragment: Fragment) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for layer in fragment.layers {
+        children.push(layer_to_node(layer))
+    }
+    make_node(
+        "Fragment",
+        [
+            ("BlendOutDuration", fragment.blend_out_duration.clone()),
+            ("GUID", fragment.guid.clone()),
+            ("Tags", fragment.tags.clone()),
+            ("FragTags", fragment.frag_tags.clone()),
+            ("selectTime", fragment.select_time.clone()),
+            ("startTime", fragment.start_time.clone()),
+            ("enterTime", fragment.enter_time.clone()),
+        ],
+        fragment.extra_attrs,
+        children,
+    )
+}
+
+priv fn layer_to_node(layer: Layer) -> modforge_parse.xml.XmlNode {
+    match layer {
+        .Anim(anim_layer) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for entry in anim_layer.entries {
+                match entry {
+                    .Blend(blend) => children.push(blend_timing_to_node(blend)),
+                    .Animation(animation) => children.push(make_node(
+                        "Animation",
+                        [
+                            ("name", .Some(animation.name.clone())),
+                            ("flags", animation.flags.clone()),
+                        ],
+                        animation.extra_attrs,
+                        animation.children,
+                    )),
+                    .Unknown(node) => children.push(node.clone()),
+                }
+            }
+            make_node("AnimLayer", [], anim_layer.extra_attrs, children)
+        },
+        .Proc(proc_layer) => {
+            let children: Vec<modforge_parse.xml.XmlNode> = []
+            for entry in proc_layer.entries {
+                match entry {
+                    .Blend(blend) => children.push(blend_timing_to_node(blend)),
+                    .Procedural(procedural) => children.push(
+                        procedural_to_node(procedural),
+                    ),
+                    .Unknown(node) => children.push(node.clone()),
+                }
+            }
+            make_node("ProcLayer", [], proc_layer.extra_attrs, children)
+        },
+        .Unknown(node) => node.clone(),
+    }
+}
+
+priv fn blend_timing_to_node(
+    blend: BlendTiming,
+) -> modforge_parse.xml.XmlNode {
+    make_node(
+        "Blend",
+        [
+            ("ExitTime", blend.exit_time.clone()),
+            ("StartTime", blend.start_time.clone()),
+            ("Duration", blend.duration.clone()),
+            ("terminal", blend.terminal.clone()),
+        ],
+        blend.extra_attrs,
+        blend.children,
+    )
+}
+
+priv fn procedural_to_node(
+    procedural: Procedural,
+) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    if procedural.has_params {
+        let param_children: Vec<modforge_parse.xml.XmlNode> = []
+        for param in procedural.params {
+            param_children.push(make_node(
+                param.name,
+                [("value", param.value.clone())],
+                param.extra_attrs,
+                param.children,
+            ))
+        }
+        children.push(make_node("ProceduralParams", [], [], param_children))
+    }
+    for child in procedural.extra_children {
+        children.push(child.clone())
+    }
+    make_node(
+        "Procedural",
+        [("type", .Some(procedural.kind.clone()))],
+        procedural.extra_attrs,
+        children,
+    )
+}
+
+priv fn blend_to_node(blend: FragmentBlend) -> modforge_parse.xml.XmlNode {
+    let children: Vec<modforge_parse.xml.XmlNode> = []
+    for variant in blend.variants {
+        let variant_children: Vec<modforge_parse.xml.XmlNode> = []
+        for fragment in variant.fragments {
+            variant_children.push(fragment_to_node(fragment))
+        }
+        for child in variant.extra_children {
+            variant_children.push(child.clone())
+        }
+        children.push(make_node(
+            "Variant",
+            [
+                ("from", .Some(variant.from.clone())),
+                ("to", .Some(variant.to.clone())),
+                ("fromFrag", variant.from_frag.clone()),
+            ],
+            variant.extra_attrs,
+            variant_children,
+        ))
+    }
+    for child in blend.extra_children {
+        children.push(child.clone())
+    }
+    make_node(
+        "Blend",
+        [
+            ("from", .Some(blend.from.clone())),
+            ("to", .Some(blend.to.clone())),
+        ],
+        blend.extra_attrs,
+        children,
+    )
+}
+
+/// Serialize: through the trivia tree when it carries
+/// the document (unedited = original bytes, edited =
+/// edits patched into the original layout/encoding),
+/// else the vanilla canonical layout (`us-ascii`
+/// declaration, tab indentation, self-closing leaves).
+/// Semantic round-trip either way:
+/// `AnimDb.parse_str(db.serialize()) == .Some(db)`.
+pub fn AnimDb.serialize(db: AnimDb) -> str {
+    if db.trivia_render() is .Some((text, _)) {
+        return text
+    }
+    db.serialize_canonical()
+}
+
+/// Bytes an edited save/clone/merge writes: the trivia
+/// render in the original encoding/BOM, or the canonical
+/// serializer's UTF-8 on fallback.
+pub fn AnimDb.serialize_bytes(db: AnimDb) -> Vec<u8> {
+    if db.trivia_render() is .Some((_, bytes)) {
+        return bytes
+    }
+    std.bytes.of_str(db.serialize_canonical())
+}
+
+priv fn AnimDb.trivia_render(db: AnimDb) -> Option<(str, Vec<u8>)> {
+    // `TypedTrivia.render` takes `mut` (plain-field
+    // caches); render through a clone so this receiver
+    // stays borrowed like Rust's `&self`.
+    let trivia = db.trivia.clone() ?? return .None
+    // The verify closure cannot capture `db` (Blood `fn`
+    // parameters capture nothing), so it checks the
+    // projection; the exact model check Rust's closure
+    // did runs on the rendered text below. Unedited
+    // renders skip both (original bytes by construction).
+    let current = db.to_node()
+    let unedited = trivia.baseline() is .Some(baseline) &&
+        current == baseline
+    let rendered = trivia.render(current, { text, current =>
+        match AnimDb.parse_str(text) {
+            .Some(again) => again.to_node() == current,
+            .None => false,
+        }
+    })
+    if unedited {
+        return rendered
+    }
+    match rendered {
+        .Some((text, bytes)) => {
+            if AnimDb.parse_str(text) == .Some(db.clone()) {
+                .Some((text, bytes))
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Direct typed rendering for `serialize` (no deep-cloned
+/// `XmlNode` tree — that was ~84% of serialize time at
+/// scale in Rust), including known-attrs-first and
+/// extra-children-after-typed order.
+priv fn known_attrs(
+    known: Vec<(str, Option<str>)>,
+    extra: Vec<(str, str)>,
+) -> Vec<(str, str)> {
+    let attrs: Vec<(str, str)> = []
+    for (name, value) in known {
+        if value is .Some(v) {
+            attrs.push((name.clone(), v.clone()))
+        }
+    }
+    for (name, value) in extra {
+        attrs.push((name.clone(), value.clone()))
+    }
+    attrs
+}
+
+priv fn AnimDb.serialize_canonical(db: AnimDb) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n"
+    let w = modforge_parse.xml.XmlWriter.tab(out, true)
+    render_db(mut w, db, 0)
+    w.out.push("\n")
+    w.out.clone()
+}
+
+priv fn render_db(
+    mut w: modforge_parse.xml.XmlWriter,
+    db: AnimDb,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "AnimDB",
+        known_attrs(
+            [
+                ("FragDef", db.frag_def.clone()),
+                ("TagDef", db.tag_def.clone()),
+            ],
+            db.extra_attrs,
+        ),
+        "",
+        !db.sections.is_empty(),
+        { mut w =>
+            for section in db.sections {
+                render_section(mut w, section, depth + 1)
+                w.newline()
+            }
+        },
+    )
+}
+
+priv fn render_section(
+    mut w: modforge_parse.xml.XmlWriter,
+    section: AnimDbSection,
+    depth: u64,
+) {
+    match section {
+        .FragmentList(list) => w.element(
+            depth,
+            "FragmentList",
+            known_attrs([], list.extra_attrs),
+            "",
+            !list.groups.is_empty(),
+            { mut w =>
+                for group in list.groups {
+                    render_group(mut w, group, depth + 1)
+                    w.newline()
+                }
+            },
+        ),
+        .FragmentBlendList(list) => w.element(
+            depth,
+            "FragmentBlendList",
+            known_attrs([], list.extra_attrs),
+            "",
+            !list.blends.is_empty() || !list.extra_children.is_empty(),
+            { mut w =>
+                for blend in list.blends {
+                    render_blend(mut w, blend, depth + 1)
+                    w.newline()
+                }
+                w.nodes(list.extra_children, depth + 1)
+            },
+        ),
+        .SubAdbs(list) => w.element(
+            depth,
+            "SubADBs",
+            known_attrs([], list.extra_attrs),
+            "",
+            !list.sub_dbs.is_empty() || !list.extra_children.is_empty(),
+            { mut w =>
+                for sub in list.sub_dbs {
+                    w.element(
+                        depth + 1,
+                        "SubADB",
+                        known_attrs(
+                            [
+                                ("File", sub.file.clone()),
+                                ("Optional", sub.optional.clone()),
+                            ],
+                            sub.extra_attrs,
+                        ),
+                        "",
+                        !sub.fragment_ids.is_empty() ||
+                            !sub.extra_children.is_empty(),
+                        { mut w =>
+                            for name in sub.fragment_ids {
+                                w.element(
+                                    depth + 2,
+                                    "FragmentID",
+                                    [("Name", name.clone())],
+                                    "",
+                                    false,
+                                    { mut _w => },
+                                )
+                                w.newline()
+                            }
+                            w.nodes(sub.extra_children, depth + 2)
+                        },
+                    )
+                    w.newline()
+                }
+                w.nodes(list.extra_children, depth + 1)
+            },
+        ),
+        .Unknown(node) => w.node(node, depth),
+    }
+}
+
+priv fn render_group(
+    mut w: modforge_parse.xml.XmlWriter,
+    group: FragmentGroup,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        group.id,
+        known_attrs([], group.extra_attrs),
+        "",
+        !group.children.is_empty(),
+        { mut w =>
+            for child in group.children {
+                match child {
+                    .Fragment(fragment) => render_fragment(
+                        mut w,
+                        fragment,
+                        depth + 1,
+                    ),
+                    .Unknown(node) => w.node(node, depth + 1),
+                }
+                w.newline()
+            }
+        },
+    )
+}
+
+priv fn render_fragment(
+    mut w: modforge_parse.xml.XmlWriter,
+    fragment: Fragment,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Fragment",
+        known_attrs(
+            [
+                ("BlendOutDuration", fragment.blend_out_duration.clone()),
+                ("GUID", fragment.guid.clone()),
+                ("Tags", fragment.tags.clone()),
+                ("FragTags", fragment.frag_tags.clone()),
+                ("selectTime", fragment.select_time.clone()),
+                ("startTime", fragment.start_time.clone()),
+                ("enterTime", fragment.enter_time.clone()),
+            ],
+            fragment.extra_attrs,
+        ),
+        "",
+        !fragment.layers.is_empty(),
+        { mut w =>
+            for layer in fragment.layers {
+                render_layer(mut w, layer, depth + 1)
+                w.newline()
+            }
+        },
+    )
+}
+
+priv fn render_layer(
+    mut w: modforge_parse.xml.XmlWriter,
+    layer: Layer,
+    depth: u64,
+) {
+    match layer {
+        .Anim(anim_layer) => w.element(
+            depth,
+            "AnimLayer",
+            known_attrs([], anim_layer.extra_attrs),
+            "",
+            !anim_layer.entries.is_empty(),
+            { mut w =>
+                for entry in anim_layer.entries {
+                    match entry {
+                        .Blend(blend) => render_blend_timing(
+                            mut w,
+                            blend,
+                            depth + 1,
+                        ),
+                        .Animation(animation) => render_animation(
+                            mut w,
+                            animation,
+                            depth + 1,
+                        ),
+                        .Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline()
+                }
+            },
+        ),
+        .Proc(proc_layer) => w.element(
+            depth,
+            "ProcLayer",
+            known_attrs([], proc_layer.extra_attrs),
+            "",
+            !proc_layer.entries.is_empty(),
+            { mut w =>
+                for entry in proc_layer.entries {
+                    match entry {
+                        .Blend(blend) => render_blend_timing(
+                            mut w,
+                            blend,
+                            depth + 1,
+                        ),
+                        .Procedural(procedural) => render_procedural(
+                            mut w,
+                            procedural,
+                            depth + 1,
+                        ),
+                        .Unknown(node) => w.node(node, depth + 1),
+                    }
+                    w.newline()
+                }
+            },
+        ),
+        .Unknown(node) => w.node(node, depth),
+    }
+}
+
+priv fn render_blend_timing(
+    mut w: modforge_parse.xml.XmlWriter,
+    blend: BlendTiming,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Blend",
+        known_attrs(
+            [
+                ("ExitTime", blend.exit_time.clone()),
+                ("StartTime", blend.start_time.clone()),
+                ("Duration", blend.duration.clone()),
+                ("terminal", blend.terminal.clone()),
+            ],
+            blend.extra_attrs,
+        ),
+        "",
+        !blend.children.is_empty(),
+        { mut w => w.nodes(blend.children, depth + 1) },
+    )
+}
+
+priv fn render_animation(
+    mut w: modforge_parse.xml.XmlWriter,
+    animation: Animation,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Animation",
+        known_attrs(
+            [
+                ("name", .Some(animation.name.clone())),
+                ("flags", animation.flags.clone()),
+            ],
+            animation.extra_attrs,
+        ),
+        "",
+        !animation.children.is_empty(),
+        { mut w => w.nodes(animation.children, depth + 1) },
+    )
+}
+
+priv fn render_procedural(
+    mut w: modforge_parse.xml.XmlWriter,
+    procedural: Procedural,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Procedural",
+        known_attrs(
+            [("type", .Some(procedural.kind.clone()))],
+            procedural.extra_attrs,
+        ),
+        "",
+        procedural.has_params || !procedural.extra_children.is_empty(),
+        { mut w =>
+            if procedural.has_params {
+                w.element(
+                    depth + 1,
+                    "ProceduralParams",
+                    [],
+                    "",
+                    !procedural.params.is_empty(),
+                    { mut w =>
+                        for param in procedural.params {
+                            w.element(
+                                depth + 2,
+                                param.name,
+                                known_attrs(
+                                    [("value", param.value.clone())],
+                                    param.extra_attrs,
+                                ),
+                                "",
+                                !param.children.is_empty(),
+                                { mut w =>
+                                    w.nodes(param.children, depth + 3)
+                                },
+                            )
+                            w.newline()
+                        }
+                    },
+                )
+                w.newline()
+            }
+            w.nodes(procedural.extra_children, depth + 1)
+        },
+    )
+}
+
+priv fn render_blend(
+    mut w: modforge_parse.xml.XmlWriter,
+    blend: FragmentBlend,
+    depth: u64,
+) {
+    w.element(
+        depth,
+        "Blend",
+        known_attrs(
+            [
+                ("from", .Some(blend.from.clone())),
+                ("to", .Some(blend.to.clone())),
+            ],
+            blend.extra_attrs,
+        ),
+        "",
+        !blend.variants.is_empty() || !blend.extra_children.is_empty(),
+        { mut w =>
+            for variant in blend.variants {
+                w.element(
+                    depth + 1,
+                    "Variant",
+                    known_attrs(
+                        [
+                            ("from", .Some(variant.from.clone())),
+                            ("to", .Some(variant.to.clone())),
+                            ("fromFrag", variant.from_frag.clone()),
+                        ],
+                        variant.extra_attrs,
+                    ),
+                    "",
+                    !variant.fragments.is_empty() ||
+                        !variant.extra_children.is_empty(),
+                    { mut w =>
+                        for fragment in variant.fragments {
+                            render_fragment(mut w, fragment, depth + 2)
+                            w.newline()
+                        }
+                        w.nodes(variant.extra_children, depth + 2)
+                    },
+                )
+                w.newline()
+            }
+            w.nodes(blend.extra_children, depth + 1)
+        },
+    )
+}
+
+/// Procedural kinds and their exact param names, as seen in
+/// the vanilla examples this parser was built from. Anything
+/// outside this table is a novel shape worth reporting (see
+/// `AnimDb.novel_shapes`), not a parse failure. Rows are
+/// data, diff them as data; generated by convert_tables.py
+/// in this directory — edit the Rust table and re-run it
+/// instead of editing rows here by hand.
+priv const KNOWN_PROCEDURALS: [(str, Vec<str>); 61] = [
+    ("", []),
+    ("ActionEvent", ["EventName"]),
+    ("AimSmoothing", ["SmoothTimeSeconds", "MaxYawDegreesPerSecond", "MaxPitchDegreesPerSecond", "SmoothEnable"]),
+    ("Aiming", []),
+    ("AllowAdditiveAnimations", []),
+    ("AllowTorch", []),
+    ("AnimEvent", ["EventName"]),
+    ("AnimOffset", ["Animation", "Layer", "Offset"]),
+    ("AnimateCamera", ["Offset", "BlendPos"]),
+    ("AnimationOverride", ["FragmentId", "FragmentIdBlendOut", "RestartFragment"]),
+    ("AttachProp", ["ObjectFilename", "AttachmentName"]),
+    ("CameraBoneAnimated", []),
+    ("CameraNear", ["NearPlane"]),
+    ("ChangeStance", ["Stance", "Side"]),
+    ("ChangeUnstance", ["FromUnstance", "ToUnstance"]),
+    ("ColliderMode", ["ColliderMode"]),
+    ("CombatAnimateCamera", []),
+    ("CombatAttachToEntity", ["HandSlot"]),
+    ("CombatAttack", []),
+    ("CombatAttackerPoseAlignment", ["Distance", "ReflectOppRot", "JointOverride"]),
+    ("CombatAttackerPositionAlignment", ["Distance", "ReflectOppRot", "JointOverride"]),
+    ("CombatAttackerRotationAlignment", []),
+    ("CombatBlock", []),
+    ("CombatCombinedParentAlignment", ["Distance", "ReflectOppRot", "JointOverride"]),
+    ("CombatCombinedPositionRotationAlignment", ["Distance", "ReflectOppRot", "JointOverride"]),
+    ("CombatHit", []),
+    ("ControlVisor", ["CloseVisor"]),
+    ("CustomPositionAlignment", ["ReflectOppRot", "UseOppRot", "UseIdealPos", "Source"]),
+    ("CustomRotationAlignment", ["ReflectOppRot", "UseOppRot", "UseIdealPos", "Source"]),
+    ("DialogueAttachment", ["SpawnFromAnimation", "DespawnFromAnimation", "HandType"]),
+    ("DiegeticMusic", ["ProximityThreshold", "DistanceThreshold"]),
+    ("DisableMoveTransitions", []),
+    ("DisableSpeedLimiter", []),
+    ("FlowGraphEvent", ["EnterEventName", "ExitEventName"]),
+    ("GroundAlignment", ["Enable", "KeepZeroRootOffset"]),
+    ("GroundRotation", []),
+    ("HideAttachment", ["AttachmentName"]),
+    ("Hold", []),
+    ("IKTarget", ["IKHandle", "JointId", "Offset"]),
+    ("JointAdjust", ["JointName", "ScopeLayer", "Additive", "Relative", "Position"]),
+    ("Jump", []),
+    ("LayerManualUpdate", ["Animation", "ParamName", "ScopeLayer", "Invert"]),
+    ("LookSmoothing", ["SmoothTimeSeconds", "MaxYawDegreesPerSecond", "MaxPitchDegreesPerSecond", "SmoothEnable"]),
+    ("Looking", ["UseDefaultBlend"]),
+    ("LookingBlendBone", ["JointName", "BlendTime", "Additive"]),
+    ("ManualUpdateList", ["ParamName", "ScopeLayer", "Invert"]),
+    ("MovementControlMethod", ["Horizontal", "Vertical", "XyMove", "ZMove", "Rotate", "Velocity", "Inertia"]),
+    ("MovementRestriction", []),
+    ("ParticleEffect", ["EffectName", "JointName", "AttachmentName", "PosOffset", "RotOffset", "CloneAttachment", "KillOnExit", "KeepEmitterActive"]),
+    ("PlaySound", ["StartTrigger", "StopTrigger", "SoundObstructionType", "AttachmentJoint", "Radius", "IsVoice", "PlayFacial", "SoundFlags"]),
+    ("PlaybackSynchronizer", ["Animation", "LayerWeightParam", "ScopeLayer", "Invert"]),
+    ("PositionAdjustAlignBone", ["UseZAxis", "RotateInAll", "AlignWOBone", "ForceAfterBlendIn"]),
+    ("Ragdoll", ["Sleep", "Stiffness"]),
+    ("RealtimeAnimationPlayback", []),
+    ("SetIdleState", ["FragmentId", "GlobalTagState", "ForwardFragTags"]),
+    ("StartCombat", ["GuardZone", "GuardType", "GuardStance"]),
+    ("StartFromIdle", []),
+    ("UseHand", ["UseLeftHand", "UseRightHand"]),
+    ("UseUnprecisePosition", []),
+    ("Variation", ["FragmentId", "From", "To", "VarPct", "VarNum"]),
+    ("ViewLimitOverride", ["JointName", "Left", "Right", "Up", "Down", "LeftBottom", "RightBottom", "ThresholdDegree", "ThresholdPower"]),
+]
+
+priv const KNOWN_COLLIDER_MODES: [str; 6] = [
+    "",
+    "Disabled",
+    "GroundedOnly",
+    "Interactive",
+    "PushesPlayerOnly",
+    "PushesPlayersOnly",
+]
+
+/// Shapes in this document that differ from the vanilla
+/// examples the parser was built from: unknown elements or
+/// attributes, new procedural kinds/params, new enum values,
+/// missing fields the examples always carry, layer sequences
+/// the examples never use. Deduplicated and sorted; empty
+/// means "nothing new here". Data (ids, names, tags, numbers)
+/// is not a shape and never reported.
+pub fn AnimDb.novel_shapes(db: AnimDb) -> Vec<str> {
+    let out = modforge_parse.util.ShapeSet.new()
+    if db.frag_def is .None {
+        out.add_const("AnimDB without FragDef")
+    }
+    if db.tag_def is .None {
+        out.add_const("AnimDB without TagDef")
+    }
+    for (name, _) in db.extra_attrs {
+        out.add("AnimDB attribute @{}", name)
+    }
+    for section in db.sections {
+        match section {
+            .FragmentList(list) => {
+                for (name, _) in list.extra_attrs {
+                    out.add("FragmentList attribute @{}", name)
+                }
+                for group in list.groups {
+                    for (name, _) in group.extra_attrs {
+                        out.add("fragment group attribute @{}", name)
+                    }
+                    for child in group.children {
+                        match child {
+                            .Fragment(fragment) => novel_fragment(
+                                fragment,
+                                false,
+                                mut out,
+                            ),
+                            .Unknown(node) => out.add(
+                                "unknown element <{}> in fragment group",
+                                node.tag,
+                            ),
+                        }
+                    }
+                }
+            },
+            .FragmentBlendList(list) => {
+                for (name, _) in list.extra_attrs {
+                    out.add("FragmentBlendList attribute @{}", name)
+                }
+                for node in list.extra_children {
+                    out.add(
+                        "unknown element <{}> in FragmentBlendList",
+                        node.tag,
+                    )
+                }
+                for blend in list.blends {
+                    for (name, _) in blend.extra_attrs {
+                        out.add("Blend (blend list) attribute @{}", name)
+                    }
+                    for node in blend.extra_children {
+                        out.add(
+                            "unknown element <{}> in Blend (blend list)",
+                            node.tag,
+                        )
+                    }
+                    for variant in blend.variants {
+                        for (name, _) in variant.extra_attrs {
+                            if name != "toFrag" {
+                                out.add("Variant attribute @{}", name)
+                            }
+                        }
+                        for node in variant.extra_children {
+                            out.add("unknown element <{}> in Variant", node.tag)
+                        }
+                        for fragment in variant.fragments {
+                            novel_fragment(fragment, true, mut out)
+                        }
+                    }
+                }
+            },
+            .SubAdbs(list) => {
+                for (name, _) in list.extra_attrs {
+                    out.add("SubADBs attribute @{}", name)
+                }
+                for node in list.extra_children {
+                    out.add("unknown element <{}> in SubADBs", node.tag)
+                }
+                for sub in list.sub_dbs {
+                    for (name, _) in sub.extra_attrs {
+                        out.add("SubADB attribute @{}", name)
+                    }
+                    for node in sub.extra_children {
+                        out.add("unknown element <{}> in SubADB", node.tag)
+                    }
+                }
+            },
+            .Unknown(node) => out.add("unknown AnimDB section <{}>", node.tag),
+        }
+    }
+    out.finish()
+}
+
+priv fn novel_fragment(
+    fragment: Fragment,
+    in_blend_list: bool,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    // GUID/BlendOutDuration are optional in vanilla (a few
+    // fragments omit each), so their absence is not novel.
+    if !in_blend_list && fragment.tags is .None {
+        out.add_const("group Fragment without Tags")
+    }
+    if in_blend_list &&
+        (fragment.select_time is .None || fragment.enter_time is .None)
+    {
+        out.add_const("blend-list Fragment without selectTime/enterTime")
+    }
+    for (name, _) in fragment.extra_attrs {
+        if name != "flags" {
+            out.add("Fragment attribute @{}", name)
+        }
+    }
+    // Examples: AnimLayers first (if any), then ProcLayers.
+    let seen_proc = false
+    for layer in fragment.layers {
+        match layer {
+            .Anim(_) => {
+                if seen_proc {
+                    out.add_const("AnimLayer after ProcLayer")
+                }
+            },
+            .Proc(_) => seen_proc = true,
+            .Unknown(_) => {},
+        }
+    }
+    for layer in fragment.layers {
+        match layer {
+            .Anim(anim_layer) => {
+                for (name, _) in anim_layer.extra_attrs {
+                    out.add("AnimLayer attribute @{}", name)
+                }
+                // Examples alternate Blend, Animation, Blend, …
+                for i in 0..anim_layer.entries.len() {
+                    match anim_layer.entries[i] {
+                        .Blend(blend) => {
+                            if i % 2 == 1 {
+                                out.add_const("AnimLayer entry sequence")
+                            }
+                            novel_blend_timing(blend, mut out)
+                        },
+                        .Animation(animation) => {
+                            if i % 2 == 0 {
+                                out.add_const("AnimLayer entry sequence")
+                            }
+                            if animation.flags is .Some(flags) &&
+                                flags != "Loop" &&
+                                flags != "FullRootPriority"
+                            {
+                                out.add_const("Animation @flags value")
+                            }
+                            for (name, _) in animation.extra_attrs {
+                                if !(name == "speed" || name == "weight" ||
+                                    name == "weightList")
+                                {
+                                    out.add("Animation attribute @{}", name)
+                                }
+                            }
+                            for node in animation.children {
+                                out.add(
+                                    "unknown element <{}> in Animation",
+                                    node.tag,
+                                )
+                            }
+                        },
+                        .Unknown(node) => out.add(
+                            "unknown element <{}> in AnimLayer",
+                            node.tag,
+                        ),
+                    }
+                }
+            },
+            .Proc(proc_layer) => {
+                for (name, _) in proc_layer.extra_attrs {
+                    out.add("ProcLayer attribute @{}", name)
+                }
+                // Examples alternate Blend, Procedural, Blend, …
+                for i in 0..proc_layer.entries.len() {
+                    match proc_layer.entries[i] {
+                        .Blend(blend) => {
+                            if i % 2 == 1 {
+                                out.add_const("ProcLayer entry sequence")
+                            }
+                            novel_blend_timing(blend, mut out)
+                        },
+                        .Procedural(procedural) => {
+                            if i % 2 == 0 {
+                                out.add_const("ProcLayer entry sequence")
+                            }
+                            novel_procedural(procedural, mut out)
+                        },
+                        .Unknown(node) => out.add(
+                            "unknown element <{}> in ProcLayer",
+                            node.tag,
+                        ),
+                    }
+                }
+            },
+            .Unknown(node) => out.add("unknown layer <{}>", node.tag),
+        }
+    }
+}
+
+priv fn novel_blend_timing(
+    blend: BlendTiming,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    if blend.exit_time is .None || blend.start_time is .None ||
+        blend.duration is .None
+    {
+        out.add_const("Blend without ExitTime/StartTime/Duration")
+    }
+    if blend.terminal is .Some(terminal) && terminal != "1" {
+        out.add_const("Blend @terminal value")
+    }
+    for (name, _) in blend.extra_attrs {
+        if name != "flags" {
+            out.add("Blend attribute @{}", name)
+        }
+    }
+    for node in blend.children {
+        out.add("unknown element <{}> in Blend", node.tag)
+    }
+}
+
+priv fn novel_procedural(
+    procedural: Procedural,
+    mut out: modforge_parse.util.ShapeSet,
+) {
+    // One vanilla LayerManualUpdate uses the legacy form:
+    // @anim/@string attributes and an empty <Params /> child
+    // instead of <ProceduralParams>.
+    let legacy_layer_manual = procedural.kind == "LayerManualUpdate" &&
+        has_child_tag(procedural.extra_children, "Params")
+    for (name, _) in procedural.extra_attrs {
+        if !(legacy_layer_manual && (name == "anim" || name == "string")) {
+            out.add("Procedural attribute @{}", name)
+        }
+    }
+    for node in procedural.extra_children {
+        if !(legacy_layer_manual && node.tag == "Params") {
+            out.add("unknown element <{}> in Procedural", node.tag)
+        }
+    }
+    let known_params = known_procedural_params(procedural.kind) ??
+        {
+            out.add_quoted("procedural type {}", procedural.kind)
+            return
+        }
+    // Empty type omits <ProceduralParams>; every other known
+    // kind carries it, even when it has no params.
+    if !legacy_layer_manual &&
+        procedural.has_params == procedural.kind.is_empty()
+    {
+        out.add_quoted(
+            if procedural.has_params {
+                "procedural {} with ProceduralParams"
+            } else {
+                "procedural {} without ProceduralParams"
+            },
+            procedural.kind,
+        )
+    }
+    let params_match = procedural.params.len() == known_params.len() &&
+        params_names_match(procedural.params, known_params)
+    if !legacy_layer_manual && !params_match {
+        let names: Vec<str> = []
+        for param in procedural.params {
+            names.push(param.name.clone())
+        }
+        out.add_owned(
+            "procedural \"${procedural.kind}\" params [${std.text.join(names, ", ")}]",
+        )
+    }
+    for param in procedural.params {
+        for (name, _) in param.extra_attrs {
+            out.add("procedural param attribute @{}", name)
+        }
+        for node in param.children {
+            // Vector params (PosOffset/RotOffset) carry
+            // <Element value="…"> children.
+            if node.tag != "Element" {
+                out.add("unknown element <{}> in procedural param", node.tag)
+            }
+        }
+        if param.name == "ColliderMode" && param.value is .Some(value) &&
+            !modforge_parse.util.sorted_contains(KNOWN_COLLIDER_MODES, value)
+        {
+            out.add_const("ColliderMode @value")
+        }
+    }
+}
+
+priv fn has_child_tag(
+    children: Vec<modforge_parse.xml.XmlNode>,
+    tag: str,
+) -> bool {
+    for child in children {
+        if child.tag == tag {
+            return true
+        }
+    }
+    false
+}
+
+priv fn params_names_match(
+    params: Vec<ProceduralParam>,
+    known: Vec<str>,
+) -> bool {
+    for i in 0..params.len() {
+        if params[i].name != known[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Binary search over the sorted `KNOWN_PROCEDURALS` table
+/// (Rust `binary_search_by` on the kind).
+priv fn known_procedural_params(kind: str) -> Option<Vec<str>> {
+    let lo: u64 = 0
+    let hi: u64 = KNOWN_PROCEDURALS.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.text.cmp(KNOWN_PROCEDURALS[mid].0, kind) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return .Some(KNOWN_PROCEDURALS[mid].1.clone()),
+        }
+    }
+    .None
+}
+
+/// An `.adb` found on disk or in a pak, for
+/// browsing/editing. No `Show`: `db`'s trivia backing
+/// has none.
+@derive(Eq)
+pub struct CollectedAdb {
+    /// Path inside its source
+    /// (`Animations/Mannequin/ADB/x.adb`).
+    pub inner: str = "",
+    /// Display source: pak file name, or empty for loose
+    /// files.
+    pub source: str = "",
+    /// Loose file on disk when editable in place.
+    pub loose: Option<str> = .None,
+    /// Pak the entry lives in, when not loose (raw re-read
+    /// for clone/save-as without reserializing).
+    pub pak: Option<str> = .None,
+    /// File size in bytes (entry size in a pak, file size
+    /// loose).
+    pub size: u64 = 0,
+    /// Held bytes when the mod folder is gone after a full
+    /// load: raw-read fallback, disk wins. (Rust held an
+    /// `Arc<[u8]>`; owned here.)
+    pub held: Option<Vec<u8>> = .None,
+    pub db: AnimDb = AnimDb {},
+    /// What an edited save drops/moves vs the original bytes
+    /// (comments, CRLF, …); see `CollectedMaterial.lossy`.
+    pub lossy: Vec<str> = [],
+}
+
+impl modforge_parse.pak.Collected for CollectedAdb {
+    fn source(row: CollectedAdb) -> str {
+        row.source.clone()
+    }
+    fn inner(row: CollectedAdb) -> str {
+        row.inner.clone()
+    }
+    fn loose(row: CollectedAdb) -> Option<str> {
+        row.loose.clone()
+    }
+    fn pak(row: CollectedAdb) -> Option<str> {
+        row.pak.clone()
+    }
+    fn size(row: CollectedAdb) -> u64 {
+        row.size
+    }
+    fn held(row: CollectedAdb) -> Option<Vec<u8>> {
+        row.held.clone()
+    }
+}
+
+priv fn is_adb(name: str) -> bool {
+    modforge_parse.util.ends_with_ignore_case(name, ".adb")
+}
+
+/// Collect every parseable `.adb` under `root`: a single
+/// `.adb` file, a single `.pak`, or a directory tree (loose
+/// files plus `.adb` entries inside every `.pak`,
+/// recursively — a game `Data/` folder works). Sorted by
+/// location. Returns the databases plus how many `.adb`/pak
+/// sources were skipped as unreadable/unparseable. (Rust ran
+/// paks in parallel across cores; the pak slice's
+/// `collect_kind` is sequential with the same rows, order
+/// and skipped count.)
+pub fn collect_adbs(
+    root: str,
+) -> (Vec<CollectedAdb>, u64) needs { std.sys.Fs } {
+    modforge_parse.pak.collect_kind(
+        root,
+        { name => is_adb(name) },
+        { path, inner =>
+            let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+            match bytes {
+                .Some(data) => collected_loose(path, inner, data),
+                .None => .None,
+            }
+        },
+        { pak_path =>
+            let rows: Vec<CollectedAdb> = []
+            let skipped = collect_adb_from_pak(pak_path, mut rows)
+            (rows, skipped)
+        },
+    )
+}
+
+priv fn collected_loose(
+    path: str,
+    inner: str,
+    bytes: Vec<u8>,
+) -> Option<CollectedAdb> {
+    let db = AnimDb.parse(bytes) ?? return .None
+    .Some(CollectedAdb {
+        inner: inner.clone(),
+        source: "",
+        loose: .Some(path.clone()),
+        pak: .None,
+        size: bytes.len(),
+        held: .None,
+        lossy: if db.preserves_trivia() {
+            []
+        } else {
+            modforge_parse.xml.lossy_warnings(bytes)
+        },
+        db,
+    })
+}
+
+priv fn collect_adb_from_pak(
+    pak: str,
+    mut out: Vec<CollectedAdb>,
+) -> u64 needs { std.sys.Fs } {
+    modforge_parse.pak.collect_parsed_from_pak(
+        pak,
+        { name => is_adb(name) },
+        mut out,
+        { pak_path, source, inner, bytes =>
+            let db = AnimDb.parse(bytes) ?? return .None
+            .Some(CollectedAdb {
+                inner: inner.clone(),
+                source: source.clone(),
+                loose: .None,
+                pak: .Some(pak_path.clone()),
+                size: bytes.len(),
+                held: .None,
+                lossy: if db.preserves_trivia() {
+                    []
+                } else {
+                    modforge_parse.xml.lossy_warnings(bytes)
+                },
+                db,
+            })
+        },
+    )
+}

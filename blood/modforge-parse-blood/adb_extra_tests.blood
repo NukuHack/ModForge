@@ -1,0 +1,93 @@
+/// Extra tests beyond the Rust parity set: shapes the Rust
+/// tests only reach indirectly (SubADBs canonical render,
+/// novel procedural params, the legacy LayerManualUpdate
+/// form, UTF-16 unedited/edited bytes, multi-attr
+/// patching).
+namespace modforge_parse.adb
+
+test "sub_adbs_round_trip_canonically" {
+    let doc = "<AnimDB FragDef=\"f\" TagDef=\"t\"><SubADBs><SubADB File=\"a.adb\" Optional=\"1\"><FragmentID Name=\"Door\"/><FragmentID Name=\"Idle\"/></SubADB><SubADB File=\"b.adb\"/></SubADBs></AnimDB>"
+    let db = AnimDb.parse_str(doc) ?? AnimDb {}
+    assert db.sections[0] is .SubAdbs(_)
+    if db.sections[0] is .SubAdbs(list) {
+        assert list.sub_dbs.len() == 2
+        assert list.sub_dbs[0].file == .Some("a.adb")
+        assert list.sub_dbs[0].optional == .Some("1")
+        assert list.sub_dbs[0].fragment_ids == ["Door", "Idle"]
+        assert list.sub_dbs[1].fragment_ids.is_empty()
+    }
+    assert db.novel_shapes().is_empty()
+    let canonical = AnimDb.from_root(db.to_node()) ?? AnimDb {}
+    let text = canonical.serialize()
+    assert text.contains("\t\t<SubADB File=\"a.adb\" Optional=\"1\">")
+    assert text.contains("\t\t\t<FragmentID Name=\"Door\" />")
+    assert AnimDb.parse_str(text) == .Some(db.clone())
+}
+
+test "novel_procedural_params_and_collider_value" {
+    let db = AnimDb.parse_str(
+        "<AnimDB FragDef=\"f\" TagDef=\"t\"><FragmentList><Idle><Fragment Tags=\"x\"><ProcLayer><Blend ExitTime=\"0\" StartTime=\"0\" Duration=\"0\"/><Procedural type=\"ColliderMode\"><ProceduralParams><ColliderMode value=\"Flying\"/><Extra value=\"1\"/></ProceduralParams></Procedural></ProcLayer></Fragment></Idle></FragmentList></AnimDB>",
+    ) ?? AnimDb {}
+    let shapes = db.novel_shapes()
+    assert shapes.contains(
+        "procedural \"ColliderMode\" params [ColliderMode, Extra]",
+    )
+    assert shapes.contains("ColliderMode @value")
+}
+
+test "legacy_layer_manual_update_is_not_novel" {
+    let db = AnimDb.parse_str(
+        "<AnimDB FragDef=\"f\" TagDef=\"t\"><FragmentList><Idle><Fragment Tags=\"x\"><ProcLayer><Blend ExitTime=\"0\" StartTime=\"0\" Duration=\"0\"/><Procedural type=\"LayerManualUpdate\" anim=\"a\" string=\"s\"><Params /></Procedural></ProcLayer></Fragment></Idle></FragmentList></AnimDB>",
+    ) ?? AnimDb {}
+    assert db.novel_shapes().is_empty()
+    assert AnimDb.parse_str(db.serialize()) == .Some(db.clone())
+}
+
+test "unedited_utf16_bytes_round_trip" {
+    let text = "<AnimDB FragDef=\"f\"><FragmentList><Idle><Fragment GUID=\"g\"/></Idle></FragmentList></AnimDB>"
+    let bytes: Vec<u8> = [0xff, 0xfe]
+    let raw: [u8] = text
+    for b in raw {
+        bytes.push(b)
+        bytes.push(0)
+    }
+    let db = AnimDb.parse(bytes) ?? AnimDb {}
+    assert db.preserves_trivia()
+    // Rust render text carries the BOM as `\u{feff}`.
+    assert db.serialize() == "\u{feff}${text}"
+    assert db.serialize_bytes() == bytes
+    assert db.fragment_count() == 1
+    // Edited bytes stay UTF-16LE with BOM (the old seam
+    // returned patched text as UTF-8).
+    db.frag_def = .Some("edited")
+    let edited = db.serialize_bytes()
+    assert edited[0] == 0xff && edited[1] == 0xfe
+    assert AnimDb.parse(edited) == .Some(db.clone())
+}
+
+test "multi_attr_edit_patches_in_place" {
+    let source = "<AnimDB FragDef=\"f\" TagDef=\"t\">\n<FragmentList><Door><Fragment GUID=\"g1\" Tags=\"a\"/></Door></FragmentList>\n</AnimDB>\n"
+    let db = AnimDb.parse_str(source) ?? AnimDb {}
+    db.frag_def = .Some("f2")
+    if db.sections[0] is .FragmentList(found) {
+        let list = found.clone()
+        if list.groups[0].children[0] is .Fragment(found_fragment) {
+            let fragment = found_fragment.clone()
+            fragment.tags = .Some("b")
+            list.groups[0].children[0] = .Fragment(fragment)
+        }
+        db.sections[0] = .FragmentList(list)
+    }
+    assert db.serialize() ==
+        source.replace("FragDef=\"f\"", "FragDef=\"f2\"")
+            .replace("Tags=\"a\"", "Tags=\"b\"")
+}
+
+test "empty_db_canonical_serialize" {
+    let db = AnimDb {}
+    assert !db.preserves_trivia()
+    assert db.fragment_count() == 0
+    assert db.serialize() ==
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<AnimDB />\n"
+    assert AnimDb.parse_str(db.serialize()) == .Some(db.clone())
+}

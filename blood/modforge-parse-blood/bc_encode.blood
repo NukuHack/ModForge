@@ -1,0 +1,1818 @@
+/// Pure-Blood BC (block compression) encoders: BC1,
+/// BC2, BC3, BC4, BC5 and BC7, tightly packed RGBA8
+/// -> block data. The decode half is `bc.blood`; this
+/// is its counterpart, written so
+/// `tex.codec.encode_dds` targets have something real
+/// to call instead of the typed refusal. BC7 is a
+/// bounded mode search (see the BC7 section below),
+/// not a full optimizer. BC6H encode is not here and
+/// refuses by name.
+///
+/// Encoder choices legitimately differ between
+/// implementations, so byte equality with rusty_dds
+/// (what ModForge's Rust side shipped) is not the
+/// contract. The contract is: deterministic output,
+/// sane quality (least-squares cluster fit, below),
+/// and `bc.decode` of the result close to the input.
+/// Every candidate is scored with the decoder's exact
+/// palette arithmetic, so the encoder optimizes what
+/// the decoder will actually produce, rounding quirks
+/// included (BC3 alpha's truncating palette vs BC4's
+/// round-to-nearest one are scored as themselves).
+///
+/// Algorithms:
+///
+/// - Colour blocks (BC1/BC2/BC3): three endpoint
+///   candidates — farthest pair of block colours, PCA
+///   principal-axis extremes, bounding-box diagonal —
+///   each refined by alternating nearest-palette
+///   assignment with a least-squares endpoint solve
+///   (cluster fit), endpoints quantized to RGB565 at
+///   every scoring step. Best final SSE wins; ties
+///   keep the earlier candidate, so output is
+///   deterministic. BC1 blocks containing a pixel
+///   with alpha < 128 use punch-through mode (those
+///   pixels are excluded from the fit and get index
+///   3); other BC1 blocks are opaque 4-colour. BC2/
+///   BC3 colour blocks are always 4-colour, fitted
+///   over all pixels regardless of alpha.
+/// - Channel blocks (BC3 alpha, BC4, BC5): both
+///   palette shapes are tried — 8 interpolated levels
+///   (`e0 > e1`) and 6 levels plus explicit extremes
+///   (`e0 <= e1`) — seeded from the block min/max and
+///   refined by the same assignment/least-squares
+///   alternation in endpoint space.
+/// - BC2 alpha is explicit 4-bit, rounded to the
+///   nearest `n * 17`.
+/// - SNORM formats take the decoder's presented
+///   bytes as input (BC4 SNORM: red channel; BC5
+///   SNORM: red+green) and invert ModForge's
+///   `round((v + 1) * 127.5)` remap, so
+///   decode(encode(x)) round-trips the presentation.
+///   Signed endpoints stay in -127..127; the -128
+///   code is never emitted.
+/// - Edge blocks replicate the nearest edge pixel,
+///   as the decoder crops them away again.
+///
+/// Wire-in sketch for `tex.codec.encode_dds` (not done
+/// here; that file is owned by a parallel slice): map
+/// `Target` to `bc.Format` (Bc1/Bc3/Bc4/Bc5/Bc7;
+/// Rgba8 is not a BC format), encode each
+/// mip level with `encode`, wrap in the DDS header the
+/// Rust side wrote, `patch_srgb_tag` for the sRGB
+/// entry point, translating `EncodeError` into
+/// `TexError.Dds`.
+namespace modforge_parse.tex.bc_encode
+
+/// Why an encode refused. Never a partial image.
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    /// Width or height was zero.
+    ZeroSize,
+    /// Pixel buffer is not `width * height * 4` bytes.
+    BadBuffer { expected: u64, got: u64 },
+    /// Dimensions would exceed the decoder's pixel cap.
+    TooLarge { width: u32, height: u32 },
+    /// No encoder for this format (BC6H, once it is a
+    /// `bc.Format`).
+    Unsupported { format: modforge_parse.tex.bc.Format },
+}
+
+pub fn EncodeError.message(e: EncodeError) -> str {
+    match e {
+        .ZeroSize => "image has zero size",
+        .BadBuffer { expected, got } =>
+            "pixel buffer is ${got} bytes, expected ${expected}",
+        .TooLarge { width, height } =>
+            "image ${width}×${height} too large to encode",
+        .Unsupported { format } =>
+            "encoding to ${format.label()} is not available in the Blood port (no encoder)",
+    }
+}
+
+/// Encode tightly packed RGBA8 (`width * height * 4`
+/// bytes, row-major) to BC block data of
+/// `bc.required_len(format, width, height)` bytes.
+/// Deterministic: same input, same bytes.
+pub fn encode(
+    format: modforge_parse.tex.bc.Format,
+    rgba: [u8],
+    width: u32,
+    height: u32,
+) -> Vec<u8> fails { EncodeError } {
+    if format.is_hdr() {
+        fail EncodeError.Unsupported { format }
+    }
+    if width == 0 || height == 0 {
+        fail EncodeError.ZeroSize
+    }
+    if width.to_u64() * height.to_u64()
+        > modforge_parse.tex.bc.MAX_PIXELS
+    {
+        fail EncodeError.TooLarge { width, height }
+    }
+    let expected = width.to_u64() * height.to_u64() * 4
+    if rgba.len() != expected {
+        fail EncodeError.BadBuffer { expected, got: rgba.len() }
+    }
+    let out: Vec<u8> = Vec.filled(
+        modforge_parse.tex.bc.required_len(format, width, height),
+        0,
+    )
+    let blocks_x = (width.to_u64() + 3) / 4
+    let blocks_y = (height.to_u64() + 3) / 4
+    let block_bytes = format.block_bytes()
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let px = gather_block(rgba, width, height, bx * 4, by * 4)
+            let at = (by * blocks_x + bx) * block_bytes
+            encode_block(format, px, mut out, at)
+        }
+    }
+    out
+}
+
+/// One 4x4 block of RGBA as i64s (64 entries),
+/// replicating edge pixels outside the image.
+priv fn gather_block(
+    rgba: [u8],
+    width: u32,
+    height: u32,
+    x0: u64,
+    y0: u64,
+) -> Vec<i64> {
+    let px: Vec<i64> = Vec.filled(64, 0)
+    for row in 0..4 {
+        let y = y0 + row
+        if y >= height.to_u64() {
+            y = height.to_u64() - 1
+        }
+        for col in 0..4 {
+            let x = x0 + col
+            if x >= width.to_u64() {
+                x = width.to_u64() - 1
+            }
+            let src = (y * width.to_u64() + x) * 4
+            let dst = (row * 4 + col) * 4
+            px[dst] = rgba[src].to_i64()
+            px[dst + 1] = rgba[src + 1].to_i64()
+            px[dst + 2] = rgba[src + 2].to_i64()
+            px[dst + 3] = rgba[src + 3].to_i64()
+        }
+    }
+    px
+}
+
+priv fn encode_block(
+    format: modforge_parse.tex.bc.Format,
+    px: Vec<i64>,
+    mut out: Vec<u8>,
+    at: u64,
+) {
+    match format {
+        .Bc1 => {
+            let punch = false
+            for i in 0..16 {
+                if px[i * 4 + 3] < 128 {
+                    punch = true
+                }
+            }
+            color_block(
+                px,
+                if punch { ColorMode.Punch } else { ColorMode.Bc1Opaque },
+                mut out,
+                at,
+            )
+        },
+        .Bc2 => {
+            for row in 0..4 {
+                let bits: u64 = 0
+                for col in 0..4 {
+                    let a = px[(row * 4 + col) * 4 + 3]
+                    let n = (a * 15 + 127) / 255
+                    bits = bits | n.to_u64() << (4 * col)
+                }
+                out[at + row * 2] = (bits & 0xff).to_u8()
+                out[at + row * 2 + 1] = (bits >> 8).to_u8()
+            }
+            color_block(px, ColorMode.AlwaysFour, mut out, at + 8)
+        },
+        .Bc3 => {
+            channel_block(channel_values(px, 3), ChanKind.Alpha, mut out, at)
+            color_block(px, ColorMode.AlwaysFour, mut out, at + 8)
+        },
+        .Bc4Unorm =>
+            channel_block(channel_values(px, 0), ChanKind.Unorm, mut out, at),
+        .Bc4Snorm =>
+            channel_block(channel_values(px, 0), ChanKind.Snorm, mut out, at),
+        .Bc5Unorm => {
+            channel_block(channel_values(px, 0), ChanKind.Unorm, mut out, at)
+            channel_block(
+                channel_values(px, 1),
+                ChanKind.Unorm,
+                mut out,
+                at + 8,
+            )
+        },
+        .Bc5Snorm => {
+            channel_block(channel_values(px, 0), ChanKind.Snorm, mut out, at)
+            channel_block(
+                channel_values(px, 1),
+                ChanKind.Snorm,
+                mut out,
+                at + 8,
+            )
+        },
+        .Bc7 => bc7_encode_block(px, mut out, at),
+        // Refused in `encode` before any block runs.
+        .Bc6hUf16 => {},
+        .Bc6hSf16 => {},
+    }
+}
+
+/// The 16 presented values of one RGBA channel.
+priv fn channel_values(px: Vec<i64>, channel: u64) -> Vec<i64> {
+    let vals: Vec<i64> = Vec.filled(16, 0)
+    for i in 0..16 {
+        vals[i] = px[i * 4 + channel]
+    }
+    vals
+}
+
+// ----------------------------------------------------------------
+// Channel blocks (BC3 alpha / BC4 / BC5)
+// ----------------------------------------------------------------
+
+/// Which decoder palette a channel block is scored
+/// against. The three genuinely differ: BC3 alpha
+/// truncates, BC4/BC5 UNORM rounds, SNORM endpoints
+/// are signed and presented through the remap.
+@derive(Copy, Eq, Show)
+priv enum ChanKind {
+    Alpha,
+    Unorm,
+    Snorm,
+}
+
+/// Presented palette (8 values) the decoder produces
+/// for endpoints `e0`/`e1` in endpoint space (bytes
+/// for Alpha/Unorm, signed -127..127 for Snorm).
+priv fn chan_palette(kind: ChanKind, e0: i64, e1: i64) -> Vec<i64> {
+    let pal: Vec<i64> = Vec.filled(8, 0)
+    if e0 > e1 {
+        // 8 interpolated levels.
+        let w0: Vec<i64> = [7, 0, 6, 5, 4, 3, 2, 1]
+        for i in 0..8 {
+            pal[i] = chan_level(kind, e0, e1, w0[i], 7 - w0[i], 7)
+        }
+    } else {
+        // 6 interpolated levels plus explicit extremes.
+        let w0: Vec<i64> = [5, 0, 4, 3, 2, 1]
+        for i in 0..6 {
+            pal[i] = chan_level(kind, e0, e1, w0[i], 5 - w0[i], 5)
+        }
+        // Explicit extremes present as 0 and 255 for
+        // every kind (SNORM -1/+1 remap to 0/255).
+        pal[6] = 0
+        pal[7] = 255
+    }
+    pal
+}
+
+/// One palette level: `(w0*e0 + w1*e1) / steps` in the
+/// decoder's own arithmetic, presented as a byte.
+priv fn chan_level(
+    kind: ChanKind,
+    e0: i64,
+    e1: i64,
+    w0: i64,
+    w1: i64,
+    steps: i64,
+) -> i64 {
+    match kind {
+        .Alpha => (w0 * e0 + w1 * e1 + 1) / steps,
+        .Unorm => {
+            // The reference decoder's fixed-point weights
+            // (see bc.blood channel_palette).
+            let wx = chan_weight(w0, steps)
+            let wy = chan_weight(w1, steps)
+            (wx * e0 + wy * e1 + 32768) >> 16
+        },
+        .Snorm => {
+            let v = (w0 * e0 + w1 * e1).to_f64() / (steps * 127).to_f64()
+            let clamped = std.f64.min(std.f64.max(v, -1.0), 1.0)
+            std.f64.round((clamped + 1.0) * 127.5).to_i64()
+        },
+    }
+}
+
+/// Fixed-point UNORM palette weights by (weight,
+/// steps), matching bc.blood exactly.
+priv fn chan_weight(w: i64, steps: i64) -> i64 {
+    if steps == 7 {
+        match w {
+            0 => 0,
+            1 => 9363,
+            2 => 18724,
+            3 => 28086,
+            4 => 37450,
+            5 => 46812,
+            6 => 56173,
+            _ => 65536,
+        }
+    } else {
+        match w {
+            0 => 0,
+            1 => 13107,
+            2 => 26215,
+            3 => 39321,
+            4 => 52429,
+            _ => 65536,
+        }
+    }
+}
+
+/// Endpoint-space target for a presented value: itself
+/// for Alpha/Unorm; the inverse SNORM remap otherwise.
+priv fn chan_target(kind: ChanKind, presented: i64) -> f64 {
+    if kind == .Snorm {
+        let s = std.f64.round((presented.to_f64() / 127.5 - 1.0) * 127.0)
+        std.f64.min(std.f64.max(s, -127.0), 127.0)
+    } else {
+        presented.to_f64()
+    }
+}
+
+priv fn chan_bounds(kind: ChanKind) -> (i64, i64) {
+    if kind == .Snorm { (-127, 127) } else { (0, 255) }
+}
+
+/// Encode 16 presented values as one 8-byte channel
+/// block at `out[at..at+8]`.
+priv fn channel_block(
+    vals: Vec<i64>,
+    kind: ChanKind,
+    mut out: Vec<u8>,
+    at: u64,
+) {
+    let targets: Vec<f64> = Vec.filled(16, 0.0)
+    let lo = vals[0]
+    let hi = vals[0]
+    for i in 0..16 {
+        targets[i] = chan_target(kind, vals[i])
+        if vals[i] < lo {
+            lo = vals[i]
+        }
+        if vals[i] > hi {
+            hi = vals[i]
+        }
+    }
+    let (emin, emax) = chan_bounds(kind)
+    if lo == hi {
+        // Solid: equal endpoints, every index 0. Exact
+        // for Alpha/Unorm; SNORM lands within a level.
+        let e = clamp_i64(
+            std.f64.round(targets[0]).to_i64(),
+            emin,
+            emax,
+        )
+        write_channel(mut out, at, kind, e, e, Vec.filled(16, 0))
+        return
+    }
+    let tlo = chan_target(kind, lo)
+    let thi = chan_target(kind, hi)
+    // Candidate seeds: (e0, e1) for the 8-level shape,
+    // then the 6-level-plus-extremes shape. The inset
+    // seed helps when outliers stretch the range.
+    let range = thi - tlo
+    let seeds: Vec<f64> = [
+        thi, tlo,
+        thi - range / 16.0, tlo + range / 16.0,
+        tlo, thi,
+    ]
+    let best_sse: i64 = -1
+    let best_e0: i64 = 0
+    let best_e1: i64 = 0
+    let best_idx: Vec<i64> = Vec.filled(16, 0)
+    for seed in 0..3 {
+        let mode8 = seed < 2
+        let e0f = seeds[seed * 2]
+        let e1f = seeds[seed * 2 + 1]
+        let prev_sse: i64 = -1
+        for _ in 0..4 {
+            let e0 = clamp_i64(std.f64.round(e0f).to_i64(), emin, emax)
+            let e1 = clamp_i64(std.f64.round(e1f).to_i64(), emin, emax)
+            // Keep the palette shape the seed intended.
+            if mode8 && e0 <= e1 {
+                e0 = e1 + 1
+                if e0 > emax {
+                    e0 = emax
+                    e1 = emax - 1
+                }
+            }
+            if !mode8 && e0 >= e1 {
+                e1 = e0 + 1
+                if e1 > emax {
+                    e1 = emax
+                    e0 = emax - 1
+                }
+            }
+            let pal = chan_palette(kind, e0, e1)
+            let idx: Vec<i64> = Vec.filled(16, 0)
+            let sse: i64 = 0
+            for i in 0..16 {
+                let pick = nearest_level(pal, vals[i])
+                idx[i] = pick
+                let d = vals[i] - pal[pick.to_u64()]
+                sse += d * d
+            }
+            if best_sse < 0 || sse < best_sse {
+                best_sse = sse
+                best_e0 = e0
+                best_e1 = e1
+                for i in 0..16 {
+                    best_idx[i] = idx[i]
+                }
+            }
+            if sse == prev_sse || best_sse == 0 {
+                break
+            }
+            prev_sse = sse
+            // Least-squares endpoint update given the
+            // assignment; palette level = (1-t)*e0 + t*e1
+            // (explicit extremes carry no endpoint info).
+            let steps = if mode8 { 7.0 } else { 5.0 }
+            let s00 = 0.0
+            let s01 = 0.0
+            let s11 = 0.0
+            let r0 = 0.0
+            let r1 = 0.0
+            for i in 0..16 {
+                let w = chan_index_weight(idx[i], mode8)
+                if w < 0.0 {
+                    continue
+                }
+                let t = w / steps
+                let a = 1.0 - t
+                s00 += a * a
+                s01 += a * t
+                s11 += t * t
+                r0 += a * targets[i]
+                r1 += t * targets[i]
+            }
+            let det = s00 * s11 - s01 * s01
+            if std.f64.abs(det) < 0.000001 {
+                break
+            }
+            e0f = (r0 * s11 - r1 * s01) / det
+            e1f = (s00 * r1 - s01 * r0) / det
+        }
+    }
+    write_channel(mut out, at, kind, best_e0, best_e1, best_idx)
+}
+
+/// Palette index -> interpolation weight numerator
+/// (level = ((steps-w)*e0 + w*e1) / steps), or -1 for
+/// the explicit extremes of the 6-level shape.
+priv fn chan_index_weight(idx: i64, mode8: bool) -> f64 {
+    if mode8 {
+        match idx {
+            0 => 0.0,
+            1 => 7.0,
+            2 => 1.0,
+            3 => 2.0,
+            4 => 3.0,
+            5 => 4.0,
+            6 => 5.0,
+            _ => 6.0,
+        }
+    } else {
+        match idx {
+            0 => 0.0,
+            1 => 5.0,
+            2 => 1.0,
+            3 => 2.0,
+            4 => 3.0,
+            5 => 4.0,
+            _ => -1.0,
+        }
+    }
+}
+
+priv fn nearest_level(pal: Vec<i64>, v: i64) -> i64 {
+    let pick: i64 = 0
+    let best: i64 = -1
+    for i in 0..8 {
+        let d = v - pal[i]
+        let dd = d * d
+        if best < 0 || dd < best {
+            best = dd
+            pick = i.to_i64()
+        }
+    }
+    pick
+}
+
+priv fn write_channel(
+    mut out: Vec<u8>,
+    at: u64,
+    kind: ChanKind,
+    e0: i64,
+    e1: i64,
+    idx: Vec<i64>,
+) {
+    out[at] = chan_endpoint_byte(kind, e0)
+    out[at + 1] = chan_endpoint_byte(kind, e1)
+    let bits: u64 = 0
+    for i in 0..16 {
+        bits = bits | idx[i].to_u64() << (3 * i)
+    }
+    for i in 0..6 {
+        out[at + 2 + i] = (bits >> (8 * i) & 0xff).to_u8()
+    }
+}
+
+priv fn chan_endpoint_byte(kind: ChanKind, e: i64) -> u8 {
+    if kind == .Snorm && e < 0 {
+        (e + 256).to_u8()
+    } else {
+        e.to_u8()
+    }
+}
+
+// ----------------------------------------------------------------
+// Colour blocks (BC1 / BC2 / BC3)
+// ----------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum ColorMode {
+    /// BC1 opaque: endpoints must satisfy c0 > c1.
+    Bc1Opaque,
+    /// BC1 punch-through: c0 <= c1, index 3 is
+    /// transparent (alpha < 128 pixels).
+    Punch,
+    /// BC2/BC3: always 4-colour, any endpoint order.
+    AlwaysFour,
+}
+
+/// Encode one 8-byte colour block at `out[at..at+8]`.
+priv fn color_block(
+    px: Vec<i64>,
+    mode: ColorMode,
+    mut out: Vec<u8>,
+    at: u64,
+) {
+    // Active (fitted) pixels: punch-through excludes
+    // transparent ones.
+    let active: Vec<bool> = Vec.filled(16, true)
+    let count: u64 = 0
+    for i in 0..16 {
+        if mode == .Punch && px[i * 4 + 3] < 128 {
+            active[i] = false
+        } else {
+            count += 1
+        }
+    }
+    if count == 0 {
+        // Fully transparent punch-through block.
+        write_color(mut out, at, 0, 0, Vec.filled(16, 3))
+        return
+    }
+    // Solid active colour: equal endpoints, index 0.
+    // In BC1 this decodes through the punch-through
+    // palette, whose entry 0 is the colour, opaque.
+    let solid = true
+    let first: u64 = 0
+    for i in 0..16 {
+        if active[i] {
+            first = i
+            break
+        }
+    }
+    for i in 0..16 {
+        if active[i] && !same_rgb(px, i, first) {
+            solid = false
+        }
+    }
+    if solid {
+        let q = quantize565(px[first * 4], px[first * 4 + 1], px[first * 4 + 2])
+        let idx: Vec<i64> = Vec.filled(16, 0)
+        if mode == .Punch {
+            for i in 0..16 {
+                if !active[i] {
+                    idx[i] = 3
+                }
+            }
+        }
+        write_color(mut out, at, q, q, idx)
+        return
+    }
+    // Endpoint candidates as flat f64 RGB pairs.
+    let seeds = color_seeds(px, active)
+    let best_sse: i64 = -1
+    let best_c0: u64 = 0
+    let best_c1: u64 = 0
+    let best_idx: Vec<i64> = Vec.filled(16, 0)
+    let seed_count = seeds.len() / 6
+    for seed in 0..seed_count {
+        let e: Vec<f64> = Vec.filled(6, 0.0)
+        for k in 0..6 {
+            e[k] = seeds[seed * 6 + k]
+        }
+        let prev_sse: i64 = -1
+        for _ in 0..5 {
+            let c0 = quantize565_f(e[0], e[1], e[2])
+            let c1 = quantize565_f(e[3], e[4], e[5])
+            // Enforce the mode's endpoint ordering by
+            // swapping (assignment is recomputed below,
+            // and the f64 state swaps with it so the
+            // least-squares step stays consistent).
+            if (mode == .Bc1Opaque && c0 < c1)
+                || (mode == .Punch && c0 > c1)
+            {
+                let t = c0
+                c0 = c1
+                c1 = t
+                for k in 0..3 {
+                    let tf = e[k]
+                    e[k] = e[k + 3]
+                    e[k + 3] = tf
+                }
+            }
+            if mode == .Bc1Opaque && c0 == c1 {
+                // Non-solid block collapsed to one colour:
+                // step c1 down so the opaque palette (with
+                // its two interpolated entries) applies.
+                if c1 > 0 {
+                    c1 -= 1
+                } else {
+                    c0 = 1
+                }
+            }
+            let pal = color_palette(c0, c1, mode == .Punch)
+            let entries = if mode == .Punch { 3 } else { 4 }
+            let idx: Vec<i64> = Vec.filled(16, 0)
+            let sse: i64 = 0
+            for i in 0..16 {
+                if !active[i] {
+                    idx[i] = 3
+                    continue
+                }
+                let pick = nearest_color(pal, entries, px, i)
+                idx[i] = pick
+                sse += color_dist2(pal, pick, px, i)
+            }
+            if best_sse < 0 || sse < best_sse {
+                best_sse = sse
+                best_c0 = c0
+                best_c1 = c1
+                for i in 0..16 {
+                    best_idx[i] = idx[i]
+                }
+            }
+            if sse == prev_sse || best_sse == 0 {
+                break
+            }
+            prev_sse = sse
+            // Least-squares endpoint update: palette
+            // entry = (1-t)*e0 + t*e1 per channel.
+            let s00 = 0.0
+            let s01 = 0.0
+            let s11 = 0.0
+            let r: Vec<f64> = Vec.filled(6, 0.0)
+            for i in 0..16 {
+                if !active[i] {
+                    continue
+                }
+                let t = color_index_t(idx[i], mode == .Punch)
+                let a = 1.0 - t
+                s00 += a * a
+                s01 += a * t
+                s11 += t * t
+                for k in 0..3 {
+                    let v = px[i * 4 + k].to_f64()
+                    r[k] += a * v
+                    r[k + 3] += t * v
+                }
+            }
+            let det = s00 * s11 - s01 * s01
+            if std.f64.abs(det) < 0.000001 {
+                break
+            }
+            for k in 0..3 {
+                e[k] = (r[k] * s11 - r[k + 3] * s01) / det
+                e[k + 3] = (s00 * r[k + 3] - s01 * r[k]) / det
+            }
+        }
+    }
+    write_color(mut out, at, best_c0, best_c1, best_idx)
+}
+
+priv fn same_rgb(px: Vec<i64>, a: u64, b: u64) -> bool {
+    px[a * 4] == px[b * 4]
+        && px[a * 4 + 1] == px[b * 4 + 1]
+        && px[a * 4 + 2] == px[b * 4 + 2]
+}
+
+/// Endpoint seed pairs: farthest colour pair, PCA
+/// extremes, bounding-box diagonal. Flat f64, 6 per
+/// seed (e0 RGB, e1 RGB).
+priv fn color_seeds(px: Vec<i64>, active: Vec<bool>) -> Vec<f64> {
+    let seeds: Vec<f64> = []
+    // Farthest pair.
+    let fa: u64 = 0
+    let fb: u64 = 0
+    let far: i64 = -1
+    for i in 0..16 {
+        if !active[i] {
+            continue
+        }
+        for j in i + 1..16 {
+            if !active[j] {
+                continue
+            }
+            let d: i64 = 0
+            for k in 0..3 {
+                let diff = px[i * 4 + k] - px[j * 4 + k]
+                d += diff * diff
+            }
+            if d > far {
+                far = d
+                fa = i
+                fb = j
+            }
+        }
+    }
+    push_seed(mut seeds, px, fa, fb)
+    // Bounding box + mean.
+    let mn: Vec<i64> = [255, 255, 255]
+    let mx: Vec<i64> = [0, 0, 0]
+    let mean: Vec<f64> = [0.0, 0.0, 0.0]
+    let n: f64 = 0.0
+    for i in 0..16 {
+        if !active[i] {
+            continue
+        }
+        n += 1.0
+        for k in 0..3 {
+            let v = px[i * 4 + k]
+            if v < mn[k] {
+                mn[k] = v
+            }
+            if v > mx[k] {
+                mx[k] = v
+            }
+            mean[k] += v.to_f64()
+        }
+    }
+    for k in 0..3 {
+        mean[k] = mean[k] / n
+    }
+    // PCA principal axis by power iteration on the
+    // covariance, normalized by largest component (no
+    // sqrt needed; only the direction matters).
+    let cov: Vec<f64> = Vec.filled(9, 0.0)
+    for i in 0..16 {
+        if !active[i] {
+            continue
+        }
+        for a in 0..3 {
+            for b in 0..3 {
+                cov[a * 3 + b] += (px[i * 4 + a].to_f64() - mean[a])
+                    * (px[i * 4 + b].to_f64() - mean[b])
+            }
+        }
+    }
+    let axis: Vec<f64> = [
+        (mx[0] - mn[0]).to_f64(),
+        (mx[1] - mn[1]).to_f64(),
+        (mx[2] - mn[2]).to_f64(),
+    ]
+    if axis[0] == 0.0 && axis[1] == 0.0 && axis[2] == 0.0 {
+        axis[0] = 1.0
+    }
+    for _ in 0..8 {
+        let next: Vec<f64> = [0.0, 0.0, 0.0]
+        for a in 0..3 {
+            for b in 0..3 {
+                next[a] += cov[a * 3 + b] * axis[b]
+            }
+        }
+        let scale = std.f64.max(
+            std.f64.abs(next[0]),
+            std.f64.max(std.f64.abs(next[1]), std.f64.abs(next[2])),
+        )
+        if scale == 0.0 {
+            break
+        }
+        for a in 0..3 {
+            axis[a] = next[a] / scale
+        }
+    }
+    let denom = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]
+    let proj_lo = 0.0
+    let proj_hi = 0.0
+    let seen = false
+    for i in 0..16 {
+        if !active[i] {
+            continue
+        }
+        let p = 0.0
+        for k in 0..3 {
+            p += (px[i * 4 + k].to_f64() - mean[k]) * axis[k]
+        }
+        if !seen || p < proj_lo {
+            proj_lo = p
+        }
+        if !seen || p > proj_hi {
+            proj_hi = p
+        }
+        seen = true
+    }
+    for k in 0..3 {
+        seeds.push(mean[k] + axis[k] * proj_hi / denom)
+    }
+    for k in 0..3 {
+        seeds.push(mean[k] + axis[k] * proj_lo / denom)
+    }
+    // Bounding-box diagonal.
+    for k in 0..3 {
+        seeds.push(mx[k].to_f64())
+    }
+    for k in 0..3 {
+        seeds.push(mn[k].to_f64())
+    }
+    seeds
+}
+
+priv fn push_seed(mut seeds: Vec<f64>, px: Vec<i64>, a: u64, b: u64) {
+    for k in 0..3 {
+        seeds.push(px[a * 4 + k].to_f64())
+    }
+    for k in 0..3 {
+        seeds.push(px[b * 4 + k].to_f64())
+    }
+}
+
+/// Decoder palette (4 RGB entries, flat i64) for
+/// quantized endpoints, replicating bc.blood's
+/// integer expansion/interpolation exactly.
+priv fn color_palette(c0: u64, c1: u64, punch: bool) -> Vec<i64> {
+    let r0 = (c0 >> 11 & 0x1f).to_i64()
+    let g0 = (c0 >> 5 & 0x3f).to_i64()
+    let b0 = (c0 & 0x1f).to_i64()
+    let r1 = (c1 >> 11 & 0x1f).to_i64()
+    let g1 = (c1 >> 5 & 0x3f).to_i64()
+    let b1 = (c1 & 0x1f).to_i64()
+    let pal: Vec<i64> = Vec.filled(12, 0)
+    pal[0] = (r0 * 527 + 23) >> 6
+    pal[1] = (g0 * 259 + 33) >> 6
+    pal[2] = (b0 * 527 + 23) >> 6
+    pal[3] = (r1 * 527 + 23) >> 6
+    pal[4] = (g1 * 259 + 33) >> 6
+    pal[5] = (b1 * 527 + 23) >> 6
+    if punch {
+        pal[6] = ((r0 + r1) * 1053 + 125) >> 8
+        pal[7] = ((g0 + g1) * 4145 + 1019) >> 11
+        pal[8] = ((b0 + b1) * 1053 + 125) >> 8
+    } else {
+        pal[6] = ((2 * r0 + r1) * 351 + 61) >> 7
+        pal[7] = ((2 * g0 + g1) * 2763 + 1039) >> 11
+        pal[8] = ((2 * b0 + b1) * 351 + 61) >> 7
+        pal[9] = ((r0 + 2 * r1) * 351 + 61) >> 7
+        pal[10] = ((g0 + 2 * g1) * 2763 + 1039) >> 11
+        pal[11] = ((b0 + 2 * b1) * 351 + 61) >> 7
+    }
+    pal
+}
+
+priv fn nearest_color(
+    pal: Vec<i64>,
+    entries: u64,
+    px: Vec<i64>,
+    i: u64,
+) -> i64 {
+    let pick: i64 = 0
+    let best: i64 = -1
+    for e in 0..entries {
+        let d = color_dist2(pal, e.to_i64(), px, i)
+        if best < 0 || d < best {
+            best = d
+            pick = e.to_i64()
+        }
+    }
+    pick
+}
+
+priv fn color_dist2(pal: Vec<i64>, entry: i64, px: Vec<i64>, i: u64) -> i64 {
+    let d: i64 = 0
+    for k in 0..3 {
+        let diff = px[i * 4 + k] - pal[entry.to_u64() * 3 + k]
+        d += diff * diff
+    }
+    d
+}
+
+/// Palette index -> interpolation t (entry =
+/// (1-t)*e0 + t*e1).
+priv fn color_index_t(idx: i64, punch: bool) -> f64 {
+    if punch {
+        match idx {
+            0 => 0.0,
+            1 => 1.0,
+            _ => 0.5,
+        }
+    } else {
+        match idx {
+            0 => 0.0,
+            1 => 1.0,
+            2 => 1.0 / 3.0,
+            _ => 2.0 / 3.0,
+        }
+    }
+}
+
+priv fn quantize565(r: i64, g: i64, b: i64) -> u64 {
+    let r5 = (clamp_i64(r, 0, 255) * 31 + 127) / 255
+    let g6 = (clamp_i64(g, 0, 255) * 63 + 127) / 255
+    let b5 = (clamp_i64(b, 0, 255) * 31 + 127) / 255
+    (r5 << 11 | g6 << 5 | b5).to_u64()
+}
+
+priv fn quantize565_f(r: f64, g: f64, b: f64) -> u64 {
+    quantize565(
+        std.f64.round(r).to_i64(),
+        std.f64.round(g).to_i64(),
+        std.f64.round(b).to_i64(),
+    )
+}
+
+priv fn write_color(
+    mut out: Vec<u8>,
+    at: u64,
+    c0: u64,
+    c1: u64,
+    idx: Vec<i64>,
+) {
+    out[at] = (c0 & 0xff).to_u8()
+    out[at + 1] = (c0 >> 8).to_u8()
+    out[at + 2] = (c1 & 0xff).to_u8()
+    out[at + 3] = (c1 >> 8).to_u8()
+    let bits: u64 = 0
+    for i in 0..16 {
+        bits = bits | idx[i].to_u64() << (2 * i)
+    }
+    for i in 0..4 {
+        out[at + 4 + i] = (bits >> (8 * i) & 0xff).to_u8()
+    }
+}
+
+priv fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+// ----------------------------------------------------------------
+// BC7 (bounded mode search)
+// ----------------------------------------------------------------
+//
+// A quality BC7 encoder is an optimizer over modes,
+// partitions and endpoint fits. This is the bounded
+// version: every block tries mode 6 (one subset, RGBA
+// 7-bit endpoints + p-bit, 4-bit indices — the
+// workhorse), plus, by block shape:
+//
+// - opaque blocks: mode 1 (two subsets, 6-bit + shared
+//   p-bit, 3-bit indices) on the three partition
+//   shapes best matching a 2-means clustering of the
+//   block, and mode 3 (two subsets, 7-bit + p-bit,
+//   2-bit indices) on the best shape;
+// - mode 5 (7-bit RGB / 8-bit alpha, independent
+//   2-bit colour and alpha indices; no p-bit parity
+//   constraint, so pure primaries and constant-alpha
+//   blocks can be exact);
+// - alpha blocks additionally: mode 7 (two subsets,
+//   RGBA 5-bit + p-bit, 2-bit indices) on the two
+//   best-matching shapes.
+//
+// Modes 0/2 (three subsets) and 4 (rotation + dual
+// indices) are not tried. Each subset is cluster-fit
+// like the colour blocks above (farthest-pair and
+// bounding-box seeds, assignment by projection onto
+// the endpoint line, least-squares endpoint update),
+// scored with the decoder's exact endpoint expansion
+// and interpolation weights, alpha included in the
+// error. Best SSE wins; ties keep the earlier mode,
+// so output is deterministic. Fix-up texels (index
+// stored with one bit less) are satisfied by swapping
+// a subset's endpoints and inverting its indices,
+// which is exact because the weight tables are
+// symmetric; mode 5 instead constrains texel 0's two
+// indices during assignment, since one swap cannot
+// fix both.
+
+/// Two-subset partition shapes as subset-1 texel
+/// bitmasks (bit i = texel i, row-major), spec table
+/// (BPTC) via bc7_partitions.blood (bcdec_rs, MIT).
+/// That table is private to the decoder namespace, so
+/// the masks are restated here.
+priv const BC7_PARTITION_MASKS: [u64; 64] = [
+    52428, 34952, 61166, 60616, 51328, 65260, 65224, 60544,
+    51200, 65516, 65152, 59392, 65512, 65280, 65520, 61440,
+    63248, 142, 28928, 2254, 140, 29456, 12544, 36046,
+    2188, 12560, 26214, 13932, 6120, 4080, 29070, 14748,
+    43690, 61680, 23130, 13260, 15420, 21930, 38550, 42330,
+    29646, 5064, 12876, 15324, 27030, 49980, 39270, 1632,
+    626, 1252, 20032, 10016, 51510, 37740, 14790, 25500,
+    37686, 40134, 33150, 59160, 52464, 4044, 30532, 60962,
+]
+
+/// Fix-up texel of subset 1 per partition shape
+/// (subset 0's fix-up is always texel 0).
+priv const BC7_PARTITION_FIXUP1: [u64; 64] = [
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6,
+    6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
+]
+
+/// Encode one 16-byte BC7 block at `out[at..at+16]`.
+priv fn bc7_encode_block(px: Vec<i64>, mut out: Vec<u8>, at: u64) {
+    let opaque = true
+    for i in 0..16 {
+        if px[i * 4 + 3] != 255 {
+            opaque = false
+        }
+    }
+    // Mode 6 first; it is also the tie-break winner.
+    let best = bc7_try_single(px)
+    if best[0] > 0 {
+        // Mode 5 has no p-bit parity constraint and an
+        // exact alpha byte, so it wins some blocks
+        // (pure primaries, constant alpha) outright.
+        let cand5 = bc7_try_mode5(px)
+        if cand5[0] < best[0] {
+            best = cand5
+        }
+    }
+    if best[0] > 0 {
+        if opaque {
+            let ranked = bc7_partition_rank(px, 3)
+            for r in 0..3 {
+                let cand = bc7_try_partition(
+                    px, 1, ranked[r], 3, 3, 6, 0, 2,
+                )
+                if cand[0] < best[0] {
+                    best = cand
+                }
+            }
+            let cand = bc7_try_partition(
+                px, 3, ranked[0], 3, 2, 7, 0, 1,
+            )
+            if cand[0] < best[0] {
+                best = cand
+            }
+        } else {
+            if best[0] > 0 {
+                let ranked = bc7_partition_rank(px, 4)
+                for r in 0..2 {
+                    let cand = bc7_try_partition(
+                        px, 7, ranked[r], 4, 2, 5, 5, 1,
+                    )
+                    if cand[0] < best[0] {
+                        best = cand
+                    }
+                }
+            }
+        }
+    }
+    bc7_write(best, mut out, at)
+}
+
+/// Candidate layout (flat i64): [sse, mode, partition,
+/// num_endpoints, stored endpoints (4 each), p-bits
+/// (1 each), indices (16), secondary indices (16)].
+priv fn bc7_candidate(
+    sse: i64,
+    mode: i64,
+    partition: i64,
+    stored: Vec<i64>,
+    pbits: Vec<i64>,
+    indices: Vec<i64>,
+    indices2: Vec<i64>,
+) -> Vec<i64> {
+    let cand: Vec<i64> = [sse, mode, partition, pbits.len().to_i64()]
+    for v in stored {
+        cand.push(v)
+    }
+    for v in pbits {
+        cand.push(v)
+    }
+    for v in indices {
+        cand.push(v)
+    }
+    for v in indices2 {
+        cand.push(v)
+    }
+    cand
+}
+
+/// Mode 6: one subset over all texels, RGBA.
+priv fn bc7_try_single(px: Vec<i64>) -> Vec<i64> {
+    let texels: Vec<u64> = []
+    for i in 0..16 {
+        texels.push(i)
+    }
+    let fit = bc7_fit_subset(px, texels, 4, 4, 7, 7, 1, 0, false)
+    let stored: Vec<i64> = []
+    for k in 0..4 {
+        stored.push(fit[1 + k])
+    }
+    for k in 0..4 {
+        stored.push(fit[6 + k])
+    }
+    let indices: Vec<i64> = []
+    for i in 0..16 {
+        indices.push(fit[11 + i])
+    }
+    bc7_candidate(
+        fit[0], 6, 0, stored, [fit[5], fit[10]], indices,
+        Vec.filled(16, 0),
+    )
+}
+
+/// Two-subset modes (1, 3, 7) on one partition shape.
+priv fn bc7_try_partition(
+    px: Vec<i64>,
+    mode: i64,
+    partition: u64,
+    channels: u64,
+    index_bits: u64,
+    rgb_bits: u64,
+    alpha_bits: u64,
+    pbit_kind: i64,
+) -> Vec<i64> {
+    let mask = BC7_PARTITION_MASKS[partition]
+    let stored: Vec<i64> = []
+    let pbits: Vec<i64> = []
+    let indices: Vec<i64> = Vec.filled(16, 0)
+    let sse: i64 = 0
+    for subset in 0..2 {
+        let texels: Vec<u64> = []
+        for i in 0..16 {
+            if (mask >> i & 1) == subset {
+                texels.push(i)
+            }
+        }
+        let fixup = if subset == 0 {
+            0
+        } else {
+            BC7_PARTITION_FIXUP1[partition]
+        }
+        let fit = bc7_fit_subset(
+            px, texels, channels, index_bits, rgb_bits,
+            alpha_bits, pbit_kind, fixup, false,
+        )
+        sse += fit[0]
+        for k in 0..4 {
+            stored.push(fit[1 + k])
+        }
+        pbits.push(fit[5])
+        for k in 0..4 {
+            stored.push(fit[6 + k])
+        }
+        pbits.push(fit[10])
+        for t in 0..texels.len() {
+            indices[texels[t]] = fit[11 + t]
+        }
+    }
+    bc7_candidate(
+        sse, mode, partition.to_i64(), stored, pbits, indices,
+        Vec.filled(16, 0),
+    )
+}
+
+/// Mode 5: independent colour (RGB, 2-bit indices)
+/// and alpha (8-bit endpoints, 2-bit indices) fits,
+/// rotation 0. Texel 0's indices are constrained to
+/// the lower half during assignment (fix-up).
+priv fn bc7_try_mode5(px: Vec<i64>) -> Vec<i64> {
+    let texels: Vec<u64> = []
+    for i in 0..16 {
+        texels.push(i)
+    }
+    let fit = bc7_fit_subset(px, texels, 3, 2, 7, 0, 0, 0, true)
+    let alpha = bc7_fit_alpha(px)
+    let stored: Vec<i64> = [
+        fit[1], fit[2], fit[3], alpha[1],
+        fit[6], fit[7], fit[8], alpha[2],
+    ]
+    let indices: Vec<i64> = []
+    let indices2: Vec<i64> = []
+    for i in 0..16 {
+        indices.push(fit[11 + i])
+        indices2.push(alpha[3 + i])
+    }
+    bc7_candidate(
+        fit[0] + alpha[0], 5, 0, stored, [0, 0], indices, indices2,
+    )
+}
+
+/// 1-D alpha fit for mode 5: [sse, a0, a1, indices].
+/// Endpoints are exact bytes; weights are the 2-bit
+/// table; texel 0's index stays in the lower half.
+priv fn bc7_fit_alpha(px: Vec<i64>) -> Vec<i64> {
+    let lo = px[3]
+    let hi = px[3]
+    for i in 0..16 {
+        if px[i * 4 + 3] < lo {
+            lo = px[i * 4 + 3]
+        }
+        if px[i * 4 + 3] > hi {
+            hi = px[i * 4 + 3]
+        }
+    }
+    let weights = bc7_weights(2)
+    let e: Vec<f64> = [lo.to_f64(), hi.to_f64()]
+    let best: Vec<i64> = Vec.filled(19, 0)
+    best[0] = -1
+    let prev_sse: i64 = -1
+    for _ in 0..4 {
+        let a0 = clamp_i64(std.f64.round(e[0]).to_i64(), 0, 255)
+        let a1 = clamp_i64(std.f64.round(e[1]).to_i64(), 0, 255)
+        let pal: Vec<i64> = Vec.filled(4, 0)
+        for j in 0..4 {
+            pal[j] = bc7_interp(a0, a1, weights[j])
+        }
+        let idx: Vec<i64> = Vec.filled(16, 0)
+        let sse: i64 = 0
+        for i in 0..16 {
+            let limit: u64 = if i == 0 { 2 } else { 4 }
+            let pick: i64 = 0
+            let pick_d: i64 = -1
+            for j in 0..limit {
+                let d = px[i * 4 + 3] - pal[j]
+                if pick_d < 0 || d * d < pick_d {
+                    pick_d = d * d
+                    pick = j.to_i64()
+                }
+            }
+            idx[i] = pick
+            sse += pick_d
+        }
+        if best[0] < 0 || sse < best[0] {
+            best[0] = sse
+            best[1] = a0
+            best[2] = a1
+            for i in 0..16 {
+                best[3 + i] = idx[i]
+            }
+        }
+        if sse == prev_sse || sse == 0 {
+            break
+        }
+        prev_sse = sse
+        let s00 = 0.0
+        let s01 = 0.0
+        let s11 = 0.0
+        let r0 = 0.0
+        let r1 = 0.0
+        for i in 0..16 {
+            let t = weights[idx[i].to_u64()].to_f64() / 64.0
+            let a = 1.0 - t
+            s00 += a * a
+            s01 += a * t
+            s11 += t * t
+            r0 += a * px[i * 4 + 3].to_f64()
+            r1 += t * px[i * 4 + 3].to_f64()
+        }
+        let det = s00 * s11 - s01 * s01
+        if std.f64.abs(det) < 0.000001 {
+            break
+        }
+        e[0] = (r0 * s11 - r1 * s01) / det
+        e[1] = (s00 * r1 - s01 * r0) / det
+    }
+    best
+}
+
+/// Rank partition shapes by how well they match a
+/// 2-means clustering of the block (Hamming distance
+/// of subset masks, flip-invariant). Returns the best
+/// four shape indices, ties to the lower shape.
+priv fn bc7_partition_rank(px: Vec<i64>, channels: u64) -> Vec<u64> {
+    // 2-means seeded from the farthest texel pair.
+    let fa: u64 = 0
+    let fb: u64 = 0
+    let far: i64 = -1
+    for i in 0..16 {
+        for j in i + 1..16 {
+            let d = bc7_texel_dist2(px, i, j, channels)
+            if d > far {
+                far = d
+                fa = i
+                fb = j
+            }
+        }
+    }
+    let means: Vec<f64> = Vec.filled(8, 0.0)
+    for k in 0..channels {
+        means[k] = px[fa * 4 + k].to_f64()
+        means[4 + k] = px[fb * 4 + k].to_f64()
+    }
+    let assign: Vec<u64> = Vec.filled(16, 0)
+    for _ in 0..4 {
+        for i in 0..16 {
+            let d0 = bc7_mean_dist2(px, i, means, 0, channels)
+            let d1 = bc7_mean_dist2(px, i, means, 4, channels)
+            assign[i] = if d1 < d0 { 1 } else { 0 }
+        }
+        let sums: Vec<f64> = Vec.filled(8, 0.0)
+        let counts: Vec<f64> = [0.0, 0.0]
+        for i in 0..16 {
+            counts[assign[i]] += 1.0
+            for k in 0..channels {
+                sums[assign[i] * 4 + k] += px[i * 4 + k].to_f64()
+            }
+        }
+        for c in 0..2 {
+            if counts[c] > 0.0 {
+                for k in 0..channels {
+                    means[c * 4 + k] = sums[c * 4 + k] / counts[c]
+                }
+            }
+        }
+    }
+    let cluster_mask: u64 = 0
+    for i in 0..16 {
+        if assign[i] == 1 {
+            cluster_mask = cluster_mask | 1 << i
+        }
+    }
+    let ranked: Vec<u64> = []
+    let taken: Vec<bool> = Vec.filled(64, false)
+    for _ in 0..4 {
+        let pick: u64 = 0
+        let pick_d: u64 = 99
+        for p in 0..64 {
+            if taken[p] {
+                continue
+            }
+            let d = (BC7_PARTITION_MASKS[p] ^ cluster_mask).popcount()
+            let d = if d > 8 { 16 - d } else { d }
+            if d < pick_d {
+                pick_d = d
+                pick = p
+            }
+        }
+        taken[pick] = true
+        ranked.push(pick)
+    }
+    ranked
+}
+
+priv fn bc7_texel_dist2(
+    px: Vec<i64>,
+    a: u64,
+    b: u64,
+    channels: u64,
+) -> i64 {
+    let d: i64 = 0
+    for k in 0..channels {
+        let diff = px[a * 4 + k] - px[b * 4 + k]
+        d += diff * diff
+    }
+    d
+}
+
+priv fn bc7_mean_dist2(
+    px: Vec<i64>,
+    i: u64,
+    means: Vec<f64>,
+    at: u64,
+    channels: u64,
+) -> f64 {
+    let d = 0.0
+    for k in 0..channels {
+        let diff = px[i * 4 + k].to_f64() - means[at + k]
+        d += diff * diff
+    }
+    d
+}
+
+/// Cluster-fit one subset. Returns [sse, stored0 (4),
+/// p0, stored1 (4), p1, indices per texel]. `channels`
+/// is 3 (RGB; alpha endpoint unused) or 4 (RGBA).
+/// `pbit_kind`: 0 none, 1 per-endpoint, 2 shared by
+/// the pair (mode 1). Unless `constrain_fixup`, the
+/// fix-up texel's index is brought into the lower
+/// half afterwards by endpoint swap + index inversion.
+priv fn bc7_fit_subset(
+    px: Vec<i64>,
+    texels: Vec<u64>,
+    channels: u64,
+    index_bits: u64,
+    rgb_bits: u64,
+    alpha_bits: u64,
+    pbit_kind: i64,
+    fixup: u64,
+    constrain_fixup: bool,
+) -> Vec<i64> {
+    let entries: u64 = 1 << index_bits
+    let weights = bc7_weights(index_bits)
+    // Seeds: farthest pair, then bounding-box diagonal.
+    let fa = texels[0]
+    let fb = texels[0]
+    let far: i64 = -1
+    for a in 0..texels.len() {
+        for b in a + 1..texels.len() {
+            let d = bc7_texel_dist2(px, texels[a], texels[b], channels)
+            if d > far {
+                far = d
+                fa = texels[a]
+                fb = texels[b]
+            }
+        }
+    }
+    let seeds: Vec<f64> = Vec.filled(16, 0.0)
+    for k in 0..4 {
+        seeds[k] = px[fa * 4 + k].to_f64()
+        seeds[4 + k] = px[fb * 4 + k].to_f64()
+        let mn = px[texels[0] * 4 + k]
+        let mx = px[texels[0] * 4 + k]
+        for t in 0..texels.len() {
+            let v = px[texels[t] * 4 + k]
+            if v < mn {
+                mn = v
+            }
+            if v > mx {
+                mx = v
+            }
+        }
+        seeds[8 + k] = mn.to_f64()
+        seeds[12 + k] = mx.to_f64()
+    }
+    let best: Vec<i64> = Vec.filled(11 + texels.len(), 0)
+    best[0] = -1
+    for seed in 0..2 {
+        let e: Vec<f64> = Vec.filled(8, 0.0)
+        for k in 0..8 {
+            e[k] = seeds[seed * 8 + k]
+        }
+        let prev_sse: i64 = -1
+        for _ in 0..4 {
+            let q = bc7_quantize_pair(
+                e, channels, rgb_bits, alpha_bits, pbit_kind,
+            )
+            // q: stored0(4) p0 stored1(4) p1 expanded0(4)
+            // expanded1(4).
+            let pal: Vec<i64> = Vec.filled(entries * 4, 0)
+            for j in 0..entries {
+                for k in 0..4 {
+                    pal[j * 4 + k] = bc7_interp(
+                        q[10 + k], q[14 + k], weights[j],
+                    )
+                }
+            }
+            // Assignment by projection onto the expanded
+            // endpoint line; error scored exactly.
+            let dir: Vec<f64> = Vec.filled(4, 0.0)
+            let denom = 0.0
+            for k in 0..channels {
+                dir[k] = (q[14 + k] - q[10 + k]).to_f64()
+                denom += dir[k] * dir[k]
+            }
+            let idx: Vec<i64> = Vec.filled(texels.len(), 0)
+            let sse: i64 = 0
+            for t in 0..texels.len() {
+                let i = texels[t]
+                let limit = if constrain_fixup && i == fixup {
+                    entries / 2
+                } else {
+                    entries
+                }
+                let pick: u64 = 0
+                if denom > 0.0 {
+                    let num = 0.0
+                    for k in 0..channels {
+                        num += (px[i * 4 + k] - q[10 + k]).to_f64()
+                            * dir[k]
+                    }
+                    // Nearest weight to 64 * num / denom.
+                    let target = 64.0 * num / denom
+                    let pick_d: f64 = -1.0
+                    for j in 0..limit {
+                        let d = std.f64.abs(
+                            weights[j].to_f64() - target,
+                        )
+                        if pick_d < 0.0 || d < pick_d {
+                            pick_d = d
+                            pick = j
+                        }
+                    }
+                }
+                idx[t] = pick.to_i64()
+                for k in 0..channels {
+                    let diff = px[i * 4 + k] - pal[pick * 4 + k]
+                    sse += diff * diff
+                }
+            }
+            if best[0] < 0 || sse < best[0] {
+                best[0] = sse
+                for k in 0..10 {
+                    best[1 + k] = q[k]
+                }
+                for t in 0..texels.len() {
+                    best[11 + t] = idx[t]
+                }
+            }
+            if sse == prev_sse || sse == 0 {
+                break
+            }
+            prev_sse = sse
+            // Least-squares endpoint update.
+            let s00 = 0.0
+            let s01 = 0.0
+            let s11 = 0.0
+            let r: Vec<f64> = Vec.filled(8, 0.0)
+            for t in 0..texels.len() {
+                let i = texels[t]
+                let w = weights[idx[t].to_u64()].to_f64() / 64.0
+                let a = 1.0 - w
+                s00 += a * a
+                s01 += a * w
+                s11 += w * w
+                for k in 0..channels {
+                    let v = px[i * 4 + k].to_f64()
+                    r[k] += a * v
+                    r[4 + k] += w * v
+                }
+            }
+            let det = s00 * s11 - s01 * s01
+            if std.f64.abs(det) < 0.000001 {
+                break
+            }
+            for k in 0..channels {
+                e[k] = (r[k] * s11 - r[4 + k] * s01) / det
+                e[4 + k] = (s00 * r[4 + k] - s01 * r[k]) / det
+            }
+        }
+        if best[0] == 0 {
+            break
+        }
+    }
+    // Fix-up: swap endpoints and invert indices when
+    // the fix-up texel's index needs the missing bit.
+    if !constrain_fixup {
+        let fix_at: u64 = 0
+        for t in 0..texels.len() {
+            if texels[t] == fixup {
+                fix_at = t
+            }
+        }
+        if best[11 + fix_at] >= (entries / 2).to_i64() {
+            for k in 0..4 {
+                let tmp = best[1 + k]
+                best[1 + k] = best[6 + k]
+                best[6 + k] = tmp
+            }
+            let tmp = best[5]
+            best[5] = best[10]
+            best[10] = tmp
+            let top = (entries - 1).to_i64()
+            for t in 0..texels.len() {
+                best[11 + t] = top - best[11 + t]
+            }
+        }
+    }
+    best
+}
+
+/// Quantize f64 endpoints (8 values, RGBA x2) to
+/// stored fields. Returns [stored0(4), p0, stored1(4),
+/// p1, expanded0(4), expanded1(4)] with the decoder's
+/// expansion applied. P-bit choice minimizes squared
+/// error against the f64 targets over fitted channels.
+priv fn bc7_quantize_pair(
+    e: Vec<f64>,
+    channels: u64,
+    rgb_bits: u64,
+    alpha_bits: u64,
+    pbit_kind: i64,
+) -> Vec<i64> {
+    let best: Vec<i64> = Vec.filled(18, 0)
+    let best_err: f64 = -1.0
+    // (p0, p1) combinations to try.
+    let combos: Vec<i64> = if pbit_kind == 0 {
+        [-1, -1]
+    } else if pbit_kind == 2 {
+        [0, 0, 1, 1]
+    } else {
+        [0, 0, 0, 1, 1, 0, 1, 1]
+    }
+    for c in 0..combos.len() / 2 {
+        let q: Vec<i64> = Vec.filled(18, 0)
+        q[4] = combos[c * 2]
+        q[9] = combos[c * 2 + 1]
+        let err = 0.0
+        for end in 0..2 {
+            let p = if end == 0 { q[4] } else { q[9] }
+            for k in 0..4 {
+                let bits = if k < 3 { rgb_bits } else { alpha_bits }
+                let stored_at = end * 5 + k
+                let expanded_at = 10 + end * 4 + k
+                if bits == 0 {
+                    q[stored_at] = 0
+                    q[expanded_at] = 255
+                } else {
+                    let s = bc7_quant_channel(
+                        e[end * 4 + k], bits, p,
+                    )
+                    q[stored_at] = s
+                    q[expanded_at] = bc7_expand(s, bits, p)
+                }
+                if k < channels {
+                    let d = q[expanded_at].to_f64() - e[end * 4 + k]
+                    err += d * d
+                }
+            }
+        }
+        if best_err < 0.0 || err < best_err {
+            best_err = err
+            for k in 0..18 {
+                best[k] = q[k]
+            }
+        }
+    }
+    best
+}
+
+/// Stored field value whose decoder expansion is
+/// nearest the target. `p` is the p-bit, or -1 when
+/// the mode has none.
+priv fn bc7_quant_channel(target: f64, bits: u64, p: i64) -> i64 {
+    let levels: i64 = (1u64 << bits).to_i64()
+    let estimate = std.f64.round(
+        target * (levels - 1).to_f64() / 255.0,
+    ).to_i64()
+    let pick = clamp_i64(estimate, 0, levels - 1)
+    let pick_d: f64 = -1.0
+    for s in estimate - 2..estimate + 3 {
+        if s < 0 || s >= levels {
+            continue
+        }
+        let d = std.f64.abs(bc7_expand(s, bits, p).to_f64() - target)
+        if pick_d < 0.0 || d < pick_d {
+            pick_d = d
+            pick = s
+        }
+    }
+    pick
+}
+
+/// Decoder endpoint expansion: p-bit appended below
+/// the stored field, MSB to bit 7, top bits replicated
+/// into the revealed LSBs.
+priv fn bc7_expand(stored: i64, bits: u64, p: i64) -> i64 {
+    let ep = if p >= 0 { stored * 2 + p } else { stored }
+    let j: i64 = bits.to_i64() + if p >= 0 { 1 } else { 0 }
+    let v = ep << (8 - j)
+    v | v >> j
+}
+
+/// Decoder interpolation: `(a*(64-w) + b*w + 32) >> 6`.
+priv fn bc7_interp(a: i64, b: i64, weight: i64) -> i64 {
+    (a * (64 - weight) + b * weight + 32) >> 6
+}
+
+/// Spec interpolation weights by index bit count.
+priv fn bc7_weights(index_bits: u64) -> Vec<i64> {
+    if index_bits == 2 {
+        [0, 21, 43, 64]
+    } else if index_bits == 3 {
+        [0, 9, 18, 27, 37, 46, 55, 64]
+    } else {
+        [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+    }
+}
+
+priv fn bc7_index_bits(mode: i64) -> u64 {
+    if mode == 1 {
+        3
+    } else if mode == 6 {
+        4
+    } else {
+        2
+    }
+}
+
+priv fn bc7_rgb_bits(mode: i64) -> u64 {
+    if mode == 1 {
+        6
+    } else if mode == 7 {
+        5
+    } else {
+        7
+    }
+}
+
+priv fn bc7_alpha_bits(mode: i64) -> u64 {
+    if mode == 5 {
+        8
+    } else if mode == 6 {
+        7
+    } else if mode == 7 {
+        5
+    } else {
+        0
+    }
+}
+
+/// Serialize a candidate block: mode (position of the
+/// first set bit), partition/rotation, endpoints
+/// channel-major, p-bits, then indices (fix-up texels
+/// one bit short), then mode 5's secondary indices.
+priv fn bc7_write(cand: Vec<i64>, mut out: Vec<u8>, at: u64) {
+    let mode = cand[1]
+    let partition = cand[2].to_u64()
+    let num_endpoints = cand[3].to_u64()
+    let state: Vec<u64> = [0, 0, 0]
+    bc7_put(mut state, 1 << mode.to_u64(), mode.to_u64() + 1)
+    if mode == 1 || mode == 3 || mode == 7 {
+        bc7_put(mut state, partition, 6)
+    }
+    if mode == 5 {
+        bc7_put(mut state, 0, 2)
+    }
+    let stored_at: u64 = 4
+    let pbits_at = stored_at + num_endpoints * 4
+    for channel in 0..4 {
+        let bits = if channel < 3 {
+            bc7_rgb_bits(mode)
+        } else {
+            bc7_alpha_bits(mode)
+        }
+        if bits == 0 {
+            continue
+        }
+        for e in 0..num_endpoints {
+            bc7_put(
+                mut state,
+                cand[stored_at + e * 4 + channel].to_u64(),
+                bits,
+            )
+        }
+    }
+    if mode == 1 {
+        // One shared p-bit per endpoint pair.
+        bc7_put(mut state, cand[pbits_at].to_u64(), 1)
+        bc7_put(mut state, cand[pbits_at + 2].to_u64(), 1)
+    } else if mode == 3 || mode == 6 || mode == 7 {
+        for e in 0..num_endpoints {
+            bc7_put(mut state, cand[pbits_at + e].to_u64(), 1)
+        }
+    }
+    let indices_at = pbits_at + num_endpoints
+    let index_bits = bc7_index_bits(mode)
+    for i in 0..16 {
+        let fixup = i == 0
+            || ((mode == 1 || mode == 3 || mode == 7)
+                && i == BC7_PARTITION_FIXUP1[partition])
+        let bits = if fixup { index_bits - 1 } else { index_bits }
+        bc7_put(mut state, cand[indices_at + i].to_u64(), bits)
+    }
+    if mode == 5 {
+        for i in 0..16 {
+            let bits: u64 = if i == 0 { 1 } else { 2 }
+            bc7_put(
+                mut state,
+                cand[indices_at + 16 + i].to_u64(),
+                bits,
+            )
+        }
+    }
+    for i in 0..8 {
+        out[at + i] = (state[0] >> (8 * i) & 0xff).to_u8()
+        out[at + 8 + i] = (state[1] >> (8 * i) & 0xff).to_u8()
+    }
+}
+
+/// Write `bits` little-endian bits at the cursor
+/// `state[2]` over the block halves in `state[0..2]`.
+priv fn bc7_put(mut state: Vec<u64>, value: u64, bits: u64) {
+    let pos = state[2]
+    if pos < 64 {
+        state[0] = state[0] | value << pos
+        if pos + bits > 64 {
+            state[1] = state[1] | value >> (64 - pos)
+        }
+    } else {
+        state[1] = state[1] | value << (pos - 64)
+    }
+    state[2] = pos + bits
+}

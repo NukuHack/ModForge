@@ -1,0 +1,117 @@
+/// Parity tests for the Blood port of `skald_graph.rs`,
+/// mirroring `skald_graph_nodes_edges_and_no_fabrication`
+/// in `crates/modforge-parse/src/formats/tests.rs`, plus
+/// edge cases the Rust test leaves implicit (empty
+/// database, identity precedence, self-edges, from-attr
+/// override order, zero cap).
+namespace modforge_parse.formats.skald_graph
+
+priv fn graph_of(text: str, limit: u64) -> Option<SkaldGraph> {
+    let root = modforge_parse.xml.parse_str(text) ?? return .None
+    skald_graph(root, limit)
+}
+
+priv fn has_edge(
+    graph: SkaldGraph,
+    from_label: str,
+    to_label: str,
+    via: str,
+) -> bool {
+    for edge in graph.edges {
+        if graph.nodes[edge.from].label == from_label
+            && graph.nodes[edge.to].label == to_label
+            && edge.via == via
+        {
+            return true
+        }
+    }
+    false
+}
+
+test "skald graph nodes edges and no fabrication" {
+    let doc =
+        "<Database><Skald>\n          <Quest name=\"q1\">\n            <Nodes>\n              <Node id=\"start\" next=\"mid\"/>\n              <Node id=\"mid\"><Node id=\"inner\" next=\"end\"/></Node>\n              <Node id=\"end\"/>\n              <Node id=\"end\"/>\n              <Node next=\"nowhere\"/>\n            </Nodes>\n            <EdgeVertices><Edge from=\"start\" to=\"end\"/></EdgeVertices>\n            <Text><Line id=\"not-a-node\"/></Text>\n          </Quest>\n          <Dialog name=\"d1\"><Dialogue><Line id=\"start\" next=\"q1\"/></Dialogue></Dialog>\n        </Skald></Database>"
+    let graph = graph_of(doc, 100) ?? SkaldGraph {}
+    // Entry + 4 identified Nodes (dup kept as a node) + dialog entry/line.
+    assert graph.total_nodes == 8
+    assert graph.nodes[0].label == "q1"
+    assert graph.nodes[0].layer == 0
+    assert graph.nodes[1].label == "start"
+    assert graph.nodes[1].path == [0, 0, 0, 0]
+    let saw_duplicate = false
+    for warning in graph.warnings {
+        if warning.contains("duplicate node identity") {
+            saw_duplicate = true
+        }
+    }
+    assert saw_duplicate
+    assert has_edge(graph, "start", "mid", "next")
+    assert has_edge(graph, "inner", "end", "next")
+    assert has_edge(graph, "start", "end", "to")
+    // Cross-entry reference (dialog line -> q1) and dangling
+    // next="nowhere" fabricate nothing; Text ids are not nodes.
+    assert !has_edge(graph, "start", "q1", "next")
+    for node in graph.nodes {
+        assert node.label != "not-a-node"
+    }
+    // Cap bounds nodes; total still covers the document.
+    let capped = graph_of(doc, 2) ?? SkaldGraph {}
+    assert capped.nodes.len() == 2
+    assert capped.total_nodes == 8
+    assert graph_of("<database/>", 10) is .None
+    assert graph_of("<Database/>", 10) is .None
+}
+
+test "skald graph cap keeps total and drops capped edges" {
+    // The Rust test caps the same document at 2 of 8 nodes.
+    let capped = graph_of(
+        "<Database><Skald><Quest name=\"q1\"><Nodes><Node id=\"start\" next=\"mid\"/><Node id=\"mid\"/></Nodes></Quest><Dialog name=\"d1\"/></Skald></Database>",
+        2,
+    ) ?? SkaldGraph {}
+    assert capped.nodes.len() == 2
+    assert capped.total_nodes == 4
+    // mid was capped out, so start -> mid cannot be spelled.
+    assert capped.edges.is_empty()
+    // Zero cap: no nodes, no edges, total still counted.
+    let none_kept = graph_of(
+        "<Database><Skald><Quest name=\"q1\"/></Skald></Database>",
+        0,
+    ) ?? SkaldGraph {}
+    assert none_kept.nodes.is_empty()
+    assert none_kept.total_nodes == 1
+}
+
+test "skald graph empty database and identity rules" {
+    let empty = graph_of("<Database><Skald/></Database>", 10) ?? SkaldGraph {}
+    assert empty.nodes.is_empty()
+    assert empty.total_nodes == 0
+    assert empty.warnings == ["Skald database has no entries"]
+    // Identity attribute precedence is id before name; a
+    // whitespace-only first identity counts for nothing and
+    // does not fall through to a usable name.
+    let graph = graph_of(
+        "<Database><Skald><Quest name=\"q\"><Nodes><Node id=\"  \" name=\"named\"/><Node id=\"by-id\" name=\"ignored\"/><Node id=\"   \"/></Nodes></Quest></Skald></Database>",
+        10,
+    ) ?? SkaldGraph {}
+    assert graph.total_nodes == 2
+    assert graph.nodes[1].label == "by-id"
+    // An entry with no identity is labelled by its tag.
+    let bare = graph_of(
+        "<Database><Skald><Quest/></Skald></Database>",
+        10,
+    ) ?? SkaldGraph {}
+    assert bare.nodes[0].label == "Quest"
+    assert bare.nodes[0].id is .None
+    assert bare.nodes[0].section == "Quest"
+}
+
+test "skald graph self edges and from override order" {
+    // next naming itself is not an edge; a later from-shaped
+    // attribute (parent) overrides an earlier one (from).
+    let graph = graph_of(
+        "<Database><Skald><Quest name=\"q\"><Nodes><Node id=\"a\" next=\"a\"/><Node id=\"b\"/><Node id=\"c\"/></Nodes><EdgeVertices><Edge from=\"a\" parent=\"b\" to=\"c\"/></EdgeVertices></Quest></Skald></Database>",
+        10,
+    ) ?? SkaldGraph {}
+    assert graph.edges.len() == 1
+    assert has_edge(graph, "b", "c", "to")
+}

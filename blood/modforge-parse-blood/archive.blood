@@ -1,0 +1,2305 @@
+/// Installing mods from archives, ported from
+/// `crates/modforge-parse/src/archive.rs` in ModForge
+/// (Rust): format sniffed by magic bytes — zip, tar,
+/// tar.gz/gz, 7z, rar — extracted to a staging folder
+/// inside Mods/, guarded against zip-slip and zip
+/// bombs, then every folder containing `mod.manifest`
+/// (depth ≤ 3) is placed into Mods/. The same guarded
+/// readers power re-pack (`repack_archive`): any
+/// supported archive rewritten as a `.pak` beside it.
+///
+/// Port notes (where Blood 0.0.30 differs from Rust):
+/// - Paths are `str`, not lossless `OsPath`: a non-UTF-8
+///   archive/mods path cannot be named here. Entry
+///   names were already `str` in Rust (zip/tar names
+///   are decoded), so guards are unaffected.
+/// - 7z is extracted by `sevenz.blood`
+///   (`modforge_parse.archive.sevenz`, written for
+///   this port): Copy/LZMA1/LZMA2/Delta/Deflate64/BCJ/
+///   BZip2 coder chains, plain and encoded headers,
+///   solid folders decoded once and cached. AES-256
+///   decrypts with a password: the `*_with_password`
+///   entry points (`install_archive_with_password`,
+///   `repack_archive_with_password`,
+///   `list_entries_with_password`) thread one into
+///   `sevenz`; the plain entry points pass an empty
+///   password (Rust's `Password::empty()`), so an
+///   encrypted archive refuses there naming AES-256.
+///   Coders with no Blood decoder (BCJ2, PPMd, plugin
+///   coders) are a typed refusal naming the coder,
+///   never a fake extraction.
+/// - RAR4/RAR5 are listed by `rar.blood`
+///   (`modforge_parse.archive.rar`, written for this
+///   port), and stored entries extract in-process
+///   through the same guards as zip/7z. Compressed
+///   entries (the RAR algorithm itself), encrypted
+///   data/headers and multi-volume splits refuse by
+///   name in-process; the subprocess seam
+///   (`RarExtractor.Subprocess`,
+///   `--extract-rar <archive> <staging>`, 10-minute
+///   timeout, `warning: ` lines on stderr) is kept
+///   exactly, so a host binary that can extract RAR
+///   still plugs in for those.
+/// - Zip and 7z are read whole-archive-in-memory
+///   (`pkg/zip`; `sevenz` also holds one decoded
+///   solid folder); Rust streamed entries from disk.
+///   The guard caps are unchanged, but a multi-GB
+///   archive now needs RAM for the compressed bytes
+///   plus one entry (7z: one folder) at a time. Tar
+///   streams through `pkg/tar`; gzip is
+///   decompressed in memory capped at the expanded
+///   budget. Tar entries of unsupported type
+///   (FIFO/device/…) abort with an error instead of
+///   being skipped: `pkg/tar` refuses them and its
+///   reader cannot continue past one.
+/// - The free-space precheck (`check_space`) uses
+///   `util::available_space` (libc `statvfs` FFI), so
+///   extraction entry points carry the `Statvfs`
+///   service in their effect rows; a failed query
+///   proceeds, exactly like Rust's unanswerable-query
+///   path.
+/// - `collision_key` canonicalizes by decomposition
+///   (see `unicode_tables.blood`) because 0.0.30 has
+///   no NFC; collision verdicts match Rust's.
+/// - Shared helpers live in their home modules
+///   (`pak`: safe_join/collect_files/copy_tree/
+///   delete_tree_quiet/has_symlink_component/
+///   write_pak_verbatim_files; `util`: human_bytes,
+///   ends_with_ignore_case, join_path, random_string,
+///   replace_file; `mods`: mod_id_valid,
+///   enable_in_mod_order). One local form remains: the
+///   minimal `<modid>` manifest scan (see
+///   `manifest_modid` for why it is not the xml parser).
+namespace modforge_parse.archive
+
+/// The archive slice of Rust's `error::Error`: the
+/// variants this module raises, with the same Display
+/// text. `Io` renders kind+path (Blood's `IoError`
+/// does not retain the OS error string).
+@derive(Eq, Show)
+pub enum ArchiveError {
+    Io { error: std.sys.IoError },
+    Msg { message: str },
+    /// No decoder for this format/shape (compressed
+    /// or encrypted RAR, unrecognized magic): distinct
+    /// from a corrupt archive of a supported format,
+    /// so callers (the C ABI) can
+    /// tell "unsupported" from "broken". Display text
+    /// is the message, as with `Msg`.
+    Unsupported { message: str },
+    DiskSpace { what: str, needed: u64, free: u64, path: str },
+    UnsafePath { name: str },
+    LimitExceeded { detail: str },
+}
+
+pub fn ArchiveError.msg(move message: str) -> ArchiveError {
+    .Msg { message }
+}
+
+pub fn ArchiveError.display(e: ArchiveError) -> str {
+    match e {
+        .Io { error } => "io error (${error.kind}) at ${error.path}",
+        .Msg { message } => message.clone(),
+        .Unsupported { message } => message.clone(),
+        .DiskSpace { what, needed, free, path } =>
+            "Not enough disk space for ${what}: needs ${modforge_parse.util.human_bytes(needed)}, only ${modforge_parse.util.human_bytes(free)} free on ${path}",
+        .UnsafePath { name } => "Blocked unsafe entry: ${name}",
+        .LimitExceeded { detail } => detail.clone(),
+    }
+}
+
+priv const MAX_ENTRIES: u64 = 200_000
+priv const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024
+/// Per-entry expanded cap. A legit mod's largest single
+/// file is a `.pak`; even a texture-overhaul pak is far
+/// under 4 GiB, while half the total budget still
+/// bounds what one entry may legitimately expand to.
+priv const MAX_ENTRY_EXPANDED: u64 = 4 * 1024 * 1024 * 1024
+/// Compression-ratio (zip-bomb) guard: an entry — or
+/// the whole archive — expanding past this size at
+/// more than `MAX_RATIO`:1 is rejected even when the
+/// absolute caps and free space would allow it.
+priv const MAX_RATIO: u64 = 100
+priv const RATIO_MIN_EXPANDED: u64 = 64 * 1024 * 1024
+
+/// Ratio verdict shared by per-entry and whole-archive
+/// checks.
+priv fn ratio_exceeded(expanded: u64, compressed: u64) -> bool {
+    expanded > RATIO_MIN_EXPANDED
+        && expanded > saturating_mul(compressed, MAX_RATIO)
+}
+
+priv fn saturating_mul(a: u64, b: u64) -> u64 {
+    if a != 0 && b > std.u64.MAX / a { std.u64.MAX } else { a * b }
+}
+
+
+/// Unix mode type bits say symlink (zip unix_mode, 7z
+/// mode in the high half of windows_attributes, RAR
+/// file_attr on Unix hosts).
+priv fn mode_is_symlink(mode: u32) -> bool {
+    mode & 0o170000 == 0o120000
+}
+
+/// Unix mode type bits present and neither regular
+/// file nor directory (FIFO/device/socket; symlink
+/// handled separately). Type 0 = unknown
+/// (Windows-created archives) stays a regular file.
+priv fn mode_is_nonregular(mode: u32) -> bool {
+    let kind = mode & 0o170000
+    kind != 0 && kind != 0o100000 && kind != 0o040000
+}
+
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT`.
+priv const REPARSE_POINT: u32 = 0x400
+
+/// 7z symlink: unix mode in the high half of
+/// `windows_attributes`, or the Windows reparse-point
+/// bit in the low half.
+priv fn sevenz_is_symlink(windows_attributes: u32) -> bool {
+    mode_is_symlink(windows_attributes >> 16)
+        || (windows_attributes & REPARSE_POINT != 0)
+}
+
+/// RAR symlink: `file_attr` is a unix mode on Unix
+/// hosts, DOS attributes on Windows hosts. The
+/// reparse bit only counts when no unix file-type
+/// bits are present — otherwise bit 0x400 is just the
+/// setgid bit of a regular unix file.
+priv fn rar_is_symlink(file_attr: u32) -> bool {
+    mode_is_symlink(file_attr)
+        || ((file_attr & 0o170000 == 0) && (file_attr & REPARSE_POINT != 0))
+}
+
+/// Collision key for an entry path: case-folded, with
+/// trailing dots/spaces trimmed per component (`a.`/
+/// `a ` alias `a` on Windows; `safe_join` rejects
+/// those names outright, this is defense in depth).
+/// Non-ASCII parts are canonicalized by decomposition
+/// + combining-mark ordering (see module docs), so
+/// precomposed `é` and `e` + combining acute collide
+/// as they do under Rust's NFC on APFS.
+priv fn collision_key(normalized_path: str) -> str {
+    collision_key_with(normalized_path, unicode_tables())
+}
+
+priv struct UnicodeTables {
+    priv decomp: std.Map<u32, Vec<u32>>,
+    priv ccc: std.Map<u32, u64>,
+}
+
+priv fn unicode_tables() -> UnicodeTables {
+    let decomp = std.Map.new<u32, Vec<u32>>()
+    for entry in DECOMP_TABLE.split(";") {
+        let parts = entry.split(":")
+        if parts.len() != 2 {
+            continue
+        }
+        let cps: Vec<u32> = []
+        for hex in parts[1].split(",") {
+            cps.push(parse_hex(hex))
+        }
+        decomp.insert(parse_hex(parts[0]), move cps)
+    }
+    let ccc = std.Map.new<u32, u64>()
+    for entry in CCC_TABLE.split(";") {
+        let parts = entry.split(":")
+        if parts.len() == 2 {
+            ccc.insert(parse_hex(parts[0]), parse_dec(parts[1]))
+        }
+    }
+    UnicodeTables { decomp, ccc }
+}
+
+priv fn parse_hex(s: str) -> u32 {
+    let out: u32 = 0
+    let bytes: [u8] = s
+    for b in bytes {
+        let digit = if b >= '0' && b <= '9' {
+            (b - '0').to_u32()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a' + 10).to_u32()
+        } else {
+            0
+        }
+        out = out * 16 + digit
+    }
+    out
+}
+
+priv fn parse_dec(s: str) -> u64 {
+    let out: u64 = 0
+    let bytes: [u8] = s
+    for b in bytes {
+        if b >= '0' && b <= '9' {
+            out = out * 10 + (b - '0').to_u64()
+        }
+    }
+    out
+}
+
+priv fn collision_key_with(normalized_path: str, tables: UnicodeTables) -> str {
+    // Resolve `.`/`..`/empty components the way
+    // safe_join does, or `a/./b` and `a//b` bypass the
+    // duplicate guard and overwrite `a/b`.
+    let parts: Vec<str> = []
+    for part in trim_end_slashes(normalized_path).split("/") {
+        if part == "" || part == "." {
+            continue
+        }
+        if part == ".." {
+            if !parts.is_empty() {
+                let _popped: Option<str> = try parts.pop()
+            }
+            continue
+        }
+        // A part that trims to empty (`...`, `. `) still
+        // occupies a component, exactly as in Rust.
+        parts.push(fold_component(trim_end_dots_spaces(part), tables))
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn trim_end_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    s[..end].clone()
+}
+
+priv fn trim_end_dots_spaces(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b != '.' && b != ' ' {
+            break
+        }
+        end -= 1
+    }
+    s[..end].clone()
+}
+
+/// One component's folded form: ASCII fast path is
+/// plain lowercase; non-ASCII is full lowercase, then
+/// canonical decomposition with combining marks
+/// stably ordered by combining class.
+priv fn fold_component(part: str, tables: UnicodeTables) -> str {
+    if std.text.is_ascii(part) {
+        return std.text.ascii_lower_str(part)
+    }
+    let lowered = std.text.lower(part)
+    let scalars: Vec<u32> = []
+    for c in lowered.chars() {
+        let cp: u32 = c
+        decompose_into(cp, tables, mut scalars)
+    }
+    // Stable insertion sort of each combining-mark run
+    // by combining class (canonical ordering).
+    let i: u64 = 1
+    while i < scalars.len() {
+        let cc = tables.ccc.lookup(scalars[i]) ?? 0
+        if cc != 0 {
+            let j = i
+            while j > 0 {
+                let prev_cc = tables.ccc.lookup(scalars[j - 1]) ?? 0
+                if prev_cc == 0 || prev_cc <= cc {
+                    break
+                }
+                scalars.swap(j - 1, j)
+                j -= 1
+            }
+        }
+        i += 1
+    }
+    let out = ""
+    for cp in scalars {
+        out.push_scalar(cp)
+    }
+    out
+}
+
+priv fn decompose_into(cp: u32, tables: UnicodeTables, mut out: Vec<u32>) {
+    // Hangul syllables decompose algorithmically.
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        let s_index = cp - 0xAC00
+        out.push(0x1100 + s_index / 588)
+        out.push(0x1161 + (s_index % 588) / 28)
+        let tail = s_index % 28
+        if tail != 0 {
+            out.push(0x11A7 + tail)
+        }
+        return
+    }
+    match tables.decomp.lookup(cp) {
+        .Some(parts) => {
+            for p in parts {
+                decompose_into(p, tables, mut out)
+            }
+        }
+        .None => out.push(cp),
+    }
+}
+
+// ── str path helpers (Rust Path/PathBuf, UTF-8 only) ──
+
+/// Rust `Path::parent`: "" when there is none (a bare
+/// file name), "/" for a root child.
+priv fn parent_path(path: str) -> str {
+    let trimmed = trim_end_slashes(path)
+    if trimmed.is_empty() {
+        return ""
+    }
+    let at: Option<u64> = try trimmed.rfind("/")
+    match at {
+        .Some(0) => "/",
+        .Some(i) => trimmed[..i].clone(),
+        .None => "",
+    }
+}
+
+/// Rust `Path::file_name` as a string ("" when none,
+/// matching `util::os_string(None)`).
+priv fn file_name(path: str) -> str {
+    let trimmed = trim_end_slashes(path)
+    let at: Option<u64> = try trimmed.rfind("/")
+    match at {
+        .Some(i) => trimmed[i + 1..].clone(),
+        .None => trimmed,
+    }
+}
+
+priv fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let statted: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    statted
+}
+
+/// `Path::exists` (lstat-flavored here: a dangling
+/// symlink counts, where Rust's follows the link;
+/// callers that care check symlink-ness separately,
+/// as the Rust code does).
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    stat_opt(path) is .Some(_)
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.kind == .Dir,
+        .None => false,
+    }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.kind == .File,
+        .None => false,
+    }
+}
+
+priv fn is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.kind == .Symlink,
+        .None => false,
+    }
+}
+
+priv fn file_len(path: str) -> u64 needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(meta) => meta.len,
+        .None => 0,
+    }
+}
+
+/// `util::random_string` with entropy failure as an
+/// `ArchiveError` (Rust's uuid-backed version could not
+/// fail, so callers propagate instead of panicking).
+priv fn random_string(n: u64) -> str needs { std.sys.Random } fails { ArchiveError } {
+    modforge_parse.util.random_string(n) catch {
+        e => fail ArchiveError.msg("random source failed: ${e.code}")
+    }
+}
+
+/// A `pak` failure in this module's error vocabulary
+/// (Rust propagated the shared `Error` directly).
+priv fn pak_fail(move e: modforge_parse.pak.PakError) -> ArchiveError {
+    match e {
+        .Io { error } => .Io { error },
+        .Msg { message } => .Msg { message: message.clone() },
+        .Zip { message } => .Msg { message: message.clone() },
+        .UnsafePath { name } => .UnsafePath { name: name.clone() },
+        .LimitExceeded { detail } => .LimitExceeded { detail: detail.clone() },
+        .Cancelled { detail } => .Msg { message: detail.clone() },
+        .DiskSpace { what, needed, free, path } => .DiskSpace {
+            what: what.clone(),
+            needed,
+            free,
+            path: path.clone(),
+        },
+    }
+}
+
+priv fn io_fail(move e: std.sys.IoError) -> ArchiveError {
+    .Io { error: e }
+}
+
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn rename_quiet(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Append a freshly installed mod to `mod_order.txt`
+/// when the file exists: `mods::enable_in_mod_order`
+/// (the real home), with its failure row mapped onto
+/// `ArchiveError` — non-UTF8 keeps the message the
+/// local copy this replaced produced.
+priv fn enable_in_mod_order(
+    mods_dir: str,
+    id: str,
+) -> () needs { std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    modforge_parse.mods.enable_in_mod_order(mods_dir, id) catch {
+        std.Malformed { .. } =>
+            fail ArchiveError.msg("mod_order.txt is not valid UTF-8"),
+        std.sys.IoError { kind, path } =>
+            fail io_fail(std.sys.IoError { kind, path }),
+        modforge_parse.util.FolderInWay { path } =>
+            fail ArchiveError.msg(
+                "cannot write ${path}: a folder is in the way",
+            ),
+        std.os.Errno { code } =>
+            fail ArchiveError.msg("random source failed: ${code}"),
+    }
+}
+
+// ── Extraction guard ──────────────────────────────────
+
+struct Guard {
+    entries: u64 = 0,
+    bytes: u64 = 0,
+    /// Case-folded file paths already claimed: `A.txt`
+    /// + `a.txt` (or an exact duplicate) would
+    /// silently overwrite each other on Windows/macOS,
+    /// so the second one is rejected.
+    seen_files: std.Set<str> = std.Set.new<str>(),
+    /// Case-folded ancestor directories of claimed
+    /// files, so a file/dir name collision (`a` file +
+    /// `A/b` file) is caught too.
+    seen_dirs: std.Set<str> = std.Set.new<str>(),
+    /// Staging dir, for the free-space precheck.
+    staging: str = "",
+    /// Remaining free bytes from the last free-space
+    /// query, minus declared sizes since.
+    space_budget: Option<u64> = .None,
+    tables: UnicodeTables,
+}
+
+fn Guard.fresh(staging: str) -> Guard {
+    Guard { staging: staging.clone(), tables: unicode_tables() }
+}
+
+/// Validate one entry name and claim its path.
+/// `.None` = a name that names nothing (empty/`.`),
+/// skipped by the caller.
+fn Guard.entry(
+    mut guard: Guard,
+    name: str,
+    staging: str,
+) -> Option<str> fails { ArchiveError } {
+    guard.entries += 1
+    if guard.entries > MAX_ENTRIES {
+        fail .LimitExceeded { detail: "Archive has too many entries" }
+    }
+    let normalized = name.replace("\\", "/")
+    // Absolute (incl. UNC after normalization) entries
+    // are rejected outright instead of silently
+    // re-rooted.
+    if normalized.starts_with("/") {
+        fail .UnsafePath { name: name.clone() }
+    }
+    if normalized.is_empty() || normalized == "." {
+        return .None
+    }
+    // `..` anywhere that escapes is blocked, aborting
+    // the whole install.
+    let joined = modforge_parse.pak.safe_join(staging, normalized)
+    let path = match joined {
+        .Some(p) if p != staging => p,
+        _ => fail .UnsafePath { name: name.clone() },
+    }
+    // Case-insensitive collision check on the
+    // normalized path.
+    let folded = collision_key_with(normalized, guard.tables)
+    let ancestor_is_file = false
+    let end = folded.len()
+    while true {
+        let at: Option<u64> = try folded[..end].rfind("/")
+        let i = at ?? break
+        if guard.seen_files.contains(folded[..i]) {
+            ancestor_is_file = true
+            break
+        }
+        end = i
+    }
+    if guard.seen_files.contains(folded)
+        || guard.seen_dirs.contains(folded)
+        || ancestor_is_file
+    {
+        fail ArchiveError.msg(
+            "Archive has duplicate or case-colliding entry: ${name}",
+        )
+    }
+    let end2 = folded.len()
+    while true {
+        let at: Option<u64> = try folded[..end2].rfind("/")
+        let i = at ?? break
+        guard.seen_dirs.insert(folded[..i].clone())
+        end2 = i
+    }
+    guard.seen_files.insert(move folded)
+    .Some(path)
+}
+
+/// Reject before reading when the header's declared
+/// unpacked size already busts the per-entry cap or
+/// the remaining total budget. Actual bytes are still
+/// counted while writing, so a lying header gains
+/// nothing.
+fn Guard.check_declared(mut guard: Guard, declared: u64) -> () needs { modforge_parse.util.Statvfs } fails { ArchiveError } {
+    if declared > MAX_ENTRY_EXPANDED {
+        fail .LimitExceeded {
+            detail: "Archive entry expands beyond the allowed size",
+        }
+    }
+    if modforge_parse.util.saturating_add(guard.bytes, declared) > MAX_EXPANDED {
+        fail .LimitExceeded {
+            detail: "Archive expands beyond the allowed size",
+        }
+    }
+    guard.check_space(declared)?
+}
+
+/// Per-entry compression-ratio check where the format
+/// reports a trustworthy compressed size (zip).
+fn Guard.check_ratio(declared: u64, compressed: u64) -> () fails { ArchiveError } {
+    if ratio_exceeded(declared, compressed) {
+        fail .LimitExceeded {
+            detail: "Archive entry expands at a zip-bomb compression ratio",
+        }
+    }
+}
+
+/// Free-space precheck for the next `needed` declared
+/// bytes, via `util::available_space`; a failed query
+/// answers "unknown" and this proceeds — Rust's
+/// unanswerable-query path.
+fn Guard.check_space(
+    mut guard: Guard,
+    needed: u64,
+) -> () needs { modforge_parse.util.Statvfs } fails { ArchiveError } {
+    if guard.space_budget is .Some(budget) && needed <= budget {
+        guard.space_budget = .Some(budget - needed)
+        return
+    }
+    let free = modforge_parse.util.available_space(guard.staging) ?? return
+    if free < needed {
+        fail .DiskSpace {
+            what: "extracting this archive",
+            needed,
+            free,
+            path: guard.staging.clone(),
+        }
+    }
+    guard.space_budget = .Some(free - needed)
+}
+
+/// Account for an entry extracted by an external
+/// decoder: verify the actual size against both caps
+/// and delete the file on overflow.
+fn Guard.record_actual(
+    mut guard: Guard,
+    target: str,
+    actual: u64,
+) -> () needs { std.sys.Fs } fails { ArchiveError } {
+    guard.bytes = modforge_parse.util.saturating_add(guard.bytes, actual)
+    if actual > MAX_ENTRY_EXPANDED {
+        remove_quiet(target)
+        fail .LimitExceeded {
+            detail: "Archive entry expands beyond the allowed size",
+        }
+    }
+    if guard.bytes > MAX_EXPANDED {
+        remove_quiet(target)
+        fail .LimitExceeded {
+            detail: "Archive expands beyond the allowed size",
+        }
+    }
+}
+
+/// Write one entry's bytes through a temp file in the
+/// same directory + rename: a failed or capped entry
+/// never leaves a partial file at the target path.
+/// (Rust streamed a reader in 64 KiB chunks and
+/// aborted mid-stream; the Blood readers hand over
+/// bounded bytes, so the caps are checked on the
+/// whole entry before writing — same verdicts.)
+fn Guard.write_entry(
+    mut guard: Guard,
+    target: str,
+    data: [u8],
+) -> () needs { std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    guard.bytes = modforge_parse.util.saturating_add(guard.bytes, data.len())
+    if data.len() > MAX_ENTRY_EXPANDED {
+        fail .LimitExceeded {
+            detail: "Archive entry expands beyond the allowed size",
+        }
+    }
+    if guard.bytes > MAX_EXPANDED {
+        fail .LimitExceeded {
+            detail: "Archive expands beyond the allowed size",
+        }
+    }
+    modforge_parse.pak.ensure_parent(target) catch {
+        e => fail pak_fail(e)
+    }
+    let parent = parent_path(target)
+    let dir = if parent.is_empty() { "." } else { parent }
+    let temp = modforge_parse.util.join_path(dir, ".modforge-part-${random_string(12)?}")
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(data)
+    try { std.sys.Fs.write(temp, bytes)? } catch {
+        e => {
+            remove_quiet(temp)
+            fail io_fail(e)
+        }
+    }
+    try { std.sys.Fs.rename(temp, target)? } catch {
+        e => {
+            remove_quiet(temp)
+            fail io_fail(e)
+        }
+    }
+}
+
+/// The `mod.manifest` entry of a folder, any casing.
+/// With `require_file`, a directory of that name does
+/// not count.
+priv fn find_manifest(dir: str, require_file: bool) -> Option<str> needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries = listing ?? return .None
+    for entry in entries {
+        if std.text.eq_ignore_ascii_case(entry.name, "mod.manifest") {
+            let path = modforge_parse.util.join_path(dir, entry.name)
+            if !require_file || is_file(path) {
+                return .Some(path)
+            }
+        }
+    }
+    .None
+}
+
+/// How RAR extraction runs. UnRAR is native C++ — the
+/// one memory-unsafe parser in the app — so the GUI
+/// isolates it in a child process. Blood's in-process
+/// reader (`rar.blood`) lists every RAR4/RAR5 archive
+/// and extracts stored entries; compressed, encrypted
+/// and split entries refuse by name there, and
+/// `Subprocess` keeps the exact seam (re-exec a host
+/// binary with `--extract-rar <archive> <staging>`)
+/// for a host that can extract those.
+@derive(Eq, Show)
+pub enum RarExtractor {
+    /// In-process (tests, fuzzing, CLI): stored
+    /// entries extract, the rest refuse by name.
+    InProcess,
+    /// Re-exec this binary with
+    /// `--extract-rar <archive> <staging>`.
+    Subprocess { exe: str },
+}
+
+/// Outcome of a successful archive install.
+@derive(Eq, Show)
+pub struct InstallOutcome {
+    /// Placed folder names (= manifest modids), in
+    /// root order.
+    pub placed: Vec<str> = [],
+    /// Non-fatal problems (installed but not enabled).
+    pub warnings: Vec<str> = [],
+}
+
+/// Archive format sniffed from magic bytes.
+@derive(Copy, Eq, Show)
+priv enum ArchiveFormat {
+    Zip,
+    Gzip,
+    SevenZip,
+    Rar,
+    Tar,
+}
+
+priv fn sniff_format(head: [u8]) -> Option<ArchiveFormat> {
+    if starts_with_bytes(head, b"PK") {
+        .Some(.Zip)
+    } else if starts_with_bytes(head, [0x1F, 0x8B]) {
+        .Some(.Gzip)
+    } else if starts_with_bytes(head, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        .Some(.SevenZip)
+    } else if starts_with_bytes(head, b"Rar!") {
+        .Some(.Rar)
+    } else if head.len() > 262 && bytes_eq(head[257..262], b"ustar") {
+        .Some(.Tar)
+    } else {
+        .None
+    }
+}
+
+priv fn starts_with_bytes(data: [u8], prefix: [u8]) -> bool {
+    data.len() >= prefix.len() && bytes_eq(data[..prefix.len()], prefix)
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Entries an extractor skipped (symlinks,
+/// non-regular files): never materialized, and for
+/// re-pack never silent either. Capped so a hostile
+/// archive cannot flood the report.
+priv struct Skipped {
+    priv warnings: Vec<str> = [],
+    priv suppressed: u64 = 0,
+}
+
+priv fn Skipped.push(mut skipped: Skipped, warning: str) {
+    if skipped.warnings.len() < 50 {
+        skipped.warnings.push(warning.clone())
+    } else {
+        skipped.suppressed += 1
+    }
+}
+
+priv fn Skipped.finish(move skipped: Skipped) -> Vec<str> {
+    if skipped.suppressed > 0 {
+        skipped.warnings.push("…and ${skipped.suppressed} more skipped entries")
+    }
+    skipped.warnings
+}
+
+priv fn read_archive_bytes(archive: str) -> Vec<u8> needs { std.sys.Fs } fails { ArchiveError } {
+    std.sys.Fs.read(archive) catch { e => fail io_fail(e) }
+}
+
+priv fn extract(
+    archive: str,
+    staging: str,
+    rar: RarExtractor,
+    password: str,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    let _ = extract_reporting(archive, staging, rar, password)?
+}
+
+priv fn extract_reporting(
+    archive: str,
+    staging: str,
+    rar: RarExtractor,
+    password: str,
+) -> Vec<str> needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    let raw = read_archive_bytes(archive)?
+    let head_len = if raw.len() < 512 { raw.len() } else { 512 }
+    let format = sniff_format(raw[..head_len])
+    let guard = Guard.fresh(staging)
+    let skipped = Skipped {}
+    match format {
+        .Some(.Zip) => extract_zip(raw, staging, mut guard, mut skipped)?,
+        .Some(.Gzip) => extract_gzip(raw, archive, staging, mut guard, mut skipped)?,
+        .Some(.SevenZip) => extract_7z(raw, staging, mut guard, mut skipped, password)?,
+        .Some(.Rar) => match rar {
+            .InProcess => extract_rar(raw, staging, mut guard, mut skipped)?,
+            .Subprocess { exe } => {
+                for warning in extract_rar_subprocess(exe, archive, staging)? {
+                    skipped.push(warning)
+                }
+            }
+        },
+        .Some(.Tar) => extract_tar(raw, staging, mut guard, mut skipped)?,
+        .None => fail ArchiveError.Unsupported {
+            message: "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): ${file_name(archive)}",
+        },
+    }
+    // Whole-archive compression ratio: covers formats
+    // whose per-entry compressed sizes are
+    // untrustworthy (7z solid blocks, RAR, gzip/tar.gz).
+    // The RAR subprocess path has no in-process guard
+    // count, so measure the staging tree.
+    let expanded = if guard.bytes > 0 {
+        guard.bytes
+    } else {
+        let files: Vec<str> = []
+        modforge_parse.pak.collect_files(staging, mut files)
+        let total: u64 = 0
+        for file in files {
+            total += file_len(file)
+        }
+        total
+    }
+    let compressed = file_len(archive)
+    if ratio_exceeded(expanded, compressed) {
+        fail .LimitExceeded {
+            detail: "Archive expands at a zip-bomb compression ratio",
+        }
+    }
+    skipped.finish()
+}
+
+priv fn zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: MAX_ENTRIES,
+        max_archive_bytes: std.u64.MAX,
+        max_entry_bytes: MAX_ENTRY_EXPANDED,
+        max_inflated_bytes: MAX_EXPANDED,
+        max_inflate_bytes: MAX_ENTRY_EXPANDED,
+        // Our Guard is the path policy (backslash
+        // normalization, symlink skip, collisions);
+        // pkg/zip's own validation would refuse those
+        // entries outright instead.
+        validate_paths: false,
+    }
+}
+
+priv fn extract_zip(
+    raw: [u8],
+    staging: str,
+    mut guard: Guard,
+    mut skipped: Skipped,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    let opts = zip_options()
+    let archive = zip.Archive.from_bytes_with(raw, opts) catch {
+        e => fail zip_read_error(e)
+    }
+    let entries = zip.Archive.entries(archive)
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let name = entry.path
+        if name.ends_with("/") {
+            continue
+        }
+        // Symlink entries are skipped, never
+        // materialized as links. The unix mode lives
+        // in the high half of external_attrs when the
+        // creator was unix-like.
+        let mode = entry.external_attrs >> 16
+        if mode_is_symlink(mode) || mode_is_nonregular(mode) {
+            skipped.push("skipped symlink/non-regular entry \"${name}\"")
+            continue
+        }
+        guard.check_declared(entry.uncompressed_size)?
+        Guard.check_ratio(entry.uncompressed_size, entry.raw_compressed.len())?
+        if guard.entry(name, staging)? is .Some(target) {
+            let data = zip.Archive.bytes_at(archive, i, opts) catch {
+                e => fail zip_read_error(e)
+            }
+            guard.write_entry(target, data)?
+        }
+    }
+}
+
+priv fn zip_read_error(e: zip.Error) -> ArchiveError {
+    match e {
+        .DuplicateEntry => ArchiveError.msg(
+            "Archive has duplicate or case-colliding entry: (duplicate zip entry name)",
+        ),
+        .TooManyEntries { .. } => .LimitExceeded {
+            detail: "Archive has too many entries",
+        },
+        .EntryTooLarge { .. } | .InflatedTooLarge { .. } => .LimitExceeded {
+            detail: "Archive entry expands beyond the allowed size",
+        },
+        .AggregateTooLarge { .. } => .LimitExceeded {
+            detail: "Archive expands beyond the allowed size",
+        },
+        _ => ArchiveError.msg("Cannot read zip archive: ${e}"),
+    }
+}
+
+priv fn extract_tar(
+    raw: [u8],
+    staging: str,
+    mut guard: Guard,
+    mut skipped: Skipped,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    // Raw options: our Guard is the path policy, as
+    // with zip. Unsupported types (FIFO/device/…)
+    // abort: pkg/tar refuses them and cannot continue.
+    let reader = tar.Reader.with_options(tar.Options.raw())
+    reader.push(raw)
+    reader.finish()
+    let current_name = ""
+    let current_target: Option<str> = .None
+    let current_data: Vec<u8> = []
+    let in_entry = false
+    while true {
+        let step = reader.next() catch {
+            e => fail tar_read_error(e, current_name)
+        }
+        match step {
+            .Entry { header } => {
+                current_name = header.path.clone()
+                in_entry = true
+                current_data.clear()
+                current_target = .None
+                match header.kind {
+                    .Directory => {}
+                    .Symlink | .Hardlink => {
+                        skipped.push(
+                            "skipped non-regular tar entry \"${header.path}\"",
+                        )
+                    }
+                    .Regular => {
+                        guard.check_declared(header.size)?
+                        current_target = guard.entry(header.path, staging)?
+                    }
+                }
+            }
+            .Data { at, len } => {
+                if current_target is .Some(_) {
+                    current_data.push_bytes(reader.buffer()[at..at + len])
+                }
+            }
+            .EntryEnd => {
+                if in_entry && current_target is .Some(target) {
+                    guard.write_entry(target, current_data)?
+                }
+                in_entry = false
+                current_target = .None
+            }
+            .End => break,
+            .NeedMore => fail ArchiveError.msg(
+                "truncated tar entry: unexpected end of archive",
+            ),
+        }
+    }
+    try { reader.expect_end()? } catch {
+        e => fail tar_read_error(e, current_name)
+    }
+}
+
+priv fn tar_read_error(e: tar.Error, _name: str) -> ArchiveError {
+    match e {
+        .UnsupportedType { flag, .. } => ArchiveError.msg(
+            "Cannot read tar archive: unsupported entry type ${flag} (non-regular entries cannot be skipped by the Blood tar reader)",
+        ),
+        .Truncated { .. } => ArchiveError.msg("truncated tar entry: ${e}"),
+        _ => ArchiveError.msg("Cannot read tar archive: ${e}"),
+    }
+}
+
+priv fn extract_gzip(
+    raw: [u8],
+    archive: str,
+    staging: str,
+    mut guard: Guard,
+    mut skipped: Skipped,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    // Decompressed in memory, capped at the expanded
+    // budget + 1 so an over-budget stream is a limit
+    // error, not a silent truncation.
+    let plain = std.compress.gzip.decompress(raw, MAX_EXPANDED + 1) catch {
+        e => match e {
+            .OutputTooLarge => fail .LimitExceeded {
+                detail: "Archive expands beyond the allowed size",
+            },
+            _ => fail ArchiveError.msg("Cannot read gzip archive: ${e}"),
+        }
+    }
+    let is_tar = plain.len() > 262 && bytes_eq(plain[257..262], b"ustar")
+    if is_tar {
+        extract_tar(plain, staging, mut guard, mut skipped)?
+    } else {
+        // Single file named like the archive minus .gz.
+        guard.check_space(file_len(archive))?
+        let name = archive_stem(archive)
+        if guard.entry(name, staging)? is .Some(target) {
+            guard.write_entry(target, plain)?
+        }
+    }
+}
+
+/// 7z extraction through `sevenz.blood`, mirroring
+/// Rust's `sevenz-rust2` callback loop: directories
+/// and anti items (deletion markers) are skipped,
+/// symlink/non-regular entries are skipped with a
+/// warning and never materialized, and every other
+/// entry goes through the same declared-size check,
+/// path claim and guarded write as zip. Skipped
+/// entries are never decoded, so an unsupported
+/// coder behind a symlink cannot fail the install;
+/// an unsupported coder behind a real file refuses
+/// by name. The whole-archive ratio check in
+/// `extract_reporting` covers solid blocks, whose
+/// per-entry compressed sizes are untrustworthy.
+priv fn extract_7z(
+    raw: [u8],
+    staging: str,
+    mut guard: Guard,
+    mut skipped: Skipped,
+    password: str,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    // The password is needed at parse time when the
+    // header itself is encrypted, and again per entry
+    // for encrypted folders; an empty password is no
+    // password, so AES folders refuse by name.
+    let archive = modforge_parse.archive.sevenz.parse_with_password(raw, password) catch {
+        e => fail sevenz_read_error(e)
+    }
+    for i in 0..archive.entries.len() {
+        let entry = archive.entries[i]
+        if entry.is_directory || entry.is_anti {
+            continue
+        }
+        // Symlink entries are skipped, never
+        // materialized as links (the unix mode lives
+        // in the high half of windows_attributes; the
+        // reparse-point bit covers Windows-created
+        // archives).
+        if sevenz_is_symlink(entry.windows_attributes)
+            || mode_is_nonregular(entry.windows_attributes >> 16)
+        {
+            skipped.push(
+                "skipped symlink/non-regular entry \"${entry.name}\"",
+            )
+            continue
+        }
+        guard.check_declared(entry.size)?
+        if guard.entry(entry.name, staging)? is .Some(target) {
+            // The folder cap is the total expanded
+            // budget, not the remaining budget: a
+            // solid folder also holds entries already
+            // written and entries skipped above, so
+            // its decoded size legitimately exceeds
+            // what is left to write. The guard still
+            // bounds every written byte (declared
+            // check above, actual count in
+            // `write_entry`), and the folder decode
+            // itself is capped and CRC-verified.
+            let data = archive.extract_with_password(
+                raw,
+                i,
+                MAX_ENTRY_EXPANDED,
+                MAX_EXPANDED,
+                password,
+            ) catch {
+                e => fail sevenz_read_error(e)
+            }
+            guard.write_entry(target, data)?
+        }
+    }
+}
+
+/// Map a `sevenz` refusal onto the archive error
+/// vocabulary, keeping Rust's wrap shape
+/// (`Cannot read 7z archive: …`). A folder busting
+/// the expanded budget is a limit error, like the
+/// guard's own caps, not a corrupt-archive error.
+priv fn sevenz_read_error(
+    e: modforge_parse.archive.sevenz.SevenZError,
+) -> ArchiveError {
+    match e {
+        .SizeMismatch { message }
+            if message.contains("beyond the allowed size") =>
+            .LimitExceeded {
+                detail: "Archive expands beyond the allowed size",
+            },
+        _ => ArchiveError.msg(
+            "Cannot read 7z archive: ${modforge_parse.archive.sevenz.SevenZError.display(e)}",
+        ),
+    }
+}
+
+/// Child-process entry point (`--extract-rar`):
+/// extract one RAR archive into an existing staging
+/// dir with the same guards, returning skip warnings.
+/// Stored entries extract in-process; compressed,
+/// encrypted and split entries refuse by name (a host
+/// with a real RAR decoder replaces this body).
+pub fn extract_rar_to_staging(
+    archive: str,
+    staging: str,
+) -> Vec<str> needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    let raw = read_archive_bytes(archive)?
+    let guard = Guard.fresh(staging)
+    let skipped = Skipped {}
+    extract_rar(raw, staging, mut guard, mut skipped)?
+    skipped.finish()
+}
+
+/// RAR extraction through `rar.blood`, mirroring the
+/// zip/7z loops: directories skipped, symlink and
+/// non-regular entries skipped with a warning and
+/// never materialized (so a compressed entry behind
+/// a symlink cannot fail the install), and every
+/// other entry goes through the declared-size check,
+/// path claim and guarded write. Stored entries
+/// extract; compressed/encrypted/split entries refuse
+/// by name at their turn.
+priv fn extract_rar(
+    raw: [u8],
+    staging: str,
+    mut guard: Guard,
+    mut skipped: Skipped,
+) -> () needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    let archive = modforge_parse.archive.rar.parse(raw) catch {
+        e => fail rar_read_error(e)
+    }
+    for i in 0..archive.entries.len() {
+        let entry = archive.entries[i]
+        if entry.is_directory {
+            continue
+        }
+        if entry.is_symlink || entry.is_hardlink
+            || mode_is_nonregular(entry.attributes.to_u32())
+        {
+            skipped.push(
+                "skipped symlink/non-regular entry \"${entry.name}\"",
+            )
+            continue
+        }
+        guard.check_declared(entry.size)?
+        Guard.check_ratio(entry.size, entry.packed_size)?
+        if guard.entry(entry.name, staging)? is .Some(target) {
+            let data = archive.extract(raw, i, MAX_ENTRY_EXPANDED) catch {
+                e => fail rar_read_error(e)
+            }
+            guard.write_entry(target, data)?
+        }
+    }
+}
+
+/// Map a `rar` refusal onto the archive error
+/// vocabulary, keeping the `Cannot read RAR archive: …`
+/// wrap shape. `Unsupported` (compressed/encrypted/
+/// split/bad signature) stays `Unsupported`, so the
+/// C ABI can tell "no decoder" from "broken"; a size
+/// refusal past the cap is a limit error, like the
+/// guard's own caps.
+priv fn rar_read_error(
+    e: modforge_parse.archive.rar.RarError,
+) -> ArchiveError {
+    match e {
+        .Unsupported { message } => .Unsupported {
+            message: "Cannot read RAR archive: ${message}",
+        },
+        .SizeMismatch { message }
+            if message.contains("beyond the allowed size") =>
+            .LimitExceeded {
+                detail: "Archive expands beyond the allowed size",
+            },
+        _ => ArchiveError.msg(
+            "Cannot read RAR archive: ${modforge_parse.archive.rar.RarError.display(e)}",
+        ),
+    }
+}
+
+priv fn extract_rar_subprocess(
+    exe: str,
+    archive: str,
+    staging: str,
+) -> Vec<str> needs { std.sys.Process } fails { ArchiveError } {
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--extract-rar")
+    std.sys.arg(mut cmd, archive)
+    std.sys.arg(mut cmd, staging)
+    // Generous timeout: a big mod on a slow disk is
+    // legitimate, a hung native parser is not.
+    std.sys.timeout(mut cmd, 600_000_000_000)
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => fail ArchiveError.msg(
+            "Cannot start RAR extractor process: io error (${e.kind}) at ${e.path}",
+        )
+    }
+    if out.timed_out {
+        fail ArchiveError.msg(
+            "RAR extraction timed out after 10 minutes and was stopped",
+        )
+    }
+    if out.status is .Code { code: 0 } {
+        // The child prints one `warning: …` line per
+        // skipped entry.
+        let warnings: Vec<str> = []
+        for line in out.stderr.lines() {
+            let stripped: Option<str> = try line.strip_prefix("warning: ")
+            if stripped is .Some(warning) {
+                warnings.push(warning.clone())
+            }
+        }
+        return warnings
+    }
+    let detail = out.stderr.trim()
+    if detail.is_empty() {
+        fail ArchiveError.msg("RAR extraction failed (${out.status})")
+    }
+    fail ArchiveError.msg("RAR extraction failed: ${detail}")
+}
+
+// ── Listing ───────────────────────────────────────────
+
+/// Entry census of one archive: `(name, declared
+/// uncompressed size)` per entry, format sniffed by
+/// magic bytes exactly like install (zip, tar,
+/// tar.gz/gz, 7z, rar). Every entry is listed —
+/// directories, symlinks and 7z anti items included;
+/// filtering is the caller's. Nothing is extracted:
+/// zip/7z/rar read the central directory / headers
+/// only, tar walks headers, tar.gz decompresses in
+/// memory under the same expanded cap as install,
+/// and a plain `.gz` lists its single file under the
+/// archive stem name. The install guard's caps
+/// (entries, per-entry and total expanded size)
+/// refuse the same hostile shapes install would;
+/// encrypted RAR headers and unrecognized magic fail
+/// `ArchiveError.Unsupported`, everything else
+/// (IO, corrupt supported format, caps) fails the
+/// other variants. Whole archive in memory, as
+/// with install.
+pub fn list_entries(
+    archive: str,
+) -> Vec<(str, u64)> needs { std.sys.Fs } fails { ArchiveError } {
+    list_entries_with_password(archive, "")?
+}
+
+/// `list_entries` with a password for AES-256-encrypted
+/// 7z archives. Only an encrypted header needs it for
+/// listing; an empty password is no password, so such
+/// an archive refuses naming AES-256. The password is
+/// ignored for other formats.
+pub fn list_entries_with_password(
+    archive: str,
+    password: str,
+) -> Vec<(str, u64)> needs { std.sys.Fs } fails { ArchiveError } {
+    let raw = read_archive_bytes(archive)?
+    let head_len = if raw.len() < 512 { raw.len() } else { 512 }
+    match sniff_format(raw[..head_len]) {
+        .Some(.Zip) => list_zip(raw)?,
+        .Some(.Gzip) => list_gzip(raw, archive)?,
+        .Some(.SevenZip) => list_7z(raw, password)?,
+        .Some(.Rar) => list_rar(raw)?,
+        .Some(.Tar) => list_tar(raw)?,
+        .None => fail ArchiveError.Unsupported {
+            message: "Unsupported or corrupt archive (not zip/tar/gz/7z/rar): ${file_name(archive)}",
+        },
+    }
+}
+
+priv fn list_zip(raw: [u8]) -> Vec<(str, u64)> fails { ArchiveError } {
+    let archive = zip.Archive.from_bytes_with(raw, zip_options()) catch {
+        e => fail zip_read_error(e)
+    }
+    let entries: Vec<(str, u64)> = []
+    for entry in zip.Archive.entries(archive) {
+        entries.push((entry.path.clone(), entry.uncompressed_size))
+    }
+    entries
+}
+
+priv fn list_tar(raw: [u8]) -> Vec<(str, u64)> fails { ArchiveError } {
+    // Header walk only; entry data is skipped, never
+    // copied out. Unsupported types abort, as in
+    // install: pkg/tar cannot continue past one.
+    let reader = tar.Reader.with_options(tar.Options.raw())
+    reader.push(raw)
+    reader.finish()
+    let entries: Vec<(str, u64)> = []
+    let current_name = ""
+    while true {
+        let step = reader.next() catch {
+            e => fail tar_read_error(e, current_name)
+        }
+        match step {
+            .Entry { header } => {
+                current_name = header.path.clone()
+                entries.push((header.path.clone(), header.size))
+                if entries.len() > MAX_ENTRIES {
+                    fail .LimitExceeded {
+                        detail: "Archive has too many entries",
+                    }
+                }
+            }
+            .Data { .. } => {}
+            .EntryEnd => {}
+            .End => break,
+            .NeedMore => fail ArchiveError.msg(
+                "truncated tar entry: unexpected end of archive",
+            ),
+        }
+    }
+    try { reader.expect_end()? } catch {
+        e => fail tar_read_error(e, current_name)
+    }
+    entries
+}
+
+priv fn list_gzip(
+    raw: [u8],
+    archive: str,
+) -> Vec<(str, u64)> fails { ArchiveError } {
+    let plain = std.compress.gzip.decompress(raw, MAX_EXPANDED + 1) catch {
+        e => match e {
+            .OutputTooLarge => fail .LimitExceeded {
+                detail: "Archive expands beyond the allowed size",
+            },
+            _ => fail ArchiveError.msg("Cannot read gzip archive: ${e}"),
+        }
+    }
+    let is_tar = plain.len() > 262 && bytes_eq(plain[257..262], b"ustar")
+    if is_tar {
+        list_tar(plain)?
+    } else {
+        [(archive_stem(archive), plain.len())]
+    }
+}
+
+priv fn list_7z(
+    raw: [u8],
+    password: str,
+) -> Vec<(str, u64)> fails { ArchiveError } {
+    let archive = modforge_parse.archive.sevenz.parse_with_password(raw, password) catch {
+        e => fail ArchiveError.msg(
+            "Cannot read 7z archive: ${modforge_parse.archive.sevenz.SevenZError.display(e)}",
+        )
+    }
+    let entries: Vec<(str, u64)> = []
+    for entry in archive.entries {
+        entries.push((entry.name.clone(), entry.size))
+    }
+    entries
+}
+
+/// RAR census through `rar.blood`: header walk only,
+/// compressed and encrypted entries listed like any
+/// other (only encrypted headers refuse, since there
+/// is nothing to list). The guard caps are applied
+/// here because the RAR reader itself is uncapped
+/// beyond its entry-count sanity bound.
+priv fn list_rar(raw: [u8]) -> Vec<(str, u64)> fails { ArchiveError } {
+    let archive = modforge_parse.archive.rar.parse(raw) catch {
+        e => fail rar_read_error(e)
+    }
+    if archive.entries.len() > MAX_ENTRIES {
+        fail .LimitExceeded {
+            detail: "Archive has too many entries",
+        }
+    }
+    let entries: Vec<(str, u64)> = []
+    let total: u64 = 0
+    for entry in archive.entries {
+        if entry.size > MAX_ENTRY_EXPANDED {
+            fail .LimitExceeded {
+                detail: "Archive entry expands beyond the allowed size",
+            }
+        }
+        total = modforge_parse.util.saturating_add(total, entry.size)
+        if total > MAX_EXPANDED {
+            fail .LimitExceeded {
+                detail: "Archive expands beyond the allowed size",
+            }
+        }
+        entries.push((entry.name.clone(), entry.size))
+    }
+    entries
+}
+
+// ── Install ───────────────────────────────────────────
+
+/// Install one archive into `mods_dir`.
+pub fn install_archive(
+    archive: str,
+    mods_dir: str,
+) -> InstallOutcome needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    install_archive_with(archive, mods_dir, .InProcess)?
+}
+
+/// `install_archive` with an explicit RAR extraction
+/// strategy.
+pub fn install_archive_with(
+    archive: str,
+    mods_dir: str,
+    rar: RarExtractor,
+) -> InstallOutcome needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    install_archive_with_password(archive, mods_dir, rar, "")?
+}
+
+/// `install_archive_with` with a password for
+/// AES-256-encrypted 7z archives (encrypted header
+/// and/or folders). An empty password is no password,
+/// matching Rust's `Password::empty()`; a wrong
+/// password fails extraction (CRC/digest) before
+/// anything is placed, and the staging tree is
+/// removed, exactly like any other corrupt archive.
+/// The password is ignored for other formats.
+pub fn install_archive_with_password(
+    archive: str,
+    mods_dir: str,
+    rar: RarExtractor,
+    password: str,
+) -> InstallOutcome needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    try { std.sys.Fs.make_dir_all(mods_dir)? } catch { e => fail io_fail(e) }
+    cleanup_stale_install_dirs(mods_dir, 24 * 60 * 60)
+    let staging = modforge_parse.util.join_path(mods_dir, ".install-${random_string(12)?}")
+    try { std.sys.Fs.make_dir_all(staging)? } catch { e => fail io_fail(e) }
+    let result: Result<InstallOutcome, ArchiveError> =
+        try install_inner(archive, mods_dir, staging, rar, password)
+    modforge_parse.pak.delete_tree_quiet(staging)
+    match result {
+        .Ok(outcome) => outcome,
+        .Err(e) => fail e,
+    }
+}
+
+/// Remove crash-orphaned staging/fresh-copy dirs older
+/// than `max_age_secs`. `.install-old-*` backups are
+/// never auto-deleted: after a crash mid-swap one may
+/// hold the only copy of a previous mod version.
+priv fn cleanup_stale_install_dirs(
+    mods_dir: str,
+    max_age_secs: u64,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(mods_dir)
+    let entries = listing ?? return
+    let now_ns = std.sys.Clock.wall().ns
+    for entry in entries {
+        // Exact shapes this module creates (12 hex
+        // chars): a user folder named `.install-notes`
+        // is not staging and must never be pruned.
+        let ours = false
+        for prefix in [".install-", ".install-new-"] {
+            let rest: Option<str> = try entry.name.strip_prefix(prefix)
+            if rest is .Some(tail) && tail.len() == 12 && is_hex(tail) {
+                ours = true
+            }
+        }
+        if !ours {
+            continue
+        }
+        let path = modforge_parse.util.join_path(mods_dir, entry.name)
+        let meta = stat_opt(path) ?? continue
+        if meta.kind != .Dir {
+            continue
+        }
+        let age_ns = now_ns - meta.modified.ns
+        if age_ns > (max_age_secs * 1_000_000_000).to_i64() {
+            modforge_parse.pak.delete_tree_quiet(path)
+        }
+    }
+}
+
+priv fn is_hex(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes {
+        if !std.text.is_ascii_hexdigit(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// One mod root resolved to its destination, validated
+/// before anything is placed.
+priv struct PlannedInstall {
+    priv root: str,
+    priv folder: str,
+    priv dest: str,
+    priv manifest_path: Option<str>,
+}
+
+priv fn install_inner(
+    archive: str,
+    mods_dir: str,
+    staging: str,
+    rar: RarExtractor,
+    password: str,
+) -> InstallOutcome needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    extract(archive, staging, rar, password)?
+    let roots = find_mod_roots(staging)
+    if roots.is_empty() {
+        fail ArchiveError.msg(
+            "No mod.manifest found in the archive – this does not look like a KCD2 mod.",
+        )
+    }
+    // Resolve and validate every root/destination
+    // before placing any.
+    let plans: Vec<PlannedInstall> = []
+    for root in roots {
+        // Folder must equal modid: scan/edit/export
+        // address Mods/<modid>.
+        let manifest_path = find_manifest(root, false)
+        let modid: Option<str> = .None
+        if manifest_path is .Some(mp) {
+            let bytes: Option<Vec<u8>> = try std.sys.Fs.read(mp)
+            if bytes is .Some(data) {
+                if manifest_modid(data) is .Some(id) && modforge_parse.mods.mod_id_valid(id) {
+                    modid = .Some(id)
+                }
+            }
+        }
+        let folder = match modid {
+            .Some(id) => id,
+            .None => if root == staging {
+                safe_name(archive_stem(archive))
+            } else {
+                let name = file_name(root)
+                safe_name(if name.is_empty() { "mod" } else { name })
+            },
+        }
+        for plan in plans {
+            if std.text.eq_ignore_ascii_case(plan.folder, folder) {
+                fail ArchiveError.msg(
+                    "archive contains two mod roots for the same destination folder \"${folder}\" (${plan.root} and ${root}); refusing to install either",
+                )
+            }
+        }
+        let dest = modforge_parse.util.join_path(mods_dir, folder)
+        if stat_opt(dest) is .Some(meta) {
+            if meta.kind == .Symlink {
+                fail ArchiveError.msg("Refusing to install over symlink ${dest}")
+            }
+            if meta.kind != .Dir {
+                fail ArchiveError.msg("Refusing to install over non-folder ${dest}")
+            }
+        }
+        // An existing folder differing only by case
+        // would end up beside the new one on Linux and
+        // is the same folder on Windows/macOS.
+        let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(mods_dir)
+        if listing is .Some(entries) {
+            for entry in entries {
+                if entry.name != folder
+                    && std.text.eq_ignore_ascii_case(entry.name, folder)
+                {
+                    fail ArchiveError.msg(
+                        "folder ${modforge_parse.util.join_path(mods_dir, entry.name)} already exists with different casing than install destination \"${folder}\"; rename or remove it first",
+                    )
+                }
+            }
+        }
+        plans.push(PlannedInstall { root: root.clone(), folder, dest, manifest_path })
+    }
+
+    // Stage every fresh copy before swapping any in: a
+    // copy failure then leaves all previous versions
+    // intact.
+    let staged: Vec<str> = []
+    let stage_result: Result<u64, ArchiveError> = try {
+        for plan in plans {
+            let fresh = modforge_parse.util.join_path(mods_dir, ".install-new-${random_string(12)?}")
+            std.sys.Fs.make_dir_all(fresh) catch { e => fail io_fail(e) }
+            // Track before copying so a failed copy is
+            // cleaned too.
+            staged.push(fresh.clone())
+            modforge_parse.pak.copy_tree(plan.root, fresh) catch {
+                e => fail pak_fail(e)
+            }
+            // Normalize manifest casing for
+            // case-sensitive filesystems.
+            if plan.manifest_path is .Some(mp) {
+                let name = file_name(mp)
+                if name != "mod.manifest" {
+                    rename_quiet(
+                        modforge_parse.util.join_path(fresh, name),
+                        modforge_parse.util.join_path(fresh, "mod.manifest"),
+                    )
+                }
+            }
+        }
+        1
+    }
+    if stage_result is .Err(e) {
+        for fresh in staged {
+            modforge_parse.pak.delete_tree_quiet(fresh)
+        }
+        fail e
+    }
+
+    swap_planned(plans, staged, mods_dir, .Real)?
+
+    let placed: Vec<str> = []
+    for plan in plans {
+        placed.push(plan.folder.clone())
+    }
+    let warnings: Vec<str> = []
+    for name in placed {
+        let enabled: Result<u64, ArchiveError> = try {
+            enable_in_mod_order(mods_dir, name)?
+            1
+        }
+        if enabled is .Err(e) {
+            warnings.push("${name} installed but not enabled: ${e.display()}")
+        }
+    }
+    InstallOutcome { placed, warnings }
+}
+
+/// Rename seam for fault-injection tests: real renames
+/// within one directory almost never fail on demand,
+/// which is exactly why the rollback needs tests.
+/// `FailAt { call }` fails the Nth rename (1-based),
+/// and every rename from `fail_from` on when set.
+@derive(Copy)
+priv enum RenameMode {
+    Real,
+    FailAt { call: u64 },
+    FailFrom { call: u64 },
+}
+
+@derive(Copy)
+priv struct Renamer {
+    priv mode: RenameMode,
+    priv calls: u64 = 0,
+}
+
+priv fn Renamer.rename(
+    mut renamer: Renamer,
+    from: str,
+    to: str,
+) -> () needs { std.sys.Fs } fails { ArchiveError } {
+    renamer.calls += 1
+    let fail_it = match renamer.mode {
+        .Real => false,
+        .FailAt { call } => renamer.calls == call,
+        .FailFrom { call } => renamer.calls >= call,
+    }
+    if fail_it {
+        fail ArchiveError.msg("injected rename failure")
+    }
+    try { std.sys.Fs.rename(from, to)? } catch { e => fail io_fail(e) }
+}
+
+/// Swap every staged fresh copy into its destination,
+/// keeping each replaced folder as a `.install-old-*`
+/// backup until the last swap lands. A mid-swap
+/// failure rolls the already-swapped mods back (and
+/// restores the half-swapped one); if rollback itself
+/// fails the error names the mod and where its backup
+/// was left.
+priv fn swap_planned(
+    plans: [PlannedInstall],
+    staged: [str],
+    mods_dir: str,
+    mode: RenameMode,
+) -> () needs { std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    let renamer = Renamer { mode }
+    let backups: Vec<Option<str>> = []
+    for _i in 0..plans.len() {
+        backups.push(.None)
+    }
+    let swapped: u64 = 0
+    let swap_error: Option<ArchiveError> = .None
+    for i in 0..plans.len() {
+        let plan = plans[i]
+        let backup = modforge_parse.util.join_path(mods_dir, ".install-old-${random_string(12)?}")
+        if path_exists(plan.dest) {
+            let moved: Result<u64, ArchiveError> = try {
+                renamer.rename(plan.dest, backup)?
+                1
+            }
+            if moved is .Err(e) {
+                swap_error = .Some(e)
+                break
+            }
+            backups[i] = .Some(backup)
+        }
+        let placed: Result<u64, ArchiveError> = try {
+            renamer.rename(staged[i], plan.dest)?
+            1
+        }
+        match placed {
+            .Ok(_) => swapped += 1,
+            .Err(e) => {
+                swap_error = .Some(e)
+                break
+            }
+        }
+    }
+    if swap_error is .Some(e) {
+        let report = "install failed while placing ${plans[swapped].folder}: ${e.display()}"
+        // Roll back swapped mods and the half-swapped
+        // one.
+        let i = swapped + 1
+        while i > 0 {
+            i -= 1
+            let plan = plans[i]
+            if i < swapped {
+                modforge_parse.pak.delete_tree_quiet(plan.dest)
+            }
+            if backups[i] is .Some(backup) {
+                let restored: Result<u64, ArchiveError> = try {
+                    renamer.rename(backup, plan.dest)?
+                    1
+                }
+                if restored is .Err(_) {
+                    report.push(
+                        "; could not restore previous ${plan.folder} (backup left at ${backup})",
+                    )
+                }
+            }
+        }
+        for fresh in staged {
+            modforge_parse.pak.delete_tree_quiet(fresh)
+        }
+        fail ArchiveError.msg(report)
+    }
+    for backup in backups {
+        if backup is .Some(path) {
+            modforge_parse.pak.delete_tree_quiet(path)
+        }
+    }
+}
+
+priv fn find_mod_roots(staging: str) -> Vec<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    collect_roots(staging, 0, mut roots)
+    roots.sort_by { (a: str, b: str) -> Ordering =>
+        let ca = component_count(a)
+        let cb = component_count(b)
+        if ca != cb {
+            if ca < cb { .Less } else { .Greater }
+        } else {
+            a.cmp(b)
+        }
+    }
+    // Drop roots nested inside an accepted root.
+    let accepted: Vec<str> = []
+    for root in roots {
+        let nested = false
+        for a in accepted {
+            if root != a && root.starts_with("${a}/") {
+                nested = true
+            }
+        }
+        if !nested {
+            accepted.push(root.clone())
+        }
+    }
+    accepted
+}
+
+priv fn component_count(path: str) -> u64 {
+    let count: u64 = 0
+    for part in path.split("/") {
+        if !part.is_empty() {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn collect_roots(
+    dir: str,
+    depth: u64,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } {
+    if depth > 3 {
+        return
+    }
+    if find_manifest(dir, true) is .Some(_) {
+        out.push(dir.clone())
+    }
+    if depth == 3 {
+        return
+    }
+    let listing: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    let entries = listing ?? return
+    let sub: Vec<str> = []
+    for entry in entries {
+        let path = modforge_parse.util.join_path(dir, entry.name)
+        if is_dir(path) {
+            sub.push(path)
+        }
+    }
+    sub.sort()
+    for s in sub {
+        collect_roots(s, depth + 1, mut out)
+    }
+}
+
+pub fn safe_name(name: str) -> str {
+    let cleaned = ""
+    for c in name.chars() {
+        let cp: u32 = c
+        if cp < 0x20 || "\\/:*?\"<>|".contains(std.text.from_scalar(cp)) {
+            cleaned.push("_")
+        } else {
+            cleaned.push_scalar(cp)
+        }
+    }
+    let trimmed = cleaned.trim()
+    let start: u64 = 0
+    while start < trimmed.len() && trimmed.byte(start) == '.' {
+        start += 1
+    }
+    let out = trimmed[start..].trim()
+    if out.is_empty() { "mod" } else { out }
+}
+
+pub fn archive_stem(archive: str) -> str {
+    let name = file_name(archive)
+    for ext in [".tar.gz", ".tgz", ".tar", ".zip", ".pak", ".7z", ".rar", ".gz"] {
+        if modforge_parse.util.ends_with_ignore_case(name, ext) {
+            return name[..name.len() - ext.len()].clone()
+        }
+    }
+    name
+}
+
+/// Minimal `<modid>` scan standing in for the xml
+/// module: first `<modid>…</modid>` in document order
+/// (Rust: `xml::parse` + `find_deep("modid")`, text
+/// trimmed by the caller path). Handles BOM, UTF-16
+/// LE/BE, attributes, CDATA and the five predefined
+/// entities; a manifest that is not well-formed XML
+/// may still yield an id here where Rust's parser
+/// would refuse the whole document — the id must
+/// still pass `mod_id_valid`, and the folder-name
+/// fallback covers the rest.
+priv fn manifest_modid(bytes: [u8]) -> Option<str> {
+    let text = decode_manifest(bytes) ?? return .None
+    let search_from: u64 = 0
+    loop {
+        let at: Option<u64> = try text.find_from("<modid", search_from)
+        let start = at ?? return .None
+        let after = start + 6
+        if after >= text.len() {
+            return .None
+        }
+        let next = text.byte(after)
+        if next != '>' && next != ' ' && next != '\t' && next != '\n'
+            && next != '\r' && next != '/'
+        {
+            search_from = after
+            continue
+        }
+        let close: Option<u64> = try text.find_from(">", after)
+        let tag_end = close ?? return .None
+        if tag_end > after && text.byte(tag_end - 1) == '/' {
+            return .Some("")
+        }
+        let end: Option<u64> = try text.find_from("</modid>", tag_end + 1)
+        let text_end = end ?? return .None
+        let inner = text[tag_end + 1..text_end]
+        return .Some(xml_text(inner).trim())
+    }
+}
+
+priv fn decode_manifest(bytes: [u8]) -> Option<str> {
+    if starts_with_bytes(bytes, [0xEF, 0xBB, 0xBF]) {
+        let decoded: Option<str> = try std.text.from_utf8_slice(bytes[3..])
+        return decoded
+    }
+    if starts_with_bytes(bytes, [0xFF, 0xFE]) {
+        return decode_utf16(bytes[2..], true)
+    }
+    if starts_with_bytes(bytes, [0xFE, 0xFF]) {
+        return decode_utf16(bytes[2..], false)
+    }
+    let decoded: Option<str> = try std.text.from_utf8_slice(bytes)
+    decoded
+}
+
+priv fn decode_utf16(bytes: [u8], little_endian: bool) -> Option<str> {
+    let out = ""
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        let unit = if little_endian {
+            bytes[i].to_u32() + bytes[i + 1].to_u32() * 256
+        } else {
+            bytes[i].to_u32() * 256 + bytes[i + 1].to_u32()
+        }
+        i += 2
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            if i + 1 >= bytes.len() {
+                return .None
+            }
+            let low = if little_endian {
+                bytes[i].to_u32() + bytes[i + 1].to_u32() * 256
+            } else {
+                bytes[i].to_u32() * 256 + bytes[i + 1].to_u32()
+            }
+            if low < 0xDC00 || low > 0xDFFF {
+                return .None
+            }
+            i += 2
+            out.push_scalar(0x10000 + (unit - 0xD800) * 1024 + (low - 0xDC00))
+        } else if unit >= 0xDC00 && unit <= 0xDFFF {
+            return .None
+        } else {
+            out.push_scalar(unit)
+        }
+    }
+    .Some(out)
+}
+
+/// Text content of an XML fragment: CDATA unwrapped,
+/// nested tags dropped (their text kept), predefined
+/// and numeric entities decoded.
+priv fn xml_text(inner: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < inner.len() {
+        if inner[i..].starts_with("<![CDATA[") {
+            let end: Option<u64> = try inner.find_from("]]>", i + 9)
+            let stop = end ?? inner.len()
+            out.push(inner[i + 9..stop])
+            i = if stop + 3 <= inner.len() { stop + 3 } else { inner.len() }
+        } else if inner.byte(i) == '<' {
+            let end: Option<u64> = try inner.find_from(">", i)
+            i = match end {
+                .Some(stop) => stop + 1,
+                .None => inner.len(),
+            }
+        } else if inner.byte(i) == '&' {
+            let end: Option<u64> = try inner.find_from(";", i)
+            match end {
+                .Some(stop) => {
+                    out.push(decode_entity(inner[i + 1..stop]))
+                    i = stop + 1
+                }
+                .None => {
+                    out.push("&")
+                    i += 1
+                }
+            }
+        } else {
+            // Copy one scalar.
+            let next = i + 1
+            while next < inner.len() && !inner.is_char_boundary(next) {
+                next += 1
+            }
+            out.push(inner[i..next])
+            i = next
+        }
+    }
+    out
+}
+
+priv fn decode_entity(entity: str) -> str {
+    match entity {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        _ => {
+            if entity.starts_with("#x") || entity.starts_with("#X") {
+                let cp = parse_hex(entity[2..])
+                if cp > 0 && cp < 0x110000 {
+                    std.text.from_scalar(cp)
+                } else {
+                    "&${entity};"
+                }
+            } else if entity.starts_with("#") {
+                let cp = parse_dec(entity[1..])
+                if cp > 0 && cp < 0x110000 {
+                    std.text.from_scalar(cp.to_u32())
+                } else {
+                    "&${entity};"
+                }
+            } else {
+                "&${entity};"
+            }
+        }
+    }
+}
+
+// ── Re-pack ───────────────────────────────────────────
+
+/// What to do when re-pack's output `.pak` already
+/// exists. Never implied.
+@derive(Copy, Eq, Show)
+pub enum RepackChoice {
+    /// Rename the existing output to `<name>.pak.bak`
+    /// (refusing if that backup already exists), then
+    /// write the new pak in its place.
+    BackupExisting,
+    /// Overwrite the existing output in place.
+    ReplaceExisting,
+    /// Leave the existing output alone; write
+    /// `<stem>_repacked.pak` beside it (refusing if
+    /// that already exists).
+    Suffixed,
+}
+
+/// Where a re-pack would write, resolved before
+/// anything is extracted.
+@derive(Eq, Show)
+pub struct RepackPlan {
+    pub input: str,
+    /// `<stem>.pak` beside the input — or the input
+    /// itself when the input already is a `.pak`.
+    pub output: str,
+    /// `<stem>_repacked.pak` beside the input.
+    pub suffixed_output: str,
+    /// `<output>.bak`.
+    pub backup: str,
+    pub input_is_pak: bool,
+    /// The output already exists (or is the input): a
+    /// `RepackChoice` is required before writing.
+    pub needs_choice: bool,
+}
+
+/// Outcome of a successful re-pack.
+@derive(Eq, Show)
+pub struct RepackReport {
+    pub input: str,
+    pub output: str,
+    pub backup: Option<str>,
+    pub entries: u64,
+    pub input_bytes: u64,
+    pub output_bytes: u64,
+    /// Skipped entries and other non-fatal losses,
+    /// named individually.
+    pub warnings: Vec<str>,
+}
+
+/// Resolve a re-pack of `input` without writing
+/// anything. Format is sniffed by magic bytes.
+pub fn repack_plan(input: str) -> RepackPlan needs { std.sys.Fs } fails { ArchiveError } {
+    let meta = stat_opt(input) ?? fail ArchiveError.msg(
+        "Archive not found: ${input}",
+    )
+    if meta.kind == .Symlink {
+        fail ArchiveError.msg("Refusing to re-pack a symlink: ${input}")
+    }
+    if meta.kind != .File {
+        fail ArchiveError.msg("Not an archive file: ${input}")
+    }
+    let raw = read_archive_bytes(input)?
+    let head_len = if raw.len() < 512 { raw.len() } else { 512 }
+    let format = sniff_format(raw[..head_len])
+    if format is .None {
+        fail ArchiveError.msg(
+            "Unsupported or corrupt archive (not .pak/.zip/.7z/.rar/.tar/.tar.gz): ${file_name(input)}",
+        )
+    }
+    let name = file_name(input)
+    let input_is_pak = format is .Some(.Zip)
+        && modforge_parse.util.ends_with_ignore_case(name, ".pak")
+    let stem = archive_stem(input)
+    if stem.is_empty() || stem == "." || stem == ".." {
+        fail ArchiveError.msg("Cannot derive an output .pak name from \"${name}\"")
+    }
+    // Beside the input; a bare relative input stays
+    // bare (`x.zip` -> `x.pak`, not `./x.pak`).
+    let dir = parent_path(input)
+    let output = if input_is_pak {
+        input.clone()
+    } else {
+        modforge_parse.util.join_path(dir, "${stem}.pak")
+    }
+    if output != input && is_dir(output) {
+        fail ArchiveError.msg("Cannot write ${output}: a folder is in the way")
+    }
+    RepackPlan {
+        input: input.clone(),
+        suffixed_output: modforge_parse.util.join_path(dir, "${stem}_repacked.pak"),
+        backup: "${output}.bak",
+        needs_choice: input_is_pak || path_exists(output),
+        output,
+        input_is_pak,
+    }
+}
+
+/// Re-pack `input` into a `.pak` beside it with
+/// ModForge compression guidelines (streaming media
+/// stored uncompressed, sorted entries; `pkg/zip`'s
+/// deterministic writer — fixed timestamp, deflate
+/// for the rest). Inner paths and contents are
+/// preserved exactly; symlinks/non-regular entries
+/// are reported in `warnings`, never silently
+/// dropped. The original is only touched after the
+/// new pak is fully written and verified beside it.
+pub fn repack_archive(
+    input: str,
+    choice: Option<RepackChoice>,
+    rar: RarExtractor,
+) -> RepackReport needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    repack_archive_with_password(input, choice, rar, "")?
+}
+
+/// `repack_archive` with a password for
+/// AES-256-encrypted 7z archives; see
+/// `install_archive_with_password`. The output `.pak`
+/// is unencrypted, as with every re-pack.
+pub fn repack_archive_with_password(
+    input: str,
+    choice: Option<RepackChoice>,
+    rar: RarExtractor,
+    password: str,
+) -> RepackReport needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    let plan = repack_plan(input)?
+    if plan.needs_choice && choice is .None {
+        fail ArchiveError.msg(
+            "${plan.output} already exists; choose whether to back it up to ${plan.backup}, replace it, or write ${plan.suffixed_output} instead",
+        )
+    }
+    // Fail fast on a doomed choice, before extracting.
+    match choice {
+        .Some(.Suffixed) => {
+            if path_exists(plan.suffixed_output) {
+                fail ArchiveError.msg(
+                    "${plan.suffixed_output} already exists; refusing to overwrite it",
+                )
+            }
+        }
+        .Some(.BackupExisting) => {
+            if path_exists(plan.output) && path_exists(plan.backup) {
+                fail ArchiveError.msg(
+                    "Backup ${plan.backup} already exists; refusing to overwrite it",
+                )
+            }
+        }
+        _ => {}
+    }
+    let input_bytes = file_len(input)
+    let parent = parent_path(plan.output)
+    let dir = if parent.is_empty() { "." } else { parent }
+    // Staging beside the input: same filesystem as
+    // the output.
+    let staging = modforge_parse.util.join_path(dir, ".modforge-repack-${random_string(12)?}")
+    try { std.sys.Fs.make_dir_all(staging)? } catch { e => fail io_fail(e) }
+    let result: Result<RepackReport, ArchiveError> =
+        try repack_inner(plan, choice, rar, password, staging, dir, input_bytes)
+    modforge_parse.pak.delete_tree_quiet(staging)
+    match result {
+        .Ok(report) => report,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn repack_inner(
+    plan: RepackPlan,
+    choice: Option<RepackChoice>,
+    rar: RarExtractor,
+    password: str,
+    staging: str,
+    dir: str,
+    input_bytes: u64,
+) -> RepackReport needs { modforge_parse.util.Statvfs, std.sys.Fs, std.sys.Random, std.sys.Process } fails { ArchiveError } {
+    let warnings = extract_reporting(plan.input, staging, rar, password)?
+    let files: Vec<str> = []
+    modforge_parse.pak.collect_files(staging, mut files)
+    let entries: Vec<(str, str)> = []
+    let prefix = "${staging}/"
+    for file in files {
+        let rel = if file.starts_with(prefix) {
+            file[prefix.len()..].clone().replace("\\", "/")
+        } else {
+            file.replace("\\", "/")
+        }
+        entries.push((rel, file.clone()))
+    }
+    entries.sort_by { (a: (str, str), b: (str, str)) -> Ordering => a.0.cmp(b.0) }
+    if entries.is_empty() {
+        warnings.push("archive contained no files; wrote an empty .pak")
+    }
+    // Write + verify the new pak beside the output
+    // first; the existing output/input is touched
+    // only in the swap.
+    let temp = modforge_parse.util.join_path(dir, ".modforge-repack-out-${random_string(12)?}.pak")
+    let written: Result<u64, ArchiveError> = try {
+        modforge_parse.pak.write_pak_verbatim_files(temp, entries) catch {
+            e => fail pak_fail(e)
+        }
+        1
+    }
+    if written is .Err(e) {
+        remove_quiet(temp)
+        fail e
+    }
+    let swap: Result<(str, Option<str>), ArchiveError> =
+        try repack_swap(plan, choice, temp)
+    let done = match swap {
+        .Ok(pair) => pair,
+        .Err(e) => {
+            remove_quiet(temp)
+            fail e
+        }
+    }
+    RepackReport {
+        input: plan.input.clone(),
+        output_bytes: file_len(done.0),
+        output: done.0,
+        backup: done.1,
+        entries: entries.len(),
+        input_bytes,
+        warnings,
+    }
+}
+
+/// Move the verified temp pak into place per
+/// `choice`, re-checking existence at swap time.
+priv fn repack_swap(
+    plan: RepackPlan,
+    choice: Option<RepackChoice>,
+    temp: str,
+) -> (str, Option<str>) needs { std.sys.Fs, std.sys.Random } fails { ArchiveError } {
+    if choice is .Some(.BackupExisting) && path_exists(plan.output) {
+        if path_exists(plan.backup) {
+            fail ArchiveError.msg(
+                "Backup ${plan.backup} already exists; refusing to overwrite it",
+            )
+        }
+        try { std.sys.Fs.rename(plan.output, plan.backup)? } catch {
+            e => fail io_fail(e)
+        }
+        try { std.sys.Fs.rename(temp, plan.output)? } catch {
+            e => {
+                // Restore the original; the temp pak
+                // is removed by the caller.
+                rename_quiet(plan.backup, plan.output)
+                fail io_fail(e)
+            }
+        }
+        return (plan.output.clone(), .Some(plan.backup.clone()))
+    }
+    match choice {
+        .Some(.Suffixed) => {
+            if path_exists(plan.suffixed_output) {
+                fail ArchiveError.msg(
+                    "${plan.suffixed_output} already exists; refusing to overwrite it",
+                )
+            }
+            try { std.sys.Fs.rename(temp, plan.suffixed_output)? } catch {
+                e => fail io_fail(e)
+            }
+            (plan.suffixed_output.clone(), .None)
+        }
+        _ => {
+            if choice is .None && path_exists(plan.output) {
+                // Appeared since the plan: never
+                // overwrite a file the user was not
+                // asked about.
+                fail ArchiveError.msg(
+                    "${plan.output} already exists; choose whether to back it up, replace it, or write ${plan.suffixed_output} instead",
+                )
+            }
+            modforge_parse.util.replace_file(temp, plan.output) catch {
+                modforge_parse.util.FolderInWay { path } =>
+                    fail ArchiveError.msg(
+                        "cannot write ${path}: a folder is in the way",
+                    ),
+                std.sys.IoError { kind, path } =>
+                    fail io_fail(std.sys.IoError { kind, path }),
+                std.os.Errno { code } =>
+                    fail ArchiveError.msg("random source failed: ${code}"),
+            }
+            (plan.output.clone(), .None)
+        }
+    }
+}

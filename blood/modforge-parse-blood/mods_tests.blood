@@ -1,0 +1,80 @@
+/// Parity tests for the Blood port of `mods.rs`.
+/// The `parse_mod_order` cases mirror
+/// `crates/modforge-parse/src/mods/tests.rs` in ModForge.
+namespace modforge_parse.mods
+
+test "classify_mod_id shapes" {
+    assert classify_mod_id("fast_forward") == .Preferred
+    assert classify_mod_id("a") == .Preferred
+    assert classify_mod_id("zfast_forward_r3") == .Digits
+    assert classify_mod_id("mod2") == .Digits
+    assert classify_mod_id("") == .Invalid
+    assert classify_mod_id("2mod") == .Invalid
+    assert classify_mod_id("_mod") == .Invalid
+    assert classify_mod_id("Mod") == .Invalid
+    assert classify_mod_id("mod-name") == .Invalid
+    assert classify_mod_id("mod name") == .Invalid
+    assert mod_id_valid("zfast_forward_r3")
+    assert !mod_id_valid("2mod")
+}
+
+test "parse_mod_order comments whitelist and duplicates" {
+    let parsed = parse_mod_order(
+        "\u{feff}# load order\nmod_b\n\nFolder Name # inline comment\nmod_a#tight comment\nMOD_B\n;; disabled_mod\nmod_c ;; trailing\n",
+    )
+    assert parsed.entries == ["mod_b", "Folder Name", "mod_a", "mod_c"]
+    let saw_duplicate = false
+    let saw_semicolons = false
+    for w in parsed.warnings {
+        if w.contains("duplicate") && w.contains("MOD_B") {
+            saw_duplicate = true
+        }
+        if w.contains(";; comments") && w.contains("not verified") {
+            saw_semicolons = true
+        }
+    }
+    assert saw_duplicate
+    assert saw_semicolons
+    // No ;; anywhere: no unverified-syntax warning.
+    let plain = parse_mod_order("# only\nmod_a\n\nmod_b # note\n")
+    assert plain.entries == ["mod_a", "mod_b"]
+    assert plain.warnings.is_empty()
+    // Empty / comment-only files parse empty, not error.
+    assert parse_mod_order("") == ModOrder {}
+    assert parse_mod_order("# nothing\n;; also nothing\n").entries.is_empty()
+    // CRLF and a lone semicolon line (not a comment
+    // marker ModForge accepts) stay literal entries.
+    let crlf = parse_mod_order("mod_a\r\n;mod_b\r\n")
+    assert crlf.entries == ["mod_a", ";mod_b"]
+}
+
+test "enable_in_mod_order appends only when file exists" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/Mods")?
+        // No mod_order.txt: game loads alphabetically, no
+        // entry invented.
+        enable_in_mod_order("/Mods", "mod_a")?
+        let stat: Option<std.sys.Stat> =
+            try std.sys.Fs.lstat("/Mods/mod_order.txt")
+        assert stat.is_none()
+        // Existing file without trailing newline: id
+        // appended on its own line.
+        std.sys.Fs.write("/Mods/mod_order.txt", std.bytes.of_str("mod_b"))?
+        enable_in_mod_order("/Mods", "mod_a")?
+        assert std.sys.Fs.read_text("/Mods/mod_order.txt")?
+            == "mod_b\nmod_a\n"
+        // Already listed (trimmed line): untouched.
+        enable_in_mod_order("/Mods", "mod_a")?
+        assert std.sys.Fs.read_text("/Mods/mod_order.txt")?
+            == "mod_b\nmod_a\n"
+        // Empty file: just the id line.
+        std.sys.Fs.write("/Mods/mod_order.txt", std.bytes.of_str(""))?
+        enable_in_mod_order("/Mods", "mod_c")?
+        assert std.sys.Fs.read_text("/Mods/mod_order.txt")? == "mod_c\n"
+        // A commented mention is not a listing: appended.
+        std.sys.Fs.write("/Mods/mod_order.txt", std.bytes.of_str("# mod_d\n"))?
+        enable_in_mod_order("/Mods", "mod_d")?
+        assert std.sys.Fs.read_text("/Mods/mod_order.txt")?
+            == "# mod_d\nmod_d\n"
+    }
+}

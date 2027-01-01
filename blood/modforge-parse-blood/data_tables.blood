@@ -1,0 +1,248 @@
+/// Data tables carried over verbatim from the original
+/// implementation, ported from
+/// `crates/modforge-parse/src/data_tables.rs` in ModForge
+/// (Rust). Values, gaps and misspellings are intentional:
+/// they mirror the game's data.
+///
+/// The tables themselves live in the sibling files
+/// (languages, math_operations, buff_params, field_info,
+/// entries, value_enums), generated from the Rust rows by
+/// convert.py. This file holds the row types and the small
+/// amount of logic over them.
+///
+/// Blood notes: Rust hands out `&'static` rows; a Blood view
+/// of a const cannot escape its borrow, so lookups here
+/// return an owned clone of the row (values identical), and
+/// callers that only read can index the const tables
+/// directly. `MathOperation.symbol` is a `u8` byte where
+/// Rust has a `char`: every symbol is ASCII.
+namespace modforge_parse.data_tables
+
+@derive(Eq, Show)
+pub struct EnumValue {
+    pub name: str,
+    pub value: i64,
+}
+
+@derive(Eq)
+pub struct ValueEnum {
+    pub name: str,
+    pub values: Vec<EnumValue>,
+}
+
+@derive(Eq, Show)
+pub struct LanguageInfo {
+    pub constant: str,
+    /// English name, used in `<Name>_xml.pak` file names.
+    pub name: str,
+    pub display_name: str,
+    pub iso_code: str,
+    pub value: i64,
+}
+
+/// Buff math operation: the symbol used in `buff_params` strings.
+@derive(Copy, Eq, Show)
+pub enum BuffOp {
+    Add,
+    Sub,
+    Set,
+    Mul,
+    Percent,
+    Less,
+    Greater,
+    Not,
+}
+
+@derive(Eq, Show)
+pub struct MathOperation {
+    pub op: BuffOp,
+    pub constant: str,
+    /// ASCII symbol byte (`+`, `-`, `=`, `*`, `%`, `<`, `>`, `!`).
+    pub symbol: u8,
+    pub value: i64,
+    pub name: str,
+}
+
+pub const BUFF_OP_ALL: [BuffOp; 8] = [
+    .Add, .Sub, .Set, .Mul, .Percent, .Less, .Greater, .Not,
+]
+
+/// The `MATH_OPERATIONS` row for this operation. The table
+/// is in `BuffOp` declaration order (pinned by tests), so
+/// this is a direct index, as in Rust.
+pub fn BuffOp.info(op: BuffOp) -> MathOperation {
+    let index = match op {
+        .Add => 0,
+        .Sub => 1,
+        .Set => 2,
+        .Mul => 3,
+        .Percent => 4,
+        .Less => 5,
+        .Greater => 6,
+        .Not => 7,
+    }
+    MATH_OPERATIONS[index].clone()
+}
+
+pub fn BuffOp.as_char(op: BuffOp) -> u8 {
+    op.info().symbol
+}
+
+pub fn BuffOp.from_char(symbol: u8) -> Option<BuffOp> {
+    for op in BUFF_OP_ALL {
+        if op.as_char() == symbol {
+            return .Some(op)
+        }
+    }
+    .None
+}
+
+@derive(Eq, Show)
+pub struct BuffParamInfo {
+    pub constant: str,
+    pub key: str,
+    pub display_name: str,
+    pub description: str,
+}
+
+@derive(Show)
+pub struct FieldInfoEntry {
+    pub attribute: str,
+    pub label: str,
+    pub group: str,
+    /// `.None` = no help text.
+    pub help: Option<str>,
+    pub scale: f64,
+    /// `.None` = unitless.
+    pub unit: Option<str>,
+}
+
+/// One game table kind. In Rust, items hold a
+/// `&'static ItemEntry` pointer into `ENTRIES` instead of
+/// a clone; in Blood, lookups return a clone (see the
+/// module note) and identity is the `class` string.
+@derive(Eq, Show)
+pub struct ItemEntry {
+    pub class: str,
+    pub id_key: str,
+    pub file_name: str,
+    pub xml_obj_name: str,
+    pub parent_name: str,
+    /// `version` attribute of the parent table element in
+    /// the game data (ItemClasses is 8, Shops 5, most
+    /// tables 1).
+    pub table_version: str,
+    pub show_in_display: bool,
+    pub is_tree: bool,
+}
+
+/// Every registry row, in table order. Prefer indexing
+/// `ENTRIES` directly when only reading; this clones.
+pub fn ItemEntry.all() -> Vec<ItemEntry> {
+    let out: Vec<ItemEntry> = []
+    for entry in ENTRIES {
+        out.push(entry.clone())
+    }
+    out
+}
+
+/// First row with this `class`, if any. Classes are unique
+/// in the table (pinned by tests), so first = only.
+pub fn ItemEntry.by_class(class: str) -> Option<ItemEntry> {
+    for entry in ENTRIES {
+        if entry.class == class {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+/// First row with this XML object name, if any. Names are
+/// unique in the table (pinned by tests).
+pub fn ItemEntry.by_xml_obj_name(name: str) -> Option<ItemEntry> {
+    for entry in ENTRIES {
+        if entry.xml_obj_name == name {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+pub fn ItemEntry.display_name(entry: ItemEntry) -> str {
+    display_name(entry.class)
+}
+
+pub fn ItemEntry.version(entry: ItemEntry) -> str {
+    entry.table_version.clone()
+}
+
+/// Id attribute names: one, or several for composite-key
+/// join tables (`id_key` is `"a+b"` there).
+pub fn ItemEntry.id_keys(entry: ItemEntry) -> Vec<str> {
+    entry.id_key.split("+")
+}
+
+/// This row's identity: the id attribute value, or
+/// composite values joined with `+` for join tables.
+/// Rust takes the XML element and reads attributes off it;
+/// Blood takes the attribute lookup itself, so the data
+/// tables do not depend on the XML module.
+/// A missing attribute reads as `""`, as in Rust.
+pub fn ItemEntry.id_of(entry: ItemEntry, attr: str -> Option<str>) -> str {
+    let parts: Vec<str> = []
+    for key in entry.id_keys() {
+        parts.push(attr(key) ?? "")
+    }
+    std.text.join(parts, "+")
+}
+
+/// File-handler types keep their whole document (storm,
+/// weapon classes).
+pub fn ItemEntry.is_file_handler(entry: ItemEntry) -> bool {
+    entry.xml_obj_name == entry.parent_name
+}
+
+/// The STORM document kind (was `entry.class == "Storm"`
+/// magic string comparisons at every use site).
+pub fn ItemEntry.is_storm(entry: ItemEntry) -> bool {
+    entry.class == "Storm"
+}
+
+/// `MeleeWeaponClass` -> `Melee Weapon Class`,
+/// `NPCTool` -> `NPC Tool`: a space before an uppercase
+/// letter that follows a lowercase one, or that starts a
+/// new word after an acronym.
+pub fn display_name(class: str) -> str {
+    let chars: Vec<std.text.Char> = []
+    for c in class.chars() {
+        chars.push(c)
+    }
+    let out = std.text.Builder.new()
+    for i in 0..chars.len() {
+        let cur = chars[i]
+        if i > 0 {
+            let prev = chars[i - 1]
+            let next_lower = i + 1 < chars.len() && is_lower(chars[i + 1])
+            if (is_lower(prev) && is_upper(cur))
+                || (is_upper(prev) && is_upper(cur) && next_lower)
+            {
+                out.push_byte(' ')
+            }
+        }
+        out.push_char(cur)
+    }
+    out.finish()
+}
+
+/// Unicode lowercase test via case mapping: a lowercase
+/// letter maps to itself under `lower_char` and changes
+/// under `upper_char`. Exact for the ASCII class names in
+/// the table; titlecase digraphs (which Rust's
+/// `is_uppercase` counts as uppercase) read as neither.
+priv fn is_lower(c: std.text.Char) -> bool {
+    std.text.lower_char(c) == c && std.text.upper_char(c) != c
+}
+
+priv fn is_upper(c: std.text.Char) -> bool {
+    std.text.upper_char(c) == c && std.text.lower_char(c) != c
+}

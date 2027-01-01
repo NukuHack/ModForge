@@ -1,0 +1,50 @@
+/// Parity tests for the Blood port of `error.rs`.
+/// Cases mirror `crates/modforge-parse/src/error/tests.rs`;
+/// the Rust borrowed/owned `Cow` distinction has no
+/// Blood equivalent, so `msg` is pinned by display text.
+namespace modforge_parse.error
+
+test "msg displays its text" {
+    assert Error.msg("literal").display() == "literal"
+    assert Error.msg("owned ${1u64}").display() == "owned 1"
+    assert Error.msg("x").display() == "x"
+}
+
+test "typed kinds display english fallback" {
+    let e = Error.DiskSpace {
+        what: "export",
+        needed: 2048,
+        free: 512,
+        path: std.path.OsPath.from_str("/game/Mods"),
+    }
+    assert e is .DiskSpace { .. }
+    let text = e.display()
+    assert text.contains("Not enough disk space for export")
+    assert !text.contains("  ")
+    assert text
+        == "Not enough disk space for export: needs 2.0 KiB, only 512 B free on /game/Mods"
+    assert Error.UnsafePath { name: "../evil" }.display()
+        == "Blocked unsafe entry: ../evil"
+    assert Error.Parse { file: "item.xsd", detail: "malformed" }.display()
+        == "item.xsd: malformed"
+    assert Error.LimitExceeded { detail: "too many entries" }.display()
+        == "too many entries"
+    // Message-carrying zip/tex/image variants display
+    // verbatim.
+    assert Error.Zip { message: "bad zip" }.display() == "bad zip"
+    assert Error.Tex { message: "bad dds" }.display() == "bad dds"
+    assert Error.Image { message: "bad png" }.display() == "bad png"
+    let io = Error.Io {
+        error: std.sys.IoError { kind: .NotFound, path: "/game/Mods/x.pak" },
+    }
+    assert io.display().contains("/game/Mods/x.pak")
+}
+
+test "cancelled kind keeps exact text" {
+    let e = Error.Cancelled {
+        detail: "export cancelled during paks (1/9 phases done)",
+    }
+    assert e.is_cancelled()
+    assert e.display() == "export cancelled during paks (1/9 phases done)"
+    assert !Error.msg("export cancelled").is_cancelled()
+}

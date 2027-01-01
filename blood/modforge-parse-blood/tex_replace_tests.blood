@@ -1,0 +1,293 @@
+/// Parity tests for the Blood port of
+/// `tex/replace.rs`. The cases mirror
+/// `crates/modforge-parse/src/tex/replace/tests.rs` in
+/// ModForge; where Rust encoded a PNG input into a DDS
+/// set, this port feeds `plan_from_encoded` the same
+/// file list the encoder would have produced (the
+/// encode step is the blocked seam), and asserts the
+/// same writes/overwrites/removals/backup behaviour.
+namespace modforge_parse.tex.replace
+
+priv fn encoded_files(
+    suffixes: [str],
+    profile: modforge_parse.image.FormatProfile,
+    manual: bool,
+    label: str,
+) -> modforge_parse.tex.convert.EncodedImport {
+    let files: Vec<(str, Vec<u8>)> = []
+    for suffix in suffixes {
+        files.push((suffix.clone(), b"new".to_vec()))
+    }
+    modforge_parse.tex.convert.EncodedImport {
+        files,
+        width: 128,
+        height: 128,
+        profile,
+        profile_manual: manual,
+        target_label: label.clone(),
+        warnings: [],
+        alpha_source: .None,
+    }
+}
+
+priv fn write_old(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, b"old")?
+}
+
+test "plan names writes overwrites and stale then apply backs up" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-replace")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let dest = modforge_parse.tex.join_path(base, "rock_dif.dds")
+        // Existing larger split set + alpha companion.
+        for suffix in ["", ".1", ".2", ".a", ".1a"] {
+            write_old("${dest}${suffix}")?
+        }
+        let input = modforge_parse.tex.join_path(base, "new.png")
+        write_old(input)?
+        // 128px split: main + .1; opaque input has no
+        // alpha, so .2/.a/.1a are stale removals,
+        // main/.1 overwrites.
+        let plan = plan_from_encoded(
+            ReplaceRequest {
+                input,
+                dest_base: dest.clone(),
+                existing_split: true,
+                shape: .MatchExisting,
+                profile: .None,
+                separate_gloss: false,
+                backup_dir: modforge_parse.tex.join_path(
+                    base,
+                    "backup",
+                ),
+                extra_removals: [],
+            },
+            true,
+            encoded_files(["", ".1"], .Diffuse, false, "BC7"),
+        )?
+        assert plan.split
+        assert plan.profile == .Diffuse
+        assert !plan.profile_manual
+        let removal_names: Vec<str> = []
+        for path in plan.removals {
+            removal_names.push(
+                modforge_parse.tex.file_name_of(path) ?? "",
+            )
+        }
+        assert removal_names == [
+            "rock_dif.dds.1a",
+            "rock_dif.dds.2",
+            "rock_dif.dds.a",
+        ]
+        assert plan.overwrites.len() == 2
+        let described = plan.describe()
+        assert described.contains("rock_dif.dds.2")
+        assert described.contains("backed up")
+        // Nothing written before apply.
+        assert std.sys.Fs.read(dest)? == b"old".to_vec()
+
+        let outcome = apply_replace(plan)?
+        assert outcome.written.len() == 2
+        assert outcome.removed.len() == 3
+        assert !modforge_parse.tex.path_exists("${dest}.2")
+        assert !modforge_parse.tex.path_exists("${dest}.a")
+        let backup = outcome.backup_dir ?? ""
+        assert std.sys.Fs.read(
+            modforge_parse.tex.join_path(backup, "rock_dif.dds"),
+        )? == b"old".to_vec()
+        assert std.sys.Fs.read(
+            modforge_parse.tex.join_path(backup, "rock_dif.dds.2"),
+        )? == b"old".to_vec()
+        assert std.sys.Fs.read(dest)? == b"new".to_vec()
+    }
+}
+
+test "combined shape and manual profile and alpha" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-combined")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let dest = modforge_parse.tex.join_path(base, "thing.dds")
+        write_old(dest)?
+        write_old("${dest}.1")?
+        let input = modforge_parse.tex.join_path(base, "pic.png")
+        write_old(input)?
+        let plan = plan_from_encoded(
+            ReplaceRequest {
+                input,
+                dest_base: dest.clone(),
+                existing_split: true,
+                shape: .Combined,
+                profile: .Some(.Normal),
+                separate_gloss: false,
+                backup_dir: modforge_parse.tex.join_path(
+                    base,
+                    "backup",
+                ),
+                extra_removals: [],
+            },
+            false,
+            encoded_files(["", ".a"], .Normal, true, "BC5"),
+        )?
+        assert !plan.split
+        assert plan.profile_manual
+        assert plan.target_label == "BC5"
+        let names: Vec<str> = []
+        for i in 0..plan.writes.len() {
+            names.push(
+                modforge_parse.tex.file_name_of(plan.writes[i].0)
+                    ?? "",
+            )
+        }
+        assert names == ["thing.dds", "thing.dds.a"]
+        assert plan.removals == ["${dest}.1"]
+        let _outcome = apply_replace(plan)?
+        assert !modforge_parse.tex.path_exists("${dest}.1")
+        assert modforge_parse.tex.path_exists("${dest}.a")
+    }
+}
+
+test "fresh destination has no backup and case variant rewrites in place" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-fresh")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let input = modforge_parse.tex.join_path(base, "in.tga")
+        write_old(input)?
+        let dest = modforge_parse.tex.join_path(
+            base,
+            "fresh_dif.dds",
+        )
+        let plan = plan_from_encoded(
+            ReplaceRequest {
+                input: input.clone(),
+                dest_base: dest.clone(),
+                existing_split: false,
+                shape: .MatchExisting,
+                profile: .None,
+                separate_gloss: false,
+                backup_dir: modforge_parse.tex.join_path(
+                    base,
+                    "backup",
+                ),
+                extra_removals: [],
+            },
+            false,
+            encoded_files([""], .Diffuse, false, "BC7"),
+        )?
+        assert !plan.split
+        assert plan.overwrites.is_empty() && plan.removals.is_empty()
+        let outcome = apply_replace(plan)?
+        assert outcome.backup_dir == .None
+        assert modforge_parse.tex.path_exists(dest)
+
+        // Case-variant member is rewritten at its own path.
+        let dir2 = std.r#test.TempDir.with_prefix("tex-case")?
+        defer dir2.close_quiet()
+        let existing = modforge_parse.tex.join_path(
+            dir2.path(),
+            "Rock_DIF.DDS",
+        )
+        write_old(existing)?
+        let plan = plan_from_encoded(
+            ReplaceRequest {
+                input,
+                dest_base: modforge_parse.tex.join_path(
+                    dir2.path(),
+                    "rock_dif.dds",
+                ),
+                existing_split: false,
+                shape: .Combined,
+                profile: .None,
+                separate_gloss: false,
+                backup_dir: modforge_parse.tex.join_path(
+                    dir2.path(),
+                    "backup",
+                ),
+                extra_removals: [],
+            },
+            false,
+            encoded_files([""], .Diffuse, false, "BC7"),
+        )?
+        assert plan.writes[0].0 == existing
+        assert plan.overwrites == [existing]
+    }
+}
+
+test "shape resolution" {
+    assert SetShape.MatchExisting.is_split(true)
+    assert !SetShape.MatchExisting.is_split(false)
+    assert SetShape.Split.is_split(false)
+    assert !SetShape.Combined.is_split(true)
+    assert SetShape.default() == .MatchExisting
+}
+
+test "plan replace validates destination then plans bc7 encode" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tex-plan")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let input = modforge_parse.tex.join_path(base, "new.png")
+        // A real PNG so decode succeeds and planning
+        // reaches the BC7 encode.
+        let pixels: Vec<u8> = []
+        for _ in 0..32 * 32 {
+            pixels.push_bytes([200, 90, 40, 255])
+        }
+        std.sys.Fs.write(
+            input,
+            image.png_encode(image.Image {
+                w: 32,
+                h: 32,
+                pixels,
+            })?,
+        )?
+        let request = ReplaceRequest {
+            input: input.clone(),
+            dest_base: modforge_parse.tex.join_path(
+                base,
+                "rock_dif.dds.1",
+            ),
+            existing_split: false,
+            shape: .MatchExisting,
+            profile: .None,
+            separate_gloss: false,
+            backup_dir: modforge_parse.tex.join_path(base, "backup"),
+            extra_removals: [],
+        }
+        let result: Result<ReplacePlan, modforge_parse.tex.TexError> = try plan_replace(request)
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.display()
+                .contains("is not a main .dds file"),
+        }
+        request.dest_base = modforge_parse.tex.join_path(
+            base,
+            "rock_dif.dds",
+        )
+        let result: Result<ReplacePlan, modforge_parse.tex.TexError> = try plan_replace(request)
+        match result {
+            .Ok(plan) => {
+                assert plan.width == 32 && plan.height == 32
+                assert plan.target_label == "BC7"
+                assert plan.writes.len() == 1
+                assert plan.writes[0].0
+                    == modforge_parse.tex.join_path(
+                        base,
+                        "rock_dif.dds",
+                    )
+                let dds = plan.writes[0].1
+                assert dds[..4].eq(b"DDS ")
+                assert dds[128] == 99 && dds[129] == 0
+                let back =
+                    modforge_parse.tex.codec.decode_dds(dds)?
+                assert back.width == 32 && back.height == 32
+                assert back.pixels[0] >= 196
+                    && back.pixels[0] <= 204
+                assert back.pixels[3] == 255
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
