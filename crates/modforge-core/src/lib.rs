@@ -46,6 +46,7 @@ pub mod recovery;
 pub mod relations;
 pub mod row_anchor;
 pub mod services;
+pub mod single_raw;
 pub mod steam;
 pub mod texture_refs;
 pub mod update;

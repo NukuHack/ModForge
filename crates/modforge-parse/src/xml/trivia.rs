@@ -301,6 +301,14 @@ impl TriviaNode {
     pub fn is_whitespace_text(&self) -> bool {
         matches!(self, TriviaNode::Text(raw) if raw.trim().is_empty())
     }
+    /// This node's exact raw spelling (element: its whole
+    /// subtree, verbatim).
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::with_capacity(self.rendered_len());
+        self.render_into(&mut out);
+        out
+    }
     fn render_into(&self, out: &mut String) {
         match self {
             TriviaNode::Declaration(raw)
@@ -644,6 +652,42 @@ impl TriviaElement {
         Ok(())
     }
 
+    /// This element's exact raw spelling, subtree included.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::with_capacity(self.rendered_len());
+        self.render_into(&mut out);
+        out
+    }
+    /// The open tag alone, verbatim (`<database …>`); a
+    /// self-closing element renders its whole spelling
+    /// (`<tag … />`), since it has no separate open tag.
+    /// The scoped single-row view shows ancestor open tags
+    /// as header context without their other children.
+    #[must_use]
+    pub fn open_tag(&self) -> String {
+        if self.children.is_empty() && self.close_tail.is_none() {
+            return self.render();
+        }
+        let mut out = String::new();
+        out.push('<');
+        out.push_str(&self.tag);
+        for attr in &self.attrs {
+            attr.render_into(&mut out);
+        }
+        out.push_str(&self.open_tail);
+        out.push('>');
+        out
+    }
+    /// The close tag alone, verbatim (`</database >`);
+    /// empty for a self-closing element.
+    #[must_use]
+    pub fn close_tag(&self) -> String {
+        match &self.close_tail {
+            Some(tail) => format!("</{}{tail}>", self.tag),
+            None => String::new(),
+        }
+    }
     fn render_into(&self, out: &mut String) {
         out.push('<');
         out.push_str(&self.tag);
