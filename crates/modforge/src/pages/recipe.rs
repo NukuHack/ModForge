@@ -317,16 +317,37 @@ impl App {
             });
 
         // ── Ingredients / products ──
-        section_label(ui, self.t("ui_recipe_ingredients"));
-        recipe_item_rows(ui, &mut self.recipe.ingredients, &label_amount, 1..=999);
-        if ui.button(self.t("ui_recipe_add_ingredient")).clicked() {
-            self.recipe.ingredients.push((String::new(), 1));
-        }
-        section_label(ui, self.t("ui_recipe_products"));
-        recipe_item_rows(ui, &mut self.recipe.products, &label_threshold, 0..=100);
-        if ui.button(self.t("ui_recipe_add_product")).clicked() {
-            self.recipe.products.push((String::new(), 0));
-        }
+        // Each section collapses on its own (distinct
+        // id_salt, open by default): folding ingredients
+        // away never hides the products, or vice versa.
+        let ingredients_title = format!(
+            "{} ({})",
+            self.t("ui_recipe_ingredients"),
+            self.recipe.ingredients.len()
+        );
+        egui::CollapsingHeader::new(ingredients_title)
+            .id_salt("recipe_ingredients_section")
+            .default_open(true)
+            .show(ui, |ui| {
+                recipe_item_rows(ui, &mut self.recipe.ingredients, &label_amount, 1..=999);
+                if ui.button(self.t("ui_recipe_add_ingredient")).clicked() {
+                    self.recipe.ingredients.push((String::new(), 1));
+                }
+            });
+        let products_title = format!(
+            "{} ({})",
+            self.t("ui_recipe_products"),
+            self.recipe.products.len()
+        );
+        egui::CollapsingHeader::new(products_title)
+            .id_salt("recipe_products_section")
+            .default_open(true)
+            .show(ui, |ui| {
+                recipe_item_rows(ui, &mut self.recipe.products, &label_threshold, 0..=100);
+                if ui.button(self.t("ui_recipe_add_product")).clicked() {
+                    self.recipe.products.push((String::new(), 0));
+                }
+            });
 
         // ── Item picker (loaded pool only) ──
         section_label(ui, self.t("ui_recipe_picker"));
