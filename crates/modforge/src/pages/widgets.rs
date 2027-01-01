@@ -366,6 +366,20 @@ pub fn detail_column_ui<R>(
     })
 }
 
+/// Selectable/copyable text (detail-heading paths/names):
+/// a real egui label with text selection on, wrapping
+/// inside its column. The painted `truncated_label`
+/// cannot be selected, and a truncated galley would copy
+/// only the visible part — paths need the whole string.
+pub fn selectable_text_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) -> egui::Response {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(size).color(color)).selectable(true))
+}
+
 /// One line of text in exactly `width` px, truncated
 /// with an ellipsis by pixel width (full text on hover
 /// at the call site). For row extras and detail headers

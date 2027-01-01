@@ -942,7 +942,11 @@ Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
 filters by path, the type field by extension or kind label (`xml`, `dds`, `Lua`, `Binary table`, `Texture/Image` — the exact kind spellings the detail pane shows, case-insensitive;
-comma-separated alternatives like `lua,ent` match any).
+comma-separated alternatives like `lua,ent` match any). The detail
+heading path and the metadata line under it are selectable text
+(drag to select, Ctrl+C copies the whole path — long paths wrap in
+the detail column), same as the other kinds' detail headings, on
+Files and Textures alike.
 Selecting a file shows metadata plus a typed preview (DDS image,
 audio player, XML/material/ADB summary, Lua note) with
 **Open in … editor** where a typed kind owns the file; the

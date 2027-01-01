@@ -55,9 +55,9 @@ pub use widgets::{
     list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
     muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
-    removable_list, search_field, section_label, stepped_pos, text_buffer_ui, truncate_ellipsis,
-    truncated_label, undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line,
-    wide_text, ListKey, PathPick, TextBuffer, CFG_RED, LOAD_NOTE,
+    removable_list, search_field, section_label, selectable_text_label, stepped_pos,
+    text_buffer_ui, truncate_ellipsis, truncated_label, undo_redo_buttons, vscroll, vscroll_min,
+    vscroll_rows, warning_line, wide_text, ListKey, PathPick, TextBuffer, CFG_RED, LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,

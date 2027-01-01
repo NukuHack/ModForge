@@ -1,8 +1,8 @@
 //! Tests for `widgets` (split out of `widgets.rs` for readability).
 
 use super::{
-    cfg_format_number, cfg_line_matches, cfg_numeric_step, kind_count, stepped_pos,
-    truncate_ellipsis,
+    cfg_format_number, cfg_line_matches, cfg_numeric_step, kind_count, selectable_text_label,
+    stepped_pos, truncate_ellipsis,
 };
 use modforge_core::cfg::{CfgLine, CfgLineAnalysis, DuplicateState};
 
@@ -91,4 +91,32 @@ fn cfg_format_number_trims() {
     assert_eq!(cfg_format_number(-2.5), "-2.5");
     assert_eq!(cfg_format_number(0.1 + 0.2), "0.3");
     assert_eq!(cfg_format_number(1.0 / 3.0), "0.333333");
+}
+
+#[test]
+fn selectable_text_label_senses_drag_for_selection() {
+    // Files/Textures detail paths: the label must take
+    // drag input (text selection), unlike the painted
+    // truncated label it replaced (hover only).
+    let sense = std::rc::Rc::new(std::cell::Cell::new(egui::Sense::hover()));
+    let captured = std::rc::Rc::clone(&sense);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .build_ui(move |ui| {
+            captured.set(
+                selectable_text_label(
+                    ui,
+                    "Data.pak:Libs/Tables/perk.xml",
+                    14.0,
+                    egui::Color32::WHITE,
+                )
+                .sense,
+            );
+        });
+    harness.run_steps(1);
+    assert!(
+        sense.get().senses_drag(),
+        "selectable label senses drag: {:?}",
+        sense.get()
+    );
 }

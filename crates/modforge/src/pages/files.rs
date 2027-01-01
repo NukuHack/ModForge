@@ -10,10 +10,10 @@
 use super::{
     attr_rows, combo_value, detail_column_ui, form_text_toggle, kind_count, kind_status_line,
     list_column_ui, list_selectable, list_width, loading_placeholder, mod_folder, muted_label,
-    muted_small, pick_folder, related_row, search_field, text_buffer_ui, truncated_label,
-    vscroll_rows, warning_line, App, BrowserKind, FileDetail, FilePreview, FilesTarget,
-    ItemTextureRef, JobMsg, MaterialTextureRef, PageSource, PathBuf, PendingFileWrite, TextBuffer,
-    TextureRefsCache, TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
+    muted_small, pick_folder, related_row, search_field, selectable_text_label, text_buffer_ui,
+    truncated_label, vscroll_rows, warning_line, App, BrowserKind, FileDetail, FilePreview,
+    FilesTarget, ItemTextureRef, JobMsg, MaterialTextureRef, PageSource, PathBuf, PendingFileWrite,
+    TextBuffer, TextureRefsCache, TextureRefsKey, ACCENT, LOAD_NOTE, MUTED, WARNING,
 };
 use modforge_core::files::{
     clone_set, collect_file_index, read_indexed, read_indexed_prefix, same_texture_set,
@@ -1253,15 +1253,15 @@ impl App {
         textures: bool,
         entry: &IndexedFile,
     ) {
+        // Selectable/copyable path + meta, like the other
+        // kinds' detail headings (Materials/ADB/Audio use
+        // plain labels): the painted truncated label this
+        // replaced could not be selected at all, and a
+        // truncated galley would copy only the visible part.
+        // Long paths wrap inside the detail column instead;
+        // the list and search never move.
         let location = entry.location();
-        truncated_label(
-            ui,
-            &location,
-            ui.available_width(),
-            egui::FontId::proportional(14.0),
-            ACCENT,
-        )
-        .on_hover_text(location);
+        selectable_text_label(ui, &location, 14.0, ACCENT);
         let meta = format!(
             "{} · {} · {}{}",
             entry.kind().label(),
@@ -1273,14 +1273,7 @@ impl App {
                 " · inside a pak"
             }
         );
-        truncated_label(
-            ui,
-            &meta,
-            ui.available_width(),
-            egui::FontId::proportional(12.0),
-            MUTED,
-        )
-        .on_hover_text(meta);
+        selectable_text_label(ui, &meta, 12.0, MUTED);
         if let Some(detail) = &self.files_state(target).detail {
             warning_line(ui, "Novel shapes", &detail.novel);
             if let Some(xml) = &detail.xml {
