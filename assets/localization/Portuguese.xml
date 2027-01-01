@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I ingrediente, +P produto; só itens carregados</Cell>
+		<Cell>Apenas itens carregados; + adiciona a esta seção</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

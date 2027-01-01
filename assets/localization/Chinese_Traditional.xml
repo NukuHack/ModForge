@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell> +I 材料，+P 產物；僅已載入物品</Cell>
+		<Cell>僅已載入物品；+ 新增到此部分</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

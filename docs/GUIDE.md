@@ -1851,7 +1851,8 @@ vanilla template picker (from the loaded base-game items — opening the
 page loads nothing; without them, manual item ids still work and the
 minimal shape is generated with its warning), name/description/tab/
 workpiece/skill/icon, ingredient and product rows (each section
-collapses on its own) with a picker over the loaded items, live
+collapses on its own, each with its own picker search and ✕ clear
+button) over the loaded items, live
 validation list and plan preview, and **Build into mod**. Building edits the target mod in memory (a metadata-only target
 full-loads at that deliberate click); export writes the bundle like any
 other edit.

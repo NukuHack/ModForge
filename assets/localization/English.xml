@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I ingredient, +P product; loaded items only</Cell>
+		<Cell>Loaded items only; + adds to this section</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

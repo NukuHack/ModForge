@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I Zutat, +P Produkt; nur geladene Items</Cell>
+		<Cell>Nur geladene Items; + fügt zu diesem Abschnitt hinzu</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

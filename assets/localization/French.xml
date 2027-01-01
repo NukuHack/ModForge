@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I ingrédient, +P produit ; objets chargés</Cell>
+		<Cell>Objets chargés uniquement ; + ajoute à cette section</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

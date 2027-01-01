@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I інгредієнт, +P продукт; лише завантажені</Cell>
+		<Cell>Лише завантажені предмети; + додає до цього розділу</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

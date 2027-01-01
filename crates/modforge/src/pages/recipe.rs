@@ -8,8 +8,8 @@
 //! in memory (export writes it, like every other edit).
 
 use super::{
-    combo_value, muted_label, muted_small, page_header, section_label, App, DANGER, SUCCESS,
-    WARNING,
+    combo_value, muted_label, muted_small, page_header, search_field, section_label, App, DANGER,
+    SUCCESS, WARNING,
 };
 use modforge_core::blacksmith_recipe::{
     apply_plan, plan_recipe, spec_from_template, template_choices, template_from_pool, Ingredient,
@@ -42,11 +42,17 @@ pub struct RecipeState {
     pub localization_all: bool,
     pub ingredients: Vec<(String, u32)>,
     pub products: Vec<(String, u32)>,
-    pub picker_search: String,
+    /// Per-section picker searches: ingredients and
+    /// products search independently, each with its own
+    /// ✕ clear button (`search_field`).
+    pub ingredient_search: String,
+    pub product_search: String,
     /// Cached template choices, keyed by items generation.
     template_cache: Option<(u64, Vec<TemplateChoice>)>,
-    /// Cached picker results, keyed by (generation, search).
-    picker_cache: Option<(u64, String, Vec<PickerRow>)>,
+    /// Cached picker results per section, keyed by
+    /// (generation, search).
+    ingredient_picker_cache: Option<(u64, String, Vec<PickerRow>)>,
+    product_picker_cache: Option<(u64, String, Vec<PickerRow>)>,
     /// Cached dry-run plan, keyed by form fingerprint.
     plan_cache: Option<(String, RecipePlan)>,
     pub status: Option<String>,
@@ -131,6 +137,8 @@ impl App {
         let label_min_skill = self.t("ui_recipe_min_skill");
         let label_icon = self.t("ui_recipe_icon");
         let label_picker_search = self.t("ui_recipe_picker_search");
+        let label_picker = self.t("ui_recipe_picker");
+        let label_picker_note = self.t("ui_recipe_picker_note");
         if self.recipe.target_mod.is_none() {
             self.recipe.target_mod = self.edit_mod;
         }
@@ -320,6 +328,13 @@ impl App {
         // Each section collapses on its own (distinct
         // id_salt, open by default): folding ingredients
         // away never hides the products, or vice versa.
+        // Each also carries its own picker search (✕ clear
+        // at the end of the field, via `search_field`), so
+        // an ingredient search never disturbs the product
+        // one. Picker rows are computed before the section
+        // closures borrow the form mutably.
+        let ingredient_picker_rows = self.recipe_picker_rows(PickerKind::Ingredient);
+        let product_picker_rows = self.recipe_picker_rows(PickerKind::Product);
         let ingredients_title = format!(
             "{} ({})",
             self.t("ui_recipe_ingredients"),
@@ -332,6 +347,19 @@ impl App {
                 recipe_item_rows(ui, &mut self.recipe.ingredients, &label_amount, 1..=999);
                 if ui.button(self.t("ui_recipe_add_ingredient")).clicked() {
                     self.recipe.ingredients.push((String::new(), 1));
+                }
+                let mut add: Option<String> = None;
+                recipe_picker_ui(
+                    ui,
+                    &label_picker,
+                    &label_picker_search,
+                    &label_picker_note,
+                    &mut self.recipe.ingredient_search,
+                    &ingredient_picker_rows,
+                    &mut add,
+                );
+                if let Some(id) = add {
+                    self.recipe.ingredients.push((id, 1));
                 }
             });
         let products_title = format!(
@@ -347,40 +375,20 @@ impl App {
                 if ui.button(self.t("ui_recipe_add_product")).clicked() {
                     self.recipe.products.push((String::new(), 0));
                 }
-            });
-
-        // ── Item picker (loaded pool only) ──
-        section_label(ui, self.t("ui_recipe_picker"));
-        ui.horizontal(|ui| {
-            ui.label(&label_picker_search);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.recipe.picker_search)
-                    .hint_text(&label_picker_search)
-                    .desired_width(280.0),
-            );
-            muted_small(ui, self.t("ui_recipe_picker_note"));
-        });
-        let picker_rows = self.recipe_picker_rows();
-        let mut add_ingredient: Option<String> = None;
-        let mut add_product: Option<String> = None;
-        for (id, label, class) in &picker_rows {
-            ui.horizontal(|ui| {
-                if ui.small_button("+I").clicked() {
-                    add_ingredient = Some(id.clone());
+                let mut add: Option<String> = None;
+                recipe_picker_ui(
+                    ui,
+                    &label_picker,
+                    &label_picker_search,
+                    &label_picker_note,
+                    &mut self.recipe.product_search,
+                    &product_picker_rows,
+                    &mut add,
+                );
+                if let Some(id) = add {
+                    self.recipe.products.push((id, 0));
                 }
-                if ui.small_button("+P").clicked() {
-                    add_product = Some(id.clone());
-                }
-                ui.label(format!("{label}  ({class})"));
-                muted_small(ui, id.clone());
             });
-        }
-        if let Some(id) = add_ingredient {
-            self.recipe.ingredients.push((id, 1));
-        }
-        if let Some(id) = add_product {
-            self.recipe.products.push((id, 0));
-        }
 
         // ── Live validation + plan preview ──
         section_label(ui, self.t("ui_recipe_plan"));
@@ -432,13 +440,22 @@ impl App {
     /// Picker rows for the current search, cached: scanning
     /// the base-game pool per frame would tax every frame
     /// for a list that only changes with the search text.
-    fn recipe_picker_rows(&mut self) -> Vec<PickerRow> {
-        let search = self.recipe.picker_search.trim().to_lowercase();
+    fn recipe_picker_rows(&mut self, kind: PickerKind) -> Vec<PickerRow> {
+        let search = match kind {
+            PickerKind::Ingredient => &self.recipe.ingredient_search,
+            PickerKind::Product => &self.recipe.product_search,
+        }
+        .trim()
+        .to_lowercase();
         if search.is_empty() || !self.forge().game_data_loaded {
             return Vec::new();
         }
         let generation = self.items_generation;
-        if let Some((cached_generation, cached_search, rows)) = &self.recipe.picker_cache
+        let cache = match kind {
+            PickerKind::Ingredient => &self.recipe.ingredient_picker_cache,
+            PickerKind::Product => &self.recipe.product_picker_cache,
+        };
+        if let Some((cached_generation, cached_search, rows)) = cache
             && *cached_generation == generation
             && *cached_search == search
         {
@@ -463,7 +480,14 @@ impl App {
             })
             .collect();
         rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        self.recipe.picker_cache = Some((generation, search, rows.clone()));
+        match kind {
+            PickerKind::Ingredient => {
+                self.recipe.ingredient_picker_cache = Some((generation, search, rows.clone()));
+            }
+            PickerKind::Product => {
+                self.recipe.product_picker_cache = Some((generation, search, rows.clone()));
+            }
+        }
         rows
     }
 
@@ -552,6 +576,42 @@ impl App {
             Some(Err(e)) => self.warn(e.to_string()),
             None => self.warn_key("ui_recipe_no_mod", &[]),
         }
+    }
+}
+
+/// Which section a picker search belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerKind {
+    Ingredient,
+    Product,
+}
+
+/// One section's picker: search field with ✕ clear at its
+/// end (`search_field`, the shared widget), then the
+/// cached results with a + add button per row. Uniform
+/// row height; results only change with the search text.
+fn recipe_picker_ui(
+    ui: &mut egui::Ui,
+    label_picker: &str,
+    label_search: &str,
+    label_note: &str,
+    search: &mut String,
+    rows: &[PickerRow],
+    add: &mut Option<String>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label_picker);
+        search_field(ui, search, label_search, 280.0, None);
+        muted_small(ui, label_note.to_owned());
+    });
+    for (id, label, class) in rows {
+        ui.horizontal(|ui| {
+            if ui.small_button("+").clicked() {
+                *add = Some(id.clone());
+            }
+            ui.label(format!("{label}  ({class})"));
+            muted_small(ui, id.clone());
+        });
     }
 }
 

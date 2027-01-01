@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I 재료, +P 결과물; 로드된 아이템만</Cell>
+		<Cell>로드된 아이템만; +는 이 섹션에 추가</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

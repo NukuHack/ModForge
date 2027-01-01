@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I hozzávaló, +P termék; csak betöltött tárgyak</Cell>
+		<Cell>Csak betöltött tárgyak; a + ehhez a szakaszhoz adja</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

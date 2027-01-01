@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I malzeme, +P ürün; yalnızca yüklenenler</Cell>
+		<Cell>Yalnızca yüklü öğeler; + bu bölüme ekler</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>

@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>+I ингредиент, +P продукт; только загруженные</Cell>
+		<Cell>Только загруженные предметы; + добавляет в этот раздел</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
