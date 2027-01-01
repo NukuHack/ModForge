@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Predmety základnej hry nie sú načítané — bez šablón/výberu, ručné ID funguje (načítajte v Nastaveniach)</Cell>
+		<Cell>Položky základnej hry nie sú načítané — žiadne vanilla šablóny/výber; načítané mody a ručné ID fungujú</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Len načítané položky; + pridá do tejto sekcie</Cell>
+		<Cell>Len načítané položky, zdroj pri každom riadku; + pridá do tejto sekcie</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané<
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Raw jedného riadku nie je dostupný: nie je nastavený priečinok hry (Nastavenia).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Šablóny a výber používajú vanilla + načítané mody; otvorenie stránky nič nenačítava</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Načítať zdroj</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Zdroj vybranej šablóny nie je načítaný — načítajte ho nižšie, alebo vyberte inú šablónu</Cell>
 	</Row>
 </Table>

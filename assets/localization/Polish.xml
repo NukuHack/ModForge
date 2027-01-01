@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Przedmioty gry nie wczytane — brak szablonów/wybieraka, ręczne ID działa (wczytaj w Ustawieniach)</Cell>
+		<Cell>Przedmioty gry podstawowej nie wczytane — brak szablonów/wyboru vanilla; wczytane mody i ręczne ID działają</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Tylko wczytane przedmioty; + dodaje do tej sekcji</Cell>
+		<Cell>Tylko wczytane przedmioty, źródło przy każdym wierszu; + dodaje do tej sekcji</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Raw jednego wiersza niedostępny: nie skonfigurowano folderu gry (Ustawienia).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Szablony i wybór używają vanilla + wczytanych modów; otwarcie strony nic nie wczytuje</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Wczytaj źródło</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Źródło wybranego szablonu nie jest wczytane — wczytaj je poniżej albo wybierz inny szablon</Cell>
 	</Row>
 </Table>

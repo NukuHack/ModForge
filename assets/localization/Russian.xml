@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Предметы базовой игры не загружены — нет шаблонов/выбора, ручные id работают (загрузите в Настройках)</Cell>
+		<Cell>Предметы базовой игры не загружены — нет ванильных шаблонов/выбора; загруженные моды и ручные ID работают</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Только загруженные предметы; + добавляет в этот раздел</Cell>
+		<Cell>Только загруженные предметы, источник в каждой строке; + добавляет в этот раздел</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Raw одной строки недоступен: папка игры не настроена (Настройки).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Ванилла</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Шаблоны и выбор используют ваниллу + загруженные моды; открытие страницы ничего не загружает</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Загрузить источник</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Источник выбранного шаблона не загружен — загрузите его ниже или выберите другой шаблон</Cell>
 	</Row>
 </Table>

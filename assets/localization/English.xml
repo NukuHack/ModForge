@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Base-game items not loaded — no templates/picker, manual ids still work (load in Settings)</Cell>
+		<Cell>Base-game items not loaded — no vanilla templates/picker; loaded mods and manual ids still work</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Loaded items only; + adds to this section</Cell>
+		<Cell>Loaded items only, source shown per row; + adds to this section</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Single-row raw unavailable: no game directory configured (Settings).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Templates and picker use vanilla + already-loaded mods; opening this page loads nothing</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Load source</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Selected template source is not loaded — load it below or pick another template</Cell>
 	</Row>
 </Table>

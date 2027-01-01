@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Предмети базової гри не завантажено — немає шаблонів/вибору, ручні id працюють (завантажте в Налаштуваннях)</Cell>
+		<Cell>Предмети базової гри не завантажено — немає ванільних шаблонів/вибору; завантажені моди й ручні ID працюють</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Лише завантажені предмети; + додає до цього розділу</Cell>
+		<Cell>Лише завантажені предмети, джерело в кожному рядку; + додає до цього розділу</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — скасувати / повтор�
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Raw одного рядка недоступний: папку гри не налаштовано (Налаштування).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Ванілла</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Шаблони й вибір використовують ваніллу + завантажені моди; відкриття сторінки нічого не завантажує</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Завантажити джерело</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Джерело вибраного шаблона не завантажено — завантажте його нижче або виберіть інший шаблон</Cell>
 	</Row>
 </Table>

@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Alapjáték tárgyai nincsenek betöltve — nincs sablon/választó, kézi ID működik (Beállításokban töltsd be)</Cell>
+		<Cell>Az alapjáték tárgyai nincsenek betöltve — nincs vanilla sablon/választó; betöltött modok és kézi ID-k működnek</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Csak betöltött tárgyak; a + ehhez a szakaszhoz adja</Cell>
+		<Cell>Csak betöltött tárgyak, soronként forrással; a + ehhez a szakaszhoz adja</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Az egy soros nyers nézet nem elérhető: nincs beállítva játékkönyvtár (Beállítások).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>A sablonok és a választó a vanilla + betöltött modokat használják; az oldal megnyitása nem tölt be semmit</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Forrás betöltése</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>A választott sablon forrása nincs betöltve — töltsd be lent, vagy válassz másik sablont</Cell>
 	</Row>
 </Table>

@@ -1,11 +1,14 @@
 //! Blacksmith recipe-builder wizard page: guided form over
 //! core `blacksmith_recipe` — template picker (loaded
-//! vanilla recipes, cloned shape-for-shape), fields,
-//! ingredient/product rows with a picker over the loaded
-//! item pool (nothing autoloads; manual id entry always
-//! works), live validation + dry-run plan preview, and a
-//! Build button applying the bundle into the target mod
-//! in memory (export writes it, like every other edit).
+//! vanilla or mod recipes, cloned shape-for-shape), fields,
+//! ingredient/product rows with per-section pickers over
+//! the loaded item pools (vanilla + already-loaded mods,
+//! source labelled per entry; nothing autoloads — an
+//! unloaded source loads only from the explicit load row,
+//! through the load queue; manual id entry always works),
+//! live validation + dry-run plan preview, and a Build
+//! button applying the bundle into the target mod in
+//! memory (export writes it, like every other edit).
 
 use super::{
     combo_value, muted_label, muted_small, page_header, search_field, section_label, App, DANGER,
@@ -18,8 +21,35 @@ use modforge_core::blacksmith_recipe::{
 };
 use std::num::NonZeroU32;
 
-/// One picker result: (item id, label, class).
-type PickerRow = (String, String, String);
+/// One picker result: (item id, label, class, source
+/// label). The source is shown per entry: the same item
+/// id can exist in vanilla and in a loaded mod, and which
+/// pool a row came from is the user's to see.
+type PickerRow = (String, String, String, String);
+
+/// Where a template/picker entry comes from: the loaded
+/// base game, or one already-loaded mod (by id — indices
+/// move under a rescan, ids do not).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecipeSource {
+    Vanilla,
+    Mod(String),
+}
+
+impl RecipeSource {
+    /// Display label: the localised vanilla name, or
+    /// `Title (modid)` for a mod (bare id when the mod is
+    /// no longer in the list).
+    fn label(&self, vanilla_label: &str, mods: &[modforge_core::model::ModData]) -> String {
+        match self {
+            RecipeSource::Vanilla => vanilla_label.to_owned(),
+            RecipeSource::Mod(id) => mods
+                .iter()
+                .find(|m| &m.id == id)
+                .map_or_else(|| id.clone(), |m| format!("{} ({})", m.title(), m.id)),
+        }
+    }
+}
 
 /// Wizard form state. Ids stay strings while typing (the
 /// plan validates); generated document/perk GUIDs are
@@ -28,7 +58,12 @@ type PickerRow = (String, String, String);
 #[derive(Default)]
 pub struct RecipeState {
     pub target_mod: Option<usize>,
-    pub template_id: Option<String>,
+    /// Picked template: (source, recipe id). The source
+    /// matters — two loaded pools can hold the same
+    /// recipe id with different row shapes.
+    pub template: Option<(RecipeSource, String)>,
+    /// Source picked in the explicit load row.
+    pub load_source: Option<RecipeSource>,
     pub name: String,
     pub description: String,
     pub recipe_id: String,
@@ -47,8 +82,9 @@ pub struct RecipeState {
     /// ✕ clear button (`search_field`).
     pub ingredient_search: String,
     pub product_search: String,
-    /// Cached template choices, keyed by items generation.
-    template_cache: Option<(u64, Vec<TemplateChoice>)>,
+    /// Cached template choices per loaded source, keyed
+    /// by items generation.
+    template_cache: Option<(u64, Vec<(RecipeSource, TemplateChoice)>)>,
     /// Cached picker results per section, keyed by
     /// (generation, search).
     ingredient_picker_cache: Option<(u64, String, Vec<PickerRow>)>,
@@ -89,7 +125,7 @@ impl RecipeState {
                 .collect(),
             document_id: self.document_id.clone(),
             perk_id: self.perk_id.clone(),
-            template_recipe_id: self.template_id.clone(),
+            template_recipe_id: self.template.as_ref().map(|(_, id)| id.clone()),
             localization_scope: if self.localization_all {
                 LocalizationScope::All
             } else {
@@ -139,6 +175,10 @@ impl App {
         let label_picker_search = self.t("ui_recipe_picker_search");
         let label_picker = self.t("ui_recipe_picker");
         let label_picker_note = self.t("ui_recipe_picker_note");
+        let label_vanilla = self.t("ui_recipe_vanilla");
+        let label_sources_note = self.t("ui_recipe_sources_note");
+        let label_load_source = self.t("ui_recipe_load_source");
+        let label_load_now = self.t("ui_load_now");
         if self.recipe.target_mod.is_none() {
             self.recipe.target_mod = self.edit_mod;
         }
@@ -149,8 +189,10 @@ impl App {
             .map(|m| format!("{} ({})", m.title(), m.id))
             .collect();
         let game_loaded = self.forge().game_data_loaded && !self.forge().game.items.is_empty();
-        // Template choices from the loaded vanilla pool
-        // only — opening this page loads nothing.
+        // Template choices from already-loaded pools only
+        // (vanilla + full-loaded mods) — opening this page
+        // loads nothing; metadata mods contribute nothing
+        // until the explicit load row below loads them.
         let generation = self.items_generation;
         if self
             .recipe
@@ -158,13 +200,46 @@ impl App {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != generation)
         {
-            let choices = if game_loaded {
-                template_choices(&self.forge().game.items)
-            } else {
-                Vec::new()
-            };
+            let mut choices: Vec<(RecipeSource, TemplateChoice)> = Vec::new();
+            if game_loaded {
+                choices.extend(
+                    template_choices(&self.forge().game.items)
+                        .into_iter()
+                        .map(|choice| (RecipeSource::Vanilla, choice)),
+                );
+            }
+            for m in self.forge().mods.iter().filter(|m| !m.is_metadata()) {
+                choices.extend(
+                    template_choices(&m.items)
+                        .into_iter()
+                        .map(|choice| (RecipeSource::Mod(m.id.clone()), choice)),
+                );
+            }
             self.recipe.template_cache = Some((generation, choices));
         }
+        // Sources that could still be loaded explicitly:
+        // vanilla when the base game is not loaded, plus
+        // every metadata-only mod.
+        let mut unloaded_sources: Vec<(RecipeSource, String)> = Vec::new();
+        if !game_loaded {
+            unloaded_sources.push((RecipeSource::Vanilla, label_vanilla.clone()));
+        }
+        for m in self.forge().mods.iter().filter(|m| m.is_metadata()) {
+            unloaded_sources.push((
+                RecipeSource::Mod(m.id.clone()),
+                format!("{} ({})", m.title(), m.id),
+            ));
+        }
+        if self
+            .recipe
+            .load_source
+            .as_ref()
+            .is_none_or(|picked| !unloaded_sources.iter().any(|(source, _)| source == picked))
+        {
+            self.recipe.load_source = unloaded_sources.first().map(|(source, _)| source.clone());
+        }
+        let template_unavailable =
+            self.recipe.template.is_some() && self.recipe_template().is_none();
         let templates = self
             .recipe
             .template_cache
@@ -192,24 +267,37 @@ impl App {
                         .map(|(i, title)| (Some(i), title.clone())),
                 ),
             );
-            let template_selected = self
-                .recipe
-                .template_id
-                .clone()
-                .unwrap_or_else(|| label_template_none.clone());
+            let template_selected = self.recipe.template.as_ref().map_or_else(
+                || label_template_none.clone(),
+                |(source, id)| {
+                    format!(
+                        "{id} — {}",
+                        source.label(&label_vanilla, &self.forge().mods)
+                    )
+                },
+            );
+            let template_options: Vec<(Option<(RecipeSource, String)>, String)> =
+                std::iter::once((None, label_template_none.clone()))
+                    .chain(templates.iter().map(|(source, choice)| {
+                        (
+                            Some((source.clone(), choice.recipe_id.clone())),
+                            format!(
+                                "{} — {}",
+                                choice.recipe_id,
+                                source.label(&label_vanilla, &self.forge().mods)
+                            ),
+                        )
+                    }))
+                    .collect();
             combo_value(
                 ui,
                 "recipe_template",
                 &label_template,
                 template_selected,
-                &mut self.recipe.template_id,
-                std::iter::once((None, label_template_none.clone())).chain(
-                    templates
-                        .iter()
-                        .map(|choice| (Some(choice.recipe_id.clone()), choice.recipe_id.clone())),
-                ),
+                &mut self.recipe.template,
+                template_options,
             );
-            let clone_enabled = self.recipe.template_id.is_some();
+            let clone_enabled = self.recipe.template.is_some() && !template_unavailable;
             if ui
                 .add_enabled(
                     clone_enabled,
@@ -222,8 +310,53 @@ impl App {
                 self.recipe.apply_template_spec(spec);
             }
         });
+        muted_small(ui, label_sources_note.clone());
         if !game_loaded {
             muted_small(ui, self.t("ui_recipe_game_not_loaded"));
+        }
+        if template_unavailable {
+            ui.colored_label(WARNING, self.t("ui_recipe_template_unavailable"));
+        }
+        // Explicit load row: the only way this page loads
+        // a source, through the shared load queue (label
+        // shows Queued…/Loading… like everywhere else).
+        if !unloaded_sources.is_empty() {
+            ui.horizontal(|ui| {
+                let selected = self
+                    .recipe
+                    .load_source
+                    .as_ref()
+                    .and_then(|picked| {
+                        unloaded_sources
+                            .iter()
+                            .find(|(source, _)| source == picked)
+                            .map(|(_, label)| label.clone())
+                    })
+                    .unwrap_or_default();
+                combo_value(
+                    ui,
+                    "recipe_load_source",
+                    &label_load_source,
+                    selected,
+                    &mut self.recipe.load_source,
+                    unloaded_sources
+                        .iter()
+                        .map(|(source, label)| (Some(source.clone()), label.clone())),
+                );
+                if let Some(source) = self.recipe.load_source.clone() {
+                    let load = match &source {
+                        RecipeSource::Vanilla => crate::app::QueuedLoad::GameData,
+                        RecipeSource::Mod(id) => crate::app::QueuedLoad::ModContent {
+                            id: id.clone(),
+                            then: None,
+                        },
+                    };
+                    let button_label = self.queued_load_label(&load, &label_load_now).into_owned();
+                    if ui.button(button_label).clicked() {
+                        self.enqueue_load(load);
+                    }
+                }
+            });
         }
 
         // ── Fields ──
@@ -427,14 +560,28 @@ impl App {
         }
     }
 
-    /// Template bundle for the picked template id, from
-    /// the loaded vanilla pool (never loads anything).
+    /// Template bundle for the picked template, from its
+    /// own loaded pool (never loads anything). `None`
+    /// when that source is not loaded (any more) or holds
+    /// no such recipe.
     fn recipe_template(&self) -> Option<RecipeTemplate> {
-        let template_id = self.recipe.template_id.as_ref()?;
-        if !self.forge().game_data_loaded {
-            return None;
+        let (source, template_id) = self.recipe.template.as_ref()?;
+        match source {
+            RecipeSource::Vanilla => {
+                if !self.forge().game_data_loaded {
+                    return None;
+                }
+                template_from_pool(&self.forge().game.items, template_id)
+            }
+            RecipeSource::Mod(id) => {
+                let m = self
+                    .forge()
+                    .mods
+                    .iter()
+                    .find(|m| &m.id == id && !m.is_metadata())?;
+                template_from_pool(&m.items, template_id)
+            }
         }
-        template_from_pool(&self.forge().game.items, template_id)
     }
 
     /// Picker rows for the current search, cached: scanning
@@ -447,7 +594,7 @@ impl App {
         }
         .trim()
         .to_lowercase();
-        if search.is_empty() || !self.forge().game_data_loaded {
+        if search.is_empty() {
             return Vec::new();
         }
         let generation = self.items_generation;
@@ -461,25 +608,43 @@ impl App {
         {
             return rows.clone();
         }
-        let mut rows: Vec<PickerRow> = self
-            .forge()
-            .game
-            .items
-            .iter()
-            .filter(|item| {
-                item.id.to_lowercase().contains(&search)
+        // Every already-loaded pool: vanilla first, then
+        // full-loaded mods in list order. Matches are
+        // capped while collecting (a one-letter search
+        // over the base game must not build a huge vec);
+        // sorted afterwards, first 50 shown.
+        let label_vanilla = self.t("ui_recipe_vanilla");
+        let mut pools: Vec<(String, &[modforge_core::model::ModItem])> = Vec::new();
+        if self.forge().game_data_loaded {
+            pools.push((label_vanilla, &self.forge().game.items));
+        }
+        for m in self.forge().mods.iter().filter(|m| !m.is_metadata()) {
+            pools.push((format!("{} ({})", m.title(), m.id), &m.items));
+        }
+        let mut rows: Vec<PickerRow> = Vec::new();
+        for (source_label, items) in pools {
+            for item in items {
+                if rows.len() >= 200 {
+                    break;
+                }
+                if item.id.to_lowercase().contains(&search)
                     || item.display_label_ref().to_lowercase().contains(&search)
-            })
-            .take(50)
-            .map(|item| {
-                (
-                    item.id.clone(),
-                    item.display_label(),
-                    item.entry.class.to_owned(),
-                )
-            })
-            .collect();
-        rows.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                {
+                    rows.push((
+                        item.id.clone(),
+                        item.display_label(),
+                        item.entry.class.to_owned(),
+                        source_label.clone(),
+                    ));
+                }
+            }
+        }
+        rows.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        rows.truncate(50);
         match kind {
             PickerKind::Ingredient => {
                 self.recipe.ingredient_picker_cache = Some((generation, search, rows.clone()));
@@ -498,13 +663,18 @@ impl App {
     fn recipe_plan(&mut self, target_index: usize) -> RecipePlan {
         let spec = self.recipe.spec();
         let target = &self.forge().mods[target_index];
+        // Template source is part of the fingerprint: the
+        // same recipe id from vanilla vs a mod clones
+        // different row shapes, and the spec JSON only
+        // carries the id.
         let fingerprint = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{:?}",
             spec.to_json(),
             target.id,
             target.items.len(),
             self.items_generation,
-            self.forge().game_data_loaded
+            self.forge().game_data_loaded,
+            self.recipe.template
         );
         if let Some((cached, plan)) = &self.recipe.plan_cache
             && *cached == fingerprint
@@ -512,16 +682,19 @@ impl App {
             return plan.clone();
         }
         let template = self.recipe_template();
-        let known: Vec<&modforge_core::model::ModItem> = if self.forge().game_data_loaded {
-            self.forge()
-                .game
-                .items
-                .iter()
-                .chain(target.items.iter())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Reference/collision pool: every already-loaded
+        // pool (vanilla + full-loaded mods; the target is
+        // among them when loaded, and contributes nothing
+        // while metadata-only). An ingredient/product
+        // from a loaded mod validates; an id another
+        // loaded pool already owns collides by name.
+        let mut known: Vec<&modforge_core::model::ModItem> = Vec::new();
+        if self.forge().game_data_loaded {
+            known.extend(self.forge().game.items.iter());
+        }
+        for m in self.forge().mods.iter().filter(|m| !m.is_metadata()) {
+            known.extend(m.items.iter());
+        }
         let plan = plan_recipe(
             &spec,
             target,
@@ -604,13 +777,14 @@ fn recipe_picker_ui(
         search_field(ui, search, label_search, 280.0, None);
         muted_small(ui, label_note.to_owned());
     });
-    for (id, label, class) in rows {
+    for (id, label, class, source) in rows {
         ui.horizontal(|ui| {
             if ui.small_button("+").clicked() {
                 *add = Some(id.clone());
             }
             ui.label(format!("{label}  ({class})"));
             muted_small(ui, id.clone());
+            muted_small(ui, format!("— {source}"));
         });
     }
 }
@@ -645,5 +819,32 @@ fn recipe_item_rows(
     }
     if let Some(index) = remove {
         rows.remove(index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_labels_name_vanilla_and_mod() {
+        let mods = vec![modforge_core::model::ModData::new(
+            "cool_mod",
+            "Cool Mod",
+            "",
+            "me",
+            "1.0",
+            "2026-01-01",
+        )];
+        assert_eq!(RecipeSource::Vanilla.label("Vanilla", &mods), "Vanilla");
+        assert_eq!(
+            RecipeSource::Mod("cool_mod".into()).label("Vanilla", &mods),
+            "Cool Mod (cool_mod)"
+        );
+        // A mod that left the list still labels by id.
+        assert_eq!(
+            RecipeSource::Mod("gone".into()).label("Vanilla", &mods),
+            "gone"
+        );
     }
 }

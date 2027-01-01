@@ -206,8 +206,8 @@ pub struct RecipeSpec {
     pub perk_id: String,
     /// `perk_script.perk_editor_name`; empty derives slug.
     pub perk_editor_name: String,
-    /// Vanilla recipe id to clone row shapes from, resolved
-    /// by the caller against its loaded pool.
+    /// Recipe id to clone row shapes from, resolved by
+    /// the caller against a loaded pool (vanilla or mod).
     pub template_recipe_id: Option<String>,
     pub localization_scope: LocalizationScope,
     /// Per-language (name, description) overrides by
@@ -1070,8 +1070,8 @@ fn recipe_children(
 
 /// Build the dry-run plan for generating `spec` into
 /// `target`. `known_items` is the loaded pool ingredient/
-/// product references validate against (base game + target
-/// when loaded); `None` — or an empty pool — means
+/// product references validate against (base game +
+/// already-loaded mods, target included when loaded); `None` — or an empty pool — means
 /// references are named unverified in a warning instead of
 /// guessed at. `template` clones vanilla row shapes (see
 /// [`template_from_pool`]); without one the
@@ -1181,7 +1181,7 @@ pub fn plan_recipe(
     }
     if template.is_none() {
         issues.push(RecipeIssue::warning(
-            "no vanilla template: rows use the registry-minimal shape; picking a loaded vanilla recipe as template clones its exact shape instead".into(),
+            "no template: rows use the registry-minimal shape; picking a loaded vanilla or mod recipe as template clones its exact shape instead".into(),
         ));
     } else if let Some(template) = template {
         for (label, present) in [

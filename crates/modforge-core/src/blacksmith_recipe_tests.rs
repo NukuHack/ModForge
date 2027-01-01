@@ -522,3 +522,52 @@ fn folder_apply_dry_run_writes_nothing_then_apply_exports_and_checks() {
     let report = crate::validate::validate_mod_folder(&folder).unwrap();
     assert_eq!(report.counts().0, 0, "{}", report.to_text());
 }
+
+#[test]
+fn mod_pool_templates_and_refs_validate_like_vanilla() {
+    // A loaded mod's pool: its own recipe (same id shape
+    // as a vanilla one could have) plus a mod-only item
+    // used as the ingredient.
+    let mod_item = "12345678-1234-4234-8234-123456789abc";
+    let mut mod_pool = vanilla_pool();
+    mod_pool.push(ModItem::new(
+        entry("MiscItem"),
+        mod_item,
+        "cool_mod.pak:Libs/Tables/item/item.xml",
+    ));
+    mod_pool.push(ModItem::new(
+        entry("MeleeWeapon"),
+        SWORD,
+        "cool_mod.pak:Libs/Tables/item/item.xml",
+    ));
+    // Template resolves from the mod pool itself.
+    let template = template_from_pool(&mod_pool, "r_vanilla_sword").unwrap();
+    assert!(template.document.is_some());
+    // Ingredient from the mod pool validates against it.
+    let mut spec = spec();
+    spec.ingredients[0].item = mod_item.into();
+    let known: Vec<&ModItem> = mod_pool.iter().collect();
+    let plan = plan_recipe(&spec, &target(), Some(&known), Some(&template));
+    assert!(!plan.has_errors(), "{:?}", plan.issues);
+    // The same ingredient without that pool loaded is a
+    // named error, not a silent pass.
+    let vanilla_known = known_pool();
+    let known: Vec<&ModItem> = vanilla_known.iter().collect();
+    let plan = plan_recipe(&spec, &target(), Some(&known), None);
+    assert!(
+        plan.errors().any(|e| e.message.contains(mod_item)),
+        "{:?}",
+        plan.issues
+    );
+    // A recipe id another loaded pool already owns
+    // collides by name.
+    spec.recipe_id = "r_vanilla_sword".into();
+    let known: Vec<&ModItem> = mod_pool.iter().collect();
+    let plan = plan_recipe(&spec, &target(), Some(&known), None);
+    assert!(
+        plan.errors()
+            .any(|e| e.message.contains("already exists in the loaded pool")),
+        "{:?}",
+        plan.issues
+    );
+}

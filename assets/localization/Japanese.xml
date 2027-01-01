@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>ベースゲーム未読込 — テンプレート/ピッカーなし、手入力IDは可（設定で読込）</Cell>
+		<Cell>ベースゲームのアイテム未読み込み — バニラのテンプレート/ピッカーなし。読み込み済みMODと手動IDは使用可</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>読み込み済みアイテムのみ。+ でこのセクションに追加</Cell>
+		<Cell>読み込み済みアイテムのみ、行ごとにソース表示。+ でこのセクションに追加</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>単一行 Raw は利用できません。ゲームフォルダが未設定です（設定）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>バニラ</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>テンプレートとピッカーはバニラ＋読み込み済みMODを使用。このページを開いても何も読み込まれません</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>ソースを読み込む</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>選択したテンプレートのソースが未読み込みです。下で読み込むか別のテンプレートを選んでください</Cell>
 	</Row>
 </Table>

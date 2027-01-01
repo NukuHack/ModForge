@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>기본 게임 아이템 미로드 — 템플릿/선택기 없음, 수동 ID 가능 (설정에서 로드)</Cell>
+		<Cell>기본 게임 아이템이 로드되지 않음 — 바닐라 템플릿/선택기 없음. 로드된 모드와 수동 ID는 사용 가능</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>로드된 아이템만; +는 이 섹션에 추가</Cell>
+		<Cell>로드된 아이템만, 행마다 소스 표시; +는 이 섹션에 추가</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>단일 행 Raw를 사용할 수 없습니다. 게임 폴더가 설정되지 않았습니다(설정).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>바닐라</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>템플릿과 선택기는 바닐라 + 로드된 모드를 사용합니다. 이 페이지를 열어도 아무것도 로드되지 않습니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>소스 로드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>선택한 템플릿 소스가 로드되지 않았습니다. 아래에서 로드하거나 다른 템플릿을 선택하세요</Cell>
 	</Row>
 </Table>

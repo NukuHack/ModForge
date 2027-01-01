@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>基础游戏物品未加载 — 无模板/选择器，手动输入 ID 仍可用（在设置中加载）</Cell>
+		<Cell>基础游戏物品未加载 — 无原版模板/选择器；已加载模组和手动 ID 仍可用</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>仅已加载物品；+ 添加到此部分</Cell>
+		<Cell>仅已加载物品，每行显示来源；+ 添加到此部分</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>单行原始编辑不可用：未配置游戏目录（设置）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>原版</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>模板和选择器使用原版 + 已加载的模组；打开此页不会加载任何内容</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>加载来源</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>所选模板的来源未加载 — 在下方加载它或选择其他模板</Cell>
 	</Row>
 </Table>

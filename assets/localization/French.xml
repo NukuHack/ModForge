@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>Objets du jeu de base non chargés — pas de modèles/sélecteur, les id manuels marchent (charger dans Paramètres)</Cell>
+		<Cell>Objets du jeu de base non chargés — pas de modèles/sélecteur vanilla ; mods chargés et IDs manuels OK</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>Objets chargés uniquement ; + ajoute à cette section</Cell>
+		<Cell>Objets chargés uniquement, source par ligne ; + ajoute à cette section</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>Brut d'une ligne indisponible : aucun dossier de jeu configuré (Paramètres).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Modèles et sélecteur : vanilla + mods déjà chargés ; ouvrir cette page ne charge rien</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Charger la source</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>La source du modèle choisi n'est pas chargée — chargez-la ci-dessous ou choisissez un autre modèle</Cell>
 	</Row>
 </Table>

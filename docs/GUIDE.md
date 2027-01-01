@@ -1816,7 +1816,7 @@ of five hand-kept tables drifting apart: a `Document` sketch row
 (category tab, workpiece blank, minimum craftsmanship, ingredient and
 product children), a hidden teaching `perk` (never level-granted; the
 sketch teaches it), its `perk_script` row — plus `perk_recipe` when a
-vanilla template carries one — and the `ui_nm_recipe_<slug>` /
+template carries one — and the `ui_nm_recipe_<slug>` /
 `ui_in_recipe_<slug>` localisation rows the recipe's `UIName`/`UIDesc`
 name. Rows export as patch tables (`BlacksmithRecipes__<modid>.xml`,
 `item__<modid>.xml`, `perk__<modid>.xml`, `perk_script__<modid>.xml`), and
@@ -1824,10 +1824,10 @@ a `blacksmith-recipe-provenance.txt` in the mod root names every generated
 row, file and key.
 
 Shapes are derived from the game data ModForge already knows — the table
-registry and, best of all, a **vanilla template**: picking a loaded vanilla
+registry and, best of all, a **template**: picking a loaded vanilla or mod
 recipe clones its rows shape-for-shape (unknown attributes and child
 elements preserved, only ids, references, ingredients, products and text
-keys substituted), so the generated rows match your game version's exact
+keys substituted), so the generated rows match that source's exact
 spelling. Without a template the registry-minimal shape is generated and
 the plan warns that it is unverified against vanilla. Either way the
 generated bundle still needs its in-game check: that the sketch teaches
@@ -1847,15 +1847,20 @@ cross-references resolve, English keys defined, rows round-trip through
 the table writer) and restores the mod untouched if that check fails.
 
 In the app, the **Recipe builder** page is the guided form: target mod,
-vanilla template picker (from the loaded base-game items — opening the
-page loads nothing; without them, manual item ids still work and the
-minimal shape is generated with its warning), name/description/tab/
-workpiece/skill/icon, ingredient and product rows (each section
-collapses on its own, each with its own picker search and ✕ clear
-button) over the loaded items, live
-validation list and plan preview, and **Build into mod**. Building edits the target mod in memory (a metadata-only target
-full-loads at that deliberate click); export writes the bundle like any
-other edit.
+template picker, name/description/tab/workpiece/skill/icon, ingredient
+and product rows (each section collapses on its own, each with its own
+picker search and ✕ clear button), live validation list and plan
+preview, and **Build into mod**. Templates, picker entries and
+ingredient/product reference checks use **vanilla plus already-loaded
+mods** — every template and picker row labels its source (`Vanilla` or
+`Title (modid)`), so an item or recipe another mod defines can be an
+ingredient, product or template. Opening the page loads nothing: a
+metadata-only mod (or the base game) contributes only after you load it
+from the page's **Load source** row, which goes through the shared load
+queue; manual item ids always work, and without any template the
+minimal shape is generated with its warning. Building edits the target
+mod in memory (a metadata-only target full-loads at that deliberate
+click); export writes the bundle like any other edit.
 
 Headless, the same build is `--blacksmith-recipe <mod-folder> <spec.json>
 [--dry-run] [--json]` (Command line below). The spec is one JSON object —

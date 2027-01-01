@@ -1918,7 +1918,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 	<Row>
 		<Cell>ui_recipe_game_not_loaded</Cell>
 		<Cell/>
-		<Cell>基礎遊戲物品未載入 — 無範本/選擇器，手動輸入 ID 仍可用（在設定中載入）</Cell>
+		<Cell>基礎遊戲物品未載入 — 無原版範本/選擇器；已載入模組和手動 ID 仍可用</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_name</Cell>
@@ -2008,7 +2008,7 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 	<Row>
 		<Cell>ui_recipe_picker_note</Cell>
 		<Cell/>
-		<Cell>僅已載入物品；+ 新增到此部分</Cell>
+		<Cell>僅已載入物品，每行顯示來源；+ 新增到此部分</Cell>
 	</Row>
 	<Row>
 		<Cell>ui_recipe_plan</Cell>
@@ -2229,5 +2229,25 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell>ui_single_raw_unavailable</Cell>
 		<Cell/>
 		<Cell>單行原始編輯不可用：未設定遊戲目錄（設定）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>原版</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>範本和選擇器使用原版 + 已載入的模組；開啟此頁不會載入任何內容</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>載入來源</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>所選範本的來源未載入 — 在下方載入它或選擇其他範本</Cell>
 	</Row>
 </Table>
