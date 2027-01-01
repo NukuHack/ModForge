@@ -229,15 +229,73 @@ impl AudioSourceFilter {
 /// English + Only non-localization shows just Data sounds.
 /// Localization rows with no derivable language show only
 /// under language All.
+/// Length bounds for the Audio list. `None` bound = open
+/// on that side; both `None` = inactive (everything
+/// shows, no probing is triggered). Unknown duration —
+/// not probed yet, `.bank`, or a header that would not
+/// parse — is an explicit choice, never silent:
+/// `include_unknown` shows those rows, clearing it hides
+/// them. Bounds are inclusive; `min > max` matches no
+/// known length (the GUI says so instead of swapping).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioLengthFilter {
+    pub min: Option<std::time::Duration>,
+    pub max: Option<std::time::Duration>,
+    pub include_unknown: bool,
+}
+
+impl Default for AudioLengthFilter {
+    fn default() -> Self {
+        Self {
+            min: None,
+            max: None,
+            include_unknown: true,
+        }
+    }
+}
+
+impl AudioLengthFilter {
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.min.is_some() || self.max.is_some()
+    }
+
+    #[must_use]
+    pub fn matches(&self, duration: Option<std::time::Duration>) -> bool {
+        if !self.is_active() {
+            return true;
+        }
+        match duration {
+            Some(duration) => {
+                self.min.is_none_or(|min| duration >= min)
+                    && self.max.is_none_or(|max| duration <= max)
+            }
+            None => self.include_unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AudioFilter {
     pub language: Option<Language>,
     pub source: AudioSourceFilter,
+    pub length: AudioLengthFilter,
 }
 
 impl AudioFilter {
+    /// `duration` is the probed length when known; `None`
+    /// is unknown (unprobed, `.bank`, unparseable) and the
+    /// length filter's explicit unknown choice decides.
     #[must_use]
-    pub fn matches(&self, entry: &CollectedAudio, search: &str) -> bool {
+    pub fn matches(
+        &self,
+        entry: &CollectedAudio,
+        search: &str,
+        duration: Option<std::time::Duration>,
+    ) -> bool {
+        if !self.length.matches(duration) {
+            return false;
+        }
         let in_scope = match self.source {
             AudioSourceFilter::All => true,
             AudioSourceFilter::Localization => entry.localization,
@@ -292,6 +350,297 @@ pub fn is_playable_audio(name: &str) -> bool {
 #[must_use]
 pub fn is_listed_audio(name: &str) -> bool {
     is_playable_audio(name) || crate::util::ends_with_ignore_case(name, ".bank")
+}
+
+/// One Ogg page found by walking the container (pages are
+/// contiguous; walking avoids false `OggS` inside audio
+/// data). Shared by duration probing here and the GUI
+/// player's seek slicing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OggPage {
+    pub offset: usize,
+    /// Sample position at the end of the last packet that
+    /// completes in this page; -1 when none does.
+    pub granule: i64,
+    pub header_type: u8,
+}
+
+#[must_use]
+pub fn ogg_pages(bytes: &[u8]) -> Vec<OggPage> {
+    let mut pages = Vec::new();
+    let mut offset = 0usize;
+    while offset + 27 <= bytes.len() && &bytes[offset..offset + 4] == b"OggS" {
+        let segments = usize::from(bytes[offset + 26]);
+        let table_end = offset + 27 + segments;
+        if table_end > bytes.len() {
+            break;
+        }
+        let payload: usize = bytes[offset + 27..table_end]
+            .iter()
+            .map(|&n| usize::from(n))
+            .sum();
+        let len = 27 + segments + payload;
+        if offset + len > bytes.len() {
+            break;
+        }
+        let granule = i64::from_le_bytes(
+            bytes[offset + 6..offset + 14]
+                .try_into()
+                .expect("granule slice is 8 bytes"),
+        );
+        pages.push(OggPage {
+            offset,
+            granule,
+            header_type: bytes[offset + 5],
+        });
+        offset += len;
+    }
+    pages
+}
+
+/// Vorbis sample rate from the identification header
+/// (`\x01vorbis`, version, channels, rate).
+#[must_use]
+pub fn ogg_sample_rate(bytes: &[u8]) -> Option<u32> {
+    let at = bytes.windows(7).position(|w| w == b"\x01vorbis")?;
+    let rate = u32::from_le_bytes(bytes.get(at + 12..at + 16)?.try_into().ok()?);
+    (rate > 0).then_some(rate)
+}
+
+/// Ogg track length from the container: the largest page
+/// granule is the total sample count (the Vorbis decoder
+/// reports no duration).
+#[must_use]
+pub fn ogg_duration(bytes: &[u8]) -> Option<std::time::Duration> {
+    let rate = ogg_sample_rate(bytes)?;
+    let frames = ogg_pages(bytes)
+        .iter()
+        .map(|page| page.granule)
+        .filter(|&granule| granule > 0)
+        .max()?;
+    Some(std::time::Duration::from_secs_f64(
+        frames as f64 / f64::from(rate),
+    ))
+}
+
+/// WAV length from the RIFF header: `data` chunk size /
+/// `fmt ` byte rate. `bytes` may be a prefix — the
+/// declared data size is capped by `total_size` so a
+/// truncated file reports what is actually there. RF64
+/// (`ds64`) is not read: unknown, not a wrong number.
+#[must_use]
+pub fn wav_duration(bytes: &[u8], total_size: u64) -> Option<std::time::Duration> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut byte_rate: Option<u32> = None;
+    let mut offset = 12usize;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u64::from(u32::from_le_bytes(
+            bytes[offset + 4..offset + 8].try_into().ok()?,
+        ));
+        let body = offset + 8;
+        match id {
+            b"fmt " => {
+                // audio_format, channels, sample_rate,
+                // byte_rate, block_align, bits_per_sample
+                let rate = u32::from_le_bytes(bytes.get(body + 8..body + 12)?.try_into().ok()?);
+                if rate == 0 {
+                    return None;
+                }
+                byte_rate = Some(rate);
+            }
+            b"data" => {
+                let rate = u64::from(byte_rate?);
+                let present = total_size.saturating_sub(body as u64);
+                let data = size.min(present);
+                return Some(std::time::Duration::from_secs_f64(
+                    data as f64 / rate as f64,
+                ));
+            }
+            _ => {}
+        }
+        // Chunks are word-aligned: odd sizes carry a pad.
+        let advance = 8 + size + (size & 1);
+        offset = offset.checked_add(usize::try_from(advance).ok()?)?;
+    }
+    None
+}
+
+/// Duration from whole-file bytes, by extension. `.bank`
+/// and anything else: unknown (`None`).
+#[must_use]
+pub fn audio_duration_from_bytes(inner: &str, bytes: &[u8]) -> Option<std::time::Duration> {
+    if crate::util::ends_with_ignore_case(inner, ".ogg") {
+        ogg_duration(bytes)
+    } else if crate::util::ends_with_ignore_case(inner, ".wav") {
+        wav_duration(bytes, bytes.len() as u64)
+    } else {
+        None
+    }
+}
+
+/// Probe durations for `(index, entry)` rows, emitting
+/// `(index, duration)` batches through `on_batch` as they
+/// land. Pak rows are grouped by pak and read in bounded
+/// chunks (one pak open per chunk, never per entry — the
+/// per-entry open re-parses the central directory, which
+/// over 300k voiceover rows is the whole cost). Loose
+/// files read head+tail only. Unreadable/unparseable rows
+/// emit `None` (unknown) instead of vanishing, and
+/// `cancelled` is checked between chunks so a stale probe
+/// stops instead of competing with its replacement.
+pub fn probe_audio_durations(
+    rows: &[(usize, CollectedAudio)],
+    cancelled: &dyn Fn() -> bool,
+    on_batch: &mut dyn FnMut(Vec<(usize, Option<std::time::Duration>)>),
+) {
+    const MAX_CHUNK_ROWS: usize = 512;
+    const MAX_CHUNK_BYTES: u64 = 32 * 1024 * 1024;
+    let mut pak_rows: crate::util::FastMap<PathBuf, Vec<&(usize, CollectedAudio)>> =
+        Default::default();
+    let mut loose_batch: Vec<(usize, Option<std::time::Duration>)> = Vec::new();
+    for row in rows {
+        if cancelled() {
+            return;
+        }
+        if let (Some(pak), None) = (&row.1.pak, &row.1.held) {
+            pak_rows.entry(pak.clone()).or_default().push(row);
+        } else {
+            loose_batch.push((row.0, probe_loose_duration(&row.1)));
+            if loose_batch.len() >= MAX_CHUNK_ROWS {
+                on_batch(std::mem::take(&mut loose_batch));
+            }
+        }
+    }
+    if !loose_batch.is_empty() {
+        on_batch(loose_batch);
+    }
+    // Deterministic pak order (batch landing order is
+    // visible in progress counts; hash order is not).
+    let mut pak_groups: Vec<_> = pak_rows.into_iter().collect();
+    pak_groups.sort_by(|a, b| a.0.cmp(&b.0));
+    for (pak, group) in pak_groups {
+        let mut chunk: Vec<&(usize, CollectedAudio)> = Vec::new();
+        let mut chunk_bytes = 0u64;
+        for row in group {
+            if !chunk.is_empty()
+                && (chunk.len() >= MAX_CHUNK_ROWS
+                    || chunk_bytes.saturating_add(row.1.size) > MAX_CHUNK_BYTES)
+            {
+                probe_pak_chunk(&pak, &chunk, on_batch);
+                chunk.clear();
+                chunk_bytes = 0;
+                if cancelled() {
+                    return;
+                }
+            }
+            chunk_bytes = chunk_bytes.saturating_add(row.1.size);
+            chunk.push(row);
+        }
+        if !chunk.is_empty() {
+            if cancelled() {
+                return;
+            }
+            probe_pak_chunk(&pak, &chunk, on_batch);
+        }
+    }
+}
+
+fn probe_pak_chunk(
+    pak: &Path,
+    chunk: &[&(usize, CollectedAudio)],
+    on_batch: &mut dyn FnMut(Vec<(usize, Option<std::time::Duration>)>),
+) {
+    let wanted: crate::util::FastSet<&str> =
+        chunk.iter().map(|row| row.1.pak_entry_inner()).collect();
+    let read =
+        crate::pak::read_entries_filtered_partial(pak, |name| wanted.contains(name), |_| None);
+    let mut by_inner: crate::util::FastMap<String, Option<std::time::Duration>> =
+        Default::default();
+    if let Ok((entries, _failures)) = read {
+        for entry in entries {
+            let duration = audio_duration_from_bytes(&entry.name, &entry.data);
+            by_inner.insert(entry.name, duration);
+        }
+    }
+    on_batch(
+        chunk
+            .iter()
+            .map(|row| {
+                (
+                    row.0,
+                    by_inner.get(row.1.pak_entry_inner()).copied().flatten(),
+                )
+            })
+            .collect(),
+    );
+}
+
+/// Loose/held duration without reading a whole music file:
+/// held bytes parse directly; loose `.wav` needs only the
+/// header; loose `.ogg` needs the sample rate (head) and
+/// the last page granule (tail, page structure validated
+/// against EOF so `OggS` bytes inside audio data cannot
+/// fake a length).
+fn probe_loose_duration(entry: &CollectedAudio) -> Option<std::time::Duration> {
+    if let Some(held) = &entry.held {
+        return audio_duration_from_bytes(&entry.inner, held);
+    }
+    let path = entry.loose.as_deref()?;
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    const HEAD: u64 = 64 * 1024;
+    let total = std::fs::metadata(path).ok()?.len();
+    if total <= HEAD * 2 {
+        let bytes = std::fs::read(path).ok()?;
+        return audio_duration_from_bytes(&entry.inner, &bytes);
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; HEAD as usize];
+    file.read_exact(&mut head).ok()?;
+    if crate::util::ends_with_ignore_case(&entry.inner, ".wav") {
+        return wav_duration(&head, total);
+    }
+    if !crate::util::ends_with_ignore_case(&entry.inner, ".ogg") {
+        return None;
+    }
+    let rate = ogg_sample_rate(&head)?;
+    let mut tail = vec![0u8; HEAD as usize];
+    file.seek(SeekFrom::Start(total - HEAD)).ok()?;
+    file.read_exact(&mut tail).ok()?;
+    let mut frames: Option<i64> = None;
+    let mut at = 0usize;
+    while at + 27 <= tail.len() {
+        if &tail[at..at + 4] != b"OggS" {
+            at += 1;
+            continue;
+        }
+        let segments = usize::from(tail[at + 26]);
+        let table_end = at + 27 + segments;
+        if table_end > tail.len() {
+            break;
+        }
+        let payload: usize = tail[at + 27..table_end]
+            .iter()
+            .map(|&n| usize::from(n))
+            .sum();
+        let end = table_end + payload;
+        // A real page ends at EOF or where the next page
+        // starts; anything else is audio data spelling OggS.
+        if end == tail.len() || tail.get(end..end + 4) == Some(b"OggS".as_slice()) {
+            let granule = i64::from_le_bytes(tail[at + 6..at + 14].try_into().expect("8 bytes"));
+            if granule > 0 {
+                frames = Some(frames.map_or(granule, |best: i64| best.max(granule)));
+            }
+            at = end.max(at + 4);
+        } else {
+            at += 4;
+        }
+    }
+    Some(std::time::Duration::from_secs_f64(
+        frames? as f64 / f64::from(rate),
+    ))
 }
 
 /// Collect every listed audio file under `root`: a single

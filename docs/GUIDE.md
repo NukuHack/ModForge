@@ -877,8 +877,21 @@ Show alone: English + All is English voiceover plus Data sounds, English +
 Only localization is just the voiceover, English + Only non-localization
 is just Data sounds. Localization rows with no derivable language show
 only under Language All. A chosen language the next load lacks resets to
-All; unloading resets both pickers. Voiceover rows carry their
-`Localization/` prefix. The detail pane is a player:
+All; unloading resets both pickers. The status row carries a **Length**
+filter: minimum/maximum seconds (0 = any, bounds inclusive) plus an
+**Unknown** toggle. Nothing is probed on load or page open — setting a
+bound probes durations of just the rows the other filters show, in the
+background (pak entries read in bounded batches per pak, loose files by
+head+tail; `.ogg` length from the container granule, `.wav` from the
+RIFF header), and the status line counts progress (`probing 12,345/
+300,000`) as batches land and the list narrows. Unknown length —
+`.bank` containers, unparseable headers, rows not probed yet — follows
+the toggle explicitly (shown by default; the status line counts how
+many unknown rows are shown/hidden), never silently dropped. Widening
+search/language/scope probes the newly shown rows; clearing both bounds
+cancels probing and keeps probed durations for the next bound.
+`min > max` matches no known lengths and says so instead of swapping.
+Voiceover rows carry their `Localization/` prefix. The detail pane is a player:
 play/pause (Space toggles the selected track when no field is
 focused), restart, stop, elapsed/total time with hundredths
 (`0:00.25 / 0:00.46`, so sub-second sounds do not read `0:00 / 0:00`)

@@ -477,6 +477,64 @@ pub fn take_pending_source(
 /// Audio filter cache: key + filtered row indices.
 pub type AudioFilterKey = ((String, modforge_core::audio::AudioFilter), IndexRows);
 
+/// Length-filter inputs on the Audio status row: min/max
+/// seconds (0 = open bound) plus the explicit unknown
+/// choice. Unknown shows by default — hiding unprobed
+/// rows silently would make the list lie while probing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioLengthUi {
+    pub min_secs: f32,
+    pub max_secs: f32,
+    pub include_unknown: bool,
+}
+
+impl Default for AudioLengthUi {
+    fn default() -> Self {
+        Self {
+            min_secs: 0.0,
+            max_secs: 0.0,
+            include_unknown: true,
+        }
+    }
+}
+
+impl AudioLengthUi {
+    #[must_use]
+    pub fn filter(&self) -> modforge_core::audio::AudioLengthFilter {
+        let bound = |secs: f32| (secs > 0.0).then(|| std::time::Duration::from_secs_f32(secs));
+        modforge_core::audio::AudioLengthFilter {
+            min: bound(self.min_secs),
+            max: bound(self.max_secs),
+            include_unknown: self.include_unknown,
+        }
+    }
+}
+
+/// Probed duration of one audio row, parallel to entries.
+/// `Unknown` = not probed yet (probing starts only when a
+/// length bound is set — never on load/page open);
+/// `Unprobeable` = `.bank` or a header that would not
+/// parse. Both are "unknown" to the length filter; the
+/// split keeps the status counts honest about what is
+/// still coming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DurationProbe {
+    #[default]
+    Unknown,
+    Known(std::time::Duration),
+    Unprobeable,
+}
+
+impl DurationProbe {
+    #[must_use]
+    pub const fn duration(self) -> Option<std::time::Duration> {
+        match self {
+            DurationProbe::Known(duration) => Some(duration),
+            DurationProbe::Unknown | DurationProbe::Unprobeable => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AudioState {
     /// Source entries loaded from; pointed/pending/search/
@@ -498,6 +556,28 @@ pub struct AudioState {
     /// Filtered row indices, keyed by (search, language,
     /// source scope); cleared when the entry list is replaced.
     pub filter_cache: Option<AudioFilterKey>,
+    /// Length-filter inputs (status row).
+    pub length_ui: AudioLengthUi,
+    /// Length-filtered indices over the base cache, keyed
+    /// by (search, full filter, durations version) so a
+    /// landing probe batch refilters only this stage.
+    pub length_cache: Option<((String, modforge_core::audio::AudioFilter, u64), IndexRows)>,
+    /// Probed durations parallel to `entries`.
+    pub durations: Vec<DurationProbe>,
+    /// Bumped per landing probe batch; part of the length
+    /// cache key.
+    pub durations_version: u64,
+    /// Rows a probe worker owns right now, parallel to
+    /// `entries` (scope changes spawn only the rest).
+    pub probe_in_flight: Vec<bool>,
+    /// Probe generation: bumped on load/unload/length
+    /// deactivation; workers and landing batches from an
+    /// older generation are dropped.
+    pub probe_generation: u64,
+    pub probe_cancel: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Progress of the current length activation.
+    pub probe_done: usize,
+    pub probe_total: usize,
     pub source_label: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
@@ -524,6 +604,35 @@ pub struct AudioState {
     pub waveform_pending: Option<String>,
     pub stream: Option<rodio::OutputStream>,
     pub sink: Option<rodio::Sink>,
+}
+
+impl AudioState {
+    /// Drop all probed durations and cancel in-flight
+    /// probe workers (load/unload): rows start unknown,
+    /// `.bank` rows unprobeable. Length inputs are the
+    /// caller's choice (kept across loads, reset on
+    /// unload like the other pickers).
+    pub fn reset_probe(&mut self) {
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        self.probe_cancel
+            .store(self.probe_generation, std::sync::atomic::Ordering::Relaxed);
+        self.durations = self
+            .entries
+            .iter()
+            .map(|entry| {
+                if entry.playable() {
+                    DurationProbe::Unknown
+                } else {
+                    DurationProbe::Unprobeable
+                }
+            })
+            .collect();
+        self.probe_in_flight = vec![false; self.entries.len()];
+        self.durations_version = self.durations_version.wrapping_add(1);
+        self.probe_done = 0;
+        self.probe_total = 0;
+        self.length_cache = None;
+    }
 }
 
 /// One loaded kind entry plus editor bookkeeping, shared by

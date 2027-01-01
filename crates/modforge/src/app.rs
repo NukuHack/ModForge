@@ -3244,6 +3244,9 @@ impl App {
                 JobMsg::AudioWaveform(location, peaks, duration) => {
                     self.on_audio_waveform(location, peaks, duration);
                 }
+                JobMsg::AudioDurations(generation, results) => {
+                    self.on_audio_durations(generation, results);
+                }
                 JobMsg::FileDetailLoaded(target, location, detail) => {
                     let state = self.files_state_mut(target);
                     if state.detail_pending.as_deref() == Some(location.as_str()) {
@@ -3850,8 +3853,36 @@ impl App {
             self.select_kind_entry(BrowserKind::Audio, 0);
         }
         self.audio.filter_cache = None;
+        self.audio.reset_probe();
         self.audio.source_label = label;
         self.audio.loaded_source = Some(source);
+    }
+
+    fn on_audio_durations(
+        &mut self,
+        generation: u64,
+        results: Vec<(usize, Option<std::time::Duration>)>,
+    ) {
+        if generation != self.audio.probe_generation {
+            return; // stale probe (load/unload/deactivated)
+        }
+        let mut landed = 0usize;
+        for (index, duration) in results {
+            if let Some(slot) = self.audio.durations.get_mut(index) {
+                *slot = duration.map_or(
+                    crate::pages::DurationProbe::Unprobeable,
+                    crate::pages::DurationProbe::Known,
+                );
+                landed += 1;
+            }
+            if let Some(in_flight) = self.audio.probe_in_flight.get_mut(index) {
+                *in_flight = false;
+            }
+        }
+        if landed > 0 {
+            self.audio.probe_done += landed;
+            self.audio.durations_version = self.audio.durations_version.wrapping_add(1);
+        }
     }
 
     fn on_audio_waveform(

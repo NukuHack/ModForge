@@ -8,17 +8,219 @@
 //! only; bytes read on play/clone.
 
 use super::{
-    combo_value, detail_column_ui, ensure_filtered_parallel, kind_count, kind_status_line,
-    list_column_ui, list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
-    truncated_label, vscroll_rows, App, BrowserKind, JobMsg, PageSource, PathBuf, PendingFileWrite,
-    ACCENT, LOAD_NOTE, MUTED,
+    combo_value, detail_column_ui, ensure_filtered_parallel, kind_count, list_column_ui,
+    list_selectable, list_width, mod_folder, muted_label, muted_small, pick_folder,
+    truncated_label, vscroll_rows, App, BrowserKind, DurationProbe, JobMsg, PageSource, PathBuf,
+    PendingFileWrite, ACCENT, LOAD_NOTE, MUTED,
 };
 use modforge_core::audio::{
     collect_audio, collect_audio_game, read_audio, AudioFilter, AudioSourceFilter, CollectedAudio,
 };
 use modforge_core::pak::Collected as _;
 
+/// Seconds for the status line: `2`, `2.5`, never `2.50`.
+fn trim_secs(secs: f32) -> String {
+    let text = format!("{secs:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 impl App {
+    /// Start duration probing for unknown rows in the
+    /// current base-filter scope, when a length bound is
+    /// active. Plain worker threads sharded by pak (one
+    /// pak open per bounded chunk in core), batches land
+    /// through `JobMsg::AudioDurations`. Deactivating the
+    /// bound cancels: generation bump, in-flight cleared,
+    /// probed durations kept for the next activation.
+    fn maybe_probe_audio_durations(&mut self, base_indices: &[usize]) {
+        if !self.audio.length_ui.filter().is_active() {
+            if self.audio.probe_total > 0 || self.audio.probe_in_flight.iter().any(|f| *f) {
+                self.audio.probe_generation = self.audio.probe_generation.wrapping_add(1);
+                self.audio.probe_cancel.store(
+                    self.audio.probe_generation,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                self.audio
+                    .probe_in_flight
+                    .iter_mut()
+                    .for_each(|f| *f = false);
+                self.audio.probe_done = 0;
+                self.audio.probe_total = 0;
+            }
+            return;
+        }
+        if self.audio.durations.len() != self.audio.entries.len() {
+            self.audio.reset_probe();
+        }
+        let scope: Vec<usize> = base_indices
+            .iter()
+            .copied()
+            .filter(|&i| {
+                self.audio.durations[i] == DurationProbe::Unknown && !self.audio.probe_in_flight[i]
+            })
+            .collect();
+        if scope.is_empty() {
+            return;
+        }
+        for &i in &scope {
+            self.audio.probe_in_flight[i] = true;
+        }
+        self.audio.probe_total += scope.len();
+        let generation = self.audio.probe_generation;
+        // Shard whole paks across workers so no pak is
+        // opened by two threads at once; loose rows ride
+        // along as one group.
+        let mut groups: Vec<Vec<(usize, CollectedAudio)>> = Vec::new();
+        let mut group_keys: Vec<Option<PathBuf>> = Vec::new();
+        for i in scope {
+            let entry = &self.audio.entries[i];
+            let key = entry.pak.clone();
+            if let Some(at) = group_keys.iter().position(|k| *k == key) {
+                groups[at].push((i, entry.clone()));
+            } else {
+                group_keys.push(key);
+                groups.push(vec![(i, entry.clone())]);
+            }
+        }
+        groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+        let workers = std::thread::available_parallelism()
+            .map_or(4, std::num::NonZeroUsize::get)
+            .clamp(1, 8)
+            .min(groups.len().max(1));
+        let mut shards: Vec<Vec<(usize, CollectedAudio)>> = vec![Vec::new(); workers];
+        for group in groups {
+            let shard = shards
+                .iter_mut()
+                .min_by_key(|shard| shard.len())
+                .expect("at least one shard");
+            shard.extend(group);
+        }
+        for shard in shards.into_iter().filter(|shard| !shard.is_empty()) {
+            let tx = self.tx.clone();
+            let ctx = self.egui_ctx.clone();
+            let cancel = std::sync::Arc::clone(&self.audio.probe_cancel);
+            std::thread::spawn(move || {
+                modforge_core::audio::probe_audio_durations(
+                    &shard,
+                    &|| cancel.load(std::sync::atomic::Ordering::Relaxed) != generation,
+                    &mut |batch| {
+                        let _ = tx.send(JobMsg::AudioDurations(generation, batch));
+                        if let Some(ctx) = &ctx {
+                            ctx.request_repaint();
+                        }
+                    },
+                );
+            });
+        }
+    }
+
+    /// Status suffix while a length bound is active: the
+    /// bounds, probe progress, and how many unknown rows
+    /// the explicit choice is showing/hiding right now.
+    fn audio_length_status(&self, base_indices: &[usize]) -> String {
+        let ui_state = self.audio.length_ui;
+        use std::fmt::Write as _;
+        let mut text = String::from(" · length");
+        if ui_state.min_secs > 0.0 {
+            let _ = write!(text, " ≥{}s", trim_secs(ui_state.min_secs));
+        }
+        if ui_state.max_secs > 0.0 {
+            let _ = write!(text, " ≤{}s", trim_secs(ui_state.max_secs));
+        }
+        if ui_state.min_secs > 0.0
+            && ui_state.max_secs > 0.0
+            && ui_state.min_secs > ui_state.max_secs
+        {
+            text.push_str(" (min > max: no known lengths match)");
+        }
+        if self.audio.probe_total > 0 && self.audio.probe_done < self.audio.probe_total {
+            let _ = write!(
+                text,
+                " · probing {}/{}",
+                self.audio.probe_done, self.audio.probe_total
+            );
+        }
+        let unknown = base_indices
+            .iter()
+            .filter(|&&i| {
+                self.audio
+                    .durations
+                    .get(i)
+                    .copied()
+                    .unwrap_or(DurationProbe::Unknown)
+                    .duration()
+                    .is_none()
+            })
+            .count();
+        if unknown > 0 {
+            let _ = write!(
+                text,
+                " · {unknown} unknown {}",
+                if ui_state.include_unknown {
+                    "shown"
+                } else {
+                    "hidden"
+                }
+            );
+        }
+        text
+    }
+
+    /// Status line with the length controls pinned right,
+    /// always allocated (disabled unknown toggle while
+    /// inactive) so the list top and search never move.
+    /// Controls live here, not the toolbar: the toolbar row
+    /// is already full at the minimum window width.
+    fn audio_status_row(&mut self, ui: &mut egui::Ui, status: &str) {
+        let active = self.audio.length_ui.filter().is_active();
+        ui.horizontal(|ui| {
+            let controls_width = 372.0;
+            let status_width = (ui.available_width() - controls_width).max(60.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(status_width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(status).color(MUTED).size(12.0),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                    )
+                    .on_hover_text(status);
+                },
+            );
+            ui.label(egui::RichText::new("Length").color(MUTED).size(12.0));
+            ui.label(egui::RichText::new("≥").color(MUTED).size(12.0));
+            ui.add_sized(
+                [64.0, 20.0],
+                egui::DragValue::new(&mut self.audio.length_ui.min_secs)
+                    .range(0.0..=7200.0)
+                    .speed(0.25)
+                    .suffix(" s"),
+            )
+            .on_hover_text(
+                "Minimum length in seconds (0 = any). Setting a bound probes                  durations of the rows the other filters show — pak entries                  are read in batches, nothing is probed before that.",
+            );
+            ui.label(egui::RichText::new("≤").color(MUTED).size(12.0));
+            ui.add_sized(
+                [64.0, 20.0],
+                egui::DragValue::new(&mut self.audio.length_ui.max_secs)
+                    .range(0.0..=7200.0)
+                    .speed(0.25)
+                    .suffix(" s"),
+            )
+            .on_hover_text("Maximum length in seconds (0 = any), inclusive.");
+            ui.add_enabled(
+                active,
+                egui::Checkbox::new(&mut self.audio.length_ui.include_unknown, "Unknown"),
+            )
+            .on_hover_text(
+                "Show rows whose length is unknown: .bank containers, files                  whose header would not parse, and rows not probed yet.                  Unchecked hides them while a length bound is set.",
+            );
+        });
+        ui.add_space(8.0);
+    }
+
     pub(super) fn audio_page(&mut self, ui: &mut egui::Ui) {
         let key = self.list_keyboard(ui, BrowserKind::Audio);
         // Natural end: sink drains, clear playing so the row
@@ -111,28 +313,69 @@ impl App {
                 PageSource::Custom(path),
             ));
         }
-        let filter = AudioFilter {
+        let length = self.audio.length_ui.filter();
+        let base_filter = AudioFilter {
             language: self.audio.language,
             source: self.audio.source_filter,
+            length: Default::default(),
+        };
+        let filter = AudioFilter {
+            length,
+            ..base_filter
         };
         let search = self.browser.kinds[BrowserKind::Audio].list.search.clone();
-        let filter_key = (search.clone(), filter);
+        let filter_key = (search.clone(), base_filter);
         ensure_filtered_parallel(
             &mut self.audio.filter_cache,
             &filter_key,
             &self.audio.entries,
-            |entry| filter.matches(entry, &search),
+            |entry| base_filter.matches(entry, &search, None),
         );
-
-        let list_height = self.browser_list_height();
-        let indices: super::IndexRows = self
+        let base_indices: super::IndexRows = self
             .audio
             .filter_cache
             .as_ref()
             .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone());
+        // Length probing is deliberate: it starts only when
+        // a bound is set, scoped to rows the other filters
+        // show. Never on load or page open.
+        self.maybe_probe_audio_durations(&base_indices);
+        let indices: super::IndexRows = if length.is_active() {
+            let key = (search.clone(), filter, self.audio.durations_version);
+            if self
+                .audio
+                .length_cache
+                .as_ref()
+                .is_none_or(|(cached, _)| *cached != key)
+            {
+                let durations = &self.audio.durations;
+                let filtered: Vec<usize> = base_indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        length.matches(
+                            durations
+                                .get(i)
+                                .copied()
+                                .unwrap_or(DurationProbe::Unknown)
+                                .duration(),
+                        )
+                    })
+                    .collect();
+                self.audio.length_cache = Some((key, filtered.into()));
+            }
+            self.audio
+                .length_cache
+                .as_ref()
+                .map_or_else(|| std::sync::Arc::from([]), |(_, indices)| indices.clone())
+        } else {
+            base_indices.clone()
+        };
+
+        let list_height = self.browser_list_height();
         let loaded = self.kind_load_state(BrowserKind::Audio).is_loaded();
         let pointed = self.browser.kinds[BrowserKind::Audio].list.pointed.clone();
-        let status = self.kind_status_text(
+        let mut status = self.kind_status_text(
             loaded,
             &pointed,
             &self.audio.source_label,
@@ -140,7 +383,10 @@ impl App {
             &kind_count(indices.len(), self.audio.entries.len(), "audio files"),
             false,
         );
-        kind_status_line(ui, Some((status.as_str(), MUTED)));
+        if length.is_active() {
+            status.push_str(&self.audio_length_status(&base_indices));
+        }
+        self.audio_status_row(ui, &status);
         let (mut select, enter) = if loaded {
             let selected = self.selected_index(BrowserKind::Audio);
             self.list_key_step(key, &indices, selected, "audio_list", 24.0, list_height)
@@ -1049,7 +1295,8 @@ fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
     // Vorbis: decoder reports no duration; the Ogg container
     // knows (last page granule / sample rate).
     if entry.extension().eq_ignore_ascii_case("ogg")
-        && let Some(duration) = read_audio_bytes(entry).and_then(|b| ogg_duration(&b))
+        && let Some(duration) =
+            read_audio_bytes(entry).and_then(|b| modforge_core::audio::ogg_duration(&b))
     {
         return Some(duration);
     }
@@ -1066,70 +1313,6 @@ fn probe_duration_of(entry: &CollectedAudio) -> Option<std::time::Duration> {
     }
 }
 
-/// One Ogg page found by walking the container (pages are
-/// contiguous; walking avoids false `OggS` inside audio data).
-struct OggPage {
-    offset: usize,
-    /// Sample position at the end of the last packet that
-    /// completes in this page; -1 when none does.
-    granule: i64,
-    header_type: u8,
-}
-
-fn ogg_pages(bytes: &[u8]) -> Vec<OggPage> {
-    let mut pages = Vec::new();
-    let mut offset = 0usize;
-    while offset + 27 <= bytes.len() && &bytes[offset..offset + 4] == b"OggS" {
-        let segments = usize::from(bytes[offset + 26]);
-        let table_end = offset + 27 + segments;
-        if table_end > bytes.len() {
-            break;
-        }
-        let payload: usize = bytes[offset + 27..table_end]
-            .iter()
-            .map(|&n| usize::from(n))
-            .sum();
-        let len = 27 + segments + payload;
-        if offset + len > bytes.len() {
-            break;
-        }
-        let granule = i64::from_le_bytes(
-            bytes[offset + 6..offset + 14]
-                .try_into()
-                .expect("granule slice is 8 bytes"),
-        );
-        pages.push(OggPage {
-            offset,
-            granule,
-            header_type: bytes[offset + 5],
-        });
-        offset += len;
-    }
-    pages
-}
-
-/// Vorbis sample rate from the identification header
-/// (`\x01vorbis`, version, channels, rate).
-fn ogg_sample_rate(bytes: &[u8]) -> Option<u32> {
-    let at = bytes.windows(7).position(|w| w == b"\x01vorbis")?;
-    let rate = u32::from_le_bytes(bytes.get(at + 12..at + 16)?.try_into().ok()?);
-    (rate > 0).then_some(rate)
-}
-
-/// Track length from the container: last page granule is
-/// the total sample count.
-fn ogg_duration(bytes: &[u8]) -> Option<std::time::Duration> {
-    let rate = ogg_sample_rate(bytes)?;
-    let frames = ogg_pages(bytes)
-        .iter()
-        .map(|page| page.granule)
-        .filter(|&granule| granule > 0)
-        .max()?;
-    Some(std::time::Duration::from_secs_f64(
-        frames as f64 / f64::from(rate),
-    ))
-}
-
 /// Slice an Ogg stream for playback starting near `target`:
 /// header pages plus audio pages from the last page that
 /// starts at or before the target, and the remainder to
@@ -1139,8 +1322,8 @@ fn ogg_seek_slice(
     bytes: &[u8],
     target: std::time::Duration,
 ) -> Option<(Vec<u8>, std::time::Duration)> {
-    let rate = ogg_sample_rate(bytes)?;
-    let pages = ogg_pages(bytes);
+    let rate = modforge_core::audio::ogg_sample_rate(bytes)?;
+    let pages = modforge_core::audio::ogg_pages(bytes);
     // Header pages (id/comment/setup) carry granule 0; audio
     // starts at the first page past them.
     let first_audio = pages.iter().position(|page| page.granule > 0)?;

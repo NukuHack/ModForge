@@ -78,7 +78,7 @@ fn ogg_duration_from_granule_and_waveform() {
         .expect("ogg vorbis fixture decodes");
     assert_eq!(decoder.total_duration(), None);
     let expected = Duration::from_millis(200);
-    assert_eq!(super::ogg_duration(bytes), Some(expected));
+    assert_eq!(modforge_core::audio::ogg_duration(bytes), Some(expected));
     let (peaks, duration) =
         super::peaks_from(std::io::Cursor::new(bytes.to_vec())).expect("peaks decode");
     assert!(!peaks.is_empty());
@@ -89,7 +89,7 @@ fn ogg_duration_from_granule_and_waveform() {
     // Seek slice: single audio page, so no slicing; the
     // caller decode-and-skips instead. Garbage is None.
     assert!(super::ogg_seek_slice(bytes, Duration::from_millis(100)).is_none());
-    assert!(super::ogg_duration(b"not ogg").is_none());
+    assert!(modforge_core::audio::ogg_duration(b"not ogg").is_none());
 }
 
 #[test]
@@ -101,7 +101,10 @@ fn ogg_seek_slice_decodes_from_mid_stream() {
     use rodio::Source as _;
     use std::time::Duration;
     let bytes = include_bytes!("../../../tests/fixtures/tone-long.ogg");
-    assert_eq!(super::ogg_duration(bytes), Some(Duration::from_secs(20)));
+    assert_eq!(
+        modforge_core::audio::ogg_duration(bytes),
+        Some(Duration::from_secs(20))
+    );
     let (sliced, remainder) =
         super::ogg_seek_slice(bytes, Duration::from_secs(10)).expect("slice at 10s");
     assert!(remainder < Duration::from_millis(1100), "{remainder:?}");
@@ -131,4 +134,24 @@ fn time_format_and_seek_clamp() {
     assert_eq!(seek_target(total, 0.5), Duration::from_secs(50));
     assert_eq!(seek_target(total, -1.0), Duration::ZERO);
     assert_eq!(seek_target(total, 2.0), total);
+}
+
+#[test]
+fn length_ui_maps_zero_to_open_bounds() {
+    use std::time::Duration;
+    let ui = crate::pages::AudioLengthUi::default();
+    assert!(ui.include_unknown, "unknown shown by default");
+    assert!(!ui.filter().is_active());
+    let ui = crate::pages::AudioLengthUi {
+        min_secs: 2.5,
+        max_secs: 0.0,
+        include_unknown: false,
+    };
+    let filter = ui.filter();
+    assert_eq!(filter.min, Some(Duration::from_secs_f32(2.5)));
+    assert_eq!(filter.max, None);
+    assert!(!filter.include_unknown);
+    assert_eq!(super::trim_secs(2.0), "2");
+    assert_eq!(super::trim_secs(2.5), "2.5");
+    assert_eq!(super::trim_secs(0.25), "0.25");
 }

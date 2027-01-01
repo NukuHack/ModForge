@@ -735,7 +735,9 @@ impl App {
                 self.audio.languages.clear();
                 self.audio.language = None;
                 self.audio.source_filter = modforge_core::audio::AudioSourceFilter::All;
+                self.audio.length_ui = super::AudioLengthUi::default();
                 self.audio.filter_cache = None;
+                self.audio.reset_probe();
                 self.audio.source_label.clear();
                 self.audio.waveform = None;
             }

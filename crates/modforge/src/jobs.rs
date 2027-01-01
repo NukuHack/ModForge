@@ -210,6 +210,13 @@ pub enum JobMsg {
     /// plain worker thread, not a busy job: it must not block
     /// loads or show the busy spinner.
     AudioWaveform(String, Vec<f32>, Option<std::time::Duration>),
+    /// Audio page: one batch of probed durations for the
+    /// length filter (probe generation, `(row, duration)`
+    /// pairs; `None` duration = unprobeable). Plain worker
+    /// threads, not a busy job: probing 300k voiceover rows
+    /// must not block loads or show the busy spinner, and
+    /// stale generations are dropped on landing.
+    AudioDurations(u64, Vec<(usize, Option<std::time::Duration>)>),
     /// Files detail preview parsed on a plain worker thread
     /// (location + detail; stale locations dropped). Not a
     /// busy job: clicking through files must not block loads.

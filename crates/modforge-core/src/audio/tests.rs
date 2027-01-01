@@ -262,7 +262,7 @@ fn filter_composes_language_source_and_search() {
     ];
     let shown = |filter: AudioFilter, search: &str| {
         rows.iter()
-            .filter(|entry| filter.matches(entry, search))
+            .filter(|entry| filter.matches(entry, search, None))
             .map(|entry| entry.source.as_str())
             .collect::<Vec<_>>()
     };
@@ -274,6 +274,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: None,
                 source: AudioSourceFilter::Localization,
+                ..Default::default()
             },
             ""
         )
@@ -285,6 +286,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: None,
                 source: AudioSourceFilter::NonLocalization,
+                ..Default::default()
             },
             ""
         )
@@ -298,6 +300,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: Some(english),
                 source: AudioSourceFilter::All,
+                ..Default::default()
             },
             ""
         ),
@@ -309,6 +312,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: Some(english),
                 source: AudioSourceFilter::Localization,
+                ..Default::default()
             },
             ""
         ),
@@ -320,6 +324,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: Some(english),
                 source: AudioSourceFilter::NonLocalization,
+                ..Default::default()
             },
             ""
         )
@@ -332,6 +337,7 @@ fn filter_composes_language_source_and_search() {
             AudioFilter {
                 language: Some(english),
                 source: AudioSourceFilter::All,
+                ..Default::default()
             },
             "henry"
         ),
@@ -346,4 +352,199 @@ fn filter_composes_language_source_and_search() {
         [Language::from_any("Czech").unwrap(), english]
     );
     assert!(audio_languages(&rows[3..]).is_empty());
+}
+
+/// One Ogg page: header + segment table + payload.
+fn ogg_page(granule: i64, header_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut page = Vec::new();
+    page.extend_from_slice(b"OggS");
+    page.push(0); // stream version
+    page.push(header_type);
+    page.extend_from_slice(&granule.to_le_bytes());
+    page.extend_from_slice(&1u32.to_le_bytes()); // serial
+    page.extend_from_slice(&0u32.to_le_bytes()); // sequence
+    page.extend_from_slice(&0u32.to_le_bytes()); // crc (not checked)
+    let mut segments = Vec::new();
+    let mut left = payload.len();
+    while left >= 255 {
+        segments.push(255u8);
+        left -= 255;
+    }
+    segments.push(u8::try_from(left).unwrap());
+    page.push(u8::try_from(segments.len()).unwrap());
+    page.extend_from_slice(&segments);
+    page.extend_from_slice(payload);
+    page
+}
+
+/// Synthetic Vorbis ogg: id header page (48 kHz) + audio
+/// pages ending at `frames` granule.
+fn synthetic_ogg(frames: i64) -> Vec<u8> {
+    let mut id = b"\x01vorbis".to_vec();
+    id.extend_from_slice(&0u32.to_le_bytes()); // version
+    id.push(2); // channels
+    id.extend_from_slice(&48_000u32.to_le_bytes());
+    id.extend_from_slice(&[0u8; 12]);
+    let mut bytes = ogg_page(0, 2, &id);
+    bytes.extend_from_slice(&ogg_page(frames / 2, 0, &[7u8; 100]));
+    bytes.extend_from_slice(&ogg_page(frames, 4, &[9u8; 50]));
+    bytes
+}
+
+/// Synthetic WAV: fmt (byte_rate 176_400) + data chunk.
+fn synthetic_wav(data_bytes: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&2u16.to_le_bytes()); // channels
+    bytes.extend_from_slice(&44_100u32.to_le_bytes());
+    bytes.extend_from_slice(&176_400u32.to_le_bytes()); // byte rate
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    bytes.resize(bytes.len() + data_bytes as usize, 0);
+    bytes
+}
+
+#[test]
+fn length_filter_bounds_and_unknown_choice() {
+    use std::time::Duration;
+    let secs = Duration::from_secs;
+    let inactive = AudioLengthFilter::default();
+    assert!(!inactive.is_active());
+    assert!(inactive.matches(None));
+    assert!(inactive.matches(Some(secs(999))));
+    let filter = AudioLengthFilter {
+        min: Some(secs(2)),
+        max: Some(secs(10)),
+        include_unknown: true,
+    };
+    assert!(filter.is_active());
+    assert!(!filter.matches(Some(secs(1))));
+    assert!(filter.matches(Some(secs(2))), "min inclusive");
+    assert!(filter.matches(Some(secs(10))), "max inclusive");
+    assert!(!filter.matches(Some(secs(11))));
+    assert!(filter.matches(None), "unknown shown by choice");
+    let hide_unknown = AudioLengthFilter {
+        include_unknown: false,
+        ..filter
+    };
+    assert!(!hide_unknown.matches(None), "unknown hidden by choice");
+    assert!(hide_unknown.matches(Some(secs(5))));
+    // min > max: no known length matches, unknown still
+    // follows the toggle (never a silent swap).
+    let inverted = AudioLengthFilter {
+        min: Some(secs(10)),
+        max: Some(secs(2)),
+        include_unknown: true,
+    };
+    assert!(!inverted.matches(Some(secs(5))));
+    assert!(inverted.matches(None));
+    // One-sided bounds.
+    let min_only = AudioLengthFilter {
+        min: Some(secs(60)),
+        max: None,
+        include_unknown: false,
+    };
+    assert!(min_only.matches(Some(secs(3600))));
+    assert!(!min_only.matches(Some(secs(59))));
+}
+
+#[test]
+fn ogg_and_wav_durations_from_headers() {
+    use std::time::Duration;
+    let ogg = synthetic_ogg(48_000 * 3);
+    assert_eq!(ogg_duration(&ogg), Some(Duration::from_secs(3)));
+    assert_eq!(
+        audio_duration_from_bytes("x.OGG", &ogg),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(ogg_duration(b"not ogg"), None);
+    assert_eq!(ogg_duration(&ogg[..20]), None);
+    let wav = synthetic_wav(176_400 * 2);
+    assert_eq!(
+        wav_duration(&wav, wav.len() as u64),
+        Some(Duration::from_secs(2))
+    );
+    // Prefix read: header alone still measures, declared
+    // size capped by the real total when truncated.
+    assert_eq!(
+        wav_duration(&wav[..44], wav.len() as u64),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        wav_duration(&wav[..44], 44 + 176_400),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(wav_duration(b"RIFX....WAVE", 12), None);
+    assert_eq!(audio_duration_from_bytes("x.bank", &wav), None);
+}
+
+#[test]
+fn probe_durations_batches_pak_loose_and_unknown() {
+    use std::time::Duration;
+    let dir = crate::util::temp_dir("audio-probe");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pak = dir.join("english.pak");
+    crate::pak::write_pak(
+        &pak,
+        &[
+            ("dialog/short.ogg".to_owned(), synthetic_ogg(48_000)),
+            ("dialog/long.wav".to_owned(), synthetic_wav(176_400 * 5)),
+            ("dialog/broken.ogg".to_owned(), b"junk".to_vec()),
+        ],
+    )
+    .unwrap();
+    let loose_path = dir.join("loose.ogg");
+    std::fs::write(&loose_path, synthetic_ogg(48_000 * 7)).unwrap();
+    let entry = |inner: &str, pak: Option<PathBuf>, loose: Option<PathBuf>| CollectedAudio {
+        inner: inner.to_owned(),
+        source: "english.pak".to_owned(),
+        pak,
+        loose,
+        size: 0,
+        localization: true,
+        held: None,
+    };
+    let rows = vec![
+        (
+            0,
+            entry("Localization/dialog/short.ogg", Some(pak.clone()), None),
+        ),
+        (
+            1,
+            entry("Localization/dialog/long.wav", Some(pak.clone()), None),
+        ),
+        (
+            2,
+            entry("Localization/dialog/broken.ogg", Some(pak.clone()), None),
+        ),
+        (3, entry("Localization/dialog/missing.ogg", Some(pak), None)),
+        (4, entry("loose.ogg", None, Some(loose_path))),
+        (5, entry("ui.bank", None, None)),
+    ];
+    let mut got: Vec<(usize, Option<Duration>)> = Vec::new();
+    probe_audio_durations(&rows, &|| false, &mut |batch| got.extend(batch));
+    got.sort_by_key(|(index, _)| *index);
+    assert_eq!(
+        got,
+        [
+            (0, Some(Duration::from_secs(1))),
+            (1, Some(Duration::from_secs(5))),
+            (2, None),
+            (3, None),
+            (4, Some(Duration::from_secs(7))),
+            (5, None),
+        ]
+    );
+    // Cancellation stops before any batch lands.
+    let mut batches = 0;
+    probe_audio_durations(&rows, &|| true, &mut |_| batches += 1);
+    assert_eq!(batches, 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
