@@ -216,3 +216,22 @@ fn entries() {
     assert_eq!(display_name("NPCTool"), "NPC Tool");
     assert_eq!(display_name("MeleeWeapon"), "Melee Weapon");
 }
+
+#[test]
+fn storm_label_is_path_not_generated_id() {
+    let entry = ItemEntry::by_class("Storm").unwrap();
+    let item = ModItem::new_storm(
+        entry,
+        "storm_0123abcd",
+        "Tables.pak:Libs/Storm/storm__my_mod.xml",
+        crate::storm::Storm::default(),
+    );
+    assert_eq!(item.display_label_ref(), "Libs/Storm/storm__my_mod.xml");
+    assert_eq!(item.display_label(), "Libs/Storm/storm__my_mod.xml");
+    // Identity surfaces keep the generated id verbatim.
+    assert_eq!(item.id, "storm_0123abcd");
+    assert!(item.details().contains("ID:    storm_0123abcd"));
+    // A pathless storm still labels by id, never blank.
+    let bare = ModItem::new_storm(entry, "storm_0123abcd", "", crate::storm::Storm::default());
+    assert_eq!(bare.display_label_ref(), "storm_0123abcd");
+}

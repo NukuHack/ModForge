@@ -429,6 +429,11 @@ and the detail pane scroll independently:
   `.mtl`/`.adb` editors, the Lua editor with autocomplete, the DDS
   preview. Storm lists storm items through the Items body with the
   type filter preset to Storm; opening one reaches the STORM editor.
+  A storm row is labelled by its file path (list, detail heading and
+  editor heading, sorted by path, searchable by path or id) — the
+  generated `storm_<hex>` id is secondary, on the row hover and the
+  detail ID line, and stays verbatim where identity matters
+  (copy-id, delete confirm, copy-all-details).
   Textures is the Files body preset to `dds,dds.*,tif,tiff` plus a decoded
   preview (below). Files is the general browser: its typed section is
   a preview (DDS image, audio player, material/ADB/XML summary) plus

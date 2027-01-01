@@ -750,10 +750,17 @@ impl ModItem {
         self.find_attr_exact(name).map(Attribute::serialize)
     }
     /// Human label borrowed from the row: `perk_name`/`buff_name`/`Name`/…
-    /// when present as a plain string, else the id. No allocation, for
+    /// when present as a plain string, else the id. A STORM
+    /// document is labelled by its inner path instead: its
+    /// id is a generated `storm_<hex>` with no meaning to
+    /// read (the id stays available where identity matters —
+    /// copy-id, delete confirm, details). No allocation, for
     /// filtering/rendering thousands of rows per frame.
     #[must_use]
     pub fn display_label_ref(&self) -> &str {
+        if self.is_storm() && !self.path.inner().is_empty() {
+            return self.path.inner();
+        }
         // One pass over the attributes (filtering scans every row):
         // remember the first occurrence of each label name, in
         // priority order, then pick the first usable one.
@@ -786,9 +793,14 @@ impl ModItem {
             })
             .unwrap_or(&self.id)
     }
-    /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
+    /// Human label: `perk_name`/`buff_name`/`Name`/… when
+    /// present, else id; a STORM document by its inner path
+    /// (see [`Self::display_label_ref`]).
     #[must_use]
     pub fn display_label(&self) -> String {
+        if self.is_storm() {
+            return self.display_label_ref().to_owned();
+        }
         // non-string name attributes (rare) still serialize as before
         for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
             if let Some(attr) = self.find_attr_exact(name)

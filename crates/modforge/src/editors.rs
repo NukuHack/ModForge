@@ -1093,11 +1093,14 @@ impl App {
             let Some(editor) = self.storm_editor.as_ref() else {
                 return;
             };
+            // Path is the label; the generated storm_<hex>
+            // id is secondary (identity surfaces keep it).
             ui.label(
-                egui::RichText::new(format!("Storm › {}", editor.item.id))
+                egui::RichText::new(format!("Storm › {}", editor.item.display_label_ref()))
                     .strong()
                     .color(ACCENT),
-            );
+            )
+            .on_hover_text(format!("id {}", editor.item.id));
             ui.label(
                 egui::RichText::new(format!(
                     "{} rules · {} tasks · {} selectors · {} operations",

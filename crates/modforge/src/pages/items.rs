@@ -253,7 +253,7 @@ impl App {
                                 // whole ModItem (attributes, nested XML)
                                 // for every visible row on every frame
                                 // was the scroll lag.
-                                let (selected, label, icon_id) = {
+                                let (selected, label, hover, icon_id) = {
                                     let item = &self.source_items(self.item_source())[idx];
                                     // Identity compare, not deep
                                     // ModItem equality over every
@@ -269,7 +269,21 @@ impl App {
                                         item.display_label_ref()
                                     );
                                     let label = text;
-                                    (selected, label, item.icon_id_ref().map(str::to_owned))
+                                    // STORM rows label by path; the
+                                    // generated id stays secondary
+                                    // on hover (identity surfaces
+                                    // like copy-id keep it verbatim).
+                                    let hover = if item.is_storm() {
+                                        format!("{} · id {}", item.path, item.id)
+                                    } else {
+                                        label.clone()
+                                    };
+                                    (
+                                        selected,
+                                        label,
+                                        hover,
+                                        item.icon_id_ref().map(str::to_owned),
+                                    )
                                 };
                                 ui.horizontal(|ui| {
                                     let tex = icon_id
@@ -281,6 +295,7 @@ impl App {
                                         ui.add_space(24.0);
                                     }
                                     if list_selectable(ui, selected, &label, list_width - 28.0)
+                                        .on_hover_text(hover)
                                         .clicked()
                                     {
                                         clicked = Some(idx);
@@ -367,7 +382,21 @@ impl App {
             })
             .map(|(idx, _)| idx)
             .collect();
-        indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
+        // STORM ids are generated hex: sorting by them is
+        // arbitrary, so storm rows sort by their path label;
+        // table rows keep id order.
+        fn sort_key(item: &ModItem) -> &str {
+            if item.is_storm() {
+                item.display_label_ref()
+            } else {
+                item.id.as_str()
+            }
+        }
+        indices.sort_by(|&a, &b| {
+            sort_key(&source[a])
+                .cmp(sort_key(&source[b]))
+                .then_with(|| source[a].id.cmp(&source[b].id))
+        });
         self.filter_cache = Some((key, indices.into()));
     }
 
@@ -660,6 +689,11 @@ impl App {
             }
         });
         muted_small(ui, format!("{} {}", self.tr("ui_path"), item.path));
+        if item.is_storm() {
+            // Heading is the path; the generated id is
+            // secondary, shown where identity matters.
+            muted_small(ui, format!("ID: {}", item.id));
+        }
         // Raw-edit guard in the typed section itself: while
         // unsaved raw edits exist for this row's containing
         // file, the fields below are the saved version (or
