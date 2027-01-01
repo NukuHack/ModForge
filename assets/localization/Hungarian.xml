@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>{0} betöltése nem tudott elindulni; a sor többi része folytatódik</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh chunk fájl — csak chunk tábla, nincs dekódolva</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Chunk tábla problémák</Cell>
+	</Row>
 </Table>

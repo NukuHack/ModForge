@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 		<Cell/>
 		<Cell>{0} 无法开始加载；队列其余部分继续</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh 分块文件 — 仅分块表，未解码</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>分块表问题</Cell>
+	</Row>
 </Table>

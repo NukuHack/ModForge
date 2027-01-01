@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece
 		<Cell/>
 		<Cell>{0} no pudo empezar a cargar; el resto de la cola continúa</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>Archivo CrCh — solo tabla de chunks, sin decodificar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Problemas de la tabla de chunks</Cell>
+	</Row>
 </Table>

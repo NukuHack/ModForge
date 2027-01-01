@@ -22,6 +22,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
         text: None,
         hex_only,
         movie: None,
+        crch: None,
     };
     if hex_only {
         // Lua raw section: hex of the saved file, paged
@@ -58,6 +59,34 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                         text: None,
                         hex_only,
                         movie,
+                        crch: None,
+                    }
+                }
+                Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
+            };
+        }
+        // CrCh models over the cap still get chunk-table
+        // metadata from a table-sized prefix (geometry is
+        // never read for the preview); hex below it.
+        if modforge_core::crch::is_crch_file(&entry.inner) {
+            return match read_indexed_prefix(entry, modforge_core::crch::CRCH_TABLE_BYTES) {
+                Ok(bytes) => {
+                    let crch = modforge_core::crch::crch_metadata(&entry.inner, &bytes, entry.size);
+                    let shown = bytes.len().min(512);
+                    FileDetail {
+                        preview: FilePreview::Hex {
+                            loaded: shown,
+                            text: hex_dump(&bytes[..shown]),
+                        },
+                        xml: None,
+                        novel: Vec::new(),
+                        saved_text: None,
+                        dirty: false,
+                        show_raw: false,
+                        text: None,
+                        hex_only,
+                        movie: None,
+                        crch,
                     }
                 }
                 Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
@@ -129,6 +158,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                 text: None,
                 hex_only,
                 movie: modforge_core::movie::movie_metadata(&entry.inner, &bytes, entry.size),
+                crch: modforge_core::crch::crch_metadata(&entry.inner, &bytes, entry.size),
             }
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),

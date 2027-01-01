@@ -1287,6 +1287,7 @@ impl App {
             && !self.delta_detail_ui(ui, target, entry)
             && !self.skald_detail_ui(ui, target, entry)
             && !self.movie_detail_ui(ui, target, entry)
+            && !self.crch_detail_ui(ui, target, entry)
         {
             self.typed_preview_ui(ui, target, entry);
         }
@@ -2180,6 +2181,62 @@ impl App {
         }
         let problems_title = self.t("ui_movie_problems");
         warning_line(ui, &problems_title, &movie.problems);
+        true
+    }
+
+    /// CrCh chunk-table preview in Files detail: header
+    /// line plus chunk rows (type/version/id/offset/size,
+    /// known type names where the codebase relies on them).
+    /// Read-only metadata — payloads (geometry, animation)
+    /// are not decoded; the hex dump stays in the raw
+    /// section. Returns false for non-CrCh files.
+    fn crch_detail_ui(&self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) -> bool {
+        if !modforge_core::crch::is_crch_file(&entry.inner) {
+            return false;
+        }
+        let Some(detail) = &self.files_state(target).detail else {
+            muted_small(ui, "Loading preview…");
+            return true;
+        };
+        let Some(crch) = &detail.crch else {
+            return true;
+        };
+        ui.label(
+            egui::RichText::new(self.t("ui_crch_title"))
+                .strong()
+                .color(ACCENT),
+        );
+        for line in &crch.lines {
+            muted_small(ui, line.clone());
+        }
+        const MAX_ROWS: usize = 100;
+        for chunk in crch.chunks.iter().take(MAX_ROWS) {
+            let name = chunk
+                .type_name()
+                .map_or_else(String::new, |name| format!(" {name}"));
+            selectable_text_label(
+                ui,
+                &format!(
+                    "chunk {:#06x}{} · version {:#x} · id {} · offset {:#x} · {}",
+                    chunk.chunk_type,
+                    name,
+                    chunk.version,
+                    chunk.id,
+                    chunk.offset,
+                    modforge_core::util::human_bytes(u64::try_from(chunk.size).unwrap_or(0))
+                ),
+                12.0,
+                MUTED,
+            );
+        }
+        if crch.chunks.len() > MAX_ROWS {
+            muted_small(
+                ui,
+                format!("… and {} more chunk(s)", crch.chunks.len() - MAX_ROWS),
+            );
+        }
+        let problems_title = self.t("ui_crch_problems");
+        warning_line(ui, &problems_title, &crch.problems);
         true
     }
 

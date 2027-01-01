@@ -339,7 +339,9 @@ fn kind_of(inner: &str) -> FileKind {
         "ogg" | "wav" | "mp3" | "fsb" | "bank" => FileKind::Audio,
         "bk2" | "mp4" | "webm" | "usm" => FileKind::Video,
         "gfx" => FileKind::ScaleformMovie,
-        "cgf" | "cgfm" | "cga" | "cax" | "chr" | "skin" | "mesh" => FileKind::Mesh,
+        "cgf" | "cgfm" | "cga" | "cgam" | "cax" | "chr" | "skin" | "skina" | "skinm" | "mesh" => {
+            FileKind::Mesh
+        }
         "anm" | "caf" | "dba" => FileKind::Animation,
         "tbl" => FileKind::BinaryTable,
         "pak" | "zip" | "rar" | "7z" => FileKind::Archive,

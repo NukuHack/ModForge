@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell/>
 		<Cell>{0} n'a pas pu commencer à charger ; le reste de la file continue</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>Fichier CrCh — table des chunks uniquement, non décodé</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Problèmes de la table des chunks</Cell>
+	</Row>
 </Table>

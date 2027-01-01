@@ -381,6 +381,14 @@ pub enum FindingKind {
     /// descriptors/frame index past EOF). Warning: header
     /// metadata only was read, nothing decoded.
     InvalidMovieHeader,
+    /// `CrCh` model/animation file (`.cgf`/`.skin`/`.caf`/
+    /// `.dba`/…) whose chunk table cannot describe the
+    /// file: wrong magic, truncated header/table, chunk
+    /// payloads past EOF or overlapping the table/each
+    /// other, duplicate chunk ids. Warning: only the
+    /// chunk table was read, no geometry decoded, and an
+    /// unknown version word alone is not flagged.
+    InvalidChunkTable,
     /// Table XML row violates the `.xsd` schema the mod
     /// ships (or the document declares): missing required
     /// attribute, bad typed value, undeclared child.
@@ -435,7 +443,8 @@ impl FindingKind {
             | Self::AnimationPatchProblem
             | Self::SchemaUnknownAttribute
             | Self::LooseOverridesPak
-            | Self::InvalidMovieHeader => Severity::Warning,
+            | Self::InvalidMovieHeader
+            | Self::InvalidChunkTable => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -550,6 +559,10 @@ impl FindingKind {
             Self::InvalidMovieHeader => {
                 "movie header is invalid; the game may not play this .gfx/.bk2 \
                  (header metadata only was read, nothing decoded)"
+            }
+            Self::InvalidChunkTable => {
+                "CrCh chunk table is invalid; the game may not load this model/animation \
+                 (chunk table only was read, no geometry decoded)"
             }
             Self::SchemaViolation => {
                 "table XML violates the shipped .xsd schema; the game database loader may reject the row or table"
@@ -1547,6 +1560,16 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 Origin::Loose,
             );
         }
+        if crate::crch::is_crch_file(inner) {
+            check_crch_table(
+                &mut collector,
+                file,
+                inner,
+                size,
+                rel.clone(),
+                Origin::Loose,
+            );
+        }
         if ends_with_ignore_case(inner, ".xsd")
             && let Ok(bytes) = std::fs::read(file)
             && bytes.len() <= 4 * 1024 * 1024
@@ -1765,6 +1788,62 @@ fn check_movie_header_bytes(
     {
         collector.push(
             FindingKind::InvalidMovieHeader,
+            path,
+            origin,
+            meta.problems.join("; "),
+        );
+    }
+}
+
+/// Chunk-table check one loose `CrCh` file: table-sized
+/// prefix only, never the whole geometry.
+fn check_crch_table(
+    collector: &mut Collector,
+    file: &Path,
+    inner: &str,
+    size: Option<u64>,
+    path: String,
+    origin: Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(crate::crch::CRCH_TABLE_BYTES as usize);
+    let read = std::fs::File::open(file).and_then(|f| {
+        f.take(crate::crch::CRCH_TABLE_BYTES)
+            .read_to_end(&mut bytes)
+    });
+    match read {
+        Ok(_) => {
+            let total = if (bytes.len() as u64) < crate::crch::CRCH_TABLE_BYTES {
+                bytes.len() as u64
+            } else {
+                size.unwrap_or(bytes.len() as u64)
+            };
+            check_crch_table_bytes(collector, inner, &bytes, total, path, origin);
+        }
+        Err(e) => collector.push(
+            FindingKind::InvalidChunkTable,
+            path,
+            origin,
+            format!("chunk table unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak CrCh verdict: named problems joined
+/// into one finding per file.
+fn check_crch_table_bytes(
+    collector: &mut Collector,
+    inner: &str,
+    bytes: &[u8],
+    total_size: u64,
+    path: String,
+    origin: Origin,
+) {
+    if let Some(meta) = crate::crch::crch_metadata(inner, bytes, total_size)
+        && !meta.problems.is_empty()
+    {
+        collector.push(
+            FindingKind::InvalidChunkTable,
             path,
             origin,
             meta.problems.join("; "),
@@ -2068,6 +2147,11 @@ fn check_pak(
         .filter(|(inner, _)| crate::movie::is_movie_file(inner))
         .map(|(inner, size)| (inner.as_str(), *size))
         .collect();
+    let crch_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, _)| crate::crch::is_crch_file(inner))
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
     let tbl_sizes: std::collections::HashMap<&str, u64> = entries
         .iter()
         .filter(|(inner, size)| {
@@ -2086,6 +2170,7 @@ fn check_pak(
                 || is_main_dds(name)
                 || dds_sets::is_alpha_dds(name)
                 || crate::movie::is_movie_file(name)
+                || crate::crch::is_crch_file(name)
                 || crate::framework_authoring::is_authored_path(name))
     };
     let limit = |name: &str| {
@@ -2095,6 +2180,8 @@ fn check_pak(
             Some(dds_sets::ALPHA_PREFIX_BYTES)
         } else if crate::movie::is_movie_file(name) {
             Some(crate::movie::MOVIE_HEADER_BYTES)
+        } else if crate::crch::is_crch_file(name) {
+            Some(crate::crch::CRCH_TABLE_BYTES)
         } else {
             None
         }
@@ -2130,7 +2217,20 @@ fn check_pak(
                             bytes: entry.data.clone(),
                         });
                 }
-                if crate::movie::is_movie_file(&entry.name) {
+                if crate::crch::is_crch_file(&entry.name) {
+                    let total = crch_sizes
+                        .get(entry.name.as_str())
+                        .copied()
+                        .unwrap_or(entry.data.len() as u64);
+                    check_crch_table_bytes(
+                        collector,
+                        &entry.name.clone(),
+                        &entry.data,
+                        total,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if crate::movie::is_movie_file(&entry.name) {
                     let total = movie_sizes
                         .get(entry.name.as_str())
                         .copied()

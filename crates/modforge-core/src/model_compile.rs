@@ -665,41 +665,27 @@ struct RawChunk {
     data: Vec<u8>,
 }
 
-/// Parse a CrCh chunk table (the `.cgf`/`.skin` container
-/// shape `skin` already proves: 16-byte header, 16-byte
-/// table entries). `None` = not provably that shape.
+/// Parse a CrCh chunk table for grafting. `None` = not
+/// provably that shape.
 fn parse_chunks(bytes: &[u8]) -> Option<Vec<RawChunk>> {
-    if bytes.len() < 16 || &bytes[..4] != b"CrCh" {
+    // Shared CrCh chunk-table parser (parse crate); the
+    // grafting rules on top stay here: table and payloads
+    // past the header, ids unique (renumbering assumes it).
+    let table = crate::crch::parse_crch_table(bytes)?;
+    if table.table_offset < 16 {
         return None;
     }
-    let read_i32 = |at: usize| -> Option<i32> {
-        Some(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-    };
-    let count = read_i32(8)?;
-    let table = read_i32(12)?;
-    if !(0..=100_000).contains(&count) || table < 16 {
-        return None;
-    }
-    let mut chunks = Vec::new();
     let mut ids = std::collections::HashSet::new();
-    for i in 0..count as usize {
-        let at = table as usize + i * 16;
-        let chunk_type = i16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?);
-        let version = i16::from_le_bytes(bytes.get(at + 2..at + 4)?.try_into().ok()?);
-        let id = read_i32(at + 4)?;
-        let size = read_i32(at + 8)?;
-        let offset = read_i32(at + 12)?;
-        if size < 0 || offset < 16 || !ids.insert(id) {
+    let mut chunks = Vec::with_capacity(table.chunks.len());
+    for entry in &table.chunks {
+        if entry.offset < 16 || !ids.insert(entry.id) {
             return None;
         }
-        let data = bytes
-            .get(offset as usize..offset as usize + size as usize)?
-            .to_vec();
         chunks.push(RawChunk {
-            chunk_type,
-            version,
-            id,
-            data,
+            chunk_type: entry.chunk_type,
+            version: entry.version,
+            id: entry.id,
+            data: entry.payload(bytes)?.to_vec(),
         });
     }
     Some(chunks)

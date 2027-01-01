@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>{0} se nepodařilo začít načítat; zbytek fronty pokračuje</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>Soubor CrCh — pouze tabulka chunků, nedekódováno</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Problémy tabulky chunků</Cell>
+	</Row>
 </Table>

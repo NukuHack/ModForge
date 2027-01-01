@@ -1059,6 +1059,9 @@ pub struct FileDetail {
     /// `.gfx` / `.bk2` header metadata (read-only; the
     /// preview stays the hex dump below it).
     pub movie: Option<modforge_core::movie::MovieMeta>,
+    /// `CrCh` chunk-table metadata for the model/animation
+    /// family (read-only; payloads are not decoded).
+    pub crch: Option<modforge_core::crch::CrchMeta>,
 }
 
 /// A clone/extract write parked behind the overwrite

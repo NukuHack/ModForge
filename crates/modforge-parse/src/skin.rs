@@ -6,10 +6,11 @@
 //! means the group is hidden. Meshes without a vertex-color chunk get
 //! one generated (white RGB, alpha = hiding groups).
 
+use crate::crch::{parse_crch_table, CRCH_MAGIC, CRCH_VERSION};
 use crate::error::{Error, Result};
 
 pub const MAGIC: u32 = 0x6843_7243; // "CrCh"
-pub const VERSION: i32 = 0x746;
+pub const VERSION: i32 = CRCH_VERSION;
 const CHUNK_MESH: i16 = 0x1000;
 const CHUNK_COLORS: i16 = 0x1016;
 
@@ -34,9 +35,6 @@ fn read_le<const N: usize>(data: &[u8], at: usize) -> Result<[u8; N]> {
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| Error::msg("skin file truncated"))
 }
-fn read_i16(data: &[u8], at: usize) -> Result<i16> {
-    Ok(i16::from_le_bytes(read_le(data, at)?))
-}
 fn read_i32(data: &[u8], at: usize) -> Result<i32> {
     Ok(i32::from_le_bytes(read_le(data, at)?))
 }
@@ -52,32 +50,26 @@ impl SkinFile {
         if read_i32(data, 4)? != VERSION {
             return Err(Error::msg("incorrect .skin file version"));
         }
-        let chunk_count = read_i32(data, 8)?;
-        let table_offset = read_i32(data, 12)?;
-        if !(0..=100_000).contains(&chunk_count) || table_offset < 0 {
-            return Err(Error::msg("corrupt .skin chunk table"));
-        }
-        let mut chunks = Vec::new();
-        for i in 0..chunk_count as usize {
-            let at = table_offset as usize + i * 16;
-            let mut chunk = Chunk {
-                chunk_type: read_i16(data, at)?,
-                version: read_i16(data, at + 2)?,
-                id: read_i32(data, at + 4)?,
-                size: read_i32(data, at + 8)?,
-                offset: read_i32(data, at + 12)?,
-                data: Vec::new(),
-            };
-            if chunk.size < 0 || chunk.offset < 0 {
-                return Err(Error::msg("corrupt .skin chunk"));
-            }
-            let start = chunk.offset as usize;
-            let end = start + chunk.size as usize;
-            let payload = data
-                .get(start..end)
+        // Shared CrCh chunk-table parser (the model/
+        // animation family shape); the strictness below
+        // (duplicate ids, overlaps, mesh chunk) is the
+        // .skin editor's own, because it rewrites the file.
+        let table =
+            parse_crch_table(data).ok_or_else(|| Error::msg("corrupt .skin chunk table"))?;
+        debug_assert_eq!(&data[..4], CRCH_MAGIC);
+        let mut chunks = Vec::with_capacity(table.chunks.len());
+        for entry in &table.chunks {
+            let payload = entry
+                .payload(data)
                 .ok_or_else(|| Error::msg("skin chunk outside file"))?;
-            chunk.data = payload.to_vec();
-            chunks.push(chunk);
+            chunks.push(Chunk {
+                chunk_type: entry.chunk_type,
+                version: entry.version,
+                id: entry.id,
+                size: entry.size,
+                offset: entry.offset,
+                data: payload.to_vec(),
+            });
         }
         // `to_bytes` rewrites the table at offset 16, so a
         // payload overlapping the header/table region would

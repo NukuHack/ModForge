@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 提供箇所で元に戻す / や
 		<Cell/>
 		<Cell>{0} の読み込みを開始できませんでした。キューの残りは続行します</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh チャンクファイル — チャンクテーブルのみ、未デコード</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>チャンクテーブルの問題</Cell>
+	</Row>
 </Table>

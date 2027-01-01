@@ -30,6 +30,7 @@ pub mod adb;
 pub mod archive;
 pub mod catalog;
 pub mod cfg;
+pub mod crch;
 pub mod data_tables;
 pub mod entities;
 pub mod error;

@@ -900,6 +900,7 @@ fn const_enum_names_are_byte_identical() {
             "incomplete-pak-split",
             "native-binary",
             "invalid-movie-header",
+            "invalid-chunk-table",
             "schema-violation",
             "schema-unknown-attribute",
             "loose-overrides-pak",
@@ -1509,6 +1510,59 @@ fn validate_flags_invalid_movie_headers_loose_and_pak() {
         FindingKind::InvalidMovieHeader.name(),
         "invalid-movie-header"
     );
+}
+
+#[test]
+fn validate_flags_invalid_chunk_tables_loose_and_pak() {
+    let dir = temp("validate-crch").join("mymod");
+    manifest(&dir, "mymod");
+    // Valid loose .cgf: CrCh + 0x746 + one mesh chunk.
+    let mut cgf = Vec::new();
+    cgf.extend_from_slice(b"CrCh");
+    cgf.extend_from_slice(&0x746i32.to_le_bytes());
+    cgf.extend_from_slice(&1i32.to_le_bytes());
+    cgf.extend_from_slice(&16i32.to_le_bytes());
+    cgf.extend_from_slice(&0x1000i16.to_le_bytes());
+    cgf.extend_from_slice(&0x800i16.to_le_bytes());
+    cgf.extend_from_slice(&1i32.to_le_bytes());
+    cgf.extend_from_slice(&4i32.to_le_bytes());
+    cgf.extend_from_slice(&32i32.to_le_bytes());
+    cgf.extend_from_slice(b"mesh");
+    write(&dir.join("Data/Objects/ok.cgf"), &cgf);
+    // Corrupt loose .dba (not CrCh) and a packed .caf whose
+    // chunk payload runs past the entry size.
+    write(
+        &dir.join("Data/Animations/bad.dba"),
+        b"NOPE not a chunk file",
+    );
+    let mut caf = cgf.clone();
+    caf[16 + 8..16 + 12].copy_from_slice(&i32::MAX.to_le_bytes());
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[("Animations/broken.caf".to_owned(), caf)],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let tables: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidChunkTable)
+        .collect();
+    assert_eq!(tables.len(), 2, "{:?}", report.findings);
+    assert!(
+        tables
+            .iter()
+            .any(|f| f.path.contains("bad.dba") && f.detail.contains("not CrCh magic")),
+        "{tables:?}"
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|f| f.path.contains("broken.caf") && f.detail.contains("runs past")),
+        "{tables:?}"
+    );
+    assert_eq!(FindingKind::InvalidChunkTable.severity(), Severity::Warning);
+    assert_eq!(FindingKind::InvalidChunkTable.name(), "invalid-chunk-table");
 }
 
 #[test]

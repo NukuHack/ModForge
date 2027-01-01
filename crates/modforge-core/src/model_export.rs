@@ -293,37 +293,20 @@ struct Chunk<'a> {
 }
 
 fn chunk_table_full(data: &[u8]) -> Option<Vec<Chunk<'_>>> {
-    if data.len() < 16 || &data[..4] != b"CrCh" {
-        return None;
-    }
-    let read_i32 = |at: usize| -> Option<i32> {
-        data.get(at..at + 4)
-            .and_then(|b| b.try_into().ok())
-            .map(i32::from_le_bytes)
-    };
-    let count = read_i32(8)?;
-    let table_offset = read_i32(12)?;
-    if !(0..=100_000).contains(&count) || table_offset < 0 {
-        return None;
-    }
-    let mut chunks = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
-        let at = table_offset as usize + i * 16;
-        let chunk_type = i16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?);
-        let id = read_i32(at + 4)?;
-        let size = read_i32(at + 8)?;
-        let offset = read_i32(at + 12)?;
-        if size < 0 || offset < 0 {
-            return None;
-        }
-        let payload = data.get(offset as usize..offset as usize + size as usize)?;
-        chunks.push(Chunk {
-            chunk_type,
-            id,
-            payload,
-        });
-    }
-    Some(chunks)
+    // Shared CrCh chunk-table parser (parse crate): the
+    // same table shape .skin/.cgf/.caf/.dba all carry.
+    let table = crate::crch::parse_crch_table(data)?;
+    table
+        .chunks
+        .iter()
+        .map(|entry| {
+            Some(Chunk {
+                chunk_type: entry.chunk_type,
+                id: entry.id,
+                payload: entry.payload(data)?,
+            })
+        })
+        .collect()
 }
 
 /// Printable ASCII runs (path-shaped characters only) of at

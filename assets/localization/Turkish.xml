@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell/>
 		<Cell>{0} yüklenmeye başlayamadı; sıranın geri kalanı devam ediyor</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh chunk dosyası — yalnızca chunk tablosu, çözülmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Chunk tablosu sorunları</Cell>
+	</Row>
 </Table>

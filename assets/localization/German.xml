@@ -2165,4 +2165,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>{0} konnte nicht mit dem Laden beginnen; der Rest der Warteschlange läuft weiter</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh-Chunk-Datei — nur Chunk-Tabelle, nicht dekodiert</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Chunk-Tabellen-Probleme</Cell>
+	</Row>
 </Table>

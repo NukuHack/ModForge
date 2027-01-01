@@ -308,7 +308,16 @@ Current ModForge state: the Browser Files kind can extract/clone raw binary
 models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
 `.mtl` materials are editable, split DDS textures can be assembled and
 converted, and `.skin` parsing covers the chunk table plus
-vertex-color hiding groups. Stage 1 below landed 2026-12-30 (core
+vertex-color hiding groups. The whole `CrCh` family (models,
+companions, `.caf`/`.dba` animation — all `CrCh` + version `0x746`,
+bytes `46 07 00 00`, chunk count, table at `0x10`) now shares one
+chunk-table parser (parse crate `crch`, also under `.skin`, model
+export and compile grafting): Files detail shows the chunk table
+read-only and `--validate` checks its bounds. Chunk payload
+semantics beyond the names already relied on (mesh / material name /
+vertex colors) and any geometry/animation decoding remain unproven
+without a real-file corpus — that is the evidence a future stage
+needs before naming more chunk types or previewing payloads. Stage 1 below landed 2026-12-30 (core
 `model_export`, GUI actions, `--export-glb`, Settings paths; GUIDE
 Files/Settings/CLI) with fake-converter tests only — no real converter
 or Blender exists in the sandbox, so real-model/converter-version/
