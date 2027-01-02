@@ -4324,21 +4324,10 @@ pub fn plan_with_options_progress(
 }
 
 /// Analyze merge sources (pak merge's entry point; mod
-/// merge wraps mods as sources and lands here too).
-/// `base` seeds config/localization pools that belong to
-/// the whole output, not to any one source.
-#[must_use]
-pub fn plan_sources(
-    sources: &[MergeSource],
-    game_dir: &str,
-    loose: LooseStrategy,
-    base: Option<&ModData>,
-) -> ModMergePlan {
-    plan_sources_with_progress(sources, game_dir, loose, base, None)
-        .expect("no progress sink, cannot cancel")
-}
-
-/// [`plan_sources`] with progress/cancel.
+/// merge wraps mods as sources and lands here too), with
+/// progress/cancel. `base` seeds config/localization
+/// pools that belong to the whole output, not to any one
+/// source.
 pub fn plan_sources_with_progress(
     sources: &[MergeSource],
     game_dir: &str,
@@ -4624,30 +4613,10 @@ pub fn build_folder_mods_with_options_progress<S: std::hash::BuildHasher>(
     )
 }
 
-/// Build from merge sources (pak merge's entry point).
-/// `base` seeds config/localization; `base_note` is
-/// recorded in the provenance header.
-pub fn build_sources<S: std::hash::BuildHasher>(
-    sources: &[MergeSource],
-    game_dir: &str,
-    choices: &HashMap<ConflictKey, Choice, S>,
-    loose: LooseStrategy,
-    meta: &MergeMeta,
-    base: Option<&ModData>,
-    base_note: Option<&str>,
-) -> Result<MergeOutput, String> {
-    match build_sources_with_progress(
-        sources, game_dir, choices, loose, meta, base, base_note, None,
-    ) {
-        Ok(out) => Ok(out),
-        Err(MergeBuildError::Failed(message)) => Err(message),
-        // No sink was passed, so this cannot happen; if it
-        // ever did, an error beats a panic in the page.
-        Err(MergeBuildError::Cancelled) => Err("merge cancelled".into()),
-    }
-}
-
-/// [`build_sources`] with progress/cancel.
+/// Build from merge sources (pak merge's entry point),
+/// with progress/cancel. `base` seeds
+/// config/localization; `base_note` is recorded in the
+/// provenance header.
 #[allow(
     clippy::too_many_arguments,
     reason = "one sink beside the existing build inputs"

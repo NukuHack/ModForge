@@ -324,35 +324,13 @@ pub fn root_text_warning(root: &XmlNode) -> Option<String> {
     })
 }
 
-/// Text-editor parse shared by the typed documents: detailed
-/// errors, wrong root named (`expected`), lossy shapes and root
-/// text as warnings. `from_root` declines (`None`) a wrong root.
-pub fn parse_typed_detailed<T>(
-    text: &str,
-    expected: &str,
-    from_root: impl FnOnce(&XmlNode) -> Option<T>,
-) -> Result<(T, Vec<String>), XmlParseError> {
-    let (root, shapes) = parse_str_detailed_lossy(text)?;
-    let value = from_root(&root).ok_or_else(|| {
-        XmlParseError::at_root(
-            text,
-            format!("expected root element <{expected}>, found <{}>", root.tag),
-        )
-    })?;
-    let mut warnings: Vec<String> = shapes
-        .iter()
-        .filter(|shape| !matches!(shape, LossyShape::Bom | LossyShape::Crlf))
-        .map(LossyShape::describe)
-        .collect();
-    warnings.extend(root_text_warning(&root));
-    Ok((value, warnings))
-}
-
-/// [`parse_typed_detailed`] for a typed model that
-/// consumes the DOM (`from_root_owned`): building the
-/// model out of a borrowed root cloned every tag,
-/// attribute and unknown subtree the parser had just
-/// allocated.
+/// Text-editor parse shared by the typed documents:
+/// detailed errors, wrong root named (`expected`), lossy
+/// shapes and root text as warnings. `from_root_owned`
+/// declines (`None`) a wrong root and consumes the DOM:
+/// building the model out of a borrowed root cloned
+/// every tag, attribute and unknown subtree the parser
+/// had just allocated.
 pub fn parse_typed_detailed_owned<T>(
     text: &str,
     expected: &str,

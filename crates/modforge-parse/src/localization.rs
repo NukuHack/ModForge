@@ -417,12 +417,6 @@ pub fn render_table_trivia(
         .map(|(_, bytes)| bytes)
 }
 
-/// Load every `<game>/Localization/<Language>_xml.pak` that exists.
-#[must_use]
-pub fn load_game_localizations(game_dir: &str) -> LangMap {
-    load_localizations_for(game_dir, Language::valid())
-}
-
 /// Load only the named languages. Startup loads the configured
 /// language + English fallback; the other fourteen game languages
 /// (tens of thousands of rows each) load on demand in the Lang page

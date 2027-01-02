@@ -1354,12 +1354,6 @@ impl ModData {
     pub fn carried_bytes(&self) -> usize {
         self.carried.iter().map(|e| e.data.len()).sum()
     }
-    /// Bytes held in loose files (the other RAM cost of a
-    /// full load beyond the pools).
-    #[must_use]
-    pub fn held_loose_bytes(&self) -> usize {
-        self.held_loose.iter().map(|e| e.data.len()).sum()
-    }
     /// On-disk bytes a full load would hold (paks + loose
     /// files): the >1 GiB guard input.
     #[must_use]

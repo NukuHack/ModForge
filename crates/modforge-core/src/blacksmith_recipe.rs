@@ -1658,7 +1658,6 @@ pub fn validate_bundle(target: &ModData, plan: &RecipePlan) -> Vec<String> {
 pub struct AppliedRecipe {
     pub recipe_id: String,
     pub rows_added: usize,
-    pub localization_added: usize,
 }
 
 /// Apply a plan to a loaded mod in memory. Refuses a plan
@@ -1729,7 +1728,6 @@ pub fn apply_plan(target: &mut ModData, plan: &RecipePlan) -> Result<AppliedReci
     Ok(AppliedRecipe {
         recipe_id: plan.recipe_id.clone(),
         rows_added: plan.rows.len(),
-        localization_added: plan.localization.len(),
     })
 }
 

@@ -36,7 +36,7 @@
 //! exactly: they drop direct text, reorder extra children
 //! after typed ones, extract known attributes first and
 //! invent empty defaults for missing ones. Stage 3 syncs
-//! those models by *diff* ([`TriviaDoc::sync_from_typed_projection`]
+//! those models by *diff* ([`TriviaDoc::sync_from_typed_projection_with_grafts`]
 //! via [`TypedTrivia`]): only baseline→current differences
 //! are written into the tree, so everything the typed model
 //! cannot see — comments, mixed text, interleaved unknowns
@@ -989,29 +989,26 @@ impl TriviaDoc {
             + usize::from(self.bom) * 3
     }
 
-    /// [`Self::sync_from_projection`] with insertion
-    /// grafts: an inserted child equal to a graft's
-    /// projection is spliced in as the graft's nodes
-    /// (its source comments/layout) instead of rendering
-    /// canonically. Merge uses this so fragments inserted
-    /// from non-base sources carry their comments.
-    pub fn sync_from_projection_with_grafts(
-        &mut self,
-        baseline: &XmlNode,
-        current: &XmlNode,
-        grafts: Vec<InsertionGraft>,
-    ) -> bool {
-        match self.root_mut() {
-            Some(root) => {
-                sync_element(root, baseline, current, &mut GraftPool(grafts));
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// [`Self::sync_from_typed_projection`] with insertion
-    /// grafts (see [`Self::sync_from_projection_with_grafts`]).
+    /// Patch this document from a typed-model edit by diff:
+    /// `baseline` is the typed projection of the document
+    /// as parsed, `current` the edited typed projection.
+    /// Only differences are written — changed/added/removed
+    /// attributes (original order kept unless the model
+    /// itself reordered), changed text, inserted/removed/
+    /// moved children — so comments, mixed text,
+    /// interleaved unknowns, dropped attributes and layout
+    /// the typed model cannot see survive in position.
+    /// Removed elements leave their attached comments in
+    /// place; moved elements carry theirs (module rules).
+    /// An inserted child equal to a graft's projection is
+    /// spliced in as the graft's nodes (its source
+    /// comments/layout) instead of rendering canonically;
+    /// merge uses this so fragments inserted from non-base
+    /// sources carry their comments. Returns false when
+    /// there is no root/fragment to patch or the baseline
+    /// does not match the document (callers then fall back
+    /// to canonical serialization; [`TypedTrivia`] also
+    /// verifies by reparse).
     pub fn sync_from_typed_projection_with_grafts(
         &mut self,
         baseline: &XmlNode,
@@ -1085,45 +1082,6 @@ impl TriviaDoc {
         }
         self.root()
             .is_some_and(|root| typed_element_matches(root, baseline))
-    }
-
-    /// Patch this document from a typed-model edit by diff:
-    /// `baseline` is the typed projection of the document
-    /// as parsed, `current` the edited typed projection.
-    /// Only differences are written — changed/added/removed
-    /// attributes (original order kept unless the model
-    /// itself reordered), changed text, inserted/removed/
-    /// moved children — so comments, mixed text,
-    /// interleaved unknowns, dropped attributes and layout
-    /// the typed model cannot see survive in position.
-    /// Removed elements leave their attached comments in
-    /// place; moved elements carry theirs (module rules).
-    /// Returns false when there is no root/fragment to
-    /// patch or the baseline does not match the document
-    /// (callers then fall back to canonical serialization;
-    /// [`TypedTrivia`] also verifies by reparse).
-    pub fn sync_from_typed_projection(&mut self, baseline: &XmlNode, current: &XmlNode) -> bool {
-        if self.rootless {
-            let mut container = TriviaElement {
-                tag: "modforge-fragment".to_owned(),
-                attrs: Vec::new(),
-                children: std::mem::take(&mut self.nodes),
-                open_tail: String::new(),
-                close_tail: Some(String::new()),
-            };
-            let ok = sync_typed_element(
-                &mut container,
-                baseline,
-                current,
-                &mut GraftPool(Vec::new()),
-            );
-            self.nodes = container.children;
-            return ok;
-        }
-        match self.root_mut() {
-            Some(root) => sync_typed_element(root, baseline, current, &mut GraftPool(Vec::new())),
-            None => false,
-        }
     }
 }
 
@@ -1237,12 +1195,6 @@ impl TypedTrivia {
             cache: std::sync::Mutex::new(None),
             unedited: std::sync::Mutex::new(None),
         })
-    }
-    /// Whether this is an exact backing (no stored
-    /// baseline; see [`Self::parse_bytes_exact`]).
-    #[must_use]
-    pub const fn is_exact(&self) -> bool {
-        self.baseline.is_none()
     }
     /// The document's semantic projection (cleaned root),
     /// built on demand. Exact-backing consumers that
