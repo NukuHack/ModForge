@@ -69,25 +69,10 @@ impl RawDoc {
         out
     }
     fn encode(&self, text: &str) -> Vec<u8> {
-        match self.encoding {
-            TriviaEncoding::Utf8 => text.as_bytes().to_vec(),
-            TriviaEncoding::Utf16Le | TriviaEncoding::Utf16Be => {
-                let mut out = Vec::with_capacity(text.len() * 2 + 2);
-                if self.bom {
-                    out.extend_from_slice(match self.encoding {
-                        TriviaEncoding::Utf16Le => &[0xFF, 0xFE],
-                        _ => &[0xFE, 0xFF],
-                    });
-                }
-                for unit in text.encode_utf16() {
-                    out.extend_from_slice(&match self.encoding {
-                        TriviaEncoding::Utf16Le => unit.to_le_bytes(),
-                        _ => unit.to_be_bytes(),
-                    });
-                }
-                out
-            }
-        }
+        // Render omits the BOM char for UTF-16 (it is
+        // present for UTF-8), so the encoder prepends the
+        // BOM bytes there.
+        self.encoding.encode(text, self.bom)
     }
 }
 
@@ -337,49 +322,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn decode_input(bytes: &[u8]) -> Option<(String, TriviaEncoding, bool)> {
-    if bytes.len() > MAX_JSON_BYTES {
-        return None;
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return Some((
-            String::from_utf8(rest.to_vec()).ok()?,
-            TriviaEncoding::Utf8,
-            true,
-        ));
-    }
-    for (bom, encoding, from) in [
-        (
-            [0xFF, 0xFE],
-            TriviaEncoding::Utf16Le,
-            u16::from_le_bytes as fn([u8; 2]) -> u16,
-        ),
-        (
-            [0xFE, 0xFF],
-            TriviaEncoding::Utf16Be,
-            u16::from_be_bytes as fn([u8; 2]) -> u16,
-        ),
-    ] {
-        if let Some(rest) = bytes.strip_prefix(&bom) {
-            if rest.len() % 2 != 0 {
-                return None;
-            }
-            let units: Vec<u16> = rest
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| from([c[0], c[1]]))
-                .collect();
-            return Some((String::from_utf16(&units).ok()?, encoding, true));
-        }
-    }
-    Some((
-        String::from_utf8(bytes.to_vec()).ok()?,
-        TriviaEncoding::Utf8,
-        false,
-    ))
-}
-
 fn parse_doc(text: &str, encoding: TriviaEncoding, bom: bool) -> Option<RawDoc> {
     let mut parser = Parser {
         text,
@@ -598,8 +540,8 @@ impl JsonTrivia {
     /// duplicate keys) and decodes to `baseline`.
     #[must_use]
     pub fn parse_bytes(bytes: &[u8], baseline: Value) -> Option<Self> {
-        let (text, encoding, bom) = decode_input(bytes)?;
-        Self::from_text(&text, encoding, bom, baseline)
+        let decoded = TriviaEncoding::decode_input(bytes, MAX_JSON_BYTES).ok()?;
+        Self::from_text(&decoded.text, decoded.encoding, decoded.bom, baseline)
     }
     #[must_use]
     pub fn parse_str(text: &str, baseline: Value) -> Option<Self> {

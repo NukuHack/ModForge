@@ -90,6 +90,108 @@ pub enum TriviaEncoding {
     Utf16Be,
 }
 
+/// Input bytes decoded by BOM sniffing: text without the
+/// BOM char, the encoding it was read as, and whether a
+/// BOM was present. The one decode both trivia trees
+/// (XML here, JSON in `json_trivia`) share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedInput {
+    pub text: String,
+    pub encoding: TriviaEncoding,
+    pub bom: bool,
+}
+
+impl TriviaEncoding {
+    /// Decode `bytes` sniffing the BOM (UTF-8, UTF-16LE,
+    /// UTF-16BE), refusing input over `max_bytes` (each
+    /// tree's own cap). The error is the bare kind: XML
+    /// wraps it in a positioned [`TriviaError`], JSON
+    /// maps any failure to its canonical fallback.
+    pub(crate) fn decode_input(
+        bytes: &[u8],
+        max_bytes: usize,
+    ) -> std::result::Result<DecodedInput, TriviaErrorKind> {
+        if bytes.len() > max_bytes {
+            return Err(TriviaErrorKind::TooLarge);
+        }
+        if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            let text = std::str::from_utf8(rest).map_err(|_| TriviaErrorKind::InvalidUtf8)?;
+            return Ok(DecodedInput {
+                text: text.to_owned(),
+                encoding: TriviaEncoding::Utf8,
+                bom: true,
+            });
+        }
+        for (bom_bytes, encoding, from) in [
+            (
+                [0xFF, 0xFE],
+                TriviaEncoding::Utf16Le,
+                u16::from_le_bytes as fn([u8; 2]) -> u16,
+            ),
+            (
+                [0xFE, 0xFF],
+                TriviaEncoding::Utf16Be,
+                u16::from_be_bytes as fn([u8; 2]) -> u16,
+            ),
+        ] {
+            if let Some(rest) = bytes.strip_prefix(&bom_bytes) {
+                if rest.len() % 2 != 0 {
+                    return Err(TriviaErrorKind::InvalidUtf16);
+                }
+                let units: Vec<u16> = rest
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|chunk| from([chunk[0], chunk[1]]))
+                    .collect();
+                let text = String::from_utf16(&units).map_err(|_| TriviaErrorKind::InvalidUtf16)?;
+                return Ok(DecodedInput {
+                    text,
+                    encoding,
+                    bom: true,
+                });
+            }
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| TriviaErrorKind::InvalidUtf8)?;
+        Ok(DecodedInput {
+            text: text.to_owned(),
+            encoding: TriviaEncoding::Utf8,
+            bom: false,
+        })
+    }
+
+    /// Encode rendered `text` back to bytes. The BOM
+    /// convention differs by tree and the caller states
+    /// it: XML render carries the BOM as a leading
+    /// `\u{feff}` in the text (`prepend_bom` false — it
+    /// encodes to the BOM bytes itself), JSON render
+    /// omits it for UTF-16 (`prepend_bom` is the
+    /// document's BOM flag). UTF-8 text carries the BOM
+    /// char in both trees, so nothing is prepended there.
+    pub(crate) fn encode(self, text: &str, prepend_bom: bool) -> Vec<u8> {
+        match self {
+            TriviaEncoding::Utf8 => text.as_bytes().to_vec(),
+            TriviaEncoding::Utf16Le | TriviaEncoding::Utf16Be => {
+                let mut out = Vec::with_capacity(text.len() * 2 + 2);
+                if prepend_bom {
+                    out.extend_from_slice(match self {
+                        TriviaEncoding::Utf16Le => &[0xFF, 0xFE],
+                        _ => &[0xFE, 0xFF],
+                    });
+                }
+                for unit in text.encode_utf16() {
+                    let bytes = match self {
+                        TriviaEncoding::Utf16Le => unit.to_le_bytes(),
+                        _ => unit.to_be_bytes(),
+                    };
+                    out.extend_from_slice(&bytes);
+                }
+                out
+            }
+        }
+    }
+}
+
 /// A named trivia parse/edit failure. `position` is a byte
 /// offset into the decoded text (0 for edit-time failures).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -758,11 +860,12 @@ impl TriviaDoc {
     /// loaders (UTF-8, UTF-16LE, UTF-16BE). Rendering bytes
     /// reproduces the encoding and BOM exactly.
     pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
-        let (text, encoding, bom) = decode_input(bytes)?;
+        let decoded =
+            TriviaEncoding::decode_input(bytes, MAX_TRIVIA_BYTES).map_err(|kind| err(kind, 0))?;
         Ok(TriviaDoc {
-            nodes: parse_nodes(&text)?,
-            encoding,
-            bom,
+            nodes: parse_nodes(&decoded.text)?,
+            encoding: decoded.encoding,
+            bom: decoded.bom,
             rootless: false,
         })
     }
@@ -790,11 +893,12 @@ impl TriviaDoc {
     /// [`Self::parse_fragment_str`] from bytes, with the
     /// same BOM/encoding sniffing as [`Self::parse_bytes`].
     pub fn parse_fragment_bytes(bytes: &[u8]) -> Result<Self> {
-        let (text, encoding, bom) = decode_input(bytes)?;
+        let decoded =
+            TriviaEncoding::decode_input(bytes, MAX_TRIVIA_BYTES).map_err(|kind| err(kind, 0))?;
         Ok(TriviaDoc {
-            nodes: parse_fragment_nodes(&text)?,
-            encoding,
-            bom,
+            nodes: parse_fragment_nodes(&decoded.text)?,
+            encoding: decoded.encoding,
+            bom: decoded.bom,
             rootless: true,
         })
     }
@@ -873,20 +977,9 @@ impl TriviaDoc {
     /// Encode an already-rendered string in this
     /// document's encoding (the BOM char leads it).
     pub(crate) fn encode_rendered(&self, text: &str) -> Vec<u8> {
-        match self.encoding {
-            TriviaEncoding::Utf8 => text.as_bytes().to_vec(),
-            TriviaEncoding::Utf16Le | TriviaEncoding::Utf16Be => {
-                let mut out = Vec::with_capacity(text.len() * 2);
-                for unit in text.encode_utf16() {
-                    let bytes = match self.encoding {
-                        TriviaEncoding::Utf16Le => unit.to_le_bytes(),
-                        _ => unit.to_be_bytes(),
-                    };
-                    out.extend_from_slice(&bytes);
-                }
-                out
-            }
-        }
+        // The BOM char leads the rendered text; it encodes
+        // to the byte-order mark it came from.
+        self.encoding.encode(text, false)
     }
     fn rendered_len(&self) -> usize {
         self.nodes
@@ -1380,48 +1473,6 @@ impl<'a> Parser<'a> {
             None => Err(err(TriviaErrorKind::Unterminated { what }, start)),
         }
     }
-}
-
-/// Decode input bytes sniffing the BOM (UTF-8, UTF-16LE,
-/// UTF-16BE); returns text without the BOM char, the
-/// encoding and whether a BOM was present.
-fn decode_input(bytes: &[u8]) -> Result<(String, TriviaEncoding, bool)> {
-    if bytes.len() > MAX_TRIVIA_BYTES {
-        return Err(err(TriviaErrorKind::TooLarge, 0));
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        let text = std::str::from_utf8(rest).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
-        return Ok((text.to_owned(), TriviaEncoding::Utf8, true));
-    }
-    for (bom_bytes, encoding, from) in [
-        (
-            [0xFF, 0xFE],
-            TriviaEncoding::Utf16Le,
-            u16::from_le_bytes as fn([u8; 2]) -> u16,
-        ),
-        (
-            [0xFE, 0xFF],
-            TriviaEncoding::Utf16Be,
-            u16::from_be_bytes as fn([u8; 2]) -> u16,
-        ),
-    ] {
-        if let Some(rest) = bytes.strip_prefix(&bom_bytes) {
-            if rest.len() % 2 != 0 {
-                return Err(err(TriviaErrorKind::InvalidUtf16, 0));
-            }
-            let units: Vec<u16> = rest
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| from([chunk[0], chunk[1]]))
-                .collect();
-            let text =
-                String::from_utf16(&units).map_err(|_| err(TriviaErrorKind::InvalidUtf16, 0))?;
-            return Ok((text, encoding, true));
-        }
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| err(TriviaErrorKind::InvalidUtf8, 0))?;
-    Ok((text.to_owned(), TriviaEncoding::Utf8, false))
 }
 
 /// Fragment nodes via a synthetic wrapper parse; the
