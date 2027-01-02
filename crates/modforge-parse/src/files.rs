@@ -280,13 +280,23 @@ impl TypeFilter {
 
     /// Extension or kind match, case-insensitive; any
     /// alternative matching is enough (`lua,ent`, `dds,dds.*`
-    /// for split textures), and an all-blank needle matches
-    /// everything like the empty one.
+    /// for split textures — `dds.*` is a literal split-part
+    /// token, not a glob/regex), and an all-blank needle
+    /// matches everything like the empty one. Extensionless
+    /// files match the explicit `(none)` token (alias
+    /// `(no extension)`, the census spelling), combinable
+    /// like any alternative (`(none),xml`); clearing the
+    /// field still means allow-all, so the token never
+    /// conflicts with it, and a real `.none` extension is
+    /// matched by plain `none`, not the token.
     #[must_use]
     pub fn matches(&self, file: &IndexedFile) -> bool {
         self.alts.is_empty()
             || self.alts.iter().any(|(kind, alt)| {
-                *kind == Some(file.kind) || file.extension().eq_ignore_ascii_case(alt)
+                *kind == Some(file.kind)
+                    || ((alt == "(none)" || alt == "(no extension)")
+                        && file.extension().is_empty())
+                    || file.extension().eq_ignore_ascii_case(alt)
             })
     }
 }

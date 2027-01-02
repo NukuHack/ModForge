@@ -985,7 +985,10 @@ Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
 filters by path, the type field by extension or kind label (`xml`, `dds`, `Lua`, `Binary table`, `Texture/Image` — the exact kind spellings the detail pane shows, case-insensitive;
-comma-separated alternatives like `lua,ent` match any). **File types**
+comma-separated alternatives like `lua,ent` match any; `dds.*` is a
+literal split-DDS-part token, not a glob/regex, and `(none)` matches
+extensionless files — combinable like `(none),xml`, while clearing
+the field still means allow-all). **File types**
 (Files kind, once a source is loaded) opens a census popup: every
 extension in the loaded index with its count, grouped by how ModForge
 itself handles the format — **Parsed + specially handled** (a dedicated

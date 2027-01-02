@@ -171,6 +171,16 @@ fn type_filter_accepts_comma_alternatives() {
     assert!(TypeFilter::parse("Texture/Image").matches(&file("Objects/tex.png")));
     assert!(TypeFilter::parse("audio").matches(&file("Odd/a.audio")));
     assert!(!TypeFilter::parse("audio").matches(&file("Odd/a.bin")));
+    // Extensionless: explicit (none) token, combinable,
+    // census alias accepted; plain `none` is an extension.
+    assert!(TypeFilter::parse("(none)").matches(&file("LICENSE")));
+    assert!(TypeFilter::parse("(none)").matches(&file("Libs/Tables/README")));
+    assert!(!TypeFilter::parse("(none)").matches(&file("Libs/c.xml")));
+    assert!(TypeFilter::parse("(no extension),xml").matches(&file("LICENSE")));
+    assert!(TypeFilter::parse("(no extension),xml").matches(&file("Libs/c.xml")));
+    assert!(!TypeFilter::parse("(none)").matches(&file("Odd/a.none")));
+    assert!(TypeFilter::parse("none").matches(&file("Odd/a.none")));
+    assert!(!TypeFilter::parse("none").matches(&file("LICENSE")));
 }
 
 #[test]

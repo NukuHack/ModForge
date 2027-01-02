@@ -169,7 +169,7 @@ impl App {
                 search_field(
                     ui,
                     &mut app.browser.kinds[kind].list.type_filter,
-                    "type/ext (xml, dds, Lua…)",
+                    "type/ext (xml, dds.*, (none)…)",
                     150.0,
                     None,
                 );
