@@ -62,6 +62,26 @@ fn hex_dump(bytes: &[u8]) -> String {
     out
 }
 
+/// Refresh dirty + text preview from the detail's XML
+/// after an edit (XSD form, scene, Skald, raw form tree).
+/// `novel` stays with the callers: the raw form tree
+/// deliberately does not recompute it, the others do.
+fn refresh_xml_detail(detail: &mut FileDetail) {
+    let Some(xml) = &detail.xml else {
+        return;
+    };
+    let text = xml.serialize();
+    detail.dirty = detail
+        .saved_text
+        .as_ref()
+        .is_some_and(|saved| text != *saved);
+    let preview = truncate_chars(&text, TEXT_PREVIEW_CHARS);
+    detail.preview = FilePreview::Text {
+        truncated: preview.len() < text.len(),
+        text: preview,
+    };
+}
+
 /// Filter index rows by predicate; large bases scan in
 /// parallel chunks, order preserved by joining in chunk
 /// order. One helper for path search and type filter — the
@@ -1542,17 +1562,11 @@ impl App {
                 );
             }
         }
-        if changed && let Some(xml) = &detail.xml {
-            let text = xml.serialize();
-            detail.dirty = detail
-                .saved_text
-                .as_ref()
-                .is_some_and(|saved| text != *saved);
-            detail.preview = FilePreview::Text {
-                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-            };
-            detail.novel = xml.novel_shapes();
+        if changed {
+            refresh_xml_detail(&mut detail);
+            if let Some(xml) = &detail.xml {
+                detail.novel = xml.novel_shapes();
+            }
         }
         self.files_state_mut(target).detail = Some(detail);
     }
@@ -1901,17 +1915,11 @@ impl App {
                 );
             }
         }
-        if changed && let Some(xml) = &detail.xml {
-            let text = xml.serialize();
-            detail.dirty = detail
-                .saved_text
-                .as_ref()
-                .is_some_and(|saved| text != *saved);
-            detail.preview = FilePreview::Text {
-                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-            };
-            detail.novel = xml.novel_shapes();
+        if changed {
+            refresh_xml_detail(&mut detail);
+            if let Some(xml) = &detail.xml {
+                detail.novel = xml.novel_shapes();
+            }
         }
         self.files_state_mut(target).detail = Some(detail);
         if let Some(reference) = clicked_ref {
@@ -2188,17 +2196,11 @@ impl App {
             }
         }
         ui.data_mut(|data| data.insert_temp(view_id, view));
-        if changed && let Some(xml) = &detail.xml {
-            let text = xml.serialize();
-            detail.dirty = detail
-                .saved_text
-                .as_ref()
-                .is_some_and(|saved| text != *saved);
-            detail.preview = FilePreview::Text {
-                text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-            };
-            detail.novel = xml.novel_shapes();
+        if changed {
+            refresh_xml_detail(&mut detail);
+            if let Some(xml) = &detail.xml {
+                detail.novel = xml.novel_shapes();
+            }
         }
         self.files_state_mut(target).detail = Some(detail);
         true
@@ -2731,21 +2733,15 @@ impl App {
             );
             state.drafts = drafts;
             let edited_check = if changed {
-                let text = xml.serialize();
-                detail.dirty = detail
-                    .saved_text
-                    .as_ref()
-                    .is_some_and(|saved| text != *saved);
-                detail.preview = FilePreview::Text {
-                    text: truncate_chars(&text, TEXT_PREVIEW_CHARS),
-                    truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
-                };
                 anchor
                     .as_ref()
                     .map(|anchor| (anchor.check_in(&xml.root), anchor.find_in(&xml.root)))
             } else {
                 None
             };
+            if changed {
+                refresh_xml_detail(detail);
+            }
             // Write the scroll flag back, and re-check the
             // anchor against the edited document (one walk
             // per edit): a raw edit that removes/renames
