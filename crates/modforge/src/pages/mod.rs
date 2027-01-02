@@ -2,9 +2,10 @@
 //! Settings, …) and the per-kind Browser state they share.
 
 use crate::app::{
-    open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, FilesTarget, GameRunningGate,
-    IncompleteLoadGate, JobMsg, LangTypeFilter, Modal, Page, UnloadTarget, ACCENT, DANGER, MUTED,
-    SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
+    open_in_file_manager, App, BrowserKind, BundleIds, ConfirmAction, ConvertOffer, FilesTarget,
+    GameRunningGate, IncompleteLoadGate, JobMsg, LangTypeFilter, LoadQueueState, ModCheckOffer,
+    Modal, Page, QueuedLoad, UnloadTarget, ACCENT, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::cfg;
 use modforge_core::language::Language;
@@ -35,25 +36,28 @@ mod loadouts;
 mod materials;
 mod merge;
 mod mods;
+mod recipe;
 mod scripts;
 mod settings;
 mod skin;
 mod textures;
 mod widgets;
 
+pub use config::ConfigPageCtx;
 use files::{RawActions, RawSection, RowRawRequest, RowResolve};
+pub use recipe::RecipeState;
 
 pub use widgets::{
     attr_rows, card, cfg_badge, combo_value, cumulative_offsets, danger_button,
     danger_button_sized, detail_column_ui, ensure_filtered, ensure_filtered_parallel, entity_form,
-    flattened_rows, form_row, form_text_toggle, grid_row, header, kind_controls, kind_count,
-    kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
+    flattened_rows, form_row, form_text_toggle, grid_row, header, icon_small_button, kind_controls,
+    kind_count, kind_status_line, kind_warning_line, language_selector, list_column_ui, list_key,
     list_selectable, list_selectable_font, list_width, load_prompt, loading_placeholder,
-    loading_prompt, muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
+    muted_label, muted_small, page_header, page_header_with_action, path_edit_row,
     path_pick_button, pick_file, pick_folder, primary_button, primary_button_sized, related_row,
-    removable_list, search_field, section_label, stepped_pos, text_buffer_ui, truncate_ellipsis,
-    truncated_label, undo_redo_buttons, vscroll, vscroll_min, vscroll_rows, warning_line,
-    wide_text, ListKey, PathPick, TextBuffer, CFG_RED, LOAD_NOTE,
+    removable_list, search_field, section_label, selectable_text_label, stepped_pos,
+    text_buffer_ui, truncate_ellipsis, truncated_label, undo_redo_buttons, vscroll, vscroll_min,
+    vscroll_rows, warning_line, wide_text, ListKey, PathPick, TextBuffer, CFG_RED, LOAD_NOTE,
 };
 use widgets::{
     cfg_badge_if, cfg_comment_field, cfg_doc_hash, cfg_duplicate_badge, cfg_format_number,
@@ -62,7 +66,7 @@ use widgets::{
     small_hover_button, special_hover_button,
 };
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone)]
 pub struct ModForm {
     pub id: String,
     pub name: String,
@@ -77,11 +81,30 @@ pub struct ModForm {
     /// text-mode parse: a text edit's unknowns survive
     /// switching back to the form and the form save.
     pub manifest_tree: Option<modforge_core::xml::XmlNode>,
+    /// Trivia backing for `manifest_tree`'s document
+    /// (stage 4), carried like the tree; not content, so
+    /// `PartialEq` ignores it.
+    pub manifest_trivia: Option<modforge_core::xml::trivia::TypedTrivia>,
     /// Text-mode buffer; `Some` = text mode (form hidden,
     /// fields/tree hold the last valid parse). Invalid
     /// text blocks switch-back/save/export with the text
     /// intact, like the other typed editors.
     pub text: Option<TextBuffer>,
+}
+
+impl PartialEq for ModForm {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.author == other.author
+            && self.version == other.version
+            && self.created_on == other.created_on
+            && self.description == other.description
+            && self.modifies_level == other.modifies_level
+            && self.supported == other.supported
+            && self.manifest_tree == other.manifest_tree
+            && self.text == other.text
+    }
 }
 
 impl ModForm {
@@ -96,6 +119,7 @@ impl ModForm {
             modifies_level: m.modifies_level,
             supported: m.supports_game_versions.clone(),
             manifest_tree: m.manifest_tree.clone(),
+            manifest_trivia: m.manifest_trivia.clone(),
             text: None,
         }
     }
@@ -139,6 +163,7 @@ impl ModForm {
             .filter(|s| !s.is_empty())
             .collect();
         m.manifest_tree.clone_from(&self.manifest_tree);
+        m.manifest_trivia.clone_from(&self.manifest_trivia);
     }
     /// Fields + carried tree as a bare model, for
     /// rendering the text-mode seed without cloning the
@@ -175,6 +200,7 @@ impl ModForm {
                 self.modifies_level = m.modifies_level;
                 self.supported = m.supports_game_versions;
                 self.manifest_tree = m.manifest_tree;
+                self.manifest_trivia = m.manifest_trivia;
             }
             Err(e) => {
                 buffer.error = Some(e);
@@ -304,6 +330,9 @@ pub struct KindCollect {
     /// lives outside Data. `None` = collect `root` as-is
     /// (mod folder / custom path).
     pub audio_game_dir: Option<PathBuf>,
+    /// Held bytes when the source is a full-loaded mod:
+    /// kinds list from memory whatever disk no longer has.
+    pub held: Option<modforge_core::held_kinds::HeldSnapshot>,
     /// (token, folder, mod id, include entities)
     pub scripts: Option<(LoadToken<PageSource>, PathBuf, String, bool)>,
 }
@@ -319,10 +348,20 @@ impl KindCollect {
             adb,
             audio,
             audio_game_dir,
+            held,
             scripts,
         } = self;
         if files.is_some() || textures.is_some() {
-            let (entries, skipped) = modforge_core::files::collect_file_index(&root);
+            let (entries, mut skipped) = modforge_core::files::collect_file_index(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    modforge_core::held_kinds::merge_held_files(entries, snap)
+                }
+                None => entries,
+            };
             if let Some(token) = files {
                 let _ = tx.send(JobMsg::FilesLoaded(
                     FilesTarget::Shared,
@@ -345,7 +384,19 @@ impl KindCollect {
             }
         }
         if let Some(token) = materials {
-            let (entries, skipped) = modforge_core::material::collect_materials(&root);
+            let (entries, mut skipped) = modforge_core::material::collect_materials(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    let (entries, held_skipped) =
+                        modforge_core::held_kinds::merge_held_materials(entries, snap);
+                    skipped += held_skipped;
+                    entries
+                }
+                None => entries,
+            };
             let _ = tx.send(JobMsg::MaterialsLoaded(
                 token,
                 label.clone(),
@@ -355,7 +406,19 @@ impl KindCollect {
             ));
         }
         if let Some(token) = adb {
-            let (entries, skipped) = modforge_core::adb::collect_adbs(&root);
+            let (entries, mut skipped) = modforge_core::adb::collect_adbs(&root);
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    let (entries, held_skipped) =
+                        modforge_core::held_kinds::merge_held_adbs(entries, snap);
+                    skipped += held_skipped;
+                    entries
+                }
+                None => entries,
+            };
             let _ = tx.send(JobMsg::AdbLoaded(
                 token,
                 label.clone(),
@@ -365,15 +428,29 @@ impl KindCollect {
             ));
         }
         if let Some(token) = audio {
-            let (entries, skipped) = match &audio_game_dir {
+            let (entries, mut skipped) = match &audio_game_dir {
                 Some(game_dir) => modforge_core::audio::collect_audio_game(game_dir),
                 None => modforge_core::audio::collect_audio(&root),
+            };
+            let entries = match &held {
+                Some(snap) => {
+                    if !root.exists() {
+                        skipped = 0;
+                    }
+                    modforge_core::held_kinds::merge_held_audio(entries, snap)
+                }
+                None => entries,
             };
             let _ = tx.send(JobMsg::AudioLoaded(token, label, entries, skipped));
         }
         if let Some((token, folder, mod_id, include_entities)) = scripts {
-            let payload =
-                scripts::collect_scripts_payload(&folder, token, &mod_id, include_entities);
+            let payload = scripts::collect_scripts_payload(
+                &folder,
+                token,
+                &mod_id,
+                include_entities,
+                held.as_ref(),
+            );
             let _ = tx.send(JobMsg::ScriptsLoaded(Box::new(payload)));
         }
     }
@@ -400,6 +477,64 @@ pub fn take_pending_source(
 /// Audio filter cache: key + filtered row indices.
 pub type AudioFilterKey = ((String, modforge_core::audio::AudioFilter), IndexRows);
 
+/// Length-filter inputs on the Audio status row: min/max
+/// seconds (0 = open bound) plus the explicit unknown
+/// choice. Unknown shows by default — hiding unprobed
+/// rows silently would make the list lie while probing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioLengthUi {
+    pub min_secs: f32,
+    pub max_secs: f32,
+    pub include_unknown: bool,
+}
+
+impl Default for AudioLengthUi {
+    fn default() -> Self {
+        Self {
+            min_secs: 0.0,
+            max_secs: 0.0,
+            include_unknown: true,
+        }
+    }
+}
+
+impl AudioLengthUi {
+    #[must_use]
+    pub fn filter(&self) -> modforge_core::audio::AudioLengthFilter {
+        let bound = |secs: f32| (secs > 0.0).then(|| std::time::Duration::from_secs_f32(secs));
+        modforge_core::audio::AudioLengthFilter {
+            min: bound(self.min_secs),
+            max: bound(self.max_secs),
+            include_unknown: self.include_unknown,
+        }
+    }
+}
+
+/// Probed duration of one audio row, parallel to entries.
+/// `Unknown` = not probed yet (probing starts only when a
+/// length bound is set — never on load/page open);
+/// `Unprobeable` = `.bank` or a header that would not
+/// parse. Both are "unknown" to the length filter; the
+/// split keeps the status counts honest about what is
+/// still coming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DurationProbe {
+    #[default]
+    Unknown,
+    Known(std::time::Duration),
+    Unprobeable,
+}
+
+impl DurationProbe {
+    #[must_use]
+    pub const fn duration(self) -> Option<std::time::Duration> {
+        match self {
+            DurationProbe::Known(duration) => Some(duration),
+            DurationProbe::Unknown | DurationProbe::Unprobeable => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AudioState {
     /// Source entries loaded from; pointed/pending/search/
@@ -421,6 +556,28 @@ pub struct AudioState {
     /// Filtered row indices, keyed by (search, language,
     /// source scope); cleared when the entry list is replaced.
     pub filter_cache: Option<AudioFilterKey>,
+    /// Length-filter inputs (status row).
+    pub length_ui: AudioLengthUi,
+    /// Length-filtered indices over the base cache, keyed
+    /// by (search, full filter, durations version) so a
+    /// landing probe batch refilters only this stage.
+    pub length_cache: Option<((String, modforge_core::audio::AudioFilter, u64), IndexRows)>,
+    /// Probed durations parallel to `entries`.
+    pub durations: Vec<DurationProbe>,
+    /// Bumped per landing probe batch; part of the length
+    /// cache key.
+    pub durations_version: u64,
+    /// Rows a probe worker owns right now, parallel to
+    /// `entries` (scope changes spawn only the rest).
+    pub probe_in_flight: Vec<bool>,
+    /// Probe generation: bumped on load/unload/length
+    /// deactivation; workers and landing batches from an
+    /// older generation are dropped.
+    pub probe_generation: u64,
+    pub probe_cancel: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Progress of the current length activation.
+    pub probe_done: usize,
+    pub probe_total: usize,
     pub source_label: String,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
@@ -449,6 +606,35 @@ pub struct AudioState {
     pub sink: Option<rodio::Sink>,
 }
 
+impl AudioState {
+    /// Drop all probed durations and cancel in-flight
+    /// probe workers (load/unload): rows start unknown,
+    /// `.bank` rows unprobeable. Length inputs are the
+    /// caller's choice (kept across loads, reset on
+    /// unload like the other pickers).
+    pub fn reset_probe(&mut self) {
+        self.probe_generation = self.probe_generation.wrapping_add(1);
+        self.probe_cancel
+            .store(self.probe_generation, std::sync::atomic::Ordering::Relaxed);
+        self.durations = self
+            .entries
+            .iter()
+            .map(|entry| {
+                if entry.playable() {
+                    DurationProbe::Unknown
+                } else {
+                    DurationProbe::Unprobeable
+                }
+            })
+            .collect();
+        self.probe_in_flight = vec![false; self.entries.len()];
+        self.durations_version = self.durations_version.wrapping_add(1);
+        self.probe_done = 0;
+        self.probe_total = 0;
+        self.length_cache = None;
+    }
+}
+
 /// One loaded kind entry plus editor bookkeeping, shared by
 /// Materials and ADB (they were twin structs with twin impls):
 /// baseline serialized on the collect worker so selecting
@@ -457,6 +643,13 @@ pub struct AudioState {
 /// taxed the frame at base-game scale).
 pub trait EntryDoc: modforge_core::pak::Collected {
     fn serialize_doc(&self) -> String;
+    /// Edited-save bytes when the document carries its
+    /// trivia (original encoding/BOM/layout patched, no
+    /// header injection or blank-line stripping); `None`
+    /// writes `serialize_doc` through `write_xml` as before.
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        None
+    }
     /// Loose file editable in place (`None` = inside a pak).
     fn loose_path(&self) -> Option<&std::path::Path> {
         modforge_core::pak::Collected::loose(self)
@@ -474,13 +667,15 @@ pub trait EntryDoc: modforge_core::pak::Collected {
     /// This entry as the Files index row the raw section
     /// renders (same file its list selected).
     fn indexed_file(&self) -> modforge_core::files::IndexedFile {
-        modforge_core::files::IndexedFile::from_parts(
+        let mut file = modforge_core::files::IndexedFile::from_parts(
             modforge_core::pak::Collected::pak(self).map(std::path::Path::to_path_buf),
             modforge_core::pak::Collected::source(self).to_owned(),
             modforge_core::pak::Collected::inner(self).to_owned(),
             modforge_core::pak::Collected::size(self),
             modforge_core::pak::Collected::loose(self).map(std::path::Path::to_path_buf),
-        )
+        );
+        file.held = modforge_core::pak::Collected::held(self);
+        file
     }
     /// What a reserializing save drops/moves vs the original
     /// bytes; cleared once such a save lands (the new file
@@ -503,6 +698,11 @@ pub trait EntryDoc: modforge_core::pak::Collected {
 impl EntryDoc for modforge_core::material::CollectedMaterial {
     fn serialize_doc(&self) -> String {
         self.file.serialize()
+    }
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        self.file
+            .preserves_trivia()
+            .then(|| self.file.serialize_bytes())
     }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
@@ -547,6 +747,11 @@ impl EntryDoc for modforge_core::material::CollectedMaterial {
 impl EntryDoc for modforge_core::adb::CollectedAdb {
     fn serialize_doc(&self) -> String {
         self.db.serialize()
+    }
+    fn serialize_bytes_doc(&self) -> Option<Vec<u8>> {
+        self.db
+            .preserves_trivia()
+            .then(|| self.db.serialize_bytes())
     }
     fn set_loose_path(&mut self, path: PathBuf) {
         self.loose = Some(path);
@@ -771,7 +976,11 @@ impl<T: EntryDoc> EntryState<T> {
             return EntrySave::Idle;
         }
         let text = self.collected.serialize_doc();
-        match modforge_core::util::write_xml(&text, &path) {
+        let written = match self.collected.serialize_bytes_doc() {
+            Some(bytes) => modforge_core::util::write_atomic(&path, &bytes),
+            None => modforge_core::util::write_xml(&text, &path),
+        };
+        match written {
             Ok(()) => {
                 self.saved_text = Some(text);
                 self.cached_dirty = false;
@@ -800,7 +1009,10 @@ impl<T: EntryDoc> EntryState<T> {
         let text = self.collected.serialize_doc();
         let written = match &raw {
             Some(bytes) => modforge_core::util::write_atomic(&path, bytes),
-            None => modforge_core::util::write_xml(&text, &path),
+            None => match self.collected.serialize_bytes_doc() {
+                Some(bytes) => modforge_core::util::write_atomic(&path, &bytes),
+                None => modforge_core::util::write_xml(&text, &path),
+            },
         };
         match written {
             Ok(()) => {
@@ -953,6 +1165,16 @@ pub struct FileDetail {
     /// built hex-only must not serve a normal raw section
     /// for the same file, or vice versa.
     pub hex_only: bool,
+    /// `.gfx` / `.bk2` header metadata (read-only; the
+    /// preview stays the hex dump below it).
+    pub movie: Option<modforge_core::movie::MovieMeta>,
+    /// `CrCh` chunk-table metadata for the model/animation
+    /// family (read-only; payloads are not decoded).
+    pub crch: Option<modforge_core::crch::CrchMeta>,
+    /// Honest recognized-but-not-decoded binary note
+    /// (`.cax` geometry cache, `.bai`): shown above the
+    /// raw hex, never a fake parse.
+    pub binary_note: Option<String>,
 }
 
 /// A clone/extract write parked behind the overwrite
@@ -1000,6 +1222,15 @@ impl PendingFileWrite {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// A model GLB export parked behind the overwrite confirm
+/// (Browser Files Export GLB… / Open in Blender).
+pub struct PendingModelExport {
+    pub target: FilesTarget,
+    pub entry: modforge_core::files::IndexedFile,
+    pub output: PathBuf,
+    pub open_blender: bool,
 }
 
 /// Translated labels for the mod selector combo.
@@ -1124,6 +1355,19 @@ fn kind_toolbar(
 }
 
 impl App {
+    /// Held bytes for a mod source (full-loaded mods only:
+    /// a metadata mod holds nothing, and Browser kind
+    /// loads do not full-load it — Load all kinds does).
+    pub fn held_snapshot(
+        &self,
+        source: &PageSource,
+    ) -> Option<modforge_core::held_kinds::HeldSnapshot> {
+        let index = source.mod_index()?;
+        let m = self.forge.as_ref()?.mods.get(index)?;
+        let snap = modforge_core::held_kinds::HeldSnapshot::of(m);
+        (!snap.is_empty()).then_some(snap)
+    }
+
     /// Resolve a kind selector source to its collect root,
     /// warning once when no game directory is configured (the
     /// four kinds' `load_*_source` each copied this match).
@@ -1189,6 +1433,10 @@ impl App {
 /// Files/Textures search.
 pub type IndexRows = std::sync::Arc<[usize]>;
 
+/// Collapsed Textures rows, shared by refcount like
+/// [`IndexRows`].
+pub type TextureRows = std::sync::Arc<[modforge_core::files::TextureSetRow]>;
+
 #[derive(Default)]
 pub struct FilesState {
     /// Source index loaded from; pointed/pending/search/
@@ -1213,8 +1461,25 @@ pub struct FilesState {
     /// search keystrokes scan only that subset (Textures
     /// preset over the full ~1M index was the slow search).
     pub type_cache: Option<(String, IndexRows)>,
+    /// Textures kind only: filtered rows collapsed to one
+    /// per split set, cached by the same (search, type)
+    /// key as `filter_cache` — collapsing per frame over
+    /// the texture subset would tax every keystroke frame.
+    pub texture_rows_cache: Option<((String, String), TextureRows)>,
+    /// Textures kind only: set count of the type subset,
+    /// cached by type text (the status total counts sets,
+    /// not parts).
+    pub texture_total_cache: Option<(String, usize)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
+    /// Textures replace: manual profile override
+    /// (`None` = by destination suffix), output shape and
+    /// separate-gloss companion reading.
+    pub tex_profile: Option<modforge_core::image::FormatProfile>,
+    pub tex_shape: modforge_core::tex::replace::SetShape,
+    pub tex_separate_gloss: bool,
+    /// Textures bulk-export image format.
+    pub tex_export_format: modforge_core::tex::convert::ImageFormat,
     /// Add-attribute / add-element drafts keyed by element path.
     pub drafts: std::collections::HashMap<String, (String, String)>,
     /// Hex preview page size in KB (shared across files/clicks;
@@ -1325,6 +1590,14 @@ pub enum MergeJobKind {
     Analyze,
     Build,
     Check,
+    /// Export phase after a merge build (or a plain
+    /// Mods-page export): progress + cancel checkpoints
+    /// inside the export sequence.
+    Export,
+    /// Legacy Merge Paks analyze.
+    PakAnalyze,
+    /// Legacy Merge Paks merge/write.
+    PakMerge,
 }
 
 impl MergeJobKind {
@@ -1333,6 +1606,9 @@ impl MergeJobKind {
             Self::Analyze => "Analyzing",
             Self::Build => "Building merged mod",
             Self::Check => "Checking merged result",
+            Self::Export => "Exporting",
+            Self::PakAnalyze => "Analyzing paks",
+            Self::PakMerge => "Merging paks",
         }
     }
 }
@@ -1379,6 +1655,24 @@ impl MergeJobState {
     /// Core progress sink for the worker: records the
     /// phase/counts for the page and answers the cancel
     /// flag at every checkpoint.
+    /// Labelled sink for export / legacy pak jobs, whose
+    /// phases are plain labels (same progress cell).
+    pub fn labelled_sink(
+        &self,
+    ) -> std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync> {
+        let cancel = std::sync::Arc::clone(&self.cancel);
+        let progress = std::sync::Arc::clone(&self.progress);
+        std::sync::Arc::new(move |label, done, total| {
+            if let Ok(mut cell) = progress.lock() {
+                cell.label = label;
+                cell.done = done;
+                cell.total = total;
+                cell.cancellable = true;
+            }
+            !cancel.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
     pub fn sink(&self) -> modforge_core::mod_merge::MergeProgressSink {
         let cancel = std::sync::Arc::clone(&self.cancel);
         let progress = std::sync::Arc::clone(&self.progress);
@@ -1461,6 +1755,19 @@ pub struct MergeState {
     pub mod_custom: std::collections::HashMap<modforge_core::mod_merge::ConflictKey, String>,
     /// Apply-all loose-file collision strategy (manual default).
     pub loose_strategy: modforge_core::mod_merge::LooseStrategy,
+    /// Localization fallback fill for this merge (opt-in,
+    /// seeded once from the Settings default).
+    pub loc_fallback: bool,
+    /// Fallback chain text (`es, fr, de, en`), parsed at
+    /// Analyze/Build; English appended when missing.
+    pub loc_fallback_chain: String,
+    /// Loose-overrides-last pak naming for this merge
+    /// (opt-in, seeded once from Settings).
+    pub loose_overrides_last: bool,
+    /// Settings defaults already seeded into the two
+    /// fields above (once per session, so a per-merge
+    /// toggle is never overwritten by re-rendering).
+    pub merge_options_seeded: bool,
     pub mod_name: String,
     pub mod_id: String,
     /// Merge manifest fields; empty = the old defaults
@@ -1553,6 +1860,10 @@ impl Default for MergeState {
             mod_choices: std::collections::HashMap::new(),
             mod_custom: std::collections::HashMap::new(),
             loose_strategy: modforge_core::mod_merge::LooseStrategy::default(),
+            loc_fallback: false,
+            loc_fallback_chain: "es, fr, de, en".into(),
+            loose_overrides_last: false,
+            merge_options_seeded: false,
             mod_name: String::new(),
             mod_id: String::new(),
             mod_author: String::new(),
@@ -1620,6 +1931,10 @@ pub struct PendingMergeCopies {
     pub provenance: String,
     /// Pak merge: export as exactly one Data/<modid>.pak.
     pub single_data_pak: bool,
+    /// Loose-overrides-last naming the merge was built
+    /// with; its export packs loose files into the zzz
+    /// pak (never with single_data_pak).
+    pub loose_overrides_last: bool,
 }
 
 /// Scripts page tab (was `show_entities: bool`).
@@ -1633,6 +1948,7 @@ pub enum ScriptsTab {
 /// What to do once an async scripts collect lands (entity
 /// save/create flows used to reselect/open synchronously after
 /// a main-thread reload).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptsAfterLoad {
     ReselectEntity(String),
     ReselectEntityAndOpenScript {
@@ -1963,12 +2279,14 @@ impl App {
             Page::ItemEdit => self.item_edit_page(ui),
             Page::Storm => self.storm_page(ui),
             Page::LangEdit => self.lang_edit_page(ui),
+            Page::SingleRaw => self.single_raw_page(ui),
             Page::Archive => self.archive_page(ui),
             Page::KcdConverter => self.kcd_page(ui),
             Page::Loadouts => self.loadouts_page(ui),
             Page::Conflicts => self.conflicts_page(ui),
             Page::Skin => self.skin_page(ui),
             Page::Merge => self.merge_page(ui),
+            Page::RecipeBuilder => self.recipe_page(ui),
             Page::Config => self.config_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Browser => self.browser_page(ui),

@@ -1470,4 +1470,814 @@
 		<Cell/>
 		<Cell>Metin</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>Kanal:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>Yakınlaştır:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>Sığdır</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>Değiştir…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>Modda değiştir…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>Doku değiştirilsin mi?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>Profil:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>Otomatik (soneke göre)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>Çıktı:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>Mevcutla aynı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>Bölünmüş set</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>Birleşik</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>Karşılaştır</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>Yan yana</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>Yanıp sönme</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>Kaydırıcı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>Diğerini göster</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Filtrelenenleri toplu dışa aktar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Toplu dışa aktarma</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Prefab düzenleyici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Karakter tanımı (.cdf) düzenleyici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Alanlarını düzenlemek için satırı genişletin; başvuruya tıklayarak ona gidin. Geri kalan her şey (bilinmeyen öğeler/öznitelikler dahil) aşağıdaki Raw file bölümünde, Form ağacı veya Text içinde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Text modu aşağıda açık — orada bitirin; çakışmayı önlemek için türlendirilmiş alanlar duraklatıldı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…ve {0} satır daha — aşağıdaki Raw file ağacı hepsini gösterir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform filmi (.gfx) — yalnızca başlık, çözülmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 videosu (.bk2) — yalnızca başlık, çözülmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Başlık sorunları</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt sırası</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>İşaretli modları oyunun mod_order.txt sırasına diz (listede olmayan işaretli modlar alfabetik olarak sona eklenir; hiçbir şey işaretlenmez veya işareti kaldırılmaz)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>Bu loadout'ta {0} etkin mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Bunları birleştirme için seç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>{0} tabloyu dönüştür (özgünler yedeklendi)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Vanilla satırlarını kaldıran tabloları yine de dönüştür (kaldırılan satırlar geri gelir; her şeyi silen tablolar hep bütün kalır)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Tüm tablo geçersiz kılmalarını yama tablolarına dönüştür:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>{0} düzeltmeyi uygula (özgünler yedeklendi)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Düzeltilebilir girdiler:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLB dışa aktar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Blender'da aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Bu modeli harici bir Cryengine Converter ile GLB'ye dönüştür (Ayarlar: dönüştürücü yolu; asla birlikte gelmez). Malzeme ve dokular bu kaynaktan alınır; eksikler adlandırılır.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLB dışa aktar (harici Cryengine Converter) ve tek seferlik içe aktarma betiğiyle Blender'da aç. Eklenti kurulmaz.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Bu .cdf karakterinin CA_SKIN parçalarını, çıktı adıyla adlandırılan bir klasöre GLB olarak dönüştürür; iskelet hazırlanır ve bir Blender içe aktarma betiği oluşturulur (proxy'ler ayrılır, yinelenen armatürler birleştirilir). Harici Cryengine Converter, asla birlikte gelmez; eksik parçalar/malzemeler/dokular adlandırılır.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Bu .cdf karakterinin parçalarını dışa aktarır ve oluşturulan içe aktarma betiğiyle Blender'da açar (proxy'ler ayrılır, yinelenen armatürler birleştirilir). Eklenti kurulmaz.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter yolu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender yolu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>boş = otomatik bul (tools klasörü, sonra PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Model GLB'ye aktarılıyor…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Yerel (ASI) modları</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Yalnızca tanıma: ModForge asla yerel kod derlemez, enjekte etmez veya çalıştırmaz. Yerel modlar oyunun içlerine kanca atar, yamalar sonrası bozulur ve çökmelerde ilk şüphelilerdir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Bin/, oyun kökü veya Mods/*/KCSE/Plugins/ içinde bulunamadı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Devre dışı bırak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Etkinleştir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI düzenle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Yeniden adlandırma devre dışı bırakma mekanizmasıdır: yükleyici yalnızca gerçek .asi/.dll uzantısını alır. İçerik dokunulmaz ve yeniden adlandırılan dosya kendi yedeğidir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Yorumlar ve sıra korunur; kaydederken özgün dosya önce &lt;ad&gt;.ini.modforge.bak olarak yedeklenir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Ses paketi iskeleti</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>SoundFramework/ içinde başlangıç INI paketi oluştur (asla üzerine yazmaz); Check mod folder doğrular.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak bölme sınırı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = kapalı. Büyük Data pak'ları name-part0.pak, name-part1.pak vb. olarak dışa aktarılır; yerelleştirme pak'ları bölünmez.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt dosyasını yeni modlara kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Yeni bir mod ilk kaydedildiğinde oyun/araç kurulumundan aynen kopyala (bulunamazsa uyarır; metin asla uydurulmaz).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>mod_order.txt dosyasından kaldırıldı (bu yapılandırmada yok, artık devre dışı): {0}. Önceki dosya mod_order.txt.bak olarak saklandı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Yolu kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak besleme (yalnızca geliştirme)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Yalnızca geliştirme: KCD2Tools HotPak'i algıla ve Paks= izleme yapılandırmasını dışa aktarılan bir pak'e yönlendirerek çalışan oyunda sıcak yeniden yükleme yap. Upstream hâlâ geliştirme aşamasında — normal oyunda kullanmayın.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (yalnızca geliştirme)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Geliştirme aracı, upstream hâlâ geliştirme aşamasında — normal oyunda kullanmayın. ModForge yalnızca Paks= değerini dışa aktarılan pak'inize yönlendirir; bağlama/yeniden yükleme HotPak'in işidir. INI'yi kaydetmek çalışan oyunda uygular.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak'i algıla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak sayfasını aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Henüz denetlenmedi — Algıla, oyun klasörünü tarar (kök, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>Oyun klasöründe HotPak bulunamadı.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Dışa aktarılan pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Pak yolu kopyalandı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks= değerini bu pak'e yönlendir</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>{0} içindeki Paks= yeniden yazılsın mı?
+
+Geçerli değer: {1}
+Yeni değer (tamamı değiştirilir): {2}
+
+Önceki INI .modforge.bak olarak yedeklenir. INI'yi kaydetmek çalışan oyunda uygular (geliştirme aracı — normal oyun için değil).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= artık {0} konumunu gösteriyor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Önceki Paks= değeri: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Klavye kısayolları</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — bu liste
+Tab / Shift+Tab — klavye odağını taşı (vurgu halkası)
+Enter / Space — odaklanan denetimi etkinleştir
+Ctrl/Cmd+F — sayfa aramasına odaklan
+Ctrl/Cmd+S — geçerli sayfayı kaydet
+Esc — iletişim kutusunu kapat, yoksa geri dön
+Alt+Left / Alt+Right — geri / ileri (fare yan düğmeleri de)
+Up / Down — Tarayıcı ve yapılandırma listelerinde gezin; Enter açar
+Yapılandırmalar: Right ekler, Left kaldırır, Shift+Up/Down sıralar
+Ses: Space oynatır/duraklatır (odak yokken)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_builder</Cell>
+		<Cell/>
+		<Cell>Tarif oluşturucu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_note</Cell>
+		<Cell/>
+		<Cell>Paketin tamamını oluşturur: taslak, tarif, perk ve yerelleştirme</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_target_mod</Cell>
+		<Cell/>
+		<Cell>Hedef mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_no_mod</Cell>
+		<Cell/>
+		<Cell>(mod seçilmedi)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template</Cell>
+		<Cell/>
+		<Cell>Vanilla şablonu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_none</Cell>
+		<Cell/>
+		<Cell>(yok — en küçük biçim)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_clone_template</Cell>
+		<Cell/>
+		<Cell>Şablon alanlarını klonla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_game_not_loaded</Cell>
+		<Cell/>
+		<Cell>Temel oyun öğeleri yüklü değil — vanilla şablon/seçici yok; yüklü modlar ve manuel ID'ler çalışır</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_name</Cell>
+		<Cell/>
+		<Cell>Ad</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_description</Cell>
+		<Cell/>
+		<Cell>Açıklama</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id</Cell>
+		<Cell/>
+		<Cell>Tarif id</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id_hint</Cell>
+		<Cell/>
+		<Cell>boş = r_&lt;ad&gt;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_category</Cell>
+		<Cell/>
+		<Cell>Demirci sekmesi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_workpiece</Cell>
+		<Cell/>
+		<Cell>İş parçası</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_min_skill</Cell>
+		<Cell/>
+		<Cell>Min. zanaat</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_icon</Cell>
+		<Cell/>
+		<Cell>Simge</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_localization_all</Cell>
+		<Cell/>
+		<Cell>İngilizceyi tüm dillere kopyala</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_ingredients</Cell>
+		<Cell/>
+		<Cell>Malzemeler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_amount</Cell>
+		<Cell/>
+		<Cell>Miktar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_ingredient</Cell>
+		<Cell/>
+		<Cell>Malzeme ekle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_products</Cell>
+		<Cell/>
+		<Cell>Ürünler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_threshold</Cell>
+		<Cell/>
+		<Cell>Min. kalite</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_product</Cell>
+		<Cell/>
+		<Cell>Ürün ekle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker</Cell>
+		<Cell/>
+		<Cell>Eşya seçici</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_search</Cell>
+		<Cell/>
+		<Cell>Yüklenen eşyalarda ara</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_note</Cell>
+		<Cell/>
+		<Cell>Yalnızca yüklü öğeler, satır başına kaynak; + bu bölüme ekler</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_plan</Cell>
+		<Cell/>
+		<Cell>Doğrulama ve plan önizleme</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_build</Cell>
+		<Cell/>
+		<Cell>Moda oluştur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_built</Cell>
+		<Cell/>
+		<Cell>{0} tarifi {1} içine oluşturuldu — yazmak için dışa aktarın</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Eksik yerelleştirmeyi yedek zincirden doldur</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>İsteğe bağlı, varsayılan olarak kapalı. Birleştirmeden sonra, gönderilen bir dilde eksik olan anahtar, zincirde ona sahip ilk dilden kopyalanır (zincir İngilizce ile biter); gerçek çeviriler asla üzerine yazılmaz ve doldurulan anahtarlar planda ve merge-provenance.txt içinde listelenir. Oyunun eksik anahtarda kendiliğinden başka dile başvurduğu kanıtlanmamıştır — doldurulan metin çeviri değil, sıradan metin olarak gönderilir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Yedek zincir:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Serbest geçersiz kılmalar son yüklenir (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>İsteğe bağlı, varsayılan olarak kapalı. Serbest Data dosyaları data.pak yerine Data/zzz_&lt;modid&gt;_loose.pak içine paketlenir; böylece sözlüksel pak sırasına göre bu modun diğer Data paklarından sonra uygulanır. Bir zzz_ pakının kazandığı, dosya adı sırasından çıkarılan bir sonuçtur ve oyunda kanıtlanmamıştır (mod içinde, diğer modlara/mod_order.txt'ye karşı ve yama tabloları için). Tek Data pakı (pak birleştirme / Workshop) bu birleşimi reddeder; pak bölme her parçada zzz_ önekini korur. Bu seçenek kapalıyken mevcut adlandırma değişmez.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Davranış ağacı düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Seviye nesnesi düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Veritabanı tablosu düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin eşlik dosyası düzenleyicisi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald görev/diyalog grafı</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Salt okunur graf: kaydırmak için sürükle, yakınlaştırmak için Ctrl+kaydırma veya +/-, ayrıntı için düğüme tıkla. Kenar yalnızca başvuru özniteliği aynı girdideki başka bir düğümü adlandırdığında vardır — bilinmeyen şekiller girdi düğümlerini gösterir, asla uydurma kenar göstermez. Yapısal düzenlemeler aşağıdaki Raw Form ağacı | Text bölümünde.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Düğüm ara…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>rc.exe yolu (KCD2 Modding Tools)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>Blender eklentisini kur…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>Modeli derle (rc.exe)…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_thumbnail_hover</Cell>
+		<Cell/>
+		<Cell>Thumbnail from the smallest mip (main part only); select for the full preview.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form</Cell>
+		<Cell/>
+		<Cell>Schema form (XSD)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_load</Cell>
+		<Cell/>
+		<Cell>Load schema form…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_hint</Cell>
+		<Cell/>
+		<Cell>Discover this document's XSD (declared schema location, else file-stem match) in the loaded index / game folder and edit declared fields with live enum/range validation. Unknown attributes are preserved.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel_export_hover</Cell>
+		<Cell/>
+		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>Şimdi yükle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>Sırada…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>Yükleniyor…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>Çalışan yüklemenin arkasında sırada — iptal için tıklayın</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} yüklenmeye başlayamadı; sıranın geri kalanı devam ediyor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh chunk dosyası — yalnızca chunk tablosu, çözülmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek animasyonu — tanındı, çözülmedi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Chunk tablosu sorunları</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Girdi raw aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Öğe raw aç</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Tek satır raw</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>İçeren dosyayı moda klonla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>Sarmalayıcı bağlamı korunur ve iki modda da gösterilir; düzenlemek için tüm dosya Raw bölümünü kullanın.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>İçeren dosya yükleniyor…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Dosyada bu kimliğe sahip {1} satırdan {0}.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Pak içinde: pak yeniden yazılmaz — Farklı kaydet veya Moda klonla, düzenlenen satırla içeren dosyayı yazar.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>İçeren dosyaya kaydet</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>İçeren dosyayı farklı kaydet…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Tek satır raw kullanılamıyor: oyun klasörü ayarlanmamış (Ayarlar).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Şablonlar ve seçici vanilla + yüklü modları kullanır; bu sayfayı açmak hiçbir şey yüklemez</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Kaynağı yükle</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Seçili şablon kaynağı yüklü değil — aşağıdan yükleyin veya başka şablon seçin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Oluşturulan satırları XML olarak düzenleyin; yerelleştirme satırları formdan gelir (UIName/UIDesc düzenlemek anahtarları yeniden adlandırır). Geçersiz XML, oluşturmayı ve geri dönmeyi engeller.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML metin düzenlemeleri aktif ve oluşturulan satırlarda forma üstün gelir.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML düzenlemelerini at</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Önizleme simgeleri</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Listelerde küçük resimleri ve eşya simgelerini göster (dokular, eşyalar). Kapalı kod çözmeyi atlar ve yer tutucular gösterir; büyük ayrıntı önizlemesi çalışır. Varsayılan açık.</Cell>
+	</Row>
 </Table>

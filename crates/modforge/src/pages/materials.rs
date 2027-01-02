@@ -49,8 +49,23 @@ impl super::entry_page::EntryKind for MaterialsKind {
     fn badge(entry: &super::EntryState<Self::Doc>) -> Option<String> {
         entry.collected.file.root.shader().map(str::to_owned)
     }
-    fn collect(path: &std::path::Path) -> (Vec<super::EntryState<Self::Doc>>, usize) {
-        let (entries, skipped) = modforge_core::material::collect_materials(path);
+    fn collect(
+        path: &std::path::Path,
+        held: Option<&modforge_core::held_kinds::HeldSnapshot>,
+    ) -> (Vec<super::EntryState<Self::Doc>>, usize) {
+        let (entries, mut skipped) = modforge_core::material::collect_materials(path);
+        let entries = match held {
+            Some(snap) => {
+                if !path.exists() {
+                    skipped = 0;
+                }
+                let (entries, held_skipped) =
+                    modforge_core::held_kinds::merge_held_materials(entries, snap);
+                skipped += held_skipped;
+                entries
+            }
+            None => entries,
+        };
         (
             entries
                 .into_iter()
@@ -86,9 +101,6 @@ impl App {
 
     pub fn load_materials_source(&mut self, source: &super::PageSource) {
         <MaterialsKind as super::entry_page::EntryKind>::load_source(self, source);
-    }
-    pub fn load_materials_from(&mut self, path: PathBuf, label: String) {
-        <MaterialsKind as super::entry_page::EntryKind>::load_from(self, path, label);
     }
     /// Ctrl+S / Save button: write the selected loose material.
     pub fn save_material(&mut self) {

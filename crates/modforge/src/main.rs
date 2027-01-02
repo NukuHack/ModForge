@@ -43,9 +43,13 @@ mod pages;
 mod tex_cli;
 
 use cli_cmds::{
-    conflicts_cli, delete_export_preset_cli, export_cli, export_plan_cli, export_preset_cli,
-    fix_ptf_cli, list_export_presets_cli, list_mods_cli, log_cli_error, print_scan_help,
-    repack_cli, save_export_preset_cli, scan_paks, set_setting, show_settings, validate_cli,
+    anim_patch_cli, blacksmith_recipe_cli, compile_model_cli, conflicts_cli, convert_ptf_cli,
+    delete_export_preset_cli, export_cli, export_glb_cli, export_plan_cli, export_preset_cli,
+    fix_ptf_cli, hotpak_cli, hotpak_point_cli, install_blender_addon_cli, list_export_presets_cli,
+    list_mods_cli, load_config, log_cli_error, native_ini_set_cli, native_install_cli,
+    native_mods_cli, native_package_cli, native_toggle_cli, print_scan_help, repack_cli,
+    save_export_preset_cli, scaffold_sound_pack_cli, scan_paks, set_setting, show_settings,
+    tbl_info_cli, validate_cli, xsd_check_cli, xsd_list_cli,
 };
 
 /// Panic hook: dump unsaved editor state (registered by the GUI
@@ -149,7 +153,17 @@ fn main() -> std::process::ExitCode {
             mod_id,
             single_data_pak,
             allow_large_mod,
-        }) => return export_plan_cli(&mod_id, single_data_pak, allow_large_mod),
+            pak_split_mib,
+            loose_overrides_last,
+        }) => {
+            return export_plan_cli(
+                &mod_id,
+                single_data_pak,
+                allow_large_mod,
+                pak_split_mib,
+                loose_overrides_last,
+            );
+        }
         Ok(Command::Export {
             mod_id,
             json,
@@ -157,7 +171,17 @@ fn main() -> std::process::ExitCode {
             allow_game_running,
             single_data_pak,
             allow_large_mod,
+            pak_split_mib,
+            loose_overrides_last,
         }) => {
+            // Flag wins over the setting; 0 = off either way.
+            let config = load_config().1;
+            let pak_split_limit = match pak_split_mib {
+                Some(0) => None,
+                Some(mib) => Some(mib * 1024 * 1024),
+                None => config.pak_split_limit_bytes(),
+            };
+            let loose_overrides_last = loose_overrides_last || config.loose_overrides_last;
             return export_cli(
                 &mod_id,
                 json,
@@ -166,6 +190,8 @@ fn main() -> std::process::ExitCode {
                 modforge_core::services::ExportOptions {
                     allow_incomplete_load,
                     single_data_pak,
+                    pak_split_limit,
+                    loose_overrides_last,
                 },
             );
         }
@@ -190,10 +216,105 @@ fn main() -> std::process::ExitCode {
             apply,
             json,
         }) => return fix_ptf_cli(&folder, apply, json),
+        Ok(Command::ConvertPtf {
+            folder,
+            vanilla,
+            apply,
+            json,
+            removals,
+        }) => return convert_ptf_cli(&folder, vanilla.as_deref(), apply, json, removals),
         Ok(Command::ListMods { json }) => return list_mods_cli(json),
         Ok(Command::Conflicts { json }) => return conflicts_cli(json),
         Ok(Command::Validate { folder, json }) => return validate_cli(&folder, json),
         Ok(Command::Repack { input, choice }) => return repack_cli(&input, choice),
+        Ok(Command::ExportGlb {
+            model,
+            output,
+            objectdir,
+            converter,
+            blender,
+            open_blender,
+            overwrite,
+        }) => {
+            return export_glb_cli(
+                &model,
+                &output,
+                objectdir.as_deref(),
+                converter.as_deref(),
+                blender.as_deref(),
+                open_blender,
+                overwrite,
+            );
+        }
+        Ok(Command::CompileModel {
+            source,
+            mod_dir,
+            rc,
+            wine,
+            base,
+            overwrite,
+        }) => {
+            return compile_model_cli(
+                &source,
+                &mod_dir,
+                rc.as_deref(),
+                wine.as_deref(),
+                base.as_deref(),
+                overwrite,
+            );
+        }
+        Ok(Command::InstallBlenderAddon { dir, overwrite }) => {
+            return install_blender_addon_cli(dir.as_deref(), overwrite);
+        }
+        Ok(Command::TblInfo { file, json }) => return tbl_info_cli(&file, json),
+        Ok(Command::NativeMods { json }) => return native_mods_cli(json),
+        Ok(Command::HotPak { json }) => return hotpak_cli(json),
+        Ok(Command::HotPakPoint { pak, apply }) => return hotpak_point_cli(&pak, apply),
+        Ok(Command::XsdList { json }) => return xsd_list_cli(json),
+        Ok(Command::XsdCheck { schema, xml, json }) => {
+            return xsd_check_cli(&schema, &xml, json);
+        }
+        Ok(Command::NativeToggle {
+            path,
+            enable,
+            apply,
+        }) => {
+            return native_toggle_cli(&path, enable, apply);
+        }
+        Ok(Command::NativeIniSet {
+            path,
+            section,
+            key,
+            value,
+            apply,
+        }) => return native_ini_set_cli(&path, &section, &key, &value, apply),
+        Ok(Command::NativeInstall { archive, apply }) => {
+            return native_install_cli(&archive, apply);
+        }
+        Ok(Command::NativePackage {
+            folder,
+            output,
+            kcse_mod,
+            apply,
+        }) => {
+            return native_package_cli(&folder, &output, kcse_mod.as_deref(), apply);
+        }
+        Ok(Command::ScaffoldSoundPack { folder, apply }) => {
+            return scaffold_sound_pack_cli(&folder, apply);
+        }
+        Ok(Command::AnimPatch {
+            vanilla,
+            modified,
+            mod_id,
+            output,
+            apply,
+        }) => return anim_patch_cli(&vanilla, &modified, &mod_id, &output, apply),
+        Ok(Command::BlacksmithRecipe {
+            folder,
+            spec,
+            dry_run,
+            json,
+        }) => return blacksmith_recipe_cli(&folder, &spec, dry_run, json),
         Ok(Command::Set { key, value }) => return set_setting(&key, &value),
         Ok(Command::Settings) => return show_settings(),
         Ok(Command::Help) => {
@@ -203,11 +324,11 @@ fn main() -> std::process::ExitCode {
                  ModForge --scan-paks [path]  load every .pak under path (recursive, default:\n                               \
                  the configured game dir's Data/) plus loose files, and report\n                               \
                  per pak what parsed and what did not\n  \
-                 ModForge --export-plan MODID [--single-data-pak]\n                               \
+                 ModForge --export-plan MODID [--single-data-pak] [--pak-split-mib N] [--loose-overrides-last]\n                               \
                  print what exporting that mod would write\n                               \
                  and prune, without writing anything (dry-run)\n  \
                  ModForge --export MODID [--json] [--allow-incomplete-load]\n                               \
-                               [--allow-game-running] [--single-data-pak]\n                               \
+                               [--allow-game-running] [--single-data-pak] [--pak-split-mib N] [--loose-overrides-last]\n                               \
                                export that mod exactly like the GUI Export\n                               \
                                button (manifest, mod.cfg, paks, version\n                               \
                                bump); refuses while the game runs or the\n                               \
@@ -219,6 +340,20 @@ fn main() -> std::process::ExitCode {
                                (0-byte vanilla .tbl crash risk, whole-table\n                               \
                                overrides), table XML well-formedness; exit 1\n                               \
                                on errors, 0 when clean or warnings only\n                               \
+                 ModForge --fix-ptf <mod-folder> [--apply] [--json]\n                               \
+                               plan/apply the safe PTF fixes (drop 0-byte\n                               \
+                               vanilla .tbl crashers, clean dummy rows);\n                               \
+                               dry-run unless --apply, originals backed up\n  \
+                 ModForge --convert-ptf <mod-folder> [--vanilla <path>]\n                               \
+                               [--apply|--dry-run] [--json]\n                               \
+                               [--removals keep-full|drop|refuse]\n                               \
+                               convert whole-table XML overrides to\n                               \
+                               <table>__<modid>.xml patch tables with only\n                               \
+                               rows differing from vanilla (default vanilla:\n                               \
+                               configured game dir); dry-run unless --apply;\n                               \
+                               tables removing vanilla rows stay whole\n                               \
+                               unless --removals drop, delete-all always\n                               \
+                               stays whole; exit 1 if any table kept whole\n  \
                  ModForge --repack <archive> [--backup|--replace|--suffixed]\n                               \
                                rewrite a .pak/.zip/.7z/.rar/.tar/.tar.gz archive\n                               \
                                as a .pak beside it with ModForge compression\n                               \
@@ -228,6 +363,62 @@ fn main() -> std::process::ExitCode {
                                renames it to <name>.pak.bak first, --replace\n                               \
                                overwrites it, --suffixed writes\n                               \
                                <stem>_repacked.pak instead\n  \
+                 ModForge --export-glb <model.cgf> <output.glb> [--objectdir <root>]\n                               \
+                               [--converter <path>] [--blender <path>]\n                               \
+                               [--open-blender] [--overwrite]\n                               \
+                               convert a .cgf/.cga/.skin/.chr model (or a .cdf\n                               \
+                               character's CA_SKIN parts into a folder named\n                               \
+                               by the output stem) to GLB via an\n                               \
+                               external Cryengine Converter (never bundled;\n                               \
+                               converterPath/blenderPath settings or discovery);\n                               \
+                               companions/material/textures resolve from\n                               \
+                               --objectdir (game/Data/mod folder), else the\n                               \
+                               model's folder; overwrite never implied\n  \
+                 ModForge --compile-model <model.fbx|.dae> <mod-folder>\n                               \
+                               [--rc <path>] [--wine <path>] [--base <model>] [--overwrite]\n                               \
+                               compile a Blender FBX (static) / DAE (rigged)\n                               \
+                               export + modforge-model.json sidecar via the\n                               \
+                               official rc.exe (rcPath setting, Steam/official-\n                               \
+                               tools discovery; never bundled) into loose mod\n                               \
+                               files; Windows-first, Wine unproven\n  \
+                 ModForge --install-blender-addon [<addons-dir>] [--overwrite]\n                               \
+                               explicitly install the generated Blender\n                               \
+                               export add-on (never installed silently)\n  \
+                 ModForge --hotpak [--json]\n                               \
+                               detect KCD2Tools HotPak (dev tool) + Paks=\n                               \
+                               and log tail in the game folder\n  \
+                 ModForge --hotpak-point <exported.pak> [--apply]\n                               \
+                               point HotPak Paks= at one pak (whole-value\n                               \
+                               replace, backup); dry-run unless --apply\n  \
+                 ModForge --xsd-list [--json]\n                               \
+                               list .xsd schemas in the game folder\n  \
+                 ModForge --xsd-check <schema.xsd> <file.xml> [--json]\n                               \
+                               validate XML against a schema, named issues;\n                               \
+                               exit 1 on violations\n  \
+                 ModForge --native-mods [--json]\n                               \
+                               list native (ASI/DLL) mods in the game folder\n                               \
+                               (recognition only; never runs them)\n  \
+                 ModForge --native-disable <path.asi> [--apply]\n                               \
+                               plan/rename to .asi.disabled (enable reverses);\n                               \
+                               dry-run unless --apply\n  \
+                 ModForge --native-ini-set <ini> <section> <key> <value> [--apply]\n                               \
+                               set one INI config value, comments preserved,\n                               \
+                               original backed up; dry-run unless --apply\n  \
+                 ModForge --native-install <archive.zip> [--apply]\n                               \
+                               plan/install an unambiguous native-mod archive\n                               \
+                               to exact destinations; never overwrites\n  \
+                 ModForge --scaffold-sound-pack <mod-folder> [--apply]\n                               \
+                               create SoundFramework/<modid>_sounds.ini scaffold;\n                               \
+                               dry-run unless --apply, never overwrites\n  \
+                 ModForge --anim-patch <vanilla.adb> <modified.adb> <mod-id> <out.adb> [--apply]\n                               \
+                               export an Animation Framework patch holding only\n                               \
+                               changed options/blends; dry-run unless --apply\n  \
+                 ModForge --blacksmith-recipe <mod-folder> <spec.json> [--dry-run] [--json]\n                               \
+                               build a blacksmith recipe bundle (sketch,\n                               \
+                               recipe, perk, perk_script, localisation)\n                               \
+                               into a mod folder from a JSON spec;\n                               \
+                               backup + export + folder check, rollback\n                               \
+                               on failure; --dry-run only prints the plan\n  \
                  ModForge --set KEY=VALUE     update one setting (see --settings)\n  \
                  ModForge --settings          show current settings and keys\n  \
                  ModForge --version           print version",

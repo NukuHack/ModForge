@@ -1470,4 +1470,814 @@
 		<Cell/>
 		<Cell>Text</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>Kanál:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>Priblíženie:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>Prispôsobiť</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>Nahradiť…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>Nahradiť v mode…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>Nahradiť textúru?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>Profil:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>Auto (podľa prípony)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>Výstup:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>Ako existujúca</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>Delená sada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>Kombinovaná</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>Porovnať</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>Vedľa seba</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>Blikanie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>Posuvník</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>Zobraziť druhú</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Hromadne exportovať filtrované…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Hromadný export</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Editor prefabov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Editor definície postavy (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Rozbaľte riadok na úpravu polí; kliknutím na odkaz naň prejdete. Všetko ostatné (vrátane neznámych prvkov/atribútov) je v sekcii Raw file nižšie, v strome Form alebo Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>Nižšie je otvorený režim Text — dokončite úpravy tam; typované polia sú pozastavené, aby si nekonkurovali.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…a ďalších {0} riadkov — strom Raw file nižšie ukazuje všetky.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Film Scaleform (.gfx) — iba hlavička, nedekódované</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Video Bink 2 (.bk2) — iba hlavička, nedekódované</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Problémy hlavičky</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Poradie z mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Zoradiť zaškrtnuté mody podľa poradia v mod_order.txt hry (nezaradené zaškrtnuté mody sa pripoja abecedne; nič sa nezaškrtáva ani neodškrtáva)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} povolených modov v tejto zostave</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Vybrať tieto na zlúčenie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Previesť {0} tabuliek (originály zálohované)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Previesť aj tabuľky odstraňujúce riadky vanilly (odstránené riadky sa vrátia; tabuľky mažúce všetko zostávajú celé)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Previesť prepísania celých tabuliek na záplatové tabuľky:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Použiť {0} opráv (originály zálohované)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Opraviteľné položky:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>Exportovať GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Otvoriť v Blenderi</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Previesť tento model na GLB externým Cryengine Converter (Nastavenia: cesta ku konvertoru; nikdy nie je súčasťou). Materiál a textúry sa berú z tohto zdroja; chýbajúce sú pomenované.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportovať GLB (externý Cryengine Converter) a otvoriť ho v Blenderi jednorazovým importným skriptom. Žiadny doplnok sa neinštaluje.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Previesť časti CA_SKIN tejto postavy .cdf na GLB do priečinka pomenovaného podľa výstupného kmeňa, s pripravenou kostrou a vygenerovaným importným skriptom pre Blender (proxy oddelené, duplicitné armatúry zlúčené). Externý Cryengine Converter, nikdy pribalený; chýbajúce časti/materiály/textúry sú pomenované.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportovať časti tejto postavy .cdf a otvoriť ich v Blenderi vygenerovaným importným skriptom (proxy oddelené, duplicitné armatúry zlúčené). Žiadny doplnok sa neinštaluje.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cesta ku Cryengine Converter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Cesta k Blenderu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>prázdne = automatické hľadanie (priečinok tools, potom PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Exportovanie modelu do GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Natívne (ASI) mody</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Len rozpoznanie: ModForge nikdy nezostavuje, neinjektuje ani nespúšťa natívny kód. Natívne mody sa napájajú na vnútro hry, po aktualizáciách sa lámu a pri pádoch sú prvými podozrivými.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Nič sa nenašlo v Bin/, koreni hry ani Mods/*/KCSE/Plugins/.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Zakázať</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Povoliť</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>Upraviť INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Premenovanie je mechanizmus zakázania: zavádzač berie len skutočnú príponu .asi/.dll. Obsah súboru sa nemení a premenovaný súbor je vlastnou zálohou.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Komentáre a poradie zostanú; pred uložením sa originál zálohuje ako &lt;názov&gt;.ini.modforge.bak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Kostra zvukového balíčka</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Vytvorí štartovací INI balíček v SoundFramework/ (nikdy neprepíše); Check mod folder ho overí.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Limit delenia pakov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = vypnuté. Väčšie Data paky sa exportujú ako name-part0.pak, name-part1.pak atď.; lokalizačné paky sa nedelia.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Kopírovať modding_eula.txt do nových modov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Pri prvom uložení nového modu skopíruje súbor z inštalácie hry/nástrojov (ak chýba, varuje; text sa nikdy nevymýšľa).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Odobraté z mod_order.txt (nie je v tejto zostave, teraz zakázané): {0}. Predchádzajúci súbor uložený ako mod_order.txt.bak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Kopírovať cestu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Kŕmenie HotPak (len vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Len vývoj: detegovať KCD2Tools HotPak a nasmerovať jeho sledovaciu konfiguráciu Paks= na exportovaný pak pre hot-reload v bežiacej hre. Upstream je stále vo vývoji — nepoužívajte pri normálnom hraní.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (len vývoj)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Vývojársky nástroj, upstream stále vo vývoji — nepoužívajte pri normálnom hraní. ModForge len nasmeruje Paks= na váš exportovaný pak; pripojenie/znovunačítanie zostáva na HotPak. Uloženie INI to použije v bežiacej hre.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Detegovať HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Otvoriť stránku HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Zatiaľ neskontrolované — Detekcia prehľadá priečinok hry (koreň, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak v priečinku hry nenájdený.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Exportovaný pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Cesta k paku skopírovaná</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Nasmerovať Paks= na tento pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>Prepísať Paks= v {0}?
+
+Aktuálna hodnota: {1}
+Nová hodnota (celá nahradená): {2}
+
+Predchádzajúci INI sa zálohuje ako .modforge.bak. Uloženie INI to použije v bežiacej hre (vývojársky nástroj — nie pre normálne hranie).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= teraz ukazuje na {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Predchádzajúca hodnota Paks=: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Klávesové skratky</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — tento zoznam
+Tab / Shift+Tab — presunúť fokus klávesnice (zvýrazňujúci krúžok)
+Enter / Space — aktivovať fokusovaný prvok
+Ctrl/Cmd+F — fokus na hľadanie stránky
+Ctrl/Cmd+S — uložiť aktuálnu stránku
+Esc — zavrieť dialóg, inak späť
+Alt+Left / Alt+Right — späť / vpred (aj bočné tlačidlá myši)
+Up / Down — pohyb v zoznamoch Prehliadača a zostáv; Enter otvorí
+Zostavy: Right pridá, Left odoberie, Shift+Up/Down preusporiada
+Audio: Space prehráva/pozastaví (bez fokusu)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — späť / znova, kde je ponúkané</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_builder</Cell>
+		<Cell/>
+		<Cell>Tvorca receptov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_note</Cell>
+		<Cell/>
+		<Cell>Vygeneruje celý balíček: náčrt, recept, perk a lokalizáciu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_target_mod</Cell>
+		<Cell/>
+		<Cell>Cieľový mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_no_mod</Cell>
+		<Cell/>
+		<Cell>(žiadny mod)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template</Cell>
+		<Cell/>
+		<Cell>Vanilla šablóna</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_none</Cell>
+		<Cell/>
+		<Cell>(žiadna — minimálny tvar)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_clone_template</Cell>
+		<Cell/>
+		<Cell>Klonovať polia šablóny</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_game_not_loaded</Cell>
+		<Cell/>
+		<Cell>Položky základnej hry nie sú načítané — žiadne vanilla šablóny/výber; načítané mody a ručné ID fungujú</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_name</Cell>
+		<Cell/>
+		<Cell>Názov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_description</Cell>
+		<Cell/>
+		<Cell>Popis</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id</Cell>
+		<Cell/>
+		<Cell>ID receptu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id_hint</Cell>
+		<Cell/>
+		<Cell>prázdne = r_&lt;názov&gt;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_category</Cell>
+		<Cell/>
+		<Cell>Záložka kovárne</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_workpiece</Cell>
+		<Cell/>
+		<Cell>Polotovar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_min_skill</Cell>
+		<Cell/>
+		<Cell>Min. remeslo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_icon</Cell>
+		<Cell/>
+		<Cell>Ikona</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_localization_all</Cell>
+		<Cell/>
+		<Cell>Kopírovať angličtinu do všetkých jazykov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_ingredients</Cell>
+		<Cell/>
+		<Cell>Ingrediencie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_amount</Cell>
+		<Cell/>
+		<Cell>Množstvo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_ingredient</Cell>
+		<Cell/>
+		<Cell>Pridať ingredienciu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_products</Cell>
+		<Cell/>
+		<Cell>Produkty</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_threshold</Cell>
+		<Cell/>
+		<Cell>Min. kvalita</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_product</Cell>
+		<Cell/>
+		<Cell>Pridať produkt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker</Cell>
+		<Cell/>
+		<Cell>Výber predmetov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_search</Cell>
+		<Cell/>
+		<Cell>Hľadať v načítaných predmetoch</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_note</Cell>
+		<Cell/>
+		<Cell>Len načítané položky, zdroj pri každom riadku; + pridá do tejto sekcie</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_plan</Cell>
+		<Cell/>
+		<Cell>Validácia a náhľad plánu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_build</Cell>
+		<Cell/>
+		<Cell>Vytvoriť do modu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_built</Cell>
+		<Cell/>
+		<Cell>Recept {0} vytvorený do {1} — exportujte pre zápis</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Doplniť chýbajúcu lokalizáciu z náhradného reťazca</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Voliteľné, predvolene vypnuté. Po zlúčení sa kľúč chýbajúci v dodanom jazyku skopíruje z prvého jazyka reťazca, ktorý ho má (reťazec končí angličtinou); skutočné preklady sa nikdy neprepisujú a doplnené kľúče sú uvedené v pláne a merge-provenance.txt. Nie je dokázané, či hra sama pri chýbajúcom kľúči siahne po inom jazyku — doplnený text sa dodáva ako bežný text, nie preklad.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Náhradný reťazec:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Voľné prepísania sa načítajú posledné (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Voliteľné, predvolene vypnuté. Voľné súbory Data sa balia do Data/zzz_&lt;modid&gt;_loose.pak namiesto data.pak, takže sa v lexikografickom poradí uplatnia po ostatných pakoch Data tohto modu. Že pak zzz_ vyhráva, je záver z poradia názvov súborov, v hre nedokázaný (vnútri modu, proti iným modom/mod_order.txt aj pre patch tabuľky). Jeden pak Data (zlúčenie pakov / Workshop) kombináciu odmieta; delenie pakov zachováva predponu zzz_ pri každej časti. Bez tejto voľby sa existujúce názvy nemenia.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Editor stromov správania</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Editor objektov úrovne</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Editor databázových tabuliek</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Editor sprievodných súborov Mannequin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Graf úloh/dialógov Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Graf len na čítanie: ťahajte pre posun, Ctrl+koliesko alebo +/- pre zoom, kliknite na uzol pre detail. Hrana vznikne len keď referenčný atribút pomenuje iný uzol toho istého záznamu — neznáme tvary ukazujú len uzly záznamov, nikdy vymyslené hrany. Štrukturálne úpravy sú v Raw Form strome | Text nižšie.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Hľadať uzly…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>Cesta k rc.exe (KCD2 Modding Tools)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>Nainštalovať doplnok Blenderu…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>Skompilovať model (rc.exe)…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_thumbnail_hover</Cell>
+		<Cell/>
+		<Cell>Thumbnail from the smallest mip (main part only); select for the full preview.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form</Cell>
+		<Cell/>
+		<Cell>Schema form (XSD)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_load</Cell>
+		<Cell/>
+		<Cell>Load schema form…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_hint</Cell>
+		<Cell/>
+		<Cell>Discover this document's XSD (declared schema location, else file-stem match) in the loaded index / game folder and edit declared fields with live enum/range validation. Unknown attributes are preserved.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel_export_hover</Cell>
+		<Cell/>
+		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>Načítať teraz</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>Vo fronte…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>Načítava sa…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>Vo fronte za bežiacim načítaním — kliknutím zrušíte</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} sa nepodarilo začať načítavať; zvyšok fronty pokračuje</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>Súbor CrCh — iba tabuľka chunkov, nedekódované</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>Animácia CryTek — rozpoznané, nedekódované</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Problémy tabuľky chunkov</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Otvoriť raw záznamu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Otvoriť raw položky</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Raw jedného riadku</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>Klonovať obsahujúci súbor do modu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>Kontext obalu sa zachováva a zobrazuje v oboch režimoch; upravte ho v sekcii Raw celého súboru.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>Načítavanie obsahujúceho súboru…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Výskyt {0} z {1} riadkov s touto identitou v súbore</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Vnútri paku: pak sa neprepisuje — Uložiť ako… alebo Klonovať do modu zapíše obsahujúci súbor s upraveným riadkom.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>Uložiť do obsahujúceho súboru</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>Uložiť obsahujúci súbor ako…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Raw jedného riadku nie je dostupný: nie je nastavený priečinok hry (Nastavenia).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Šablóny a výber používajú vanilla + načítané mody; otvorenie stránky nič nenačítava</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Načítať zdroj</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>Zdroj vybranej šablóny nie je načítaný — načítajte ho nižšie, alebo vyberte inú šablónu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Upravte XML generovaných riadkov; lokalizačné riadky zostávajú z formulára (úprava UIName/UIDesc premenuje ich kľúče). Neplatné XML blokuje zostavenie aj prepnutie späť.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Úpravy XML textu sú aktívne a pre generované riadky majú prednosť pred formulárom.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Zahodiť úpravy XML</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Ikony náhľadu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Zobraziť miniatúry a ikony predmetov v zoznamoch (textúry, predmety). Vypnuté preskočí dekódovanie a ukáže zástupcov; veľký náhľad zostáva. Predvolene zapnuté.</Cell>
+	</Row>
 </Table>

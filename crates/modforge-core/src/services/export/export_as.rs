@@ -290,18 +290,21 @@ pub fn export_as_plan_with_options(
         }
     }
     if !source.is_dir() {
-        warnings.push(if mod_data.carried.is_empty() {
-            format!(
-                "source folder {} does not exist; only parsed content is exported, no loose files to carry",
-                source.display()
-            )
-        } else {
-            format!(
-                "source folder {} does not exist; exporting the mod from memory ({} carried pak entries held); loose files were not held",
-                source.display(),
-                mod_data.carried.len()
-            )
-        });
+        warnings.push(
+            if mod_data.carried.is_empty() && mod_data.held_loose.is_empty() {
+                format!(
+                    "source folder {} does not exist; only parsed content is exported, no loose files to carry",
+                    source.display()
+                )
+            } else {
+                format!(
+                    "source folder {} does not exist; exporting the mod from memory ({} carried pak entries and {} loose files held)",
+                    source.display(),
+                    mod_data.carried.len(),
+                    mod_data.held_loose.len()
+                )
+            },
+        );
     }
     let (sources, walk_warnings) = export_as_sources(&source);
     warnings.extend(walk_warnings);

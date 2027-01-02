@@ -121,26 +121,40 @@ fn loadouts_round_trip() {
     l.save(&path).unwrap();
     let back = Loadouts::load(&path);
     assert_eq!(back.get(LoadoutSlot::Save1), ["mod_two", "mod one"]);
-    let order = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
+    let write = write_mod_order(&dir, &["a".into(), "b".into()]).unwrap();
+    let order = write.path.clone();
+    assert!(write.removed.is_empty() && write.backup.is_none());
     assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\nb\n");
-    // comments and non-loadout entries survive an apply
-    std::fs::write(&order, "# my order\nworkshop_mod\na\n").unwrap();
-    write_mod_order(&dir, &["b".into(), "a".into()]).unwrap();
+    // Whitelist semantics: entries outside the loadout are
+    // removed (named), comments survive, previous file backed up.
+    std::fs::write(&order, "# my order\nworkshop_mod\na # keep me\n").unwrap();
+    let write = write_mod_order(&dir, &["b".into(), "a".into()]).unwrap();
+    assert_eq!(write.removed, ["workshop_mod"]);
     assert_eq!(
         std::fs::read_to_string(&order).unwrap(),
-        "# my order\nb\na\nworkshop_mod\n"
+        "# my order\nb\na # keep me\n"
     );
-    assert!(dir.join("mod_order.txt.bak").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("mod_order.txt.bak")).unwrap(),
+        "# my order\nworkshop_mod\na # keep me\n"
+    );
+    assert!(write.backup.is_some());
+    // Case-insensitive identity: "A" in the file is the loadout's
+    // "a", not a removal; duplicate loadout ids write once.
+    std::fs::write(&order, "A\nghost\n").unwrap();
+    let write = write_mod_order(&dir, &["a".into(), "a".into()]).unwrap();
+    assert_eq!(write.removed, ["ghost"]);
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "a\n");
     // install enables only when the file exists
     enable_in_mod_order(&dir, "new_mod").unwrap();
     assert!(std::fs::read_to_string(&order)
         .unwrap()
         .ends_with("new_mod\n"));
-    // empty loadout = alphabetical = no file
-    write_mod_order(&dir, &[]).unwrap();
-    assert!(!order.exists());
-    enable_in_mod_order(&dir, "x").unwrap();
-    assert!(!order.exists());
+    // Empty loadout = empty whitelist (nothing enabled), not
+    // deletion (alphabetical = everything enabled).
+    let write = write_mod_order(&dir, &[]).unwrap();
+    assert_eq!(write.removed, ["a", "new_mod"]);
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -265,4 +279,64 @@ fn validators() {
     );
     assert!(author_name_problem("nukuhack").is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mod_order_preset_orders_ticked_and_names_the_rest() {
+    let rows: Vec<(String, String)> = [
+        ("mod_a", "mod_a"),
+        ("mod_b", "B Folder"),
+        ("mod_c", "mod_c"),
+        ("mod_d", "mod_d"),
+    ]
+    .into_iter()
+    .map(|(id, folder)| (id.to_owned(), folder.to_owned()))
+    .collect();
+    // File order wins for ticked mods (folder-name and
+    // case-insensitive matches included); an unticked
+    // listed mod is whitelist-disabled, not missing; a
+    // listed name matching nothing is warned by name;
+    // ticked-but-unlisted appends alphabetically.
+    let parsed = parse_mod_order("b folder\nmod_d\nghost_mod\nmod_a\n");
+    let selected = vec!["mod_c".to_owned(), "mod_a".to_owned(), "mod_b".to_owned()];
+    let preset = mod_order_preset(&selected, &rows, &parsed);
+    assert_eq!(preset.order, ["mod_b", "mod_a", "mod_c"]);
+    assert_eq!(preset.listed, 2);
+    assert!(
+        preset
+            .warnings
+            .iter()
+            .any(|w| w.contains("ghost_mod") && w.contains("no installed mod")),
+        "{:?}",
+        preset.warnings
+    );
+    assert!(
+        preset
+            .warnings
+            .iter()
+            .any(|w| w.contains("mod_c") && w.contains("appended")),
+        "{:?}",
+        preset.warnings
+    );
+    // Nothing ticked: order stays empty, missing still named.
+    let empty = mod_order_preset(&[], &rows, &parsed);
+    assert!(empty.order.is_empty());
+    assert_eq!(empty.listed, 0);
+    // Parser warnings (duplicate, ;;) ride through.
+    let dup = parse_mod_order("mod_a\nmod_a\n;; note\n");
+    let preset = mod_order_preset(&selected, &rows, &dup);
+    assert_eq!(preset.order.first().map(String::as_str), Some("mod_a"));
+    assert!(preset.warnings.iter().any(|w| w.contains("duplicate")));
+    assert!(preset.warnings.iter().any(|w| w.contains(";;")));
+}
+
+#[test]
+fn enabled_mod_warning_threshold_and_wording() {
+    assert!(enabled_mod_warning(0).is_none());
+    assert!(enabled_mod_warning(ENABLED_MOD_WARN_THRESHOLD - 1).is_none());
+    let warning = enabled_mod_warning(ENABLED_MOD_WARN_THRESHOLD).unwrap();
+    assert!(warning.contains("120 enabled mods"), "{warning}");
+    assert!(warning.contains("128"), "{warning}");
+    assert!(warning.contains("Nothing is blocked"), "{warning}");
+    assert_eq!(ENABLED_MOD_WARN_THRESHOLD, 120);
 }

@@ -394,3 +394,51 @@ fn assemble_parts_from_memory_matches_direct_decode() {
     assert_eq!((decoded.width, decoded.height), (64, 64));
     assert_eq!(decoded.pixels, expected.pixels);
 }
+
+#[test]
+fn export_tga_and_import_tga_jpeg() {
+    use modforge_parse::tex::convert::{collect_import_inputs, import, ImageFormat};
+    let dir = tmp("tga");
+    let rgba = gradient(64, 64, |x, y| [(x * 4) as u8, (y * 4) as u8, 32, 255]);
+    let full = encode_dds(&rgba, 64, 64, Target::Bc7, true).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("rock_dif.dds"), &full).unwrap();
+    let files = convert(
+        &dir.join("rock_dif.dds"),
+        &Options {
+            format: ImageFormat::Tga,
+            output: modforge_parse::tex::convert::Output::Dir(dir.join("out")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(files.iter().any(|f| f.ends_with("rock_dif.tga")));
+    let back = image::open(dir.join("out/rock_dif.tga"))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(back.dimensions(), (64, 64));
+
+    // TGA (no magic bytes) and JPEG import through the same path.
+    let img = image::RgbaImage::from_raw(64, 64, rgba).unwrap();
+    img.save(dir.join("wall_dif.tga")).unwrap();
+    image::DynamicImage::ImageRgba8(img)
+        .to_rgb8()
+        .save(dir.join("floor_dif.jpg"))
+        .unwrap();
+    for name in ["wall_dif.tga", "floor_dif.jpg"] {
+        let written = import(
+            &dir.join(name),
+            &Options {
+                output: modforge_parse::tex::convert::Output::Dir(dir.join("back")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!written.is_empty(), "{name}");
+    }
+    assert!(dir.join("back/wall_dif.dds").exists());
+    assert!(dir.join("back/floor_dif.dds").exists());
+    let inputs = collect_import_inputs(&dir, false).unwrap();
+    assert!(inputs.iter().any(|p| p.ends_with("wall_dif.tga")));
+    assert!(inputs.iter().any(|p| p.ends_with("floor_dif.jpg")));
+}

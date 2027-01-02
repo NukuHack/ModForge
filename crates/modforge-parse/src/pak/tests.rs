@@ -206,10 +206,22 @@ fn safe_join_windows_names() {
         "Data /x.txt",
         "C:evil",
         "file:stream",
+        // Superscript reserved variants and the dotless-ı
+        // uppercase-to-I alias stay rejected.
+        "com\u{b9}.txt",
+        "lpt\u{b3}",
+        "con\u{131}n$",
     ] {
         assert!(safe_join(base, bad).is_none(), "{bad} must be rejected");
     }
-    for good in ["console.txt", "com10.txt", "lpt.txt", "Data/x.pak", "a.b/c"] {
+    for good in [
+        "console.txt",
+        "com10.txt",
+        "lpt.txt",
+        "Data/x.pak",
+        "a.b/c",
+        "con\u{17f}.txt",
+    ] {
         assert!(safe_join(base, good).is_some(), "{good} must be allowed");
     }
 }
@@ -363,5 +375,44 @@ fn write_pak_verbatim_files_preserves_names_and_stores_ogg() {
         &[("A.txt".to_owned(), src.clone()), ("a.txt".to_owned(), src),],
     )
     .is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parallel_pack_is_byte_identical_to_sequential() {
+    // Above the parallel threshold (8+ entries, 8+ MiB):
+    // per-entry parallel deflate + raw_copy must produce
+    // exactly the sequential writer's bytes, stored media
+    // included.
+    let dir = crate::util::temp_dir("pak-parallel");
+    let mut entries: Vec<(String, Vec<u8>)> = (0..9)
+        .map(|i| {
+            let mut data = Vec::with_capacity(1024 * 1024);
+            let mut state = 0x1234_5678u32.wrapping_add(i);
+            while data.len() < 1024 * 1024 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                data.extend_from_slice(format!("<perk perk_id=\"p{state}\"/>").as_bytes());
+            }
+            (format!("Libs/Tables/perk_{i}.xml"), data)
+        })
+        .collect();
+    entries.push(("Sounds/line.ogg".to_owned(), vec![7u8; 4096]));
+    let dest = dir.join("parallel.pak");
+    write_pak(&dest, &entries).unwrap();
+    let actual = std::fs::read(&dest).unwrap();
+
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), PakWriteData::Bytes(data)))
+        .collect();
+    let order = write_order(&staged, false);
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut cursor);
+    for (name, data) in &order {
+        zip.start_file(name, zip_options_for(name)).unwrap();
+        data.write_to(&mut zip).unwrap();
+    }
+    zip.finish().unwrap();
+    assert_eq!(actual, cursor.into_inner());
     let _ = std::fs::remove_dir_all(&dir);
 }

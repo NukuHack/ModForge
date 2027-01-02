@@ -9,7 +9,18 @@ pub const SURFACE: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x25);
 pub const TITLEBAR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x11, 0x1b);
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x89, 0xb4, 0xfa);
 pub const TEXT: egui::Color32 = egui::Color32::from_rgb(0xcd, 0xd6, 0xf4);
-pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6c, 0x6f, 0x85);
+/// Secondary text. Was `6c6f85` (3.3:1 on BG — below the
+/// WCAG AA 4.5:1 text floor); `a6adc8` measures 7.4:1 on
+/// BG, 5.7:1 on the inactive-widget fill. The palette's
+/// text pairs are pinned by `shell::contrast_tests`.
+pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xad, 0xc8);
+/// Widget fills (inactive / hovered / active-or-focused).
+/// Active was plain ACCENT, which put TEXT at 1.5:1 on a
+/// keyboard-focused button; `2f3a5f` keeps TEXT at 7.7:1
+/// and the ACCENT focus stroke carries the visibility.
+pub const INACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0x31, 0x32, 0x44);
+pub const HOVER_BG: egui::Color32 = egui::Color32::from_rgb(0x45, 0x47, 0x5a);
+pub const ACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0x2f, 0x3a, 0x5f);
 pub const DANGER: egui::Color32 = egui::Color32::from_rgb(0xf3, 0x8b, 0xa8);
 pub const SUCCESS: egui::Color32 = egui::Color32::from_rgb(0xa6, 0xe3, 0xa1);
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(0xf9, 0xe2, 0xaf);
@@ -30,6 +41,11 @@ pub enum Page {
     Storm,
     #[name = "ui_localization_edit"]
     LangEdit,
+    /// Scoped single-row raw editor (one item row / one
+    /// localization entry with wrapper context, Form|Text);
+    /// the whole-file Raw section stays in the Browser.
+    #[name = "ui_single_raw"]
+    SingleRaw,
     #[name = "ui_archive_title"]
     Archive,
     #[name = "ui_kcd_title"]
@@ -42,6 +58,10 @@ pub enum Page {
     Skin,
     #[name = "ui_merge"]
     Merge,
+    /// Blacksmith recipe-builder wizard (guided bundle
+    /// generation into a target mod).
+    #[name = "ui_recipe_builder"]
+    RecipeBuilder,
     #[name = "ui_config"]
     Config,
     #[name = "ui_settings"]
@@ -90,6 +110,120 @@ impl BrowserKind {
     /// Ctrl+F target: the search field of this kind's list.
     pub const fn search_id(self) -> &'static str {
         self.spec().search_id
+    }
+}
+
+/// Where a load sits in the queue, for button labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadQueueState {
+    Idle,
+    /// 1-based position among waiting loads.
+    Queued(usize),
+    Running,
+}
+
+/// What an enqueue click did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    Queued,
+    /// Already queued: the click cancelled it.
+    Cancelled,
+    /// Already running: deduped, no second load.
+    AlreadyRunning,
+}
+
+/// FIFO load queue: at most one running, each load queued
+/// at most once (dedupe is by the load's identity, kind +
+/// source). Pure state; `App` starts the actual jobs.
+#[derive(Debug)]
+pub struct LoadQueue<T> {
+    running: Option<T>,
+    queued: std::collections::VecDeque<T>,
+}
+
+impl<T> Default for LoadQueue<T> {
+    fn default() -> Self {
+        Self {
+            running: None,
+            queued: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl<T: PartialEq> LoadQueue<T> {
+    pub fn state(&self, load: &T) -> LoadQueueState {
+        if self.running.as_ref() == Some(load) {
+            LoadQueueState::Running
+        } else if let Some(pos) = self.queued.iter().position(|q| q == load) {
+            LoadQueueState::Queued(pos + 1)
+        } else {
+            LoadQueueState::Idle
+        }
+    }
+
+    /// State of the first queued/running load matching
+    /// `pred` (Settings shows a kind queued from any
+    /// source, not only the selector's current one).
+    pub fn state_matching(&self, pred: impl Fn(&T) -> bool) -> LoadQueueState {
+        if self.running.as_ref().is_some_and(&pred) {
+            LoadQueueState::Running
+        } else if let Some(pos) = self.queued.iter().position(&pred) {
+            LoadQueueState::Queued(pos + 1)
+        } else {
+            LoadQueueState::Idle
+        }
+    }
+
+    /// Queue `load`, or cancel it if already queued
+    /// (clicking Queued… again). Running loads dedupe.
+    pub fn enqueue(&mut self, load: T) -> EnqueueOutcome {
+        match self.state(&load) {
+            LoadQueueState::Running => EnqueueOutcome::AlreadyRunning,
+            LoadQueueState::Queued(_) => {
+                self.queued.retain(|q| q != &load);
+                EnqueueOutcome::Cancelled
+            }
+            LoadQueueState::Idle => {
+                self.queued.push_back(load);
+                EnqueueOutcome::Queued
+            }
+        }
+    }
+
+    /// Drop queued loads matching `pred` without starting
+    /// them (Unload clicked while its reload waited).
+    /// Running loads are untouched: unload's gate
+    /// invalidation drops their landing, as before.
+    pub fn cancel_queued_matching(&mut self, pred: impl Fn(&T) -> bool) {
+        self.queued.retain(|q| !pred(q));
+    }
+
+    pub fn running_is(&self, pred: impl Fn(&T) -> bool) -> bool {
+        self.running.as_ref().is_some_and(pred)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.running.is_none() && self.queued.is_empty()
+    }
+}
+
+impl<T: Clone + PartialEq> LoadQueue<T> {
+    /// Take the next load to start, marking it running.
+    pub fn take_next(&mut self) -> Option<T> {
+        if self.running.is_some() {
+            return None;
+        }
+        let load = self.queued.pop_front()?;
+        self.running = Some(load.clone());
+        Some(load)
+    }
+
+    /// The running load's job finished (or failed to
+    /// start): clear it so the next can start. A failed
+    /// start never drops the rest of the queue.
+    pub fn finish_running(&mut self) {
+        self.running = None;
     }
 }
 
@@ -530,6 +664,27 @@ pub struct BrowserState {
     /// Location a DDS decode is running for (worker thread);
     /// stale results for a deselected texture are dropped.
     pub texture_pending: Option<String>,
+    /// Vanilla-vs-mod compare for the selected texture
+    /// (one, like the preview cache it mirrors).
+    pub texture_compare: Option<TextureCompare>,
+    /// Location a compare decode/index is running for.
+    pub texture_compare_pending: Option<String>,
+    /// Other source's file index, cached for compare
+    /// (collecting base-game Data per click would re-walk
+    /// every pak; one index, replaced when source changes).
+    pub texture_compare_index: Option<(PageSource, std::sync::Arc<Vec<IndexedFile>>)>,
+    /// List thumbnails (Textures kind): bounded multi-entry
+    /// LRU (128 entries / 4 MiB), smallest-mip decodes for
+    /// visible rows only, failures cached as empty entries
+    /// so a broken texture is not re-decoded per frame.
+    pub texture_thumbs: modforge_core::tex::thumbnail::LruCache<String, TextureThumb>,
+    /// Locations with a thumbnail decode running (worker);
+    /// capped by the spawner, cleared on landing.
+    pub texture_thumb_pending: std::collections::HashSet<String>,
+    /// XSD-derived editor form for one Files detail
+    /// (explicit load click only, never autoloaded).
+    pub xsd_form: Option<XsdFormState>,
+
     /// Navigation-funnel selection waiting for its kind to
     /// load for its source (relation / editor jump / Show
     /// in Files / history restore). One slot: a new goto
@@ -659,6 +814,12 @@ impl Default for BrowserState {
             last_item_kind: BrowserKind::Items,
             texture_preview: None,
             texture_pending: None,
+            texture_compare: None,
+            texture_compare_pending: None,
+            texture_compare_index: None,
+            texture_thumbs: modforge_core::tex::thumbnail::LruCache::new(128, 4 * 1024 * 1024),
+            texture_thumb_pending: std::collections::HashSet::new(),
+            xsd_form: None,
             pending_selection: None,
             row_raw: None,
             list_visible: None,
@@ -667,14 +828,105 @@ impl Default for BrowserState {
     }
 }
 
+/// Loaded schema for the XSD form in Files detail,
+/// keyed by the file location it was loaded for.
+pub struct XsdFormState {
+    pub location: String,
+    /// Display path of the discovered schema used.
+    pub schema_name: String,
+    pub schema: Option<modforge_core::xsd::XsdSchema>,
+    /// Named failure (no schema discovered / unreadable).
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
+/// One list thumbnail: uploaded handle, or `None` for a
+/// cached decode failure (placeholder shows, no retry
+/// until eviction).
+pub struct TextureThumb {
+    pub handle: Option<egui::TextureHandle>,
+}
+
 /// One decoded texture preview: `handle` is `None` when the
-/// decode failed, with the reason in `note`.
+/// decode failed, with the reason in `note`. The bounded
+/// cache is this one preview: every mip's pixels are kept
+/// (channel/mip switches re-upload from RAM, no re-decode),
+/// and selecting another texture replaces it wholesale.
 pub struct TexturePreview {
     pub location: String,
     pub handle: Option<egui::TextureHandle>,
-    pub width: u32,
-    pub height: u32,
+    /// Decoded mip levels, largest first (raster: one).
+    pub mips: Vec<Rgba>,
     pub note: String,
+    pub channel: modforge_core::tex::codec::ChannelView,
+    /// Shown mip level, clamped to `mips`.
+    pub mip: usize,
+    /// Display zoom; `None` = fit the viewport.
+    pub zoom: Option<f32>,
+    /// Pan offset in viewport pixels from centred.
+    pub pan: egui::Vec2,
+    /// Channel/mip changed since the handle was uploaded.
+    pub view_dirty: bool,
+    /// Handle uploaded with NEAREST (zoomed pixel view).
+    pub nearest: bool,
+}
+
+impl TexturePreview {
+    pub const fn failed(location: String, note: String) -> Self {
+        TexturePreview {
+            location,
+            handle: None,
+            mips: Vec::new(),
+            note,
+            channel: modforge_core::tex::codec::ChannelView::Rgba,
+            mip: 0,
+            zoom: None,
+            pan: egui::Vec2::ZERO,
+            view_dirty: false,
+            nearest: false,
+        }
+    }
+    /// The mip currently shown, when decoded.
+    pub fn shown(&self) -> Option<&Rgba> {
+        self.mips
+            .get(self.mip.min(self.mips.len().saturating_sub(1)))
+    }
+}
+
+/// How the compare texture shares the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompareMode {
+    #[default]
+    SideBySide,
+    Blink,
+    Slider,
+}
+
+/// The other source's version of the selected texture,
+/// decoded like the preview (all mips; channel/mip/zoom
+/// controls apply to both).
+pub struct TextureCompare {
+    pub location: String,
+    /// "vanilla (base game)" / "mod <id>".
+    pub other_label: String,
+    pub handle: Option<egui::TextureHandle>,
+    pub mips: Vec<Rgba>,
+    pub note: String,
+    /// Total set bytes, both sides, for the size diff.
+    pub other_total: u64,
+    pub current_total: u64,
+    pub mode: CompareMode,
+    /// Slider divider position, 0..=1 of viewport width.
+    pub slider: f32,
+    /// Blink shows the other texture while true.
+    pub blink_other: bool,
+    pub view_dirty: bool,
+}
+
+impl TextureCompare {
+    pub fn shown(&self, mip: usize) -> Option<&Rgba> {
+        self.mips.get(mip.min(self.mips.len().saturating_sub(1)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -738,6 +990,37 @@ pub fn dedupe_lines<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<&'a Stri
     lines.filter(|line| seen.insert(line.as_str())).collect()
 }
 
+/// Which offer the Check-mod-folder modal button picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModCheckAction {
+    #[default]
+    None,
+    Fix,
+    Convert,
+}
+
+/// PTF conversion offer inside the check modal: the exact
+/// dry-run plan lines plus the user's removals choice.
+/// Applying re-plans on the worker (folder may have
+/// changed, and the checkbox changes the plan), so the
+/// lines are a preview, never the applied plan itself.
+pub struct ConvertOffer {
+    pub game_dir: String,
+    pub lines: Vec<String>,
+    pub actionable: usize,
+    /// `--removals drop` spelling: convert tables that
+    /// remove vanilla rows anyway. Delete-all tables stay
+    /// whole regardless (core enforces).
+    pub drop_removals: bool,
+}
+
+/// Fix and/or convert offers for one checked folder.
+pub struct ModCheckOffer {
+    pub folder: PathBuf,
+    pub fix_entries: Vec<String>,
+    pub convert: Option<ConvertOffer>,
+}
+
 pub enum Modal {
     Confirm {
         title: String,
@@ -748,13 +1031,15 @@ pub enum Modal {
         title: String,
         body: String,
     },
-    /// Check mod folder report; `fix` carries the folder and
-    /// the exact fixable entries (PTF fix offer) when any —
-    /// confirming applies them with originals backed up.
+    /// Check mod folder report; `offer` carries the PTF fix
+    /// entries and/or the PTF conversion plan computed on
+    /// the check worker — the modal buttons pick which one
+    /// runs, originals backed up either way.
     ModCheck {
         title: String,
         body: String,
-        fix: Option<(PathBuf, Vec<String>)>,
+        offer: Option<ModCheckOffer>,
+        action: ModCheckAction,
     },
     AddToMod {
         // Owned snapshot: the modal outlives the frame that opened
@@ -798,9 +1083,22 @@ pub enum Modal {
     /// sizes + RAM implication, confirm is "I know what
     /// I'm doing", cancel leaves mods at metadata level
     /// and the triggering action does not proceed.
+    /// Native (ASI/DLL) mods found in the game folder:
+    /// layout list with per-entry enable/disable (rename,
+    /// confirmed) and INI edit. Recognition only.
+    NativeMods {
+        report: modforge_core::native_mod::NativeReport,
+        action: NativeAction,
+    },
+    /// INI config text editor (comments preserved because
+    /// the text itself is edited; save backs up first).
+    NativeIni {
+        path: PathBuf,
+        text: String,
+    },
     LargeModLoad {
         body: String,
-        /// (mod id, pak bytes) confirmed by this popup.
+        /// (mod id, pak + loose bytes) confirmed by this popup.
         mods: Vec<(String, u64)>,
         action: LargeLoadAction,
     },
@@ -810,6 +1108,7 @@ pub enum Modal {
 pub struct LargeModInfo {
     pub id: String,
     pub title: String,
+    /// Pak + loose bytes a full load would hold.
     pub pak_bytes: u64,
     pub largest_pak: Option<(String, u64)>,
 }
@@ -828,6 +1127,14 @@ pub enum LargeLoadAction {
     LoadOnly {
         index: usize,
     },
+}
+
+/// What the native-mods modal was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeAction {
+    None,
+    Toggle { path: PathBuf, enable: bool },
+    EditIni(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -861,6 +1168,27 @@ pub enum ConfirmAction {
     /// Clone/extract overwriting an existing file (payload
     /// parked in `App::pending_write`).
     OverwriteFile,
+    /// GLB export overwriting an existing file (request
+    /// parked in `App::pending_model_export`).
+    OverwriteGlb,
+    /// Texture replace confirmed (encoded plan parked in
+    /// `App::pending_texture_replace`); reload the Textures
+    /// index afterwards when the destination is its source.
+    ReplaceTexture {
+        reload_after: bool,
+    },
+    /// Rename one native binary on/off (exact paths were
+    /// named in the confirm body).
+    NativeToggle {
+        path: PathBuf,
+        enable: bool,
+    },
+    /// Point HotPak's `Paks=` at one pak (old value named
+    /// in the confirm body; INI backed up on write).
+    HotPakPoint {
+        ini: PathBuf,
+        pak: PathBuf,
+    },
 }
 
 /// lives here (not in `ConfirmAction`) because it can carry a
@@ -869,6 +1197,10 @@ pub enum PendingDiscard {
     OpenItemEditor(ModItem, Option<usize>),
     OpenLangEditorItem(ModItem),
     OpenLangEditorStandalone(String, String),
+    /// (item, source, duplicate occurrence in its file)
+    OpenSingleRawItem(ModItem, Option<usize>, usize),
+    /// (key, value, language, source)
+    OpenSingleRawLang(String, String, Language, Option<usize>),
     /// (index, expected inner path — verified on confirm:
     /// a load landing behind the modal must not open a
     /// different script than the one clicked)
@@ -1038,6 +1370,8 @@ pub enum DirtySource {
     LangEditor,
     #[name = "STORM editor"]
     StormEditor,
+    #[name = "single-row raw editor"]
+    SingleRawEditor,
     #[name = "Lua script"]
     Scripts,
     #[name = "materials"]
@@ -1059,11 +1393,14 @@ pub enum DirtySource {
 }
 
 impl DirtySource {
-    /// The three modal editors `navigate_back` discards.
+    /// The modal editors `navigate_back` discards.
     pub const fn is_editor(self) -> bool {
         matches!(
             self,
-            DirtySource::ItemEditor | DirtySource::LangEditor | DirtySource::StormEditor
+            DirtySource::ItemEditor
+                | DirtySource::LangEditor
+                | DirtySource::StormEditor
+                | DirtySource::SingleRawEditor
         )
     }
 }

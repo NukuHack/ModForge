@@ -32,7 +32,13 @@ pub fn decode_dds(bytes: &[u8]) -> Result<Rgba> {
 }
 
 pub fn decode_dds_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Rgba> {
-    let id = SubresourceId::new(0, 0, 0);
+    decode_dds_mip_obj(dds, 0)
+}
+
+/// Decode one mip level (layer 0, face 0) to RGBA8 — the
+/// preview's mip selector; mip 0 is [`decode_dds_obj`].
+pub fn decode_dds_mip_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>, mip: u32) -> Result<Rgba> {
+    let id = SubresourceId::new(mip, 0, 0);
     // SNORM channels wrap through the 8-bit path; remap via f32 instead
     if matches!(
         dds.decode_content(),
@@ -133,12 +139,231 @@ fn tonemap_f32(width: u32, height: u32, floats: &[f32]) -> Rgba {
     }
 }
 
+/// One DQT table header found in a JPEG header scan:
+/// byte offset of its Pq/Tq byte and the values as stored.
+struct JpegDqtTable {
+    at: usize,
+    precision: u8,
+    id: u8,
+    /// Bytes the table occupies in its segment (65 for
+    /// 8-bit values, 129 for 16-bit) when that shape is
+    /// provable from the segment remainder.
+    width: Option<usize>,
+}
+
+/// Header scan shared by the DQT problem check and the
+/// repair: DQT tables plus SOF component quant-table
+/// references (byte offset, id as stored). Stops at SOS
+/// (entropy data is never scanned) and at any malformed
+/// segment boundary — a header we cannot walk is not
+/// proven to have a DQT problem.
+struct JpegHeaderScan {
+    tables: Vec<JpegDqtTable>,
+    /// SOF component quant-table references: (byte
+    /// offset, id as stored).
+    refs: Vec<(usize, u8)>,
+}
+
+fn jpeg_header_scan(bytes: &[u8]) -> Option<JpegHeaderScan> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut tables = Vec::new();
+    let mut refs = Vec::new();
+    let mut at = 2usize;
+    loop {
+        // Marker: FF, padding FFs, marker byte (not 00,
+        // which is stuffed entropy data).
+        if bytes.get(at) != Some(&0xff) {
+            return Some(JpegHeaderScan { tables, refs });
+        }
+        let mut marker_at = at + 1;
+        while bytes.get(marker_at) == Some(&0xff) {
+            marker_at += 1;
+        }
+        let marker = *bytes.get(marker_at)?;
+        at = marker_at + 1;
+        match marker {
+            // SOS: entropy data follows; EOI / stuffed byte.
+            0xda | 0xd9 | 0x00 => return Some(JpegHeaderScan { tables, refs }),
+            // Standalone markers carry no length.
+            0xd8 | 0x01 | 0xd0..=0xd7 => continue,
+            _ => {}
+        }
+        let len = usize::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+        if len < 2 || at + len > bytes.len() {
+            return Some(JpegHeaderScan { tables, refs });
+        }
+        let seg = at + 2;
+        let seg_end = at + len;
+        match marker {
+            // DQT: one or more tables, each Pq/Tq + 64
+            // values (128 bytes at 16-bit precision).
+            0xdb => {
+                let mut pos = seg;
+                while pos < seg_end {
+                    let header = bytes[pos];
+                    let (precision, id) = (header >> 4, header & 0x0f);
+                    let remaining = seg_end - pos;
+                    let width = if precision == 1 && remaining >= 129 {
+                        Some(129)
+                    } else if remaining >= 65 {
+                        // 65-byte remainder (or a multiple of
+                        // it) is an 8-bit table whatever the
+                        // precision nibble claims — the bogus
+                        // shape shipped in the base game.
+                        Some(65)
+                    } else {
+                        None
+                    };
+                    tables.push(JpegDqtTable {
+                        at: pos,
+                        precision,
+                        id,
+                        width,
+                    });
+                    match width {
+                        Some(width) => pos += width,
+                        None => break,
+                    }
+                }
+            }
+            // SOF0/1/2: precision, height, width, then per
+            // component id, sampling, quant-table id.
+            0xc0..=0xc2 if seg_end - seg >= 6 => {
+                let components = usize::from(bytes[seg + 5]);
+                for i in 0..components {
+                    let tq_at = seg + 6 + i * 3 + 2;
+                    if tq_at < seg_end {
+                        refs.push((tq_at, bytes[tq_at]));
+                    }
+                }
+            }
+            _ => {}
+        }
+        at = seg_end;
+    }
+}
+
+/// Why a JPEG's quantization tables are invalid, when the
+/// header proves it: a DQT table with precision > 1 or
+/// id > 3 (the base game ships one with id 15 — Qt calls
+/// it "Bogus DQT index 15"), a table too short for its
+/// claimed precision, or a component referencing a
+/// quant table id > 3. `None` = no DQT problem found
+/// (not a JPEG, or the header walk stopped early).
+#[must_use]
+pub fn jpeg_dqt_problem(bytes: &[u8]) -> Option<String> {
+    let JpegHeaderScan { tables, refs } = jpeg_header_scan(bytes)?;
+    for table in &tables {
+        if table.precision > 1 {
+            return Some(format!(
+                "DQT table precision {} is invalid (0 or 1)",
+                table.precision
+            ));
+        }
+        if table.id > 3 {
+            return Some(format!("DQT table id {} is invalid (0..=3)", table.id));
+        }
+        if table.width.is_none() {
+            return Some("DQT segment ends inside a quantization table".to_owned());
+        }
+        if table.precision == 1 && table.width == Some(65) {
+            return Some("DQT table claims 16-bit precision but holds only 64 values".to_owned());
+        }
+    }
+    for (_, id) in &refs {
+        if *id > 3 {
+            return Some(format!(
+                "component references quantization table id {id} (0..=3)"
+            ));
+        }
+    }
+    None
+}
+
+/// Repair a bogus-DQT JPEG in memory for preview: rewrite
+/// each invalid table header to 8-bit precision with a
+/// valid id (the id components reference, else the
+/// smallest unused), and remap component references to
+/// match. Only the header bytes change; entropy data is
+/// untouched and the file on disk is never written. `None`
+/// when there is nothing provably repairable.
+fn repair_jpeg_dqt(bytes: &[u8]) -> Option<Vec<u8>> {
+    let JpegHeaderScan { tables, refs } = jpeg_header_scan(bytes)?;
+    jpeg_dqt_problem(bytes)?;
+    let mut out = bytes.to_vec();
+    let mut remap: Vec<(u8, u8)> = Vec::new();
+    let mut used: Vec<u8> = tables
+        .iter()
+        .filter(|t| t.id <= 3 && t.precision <= 1 && t.width.is_some())
+        .map(|t| t.id)
+        .collect();
+    for table in &tables {
+        let bogus = table.precision > 1
+            || table.id > 3
+            || (table.precision == 1 && table.width == Some(65));
+        if !bogus || table.width != Some(65) {
+            continue;
+        }
+        // Prefer an id a component references that no valid
+        // table provides; else smallest unused.
+        let new_id = refs
+            .iter()
+            .map(|(_, id)| *id)
+            .find(|id| *id <= 3 && !used.contains(id))
+            .or_else(|| (0..=3).find(|id| !used.contains(id)))?;
+        out[table.at] = new_id; // precision 0, valid id
+        used.push(new_id);
+        if table.id > 3 {
+            remap.push((table.id, new_id));
+        }
+    }
+    for (at, id) in &refs {
+        if *id > 3 {
+            let new_id = remap
+                .iter()
+                .find(|(old, _)| old == id)
+                .map(|(_, new)| *new)
+                .or_else(|| used.first().copied())?;
+            out[*at] = new_id;
+        }
+    }
+    (out != bytes).then_some(out)
+}
+
 /// Decode a raster texture (.tif/.tiff/.png/…) to RGBA8
 /// for the Textures preview. Float TIFFs tonemap like
 /// HDR DDS instead of clipping.
 pub fn decode_raster(bytes: &[u8]) -> Result<Rgba> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| TexError::msg(format!("cannot decode image: {e}")))?;
+    let img = match image::load_from_memory(bytes) {
+        Ok(img) => img,
+        Err(first) => {
+            // Tolerant JPEG path: the base game ships a
+            // JPEG with a bogus DQT header (id 15, 16-bit
+            // precision claimed over 64 values) that strict
+            // decoders refuse. Repair the header bytes in
+            // memory and retry; the file is never written.
+            let repaired =
+                repair_jpeg_dqt(bytes).and_then(|fixed| image::load_from_memory(&fixed).ok());
+            match repaired {
+                Some(img) => img,
+                None => {
+                    return Err(TexError::msg(match jpeg_dqt_problem(bytes) {
+                        Some(problem) => format!(
+                            concat!(
+                                "cannot decode image: the JPEG file itself has an invalid DQT ",
+                                "(quantization table) segment — {problem}; the game ships it ",
+                                "this way, hex/raw still work"
+                            ),
+                            problem = problem
+                        ),
+                        None => format!("cannot decode image: {first}"),
+                    }));
+                }
+            }
+        }
+    };
     use image::GenericImageView as _;
     let (width, height) = img.dimensions();
     if u64::from(width) * u64::from(height) > 256 * 1024 * 1024 {
@@ -244,6 +469,75 @@ pub fn encode_dds_srgb(
         }
     }
     Ok(bytes)
+}
+
+/// Every mip level decoded, largest first (preview mip
+/// selector). A level that fails to decode stops the list
+/// there instead of failing the whole preview: the levels
+/// above it are still honest pixels.
+pub fn decode_dds_mips_obj<D: AsRef<[u8]>>(dds: &DdsBase<D>) -> Result<Vec<Rgba>> {
+    let count = dds.get_num_mipmap_levels().max(1);
+    let mut out = Vec::with_capacity(count as usize);
+    for mip in 0..count {
+        match decode_dds_mip_obj(dds, mip) {
+            Ok(rgba) => out.push(rgba),
+            Err(e) if mip == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
+/// Preview channel isolation. `Rgba` is the texture as-is
+/// (alpha over the checkerboard); single channels render
+/// opaque so their values read exactly (`A` as grey).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelView {
+    #[default]
+    Rgba,
+    R,
+    G,
+    B,
+    A,
+}
+
+impl ChannelView {
+    pub const ALL: [Self; 5] = [Self::Rgba, Self::R, Self::G, Self::B, Self::A];
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChannelView::Rgba => "RGBA",
+            ChannelView::R => "R",
+            ChannelView::G => "G",
+            ChannelView::B => "B",
+            ChannelView::A => "A",
+        }
+    }
+    /// Transform RGBA8 pixels for display. `Rgba` borrows
+    /// (no copy on the common path); single channels
+    /// allocate one transformed copy.
+    #[must_use]
+    pub fn apply<'a>(&self, pixels: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let channel = match self {
+            ChannelView::Rgba => return std::borrow::Cow::Borrowed(pixels),
+            ChannelView::R => 0,
+            ChannelView::G => 1,
+            ChannelView::B => 2,
+            ChannelView::A => 3,
+        };
+        let mut out = Vec::with_capacity(pixels.len());
+        for px in pixels.as_chunks::<4>().0 {
+            let v = px[channel];
+            if channel == 3 {
+                out.extend_from_slice(&[v, v, v, 255]);
+            } else {
+                let mut rgb = [0, 0, 0, 255];
+                rgb[channel] = v;
+                out.extend_from_slice(&rgb);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
 }
 
 #[cfg(test)]

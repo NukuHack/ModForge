@@ -21,6 +21,19 @@ pub enum FormatProfile {
 }
 
 impl FormatProfile {
+    /// Every profile, in table order (manual-override pickers).
+    pub const ALL: [Self; 9] = [
+        Self::Diffuse,
+        Self::Normal,
+        Self::Specular,
+        Self::Gloss,
+        Self::AmbientOcclusion,
+        Self::Emissive,
+        Self::Mask,
+        Self::Id,
+        Self::Unknown,
+    ];
+
     /// (profile, display name, target, sRGB, filename suffixes) in
     /// suffix-detection order (first match wins).
     #[rustfmt::skip]
@@ -296,6 +309,7 @@ pub enum KcdRasterFormat {
     #[default]
     Tiff,
     Png,
+    Tga,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -365,6 +379,12 @@ impl KcdPrefs {
         {
             prefs.format = KcdRasterFormat::Png;
         }
+        if props
+            .get("tga")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            prefs.format = KcdRasterFormat::Tga;
+        }
         if prefs.remember_paths {
             props
                 .get("input")
@@ -398,6 +418,7 @@ impl KcdPrefs {
             (self.direction == KcdDirection::Importer).to_string(),
         );
         props.set("png", (self.format == KcdRasterFormat::Png).to_string());
+        props.set("tga", (self.format == KcdRasterFormat::Tga).to_string());
         props.save(path, "ModForge KCD converter")
     }
 }

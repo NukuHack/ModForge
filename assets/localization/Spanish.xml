@@ -1470,4 +1470,814 @@
 		<Cell/>
 		<Cell>Texto</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>Canal:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>Zoom:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>Ajustar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>Reemplazar…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>Reemplazar en el mod…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>¿Reemplazar textura?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>Perfil:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>Auto (por sufijo)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>Salida:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>Como la existente</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>Conjunto dividido</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>Combinada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>Comparar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>Lado a lado</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>Parpadeo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>Deslizador</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>Mostrar la otra</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>Exportar filtradas en lote…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>Exportación en lote</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>Editor de prefabs</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>Editor de definición de personaje (.cdf)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>Expande una fila para editar sus campos; haz clic en una referencia para saltar a ella. Todo lo demás (elementos/atributos desconocidos incluidos) está en la sección Raw file de abajo, árbol Form o Text.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>El modo Text está abierto abajo: termina allí; los campos tipados se pausan para que nunca compitan.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…y {0} fila(s) más: el árbol Raw file de abajo las muestra todas.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Película Scaleform (.gfx): solo encabezado, sin decodificar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Vídeo Bink 2 (.bk2): solo encabezado, sin decodificar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>Problemas de encabezado</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>Orden de mod_order.txt</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>Reordenar los mods marcados según el orden de mod_order.txt del juego (los marcados no listados se añaden alfabéticamente; nada se marca ni desmarca)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>{0} mod(s) activado(s) en este loadout</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>Seleccionar para fusionar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>Convertir {0} tabla(s) (originales guardados)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>Convertir igualmente las tablas que eliminan filas vanilla (las filas eliminadas vuelven; las tablas que borran todo quedan enteras)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>Convertir reemplazos de tablas enteras en tablas parche:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>Aplicar {0} corrección(es) (originales guardados)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>Entradas reparables:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>Exportar GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Abrir en Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>Convertir este modelo a GLB con un Cryengine Converter externo (Ajustes: ruta del conversor; nunca incluido). El material y las texturas se toman de esta fuente; los que falten se nombran.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportar GLB (Cryengine Converter externo) y abrirlo en Blender con un script de importación único. No se instala ningún complemento.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>Convertir las partes CA_SKIN de este personaje .cdf a GLB en una carpeta con el nombre de salida, con el esqueleto preparado y un script de importación de Blender generado (proxys separados, armaduras duplicadas fusionadas). Cryengine Converter externo, nunca incluido; partes/materiales/texturas faltantes nombrados.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>Exportar las partes de este personaje .cdf y abrirlas en Blender con el script de importación generado (proxys separados, armaduras duplicadas fusionadas). No se instala ningún complemento.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Ruta de Cryengine Converter</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Ruta de Blender</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>vacío = detección automática (carpeta tools y PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>Exportando modelo a GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>Mods nativos (ASI)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>Solo reconocimiento: ModForge nunca compila, inyecta ni ejecuta código nativo. Los mods nativos se enganchan a los internos del juego, se rompen tras los parches y son los primeros sospechosos en los cuelgues.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Ninguno en Bin/, la raíz del juego o Mods/*/KCSE/Plugins/.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>Desactivar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>Activar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>Editar INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>Renombrar es el mecanismo de desactivación: el cargador solo toma la extensión real .asi/.dll. El contenido no se toca y el archivo renombrado es su propia copia.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>Comentarios y orden preservados; al guardar, el original se copia antes a &lt;nombre&gt;.ini.modforge.bak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>Esqueleto de paquete de sonido</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>Crear paquete INI inicial en SoundFramework/ (nunca sobrescribe); Check mod folder lo valida.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Límite de división de pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = desactivado. Los pak Data grandes se exportan como name-part0.pak, name-part1.pak, ...; los pak de localización no se dividen.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>Copiar modding_eula.txt a mods nuevos</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>Al guardar un mod nuevo por primera vez, copiarlo tal cual desde la instalación del juego/herramientas (avisa si no se encuentra; el texto nunca se inventa).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>Eliminado de mod_order.txt (no está en esta configuración, ahora desactivado): {0}. Archivo anterior guardado como mod_order.txt.bak.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>Copiar ruta</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>Alimentación HotPak (solo dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>Solo dev: detectar KCD2Tools HotPak y apuntar su configuración de vigilancia Paks= a un pak exportado, para recarga en caliente en el juego en ejecución. Upstream sigue en desarrollo: no usar en juego normal.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak (solo dev)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>Herramienta de desarrollo, upstream sigue en desarrollo: no usar en juego normal. ModForge solo apunta Paks= a tu pak exportado; montar/recargar sigue siendo de HotPak. Guardar el INI lo aplica en el juego en ejecución.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>Detectar HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>Abrir página de HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>Aún sin comprobar: Detectar escanea la carpeta del juego (raíz, Bin/, plugins/, scripts/).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>HotPak no encontrado en la carpeta del juego.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>Pak exportado:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>Ruta del pak copiada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Apuntar Paks= a este pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>¿Reescribir Paks= en {0}?
+
+Valor actual: {1}
+Nuevo valor (reemplazado por completo): {2}
+
+El INI anterior se guarda como .modforge.bak. Guardar el INI lo aplica en el juego en ejecución (herramienta dev: no para juego normal).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>Paks= de HotPak ahora apunta a {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>Valor Paks= anterior: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>Atajos de teclado</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — esta lista
+Tab / Shift+Tab — mover el foco del teclado (anillo de acento)
+Enter / Space — activar el control enfocado
+Ctrl/Cmd+F — enfocar la búsqueda de la página
+Ctrl/Cmd+S — guardar la página actual
+Esc — cerrar el diálogo, si no volver
+Alt+Left / Alt+Right — atrás / adelante (botones laterales también)
+Up / Down — moverse en listas del Explorador y configuraciones; Enter abre
+Configuraciones: Right añade, Left quita, Shift+Up/Down reordena
+Audio: Space reproduce/pausa (sin foco)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — deshacer / rehacer donde se ofrece</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_builder</Cell>
+		<Cell/>
+		<Cell>Creador de recetas</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_note</Cell>
+		<Cell/>
+		<Cell>Genera todo el paquete: boceto, receta, ventaja y localización</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_target_mod</Cell>
+		<Cell/>
+		<Cell>Mod de destino</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_no_mod</Cell>
+		<Cell/>
+		<Cell>(sin mod)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template</Cell>
+		<Cell/>
+		<Cell>Plantilla vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_none</Cell>
+		<Cell/>
+		<Cell>(ninguna — forma mínima)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_clone_template</Cell>
+		<Cell/>
+		<Cell>Clonar campos de la plantilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_game_not_loaded</Cell>
+		<Cell/>
+		<Cell>Objetos del juego base no cargados — sin plantillas/selector vanilla; mods cargados e IDs manuales OK</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_name</Cell>
+		<Cell/>
+		<Cell>Nombre</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_description</Cell>
+		<Cell/>
+		<Cell>Descripción</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id</Cell>
+		<Cell/>
+		<Cell>Id de receta</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id_hint</Cell>
+		<Cell/>
+		<Cell>vacío = r_&lt;nombre&gt;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_category</Cell>
+		<Cell/>
+		<Cell>Pestaña de forja</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_workpiece</Cell>
+		<Cell/>
+		<Cell>Pieza</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_min_skill</Cell>
+		<Cell/>
+		<Cell>Artesanía mín.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_icon</Cell>
+		<Cell/>
+		<Cell>Icono</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_localization_all</Cell>
+		<Cell/>
+		<Cell>Copiar inglés a todos los idiomas</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_ingredients</Cell>
+		<Cell/>
+		<Cell>Ingredientes</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_amount</Cell>
+		<Cell/>
+		<Cell>Cantidad</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_ingredient</Cell>
+		<Cell/>
+		<Cell>Añadir ingrediente</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_products</Cell>
+		<Cell/>
+		<Cell>Productos</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_threshold</Cell>
+		<Cell/>
+		<Cell>Calidad mín.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_product</Cell>
+		<Cell/>
+		<Cell>Añadir producto</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker</Cell>
+		<Cell/>
+		<Cell>Selector de objetos</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_search</Cell>
+		<Cell/>
+		<Cell>Buscar objetos cargados</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_note</Cell>
+		<Cell/>
+		<Cell>Solo objetos cargados, fuente por fila; + añade a esta sección</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_plan</Cell>
+		<Cell/>
+		<Cell>Validación y vista del plan</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_build</Cell>
+		<Cell/>
+		<Cell>Crear en el mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_built</Cell>
+		<Cell/>
+		<Cell>Receta {0} creada en {1} — exporta para escribirla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>Rellenar la localización que falta desde la cadena alternativa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desactivado por defecto. Tras fusionar, una clave que falta en un idioma incluido se copia del primer idioma de la cadena que la tenga (la cadena termina en inglés); las traducciones reales nunca se sobrescriben y las claves rellenadas se listan en el plan y en merge-provenance.txt. No está probado que el juego recurra a otro idioma si falta una clave: el texto rellenado se incluye como texto ordinario, no como traducción.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>Cadena alternativa:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>Las sustituciones sueltas se cargan al final (pak zzz_)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>Opcional, desactivado por defecto. Los archivos Data sueltos se empaquetan en Data/zzz_&lt;modid&gt;_loose.pak en lugar de data.pak, para aplicarse después de los demás paks Data de este mod en orden lexicográfico. Que un pak zzz_ gane es una inferencia del orden de nombres, no probada en el juego (dentro de un mod, frente a otros mods/mod_order.txt y para tablas parche). El pak Data único (fusión de paks / Workshop) rechaza la combinación; la división de paks mantiene el prefijo zzz_ en cada parte. Sin esta opción, los nombres existentes no cambian.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>Editor de árboles de comportamiento</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>Editor de objetos del nivel</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>Editor de tablas de base de datos</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Editor de archivos complementarios Mannequin</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Grafo de misiones/diálogos Skald</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>Grafo de solo lectura: arrastra para desplazar, Ctrl+rueda o +/- para zoom, haz clic en un nodo para ver detalle. Una arista solo existe cuando un atributo de referencia nombra otro nodo de la misma entrada — las formas desconocidas muestran nodos de entrada, nunca aristas inventadas. Las ediciones estructurales están en el árbol Raw Form | Text de abajo.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>Buscar nodos…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>Ruta de rc.exe (KCD2 Modding Tools)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>Instalar complemento de Blender…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>Compilar modelo (rc.exe)…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_thumbnail_hover</Cell>
+		<Cell/>
+		<Cell>Thumbnail from the smallest mip (main part only); select for the full preview.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form</Cell>
+		<Cell/>
+		<Cell>Schema form (XSD)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_load</Cell>
+		<Cell/>
+		<Cell>Load schema form…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_hint</Cell>
+		<Cell/>
+		<Cell>Discover this document's XSD (declared schema location, else file-stem match) in the loaded index / game folder and edit declared fields with live enum/range validation. Unknown attributes are preserved.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel_export_hover</Cell>
+		<Cell/>
+		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>Cargar ahora</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>En cola…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>Cargando…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>En cola tras la carga en curso — haz clic para cancelar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} no pudo empezar a cargar; el resto de la cola continúa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>Archivo CrCh — solo tabla de chunks, sin decodificar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>Animación CryTek — reconocida, sin decodificar</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>Problemas de la tabla de chunks</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>Abrir raw de la entrada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>Abrir raw del objeto</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>Raw de una fila</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>Clonar archivo contenedor al mod</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>El contexto envolvente se preserva y se muestra en ambos modos; edítalo en la sección Raw del archivo completo.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>Cargando archivo contenedor…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>Ocurrencia {0} de {1} filas con esta identidad en el archivo</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>Dentro de un pak: el pak no se reescribe; Guardar como… o Clonar al mod escribe el archivo contenedor con esta fila editada.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>Guardar en el archivo contenedor</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>Guardar archivo contenedor como…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>Raw de una fila no disponible: no hay carpeta del juego configurada (Ajustes).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>Vanilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>Plantillas y selector usan vanilla + mods ya cargados; abrir esta página no carga nada</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>Cargar fuente</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>La fuente de la plantilla elegida no está cargada — cárgala abajo o elige otra plantilla</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>Edita las filas generadas como XML; las filas de localización vienen del formulario (editar UIName/UIDesc renombra sus claves). XML inválido bloquea construir y volver.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>Las ediciones XML están activas y ganan al formulario en las filas generadas.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>Descartar ediciones XML</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Iconos de vista previa</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Mostrar miniaturas e iconos de objetos en listas (texturas, objetos). Desactivado omite la decodificación y muestra marcadores; la vista grande sigue. Activado por defecto.</Cell>
+	</Row>
 </Table>

@@ -106,22 +106,97 @@ first too. Nothing that reads the pools ever sees an unloaded pool as an
 empty one: export and merge full-load metadata mods themselves as a
 backstop, preserving unsaved form/config edits.
 
-A full load holds the mod's **whole pak content in RAM**: the parsed
+A full load holds the mod's **whole content in RAM**: the parsed
 pools plus every pak entry no pool represents (textures incl. split-DDS
 parts, Lua, `.adb`, `.mtl`, `.ent`, audio/`.bank`, generic XML, patch
-`.tbl`, unknown binary), each with the pak it came from. So after a mod
-is full-loaded you can delete its folder and still export, export-as,
-merge it, or pak-merge it (pak sources reconstruct from memory) to the
-pre-delete state. **Loose files are not held** — a loose-only file
-deleted with the folder is gone; pack it first if it must survive. The
-metadata scan holds no content bytes, only counts and pak sizes.
-Size guards: a single pak over **100 MiB** warns on load (naming the
-pak); a mod whose paks total over **1 GiB** asks first — popup with
+`.tbl`, unknown binary), each with the pak it came from, **and every
+loose file** under `Data/`/`Localization/` plus root files
+(manifest/config excluded — the model generates those; paks are held
+as entries, not as files; symlinks are not followed and warn). Held
+loose bytes are a fallback only: export/export-as/merge and the
+Browser kinds use the disk file whenever it exists, so loose-vs-pak
+precedence and packing are exactly the disk ones, and fill from
+memory only what deletion took. So after a mod is full-loaded you can
+delete its folder and still export, export-as, merge it, pak-merge it
+(pak and loose sources reconstruct from memory), and browse its
+Files/Textures/Materials/Adb/Audio/Scripts kinds to the pre-delete
+state. The metadata scan holds no content bytes, only counts and
+pak/loose sizes.
+Size guards: a single pak or loose file over **100 MiB** warns on load
+(naming it); a mod whose paks + loose files total over **1 GiB** asks
+first — popup with
 exact sizes and an *I know what I'm doing* confirm (remembered for
 that mod at that size this session), cancel leaves it metadata-only
 and the action does not proceed. CLI spelling: `--allow-large-mod`.
 Identical warning toasts show once per page visit; leaving and
 returning shows them again.
+
+**Native (ASI) mods** (button on this page) lists the other half of
+KCD2 modding — native code — recognition only: ModForge never builds,
+injects, hooks or executes it. The scan (on the click, never at
+startup) covers the game root, `Bin/<build>/` and its `plugins/` /
+`scripts/` subfolders (where an Ultimate ASI Loader proxy DLL such as
+`dinput8.dll` loads every `.asi` beside it), mod roots, and
+`Mods/<mod>/KCSE/Plugins/` (KCSE DLLs), pairing same-stem `.ini`
+configs. Each entry says whether anything loads it from where it sits;
+warnings name a missing loader, a plugin no loader covers, multiple
+loaders, duplicate plugin names, enabled+disabled copies, and inert
+binaries in mod folders. **Disable/Enable** renames `.asi` ⇄
+`.asi.disabled` after a confirm naming the exact paths (the loader
+only picks up the real extension; the renamed file is its own
+backup); **Edit INI** edits the config text with comments/order
+preserved, backing the original up to `<name>.ini.modforge.bak`.
+Native mods hook game internals: expect breakage after game patches,
+and suspect them first on crashes (disable all, retest, re-enable one
+by one). Headless: `--native-mods [--json]`,
+`--native-disable/--native-enable <path> [--apply]`,
+`--native-ini-set <ini> <section> <key> <value> [--apply]`, and
+`--native-install <archive.zip> [--apply]` — the last plans exact
+destinations only when the archive layout is unambiguous (root
+`.asi`/INI/loader files to the unique `Bin/<build>/` holding
+`WHGame.dll`, `Bin/…` or `Mods/<mod>/KCSE/Plugins/…` trees, one
+wrapper folder stripped) and refuses whole, naming every problem
+entry, otherwise; it never overwrites an existing file.
+`--native-package <folder> <output.zip> [--kcse-mod <mod>] [--apply]`
+packages a native mod folder for distribution: game-relative
+`Bin/<build>/…` / `Mods/<mod>/KCSE/Plugins/…` trees keep their
+paths, flat `.asi`+loader+`.ini` (plus `plugins/`/`scripts/`) stay
+at the archive root, flat non-loader DLLs need `--kcse-mod` to name
+their `Mods/<mod>/KCSE/Plugins/` home (ambiguous otherwise), and
+README/LICENSE/CHANGELOG docs ride along. Anything else — `.exe`,
+data files, disabled binaries, symlinks, unknown trees — refuses
+the whole plan, named. The dry-run lists the exact archive contents
+(name, kind, size) plus the generated `modforge-native-package.json`
+layout manifest; `--apply` writes exactly that zip (read-back
+verified, never overwrites an existing output, nothing executed),
+and `--native-install` accepts the result (manifest/docs skipped,
+never installed). Layout
+references: [tkhquang/KCD2Tools](https://github.com/tkhquang/KCD2Tools)
+and [DetourModKit](https://github.com/tkhquang/DetourModKit) (MIT;
+read for layout semantics, no code copied). A native binary shipped
+inside a data mod or pak is a `--validate` warning (`native-binary`):
+nothing loads it from there.
+
+**HotPak feeding (dev only, opt-in)** — Settings toggle, off by
+default. [KCD2Tools HotPak](https://github.com/tkhquang/KCD2Tools/tree/main/HotPak)
+is an upstream dev tool, still in development ("Do not use it in
+normal play"): it watches the paks in `Paks=` in `KCD2_HotPak.ini`
+beside `KCD2_HotPak.asi`, and mounts a rebuilt pak over the installed
+one in the running game. ModForge never mounts anything; it only
+feeds it. **Detect HotPak** (explicit click, never at startup) scans
+the game root, `Bin/<build>/` and `plugins/`/`scripts/` for the ASI
+(`.asi.disabled` counts as installed-but-off), shows the current raw
+`Paks=` value and the tail of `KCD2_HotPak.log` beside it verbatim
+(the reload status, in upstream's words), and links out to the
+project. Enter an exported pak path (Copy path copies it for manual
+INI edits) and **Point Paks= at this pak** rewrites the whole `Paks=`
+value to that one pak after a confirm naming the old value, backing
+the INI up to `.modforge.bak`; saving the INI is what applies it in
+the running game. Whole-value replace is deliberate: the upstream
+README does not document the `Paks=` list separator, so ModForge
+never appends with a guessed one — other watched paks are named in
+the confirm and survive in the backup. Headless: `--hotpak [--json]`
+and `--hotpak-point <exported.pak> [--apply]` (dry-run default).
 
 ### Mod edit (opened from Mods)
 
@@ -223,6 +298,70 @@ the game disables mods whose `supports` does not match. The
 warning never blocks saving or exporting (`--validate` reports it
 as a warning too, not an error).
 
+**`modding_eula.txt`** (new mods): the official Modding Tools'
+Mod Generator copies a bundled `modding_eula.txt` into generated
+mods and calls it required, but Warhorse's published
+manual-install requirements list only `mod.manifest` and no
+official page found states mods must ship the file — the
+requirement is unproven (researched 2026-12-30). So ModForge
+copies it **verbatim when found** in the game/tools install
+(game root, `Tools/` beside it, a sibling `*modding*` folder
+such as the Steam Modding Tools install, or the config tools
+folder; bounded depth, symlinks not followed) into a new mod
+on its first save, naming source and destination; when no
+source exists it warns by name and saves without it. EULA text
+is never fabricated, a differing existing file is never
+overwritten, existing mods are never touched, and Settings
+**Copy modding_eula.txt into new mods** (`copyModdingEula`)
+turns it off. 🎮 Confirm against the current official tools
+whether shipping it is actually required.
+
+**Pak size splitting** (opt-in, off by default): Settings **Pak
+split limit** (`pakSplitLimitMiB`, `--set pakSplitLimitMiB=64`;
+`--export`/`--export-plan --pak-split-mib N` overrides per run,
+`0` = off) caps exported **Data** pak size. A Data pak over the
+limit exports as `<stem>-part0.pak`, `-part1`, … instead of
+`<stem>.pak` (the vanilla game's own `IPL_Characters-part0.pak`
+shape); entries pack deterministically (inner-name order,
+greedy by size), the index zero-pads at 10+ parts so the game's
+lexicographic pak order stays part order, and the manifest is
+untouched (it never listed paks). Localisation paks never split
+(language naming), merge/pak-merge single-Data-pak export never
+splits (combining the two refuses by name), and a single entry
+larger than the limit ships alone in its part with a named
+warning — it cannot be split further. A part file that already
+exists but was not exported by ModForge last time is never
+overwritten: that pak stays unsplit, warned. Re-exporting with
+splitting off prunes the recorded parts (and vice versa).
+`--validate` warns `incomplete-pak-split` on a gap, mixed index
+widths, or the unsplit pak shipping beside its parts. Whether
+split parts load in game is 🎮 to confirm on a real install.
+
+**Pak priority — loose overrides load last** (opt-in, off by
+default): Settings **Loose overrides load last**
+(`looseOverridesLast`), the merge-page toggle of the same name
+(seeded from Settings, recorded in `merge-provenance.txt`), and
+`--export`/`--export-plan --loose-overrides-last` pack loose
+`Data/` files into `Data/zzz_<modid>_loose.pak` instead of
+`Data/data.pak`, so under lexicographic pak order they apply
+after the mod's other Data paks. That a `zzz_` pak actually
+wins is an inference from filename order (Data paks open
+lexicographically, last copy of an inner path wins — game log),
+**unproven in game** within a mod, against other
+mods/`mod_order.txt`, and for patch tables applying; that is
+why it is off by default and existing naming is unchanged
+without it. Toggling carries entries packed under the other
+name into the current one and prunes the old pak (never both
+racing); with no loose files, an existing `data.pak` renames to
+the `zzz_` form. Interactions: single-Data-pak export (pak
+merge / Steam Workshop form) refuses the combination by name —
+one pak has no load order to win — pak splitting keeps the
+`zzz_` prefix on every part, and `--validate` warns
+`loose-overrides-pak` on such a pak, naming patch tables inside
+it, split parts, and sibling Data paks. There is no explicit
+pak-order list; `zzz_` naming is the whole knob. 🎮 Prove the
+naming wins in game before trusting it for a real override.
+
 ### Loadouts
 
 A mod list per save file (5 slots): enable/order mods, apply, see the summed buff
@@ -236,6 +375,24 @@ loadout makes it dirty until both writes are done — Save for the slots,
 Apply for the game's load order — so quitting with either outstanding shows
 the unsaved-changes popup naming the slot and which of Save/Apply is still
 outstanding; reverting a change exactly clears it.
+
+Apply writes exactly the loadout to `mod_order.txt` — the file is a
+whitelist (unlisted = disabled), so entries outside the loadout are
+removed and named in a warning, comments are kept, and the previous
+file is backed up as `mod_order.txt.bak`. An empty loadout therefore
+enables nothing (a comments-only file), rather than deleting the file
+and falling back to alphabetical order with everything enabled. There
+is no separate channel for Steam Workshop mods: one you want enabled
+belongs in the loadout like any other.
+
+The active list shows its enabled count, with **Select these for
+merge** taking exactly that set (in loadout order) to the Merge page.
+At 120+ enabled a soft warning appears: users report the game
+crashing around 128 enabled mods (127 fine; another tool claims
+~150, other factors unknown) — the evidence is weak, the threshold
+is deliberately conservative, and nothing is blocked at any count;
+merging some mods into one bundle or disabling a few is the way down
+if the game stops starting.
 
 *Why:* the game reads `Mods/mod_order.txt`; load order decides whose files win.
 Different saves often want different mod sets.
@@ -272,7 +429,12 @@ and the detail pane scroll independently:
   `.mtl`/`.adb` editors, the Lua editor with autocomplete, the DDS
   preview. Storm lists storm items through the Items body with the
   type filter preset to Storm; opening one reaches the STORM editor.
-  Textures is the Files body preset to `dds,dds.*,tif,tiff` plus a decoded
+  A storm row is labelled by its file path (list, detail heading and
+  editor heading, sorted by path, searchable by path or id) — the
+  generated `storm_<hex>` id is secondary, on the row hover and the
+  detail ID line, and stays verbatim where identity matters
+  (copy-id, delete confirm, copy-all-details).
+  Textures is the Files body preset to `dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp` plus a decoded
   preview (below). Files is the general browser: its typed section is
   a preview (DDS image, audio player, material/ADB/XML summary) plus
   **Open in … editor** to jump to the kind's list for real typed
@@ -297,6 +459,31 @@ and the detail pane scroll independently:
   for that key); a containing file that is not on disk yet (a row
   copied into a mod but not exported) or no longer holds the row
   says so instead of showing a same-named file from another source.
+  Beside that, an item row's Actions have **Open item raw** and a
+  localisation entry has **Open entry raw**: a scoped editor for
+  that single row/entry only — no hundreds of siblings — with its
+  wrapper context shown and preserved (`<database><perk_companions>`
+  …row… `</perk_companions></database>`, `<Table>` …entry…
+  `</Table>`). It has the same **Form | Text** toggle as the other
+  editors (Form is the typed attribute/key-value editor scoped to
+  the row, header/footer shown around it; Text is the scoped XML),
+  validates like the merge manual editor (full wrapper, group
+  alone, or bare row; root/id checks; line/column errors block
+  switch-back and save with the text intact), and **Save to
+  containing file** splices exactly that row back into the
+  containing file — siblings, comments and layout outside the row
+  stay byte-identical, duplicate-id rows edit the occurrence you
+  selected, and the typed pool/selection refresh like a whole-file
+  raw save. The wrapper itself is preserved context (edit it in
+  the whole-file Raw section; changing it here is a named error,
+  never a silent drop). A row inside a pak is not rewritten in
+  place — **Save containing file as…** / **Clone containing file
+  into mod** write the edited containing file, as whole-file raw
+  does. STORM and file-handler rows are whole documents already,
+  so they keep only the whole-file Raw section. Opening loads the
+  containing file on a worker (placeholder meanwhile); nothing
+  loads by itself, and unsaved scoped edits guard quit/back/open
+  like the other editors, with the exact reason named.
 
 | Kind | List rows | Typed section |
 |---|---|---|
@@ -304,7 +491,7 @@ and the detail pane scroll independently:
 | Items | table rows, bundles, related | row fields, relations |
 | Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
 | Localization | localisation keys per language | key/value, related rows |
-| Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG |
+| Textures | DDS/TIF + raster list (`dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp` preset) | decoded preview + Save as PNG/TGA/TIFF, replace in place |
 | Audio | `.ogg`/`.wav` tracks + `.bank` containers | player + waveform (banks listed, not playable) |
 | Materials | `.mtl` files | typed material editor |
 | ADB | `.adb` files | typed Mannequin editor |
@@ -487,7 +674,41 @@ for join tables, so rows sharing one half never dedupe or overwrite each
 other). Unknown table types still load as generic
 rows with their child XML preserved, so nothing is invisible. Validation uses the
 game's own `item.xsd` plus vanilla value ranges, GUID/name rules and duplicate
-checks. UUIDs are kept verbatim — the game is more forgiving than the UUID
+checks. Beyond `item.xsd`, a generic XSD engine
+(`modforge-parse::xsd`) parses the schema subset the game ships —
+elements, inline/named complexTypes, attribute type/use/fixed, and
+simpleType restrictions (enumeration, numeric range, length) — and
+validates table rows with named issues (missing-required-attribute,
+bad-value, unknown-element as errors; unknown-attribute as a warning,
+since schemas lag the game). `--validate` runs it against any `.xsd`
+the mod itself ships, matching documents by their declared
+`xsi:noNamespaceSchemaLocation` or table stem (`item.xsd` ↔
+`item__<mod>.xml`); headless `--xsd-list` discovers schemas in the
+game folder (loose `Data/` and `Data/*.pak` entries) and
+`--xsd-check <schema> <file.xml>` validates one document against one
+schema (exit 1 on violations). `--tbl-info <file.tbl> [--json]`
+inspects one binary table structurally — format/table version,
+schema hash, row count × row size, and the deduplicated string
+table (exit 1 when structurally broken). Row columns are
+schema-defined and not decoded: the layout is not in the file and
+the shipped XSD attribute order does not always match the binary
+order, so ModForge does not guess at rows or write `.tbl` files
+(ROADMAP Tier 1 has the evidence). `xs:pattern` facets are named as
+unverifiable rather than guessed (no regex engine in the tree, and
+XSD patterns are implicitly anchored). The Files detail also has a
+schema-derived editor form (2026-12-31): **Load schema form…**
+(explicit click, nothing autoloads) discovers the document's schema
+— declared `noNamespaceSchemaLocation` first, else file-stem match —
+in the already-loaded index and the game folder on a worker, then
+every schema-declared element renders as a typed form row (enum
+combo, boolean checkbox, numeric/text fields, required `*` with an
+Add button seeding fixed/default/first-enum, remove for optional
+attributes) with live enum/range/type/length problems in the same
+wording `--validate` uses. Edits touch exactly one attribute in the
+same DOM the Raw Form tree | Text section serializes, so unknown
+attributes (shown as preserved), unknown elements, comments and
+layout survive via the trivia serializer; pattern facets show as
+not verified. Rows cap at 50 with the total named. UUIDs are kept verbatim — the game is more forgiving than the UUID
 standard and some mods abuse that. Nested XML attributes (a ClothingMaterial
 row can contain hundreds of nested `Material` nodes) get a bounded preview —
 name, a few scalar fields, child/descendant counts and the first child names —
@@ -511,6 +732,11 @@ kept intact; shapes the model drops/moves (comments, mixed text, …) warn
 instead of vanishing. The root tag and id attribute(s) must stay valid (the
 id is edited in the XML in text mode; the path prefix stays a form field).
 Undo/redo work across both modes, and switching modes alone never dirties.
+The single-row raw editor (**Open item raw** / **Open entry raw**, above)
+is the scoped sibling of these: same Form | Text contract, but the text
+carries the table/group wrapper context and saving splices the one row
+back into its containing file instead of upserting the typed pool for
+export.
 
 *Technical:* attribute values are typed on load (`Bool`, `Double`, `Enum`, `List`,
 `BuffParams`, `Str`, `Uuid`, `XmlNode`) and serialize back to the game's format —
@@ -530,6 +756,14 @@ Hungarian, Slovak and Vietnamese mod localizations, loaded on demand.
 own, deduped by key on load (`text__<modid>.xml` wins over the
 `<language>_xml__<modid>.xml` twin or a hand-named table); export writes
 the keys once as `text__<modid>.xml`, never as duplicated twin files.
+When one source table contributed every key of a language, the
+generated table is that document patched in place (round-trip
+stage 4): only edited rows are rewritten — comments, row order,
+the unused second cell, extra cells and encoding survive, added
+keys append, deleted rows leave their comments. Keys merged from
+several files (or a shape the trivia tree refuses) regenerate the
+canonical sorted table, with the lossy-shape warning naming what
+that drops; an unedited pak is still preserved byte-for-byte.
 Language identity is case-insensitive everywhere it is read — folder,
 pak and file names (`localization/english_xml.pak`, `ENGLISH.PAK`,
 `TEXT__<modid>.XML` are valid input and mean the canonical language,
@@ -539,15 +773,88 @@ of one silently shadowing the other. Authored file names on disk are
 not renamed; only what ModForge writes takes canonical casing.
 
 #### Textures (Browser kind)
-The Files body preset to `dds,dds.*,tif,tiff` — main `.dds` files, their
-split parts (`.1…N` larger mips, `.a` alpha companion, `.1a…`), and
-raster `.tif`/`.tiff` textures. BC6H/float DDS (cubemap env probes)
-preview via HDR tonemapping, with format/dimensions/mips noted. Select
-any part and the detail pane shows the decoded image: the split set is
-assembled from the indexed parts (pak or loose) exactly as the
-Exporter does, dimensions and part count are noted, and an alpha
-companion is reported (the colour main is previewed; an alpha-only set
-previews the alpha). **Save as PNG…** converts the assembled texture.
+The Files body preset to `dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp`, one list row per
+split-DDS set (main `.dds` + `.1…N` larger mips + `.a` alpha
+companion + `.1a…`, total size and part count on the row; the same
+inner path in two paks stays two rows) plus raster `.tif`/`.tiff`
+textures. Each row carries a 20px thumbnail decoded on a worker
+from a small mip (≤64px) of the main part alone — where the
+main part's mip tail starts is derived from its payload size,
+so sets whose main holds only smaller mips (or a larger one)
+still thumbnail correctly, and the thumbnail shows opaque RGB
+(a diffuse's gloss alpha does not blacken it). The
+`.1…N` larger mips are never read for the list, off-screen rows
+decode nothing, and a bounded LRU cache (128 entries / 4 MiB,
+failures cached as placeholders) evicts least-recently-used
+thumbnails as you scroll. The Files kind still lists parts individually for raw
+access. BC6H/float DDS (cubemap env probes) preview via HDR
+tonemapping. Select a set and the detail pane shows the decoded
+image over a checkerboard (alpha reads as transparency): the split
+set is assembled from the indexed parts (pak or loose) exactly as
+the Exporter does, the note names the detected format (BC type and
+sRGB from the header), dimensions, mip count, part count and total
+size, odd-but-legal header shapes (NPOT, short chain, cubemap) and
+set problems (missing/extra/inert parts, wrong mip sizes, alpha
+dimension mismatch) — the same diagnosis `--validate` reports. An
+alpha companion is reported (the colour main is previewed; an
+alpha-only set previews the alpha). Raster images (`.png`/`.jpg`/
+`.jpeg`/`.tga`/`.bmp`/`.webp`) are Textures-kind files too and get
+the same big preview in Textures and Files detail —
+fit/zoom/pan/checkerboard/channel, one level, Save-as and
+compare included (Replace stays DDS/TIF-only). **Channel** isolates
+RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
+and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
+Fit fills the viewport at every mip level: large mips shrink to
+fit, small mips scale up to fill it (snapping to an integer
+scale when that still fills the viewport), in compare halves too.
+**Save as PNG… / TGA… / TIFF…** converts the assembled
+texture through the tex engine (gloss merged into alpha;
+TIFF keeps BC5 normal float packing, PNG 16-bit, TGA 8-bit),
+from pak or loose alike.
+**Bulk export filtered…** (above the list) exports every
+filtered set to a chosen folder as PNG/TGA/TIFF mirroring
+inner paths, on a worker with progress; existing files are
+skipped, failures continue per file, and the report modal
+counts exported/failed/skipped with each failure/skip
+named (first 100). A set whose parts the search filtered
+out fails by name rather than exporting a partial texture.
+Folder batch conversion in both directions stays on the
+KCD Texture Exporter/Importer page.
+**Compare** decodes the other source's version of the
+selected texture — a mod texture against vanilla, a
+base-game texture against the Clone-into-mod destination —
+side by side, blink (Show other toggles), or slider (drag
+the divider), with the same channel/mip/zoom controls on
+both and a diff line naming the other set's
+format/dimensions/mips and set-size delta. The click
+collects the other source's index on a worker (cached, or
+reused from the Files kind); nothing loads by itself, and
+a texture absent from the other source says so.
+**Replace…** imports a PNG/TGA/TIFF/JPEG over the selected
+set: BC encode by format profile (destination suffix —
+`_dif` BC7 sRGB, `_ddna` BC5, `_id` RGBA8, … — with a manual
+**Profile** override), full mip chain, alpha/gloss split into
+the `.a` companion (merged alpha channel, or a separate
+`<stem>_alpha.*` file with the gloss checkbox), and output
+shape **Match existing** by default (split `.1…N`/`.a` when
+the current set ships mip parts, one combined `.dds`
+otherwise; both forceable). Encoding runs on a worker and
+nothing is written until the confirm names every file
+written (new vs overwrite, with sizes), every stale part of
+the old set that will be removed, and the backup folder
+(`Backups/texture-replace/<stem>` in the config dir) the
+originals are copied to first — a failed backup aborts
+before any write, and cancelling changes nothing. Loose
+mod/custom textures replace in place (a `.tif` source is
+superseded by the DDS set and named as a removal);
+pak entries and base-game textures are never written over —
+**Replace into mod…** writes the replacement as loose files
+into the Clone-into-mod destination (a mod's own pak
+texture defaults to that mod), where stale loose parts at
+the destination are likewise named and backed up. The
+Textures list reloads after a replace into its own source;
+unsaved raw edits in the list block replacing until saved
+or discarded.
 Clone into mod / Extract carry the whole split set as one unit
 (every target is checked before the first file writes, so a blocked
 member cannot leave a half-cloned set), and
@@ -567,15 +874,20 @@ materials to search** widens the scope deliberately; clicking a
 referrer jumps to that item/material through the same relation
 navigation as forward links (nothing loads by itself). At most
 200 rows per group are shown, with the remainder counted. For
-TIFF/PNG ⇄ split-DDS conversion with format profiles, gloss
+TIFF/PNG/TGA ⇄ split-DDS conversion with format profiles, gloss
 split/merge and batch mode, use the KCD Texture Exporter/Importer
-page; replacing a texture in place is not here yet (ROADMAP).
+page.
 
 *Technical:* assembly reuses the core split-DDS loader in memory
-(`tex::kcd::assemble_parts`), decode via `rusty_dds` (BC4 presented as
-grey, SNORM remapped); the preview texture is cached by file location,
-failures included, so a broken texture is not re-decoded per frame.
-Sets over 512 MiB are not previewed (clone/extract still work).
+(`tex::kcd::assemble_parts`), classification/format/diagnosis the
+typed set unit (`tex::set`), decode via `rusty_dds` (BC4 presented
+as grey, SNORM remapped) on a worker. The bounded preview cache is
+the one selected texture: all its mips stay in RAM so channel/mip
+switches re-upload without re-decoding, failures are cached too,
+and selecting another texture replaces it. Set rows collapse once
+per search/type change and are cached (synthetic 64k rows / 16k
+sets: ~16 ms). Sets over 512 MiB are not
+previewed (clone/extract still work).
 
 #### Audio (Browser kind)
 
@@ -599,8 +911,21 @@ Show alone: English + All is English voiceover plus Data sounds, English +
 Only localization is just the voiceover, English + Only non-localization
 is just Data sounds. Localization rows with no derivable language show
 only under Language All. A chosen language the next load lacks resets to
-All; unloading resets both pickers. Voiceover rows carry their
-`Localization/` prefix. The detail pane is a player:
+All; unloading resets both pickers. The status row carries a **Length**
+filter: minimum/maximum seconds (0 = any, bounds inclusive) plus an
+**Unknown** toggle. Nothing is probed on load or page open — setting a
+bound probes durations of just the rows the other filters show, in the
+background (pak entries read in bounded batches per pak, loose files by
+head+tail; `.ogg` length from the container granule, `.wav` from the
+RIFF header), and the status line counts progress (`probing 12,345/
+300,000`) as batches land and the list narrows. Unknown length —
+`.bank` containers, unparseable headers, rows not probed yet — follows
+the toggle explicitly (shown by default; the status line counts how
+many unknown rows are shown/hidden), never silently dropped. Widening
+search/language/scope probes the newly shown rows; clearing both bounds
+cancels probing and keeps probed durations for the next bound.
+`min > max` matches no known lengths and says so instead of swapping.
+Voiceover rows carry their `Localization/` prefix. The detail pane is a player:
 play/pause (Space toggles the selected track when no field is
 focused), restart, stop, elapsed/total time with hundredths
 (`0:00.25 / 0:00.46`, so sub-second sounds do not read `0:00 / 0:00`)
@@ -636,13 +961,23 @@ Localization kinds). Search matches path, shader, surface type, sub-material
 names and texture files. The detail pane has a **Form | Text** toggle at the
 top: Text edits the whole `.mtl` as XML with live validation (errors inline
 with line/column, blocking switch-back/save/save-as/copy until fixed; lossy
-shapes warn). The detail pane edits material attributes, texture
+shapes warn only for the fallback shapes below). The detail pane edits material attributes, texture
 `Map`/`File` and `TexMod` rows, and `PublicParams` — including sub-materials
 of multi-materials. Pak entries are read-only in place: **Save as…** writes a
 loose `.mtl` copy for your mod; loose files save in place (Ctrl+S).
 **Load materials at startup** in Settings does the game-Data collect
 automatically. Shapes
 outside the known vanilla set are flagged on the selected material.
+
+Edited saves patch only your edits into the original file
+(round-trip stage 3): comments, mixed text, interleaved unknown
+elements, layout, declaration encoding, BOM, CRLF and UTF-16
+survive in position, deleting a texture/sub-material leaves its
+comments behind, and an unedited save is byte-identical. Only
+shapes the strict trivia tree refuses but the forgiving loader
+tolerates (invalid `--` inside a comment, `]]>` in text, …)
+fall back to a canonical reserialize, with the **Edited save
+will drop/move** warning naming what drops — never silent.
 
 *Technical:* typed `.mtl` parser in core (attributes verbatim and
 in file order, unknown elements preserved; semantic round-trip); `--scan-paks` counts materials
@@ -653,14 +988,39 @@ including sub-materials, and `--audit-unused` reports novel `.mtl` shapes.
 Browse **every** file in the paks: the **Mod:** selector picks base game
 Data or one mod's folder, or open a folder / single pak. The index is pak
 entry names + sizes only (nothing decompressed) plus loose files; search
-filters by path, the type field by extension or kind (`xml`, `dds`, `Lua`;
-comma-separated alternatives like `lua,ent` match any).
+filters by path, the type field by extension or kind label (`xml`, `dds`, `Lua`, `Binary table`, `Texture/Image` — the exact kind spellings the detail pane shows, case-insensitive;
+comma-separated alternatives like `lua,ent` match any; `dds.*` is a
+literal split-DDS-part token, not a glob/regex, and `(none)` matches
+extensionless files — combinable like `(none),xml`, while clearing
+the field still means allow-all). **File types**
+(Files kind, once a source is loaded) opens a census popup: every
+extension in the loaded index with its count, grouped by how ModForge
+itself handles the format — **Parsed + specially handled** (a dedicated
+editor/preview/player/page: DDS, playable audio, `.adb`, table/STORM/
+localization XML, `CrCh` chunk table, movie headers, archives…),
+**Parsed** (format read without a dedicated editor: generic XML, text/
+JSON, `.tbl` structure), **Not parsed** (listed and
+clone/extract only, hex preview; `.bank`/`.fsb` containers are
+recognized, not decoded). The popup states its scope: the whole
+loaded index, search/type filters ignored, counts per file — so `xml`
+appears in two groups when table/localization XML and generic XML are
+both present. Grouping derives from the same classification the
+editor jump uses, not a hand-kept list. The detail
+heading path and the metadata line under it are selectable text
+(drag to select, Ctrl+C copies the whole path — long paths wrap in
+the detail column), same as the other kinds' detail headings, on
+Files and Textures alike.
 Selecting a file shows metadata plus a typed preview (DDS image,
 audio player, XML/material/ADB summary, Lua note) with
 **Open in … editor** where a typed kind owns the file; the
 collapsible **Raw file** section under it reads the file itself
-(8 MiB text/XML preview cap; bigger files still clone/extract):
-text for XML/JSON/Lua/text, a hex dump for binary — **Load next
+(8 MiB text/XML preview cap; bigger text still previews truncated
+from a bounded head sniff, bigger binary pages in as hex, and
+clone/extract always work): text for XML/JSON/Lua/text — including
+`.node` (one-line XML), `.dtd`, `.sln`, `.py`, `.widsh`, `.md`, and
+any unknown extension whose head sniffs as printable text — a hex
+dump for binary (`.bai` gets an honest not-decoded note with its
+size) — **Load next
 [N] KB** pages more binary bytes into the dump (the KB amount is
 remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
 any other well-formed XML — get a **Form | Text** toggle: Form is the
@@ -671,22 +1031,132 @@ blocking switch-back/save/save-as/clone/extract/copy until fixed). This is
 also the whole-file text view under the Items/Storm/Localization row kinds
 and the Entities tab (`.ent` XML); Lua and cfg are already text editors, and
 Textures/Audio are binary. Shapes
-outside the known registry are flagged, never rejected. Round-trip is
-semantic, like the other typed parsers — but never silent: when the
-original has shapes a reserialize drops or moves (comments, processing
-instructions, DOCTYPE, CDATA, mixed text, BOM/UTF-16/CRLF, a non-`us-ascii`
-declaration, …) the detail pane lists them under **Edited save will
-drop/move**, and a save/clone/copy that reserializes repeats them in its
-message. An unedited Save as…/Clone/Extract writes the raw bytes
-verbatim, shapes and all. The same warning shows in the Materials, ADB,
-`.ent` and cfg editors. Manifest, table and localization regeneration
-warns too: an edited manifest save names what it drops, and the export
-preview (and the export result) lists lossy shapes in existing
-table/localization entries the export regenerates — carried entries and
-ModForge's own canonical output never warn, so a foreign mod warns once,
-on its first export. Unedited Lua, `.ent` and cfg saves are
-byte-exact (BOM/CRLF/no trailing newline preserved), and an edited cfg
-save over a non-UTF8 file is refused instead of mangling it.
+outside the known registry are flagged, never rejected. This editor
+is on the trivia-preserving XML tree (round-trip stage 2): an edited
+save patches only your edits into the original document — comments,
+processing instructions, DOCTYPE, CDATA, mixed text, interleaved
+unknown elements, layout, attribute quoting, declaration encoding,
+BOM, CRLF and UTF-16 survive in position, and deleting an element
+leaves its comments behind rather than dropping them. Only shapes
+the strict tree refuses but the forgiving loader tolerates (invalid
+`--` inside a comment, `]]>` in text, …) fall back to a canonical
+reserialize; then the detail pane lists what drops/moves under
+**Edited save will drop/move** and the save/clone/copy message
+repeats it, never silent. An unedited Save as…/Clone/Extract writes
+the raw bytes verbatim either way. The same warning shows in the Materials, ADB,
+`.ent` and cfg editors. Table XML and STORM are on the trivia tree
+(round-trip stage 4): when every row staging to one output file came
+from a single source table file, export patches only the edited rows
+into that document — root/group attributes, non-row children,
+comments, row order, verbatim ids/numbers and encoding survive, an
+unedited export is byte-identical, deleted rows leave their comments,
+added rows append to their group. Duplicate-id extras still split
+into `_dup` paks (the first occurrence patches the source document,
+the split file is canonical — trivia is per file), and multi-source
+staging (merge, several files consolidating into one patch table, a
+file splitting across patch tables) plus forgiving-loader-only shapes
+fall back to the canonical writer. STORM documents patch the same way
+(`<conditions>` stays `<conditions>`). Localization patches the
+same way when a single source table contributed the language.
+Skald databases and GameXml-registry documents carry exact
+backings too: ordered children/text and unknown sections stay
+in position on an edited save, unedited is byte-identical. A Skald
+`<Database>` also gets a read-only quest/dialog graph in Files
+detail: entry nodes plus identified `Nodes`/`Elements`/`Dialogue`
+descendants, pan (drag) / zoom (Ctrl+scroll or +/−) / search /
+click-to-select with a detail panel whose identity fields
+(`name`/`id`/`guid`, present attributes only) edit in place like
+the typed delta. An edge exists only where a reference attribute
+(`from`/`to`/`next`/`parent`/…) names another node in the same
+entry — with no real Skald corpus to prove node/edge spellings
+against, unknown shapes show entry nodes and never fabricated
+edges, and duplicate node identities are named (edges use the
+first). 400 nodes shown, counts cover the whole file; no
+structural graph editing — that stays in the Raw Form tree | Text
+below, and Text mode pauses the identity fields.
+An edited manifest save patches known fields into the original
+document the same way (comments, formatting, declaration encoding
+and unknown fields/elements survive; the text-mode seed shows the
+document as authored), naming only the semantic drops patching
+still causes (duplicate known fields, dropped version-element
+attrs, non-bool `modifies_level`); a shape the trivia tree
+refuses regenerates canonically with the lossy shapes named.
+The export preview (and the export result) lists lossy shapes in
+existing table/localization entries the export regenerates
+canonically — trivia-preserved, carried entries and ModForge's own
+canonical output never warn, so a foreign mod warns once, on its
+first export. Unedited Lua, `.ent` and cfg saves are
+byte-exact (BOM/CRLF/no trailing newline preserved); an edited cfg
+save rewrites only the touched lines, spacing/markers/endings
+elsewhere byte-preserved, and a non-UTF8 cfg byte-patches safely
+unless a touched line itself holds non-UTF8 bytes (refused, named).
+Prefab XML (`<Prefab>`) and `.cdf` character definitions get a typed
+detail above the raw section — the delta over the generic tree, not a
+second editor: object/attachment counts, one expandable row per object
+(name, type/entity class) or attachment (`AName`, type; the `.cdf`
+`<Model>` first), safe field edits in place (prefab `Name`/`Type`/
+`EntityClass`/`Id`/`Pos`/`Rotate`/`Scale`, attachment `Type`/`AName`/
+`Binding`/`Material`/`Flags`, model `File`/`Material` — only attributes
+the file already carries; non-numeric transforms warn inline), child
+sections listed, and model/material/texture references found in the row
+clickable to their Browser kind (relations never load). Scene warnings
+name the problem: a non-numeric transform, a duplicate attachment
+`AName`, a prefab with no objects, a `.cdf` with no `<Model>`. Rows cap
+at 100 shown (counts/warnings cover the whole file); everything else —
+unknown elements/attributes included — stays in the Raw file Form tree |
+Text below, and while Text mode is open the typed fields pause so the two
+never race. Save/Save as/Clone below carry typed edits like raw ones,
+patching only the edited field into the original bytes (comments,
+layout and encoding preserved; the typed Prefab/`.cdf` models carry
+the same trivia backing for programmatic edits). The same typed delta
+covers the generic-registry families where the raw tree is painful:
+`<BehaviorTrees>` (one row per tree, duplicate-name / missing-`<Root>`
+warnings), level `<Objects>` (entity/object rows, transform fields
+warned when non-numeric, duplicate `Id` and missing `EntityClass`
+named, model/material refs clickable), unregistered `<database>`
+tables (one row per section with its row count; duplicate/empty
+sections named — registered tables keep their item editor), and
+Mannequin companion XML (`<ControllerDef>`, `<TagDefinition>`,
+`<FragmentDefs>`, `<mannequinConfig>`, `<MannequinPreview>`: section
+entries as rows, fragment/tag identity from the tag itself where that
+is how the file spells it, duplicates within a section named). Same
+rules as Prefab/`.cdf`: whitelisted attributes the file already
+carries only, 100 rows shown with counts/warnings over the whole
+file, Text mode pauses typed fields, unknowns stay in Raw.
+Scaleform `.gfx` UI movies and Bink 2 `.bk2` video show read-only header
+metadata in the detail — format/version (GFX/CFX, KB2 revision), stage
+size or dimensions, frame rate, frame count and duration, Bink audio
+tracks (rate, stereo/mono, DCT/FFT) and flags — with corrupt or unknown
+headers named as problems (wrong signature, truncated, declared length
+mismatch, zero dimensions/rate, unknown revision), never silently
+blank. Nothing is decoded: a compressed `.gfx` inflates only its first
+bytes for the stage/rate fields, a `.bk2` over the preview cap reads a
+4 KiB header prefix, and the hex dump stays in the raw section.
+The CryEngine chunked model/animation family — `.cgf`/`.cga`/`.chr`/
+`.skin`, companions `.cgfm`/`.cgam`/`.skina`/`.skinm`, and
+`.caf`/`.dba`/`.anm` animation plus `.img` blend data — shows its `CrCh` chunk table the same
+read-only way. Magic decides the variant, not the extension: a family
+file starting `CryTek\0\0` instead (some `.anm`) is the CryTek
+animation variant — recognized-not-decoded, with its embedded source
+path / export date / author strings shown, and never flagged
+`invalid-chunk-table`. `CrCh` files start `CrCh` + version `0x746` (whose
+little-endian bytes read `46 07 00 00` — `F`, then 7) + chunk count +
+table offset `0x10`, then 16-byte entries (type, version, id, size,
+offset). Chunk counts are judged by the table fitting the file, not a
+cap — real blend data carries 295556 chunks (`FacialAnimations.img`),
+whose table is read as an 8 MiB-bounded prefix. The detail lists the version/count and up to 100 chunk rows
+(known types named — mesh, material name, vertex colors — the rest
+hex), with table problems named (wrong magic, truncated header/table,
+payloads past EOF or overlapping the header/table/each other,
+duplicate ids); an unknown version word is reported, not flagged.
+Only a table-sized prefix of a large model is read and no geometry
+or animation payload is decoded — that stays with Export GLB / the
+external converter below. `--validate` runs the same table-bounds
+check on loose and packed files (`invalid-chunk-table` warning).
+`.cax` is not in that family: real `GeomCaches.pak` files start
+`CAXCACHE`, so they classify as a geometry-cache binary with a
+recognized-not-decoded note (hex in the raw section) and are never
+flagged `invalid-chunk-table`.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
 the edited text — only for the file the edits belong to; cloning a
@@ -696,9 +1166,94 @@ export, vanilla-named table XML packs XML-only).
 **Extract to…** writes any file to a folder preserving its inner path.
 Both confirm before overwriting. **Load files at startup** in Settings
 builds the game-Data index ahead of time; opening the kind loads nothing.
+Model files (`.cgf`/`.cga`, rigged `.skin`/`.chr`, and `.cdf`
+characters) additionally get **Export GLB…** and **Open in Blender**
+(model export stages 1–2): ModForge stages the model plus its
+companions (`.cgfm`/`.cgam`/`.skina`/`.skinm` — companions are never
+exported alone), resolves the `.mtl` (the model's embedded material
+name first, then same-stem, then the folder's only `.mtl`; a missing
+or ambiguous material is named in a warning, never silently
+defaulted), stages its textures from this same loaded source with
+split-DDS sets combined into one `.dds` (missing textures are named;
+a mod model referencing vanilla textures needs the base-game Files
+source loaded to resolve them), and runs an external **Cryengine
+Converter** (`-glb -objectdir <staging> -embedtextures`, plus
+`-material` when a material resolved) with a timeout and captured
+output. The converter is GPL-2.0 and is only ever invoked as a
+separate user-installed program — never bundled, copied or linked; a
+KCD2 Blender Toolkit folder dropped in the tools folder is detected
+for its converter only. Discovery order: the Settings converter path
+(file or containing folder; set-but-missing is an error naming it),
+`<config>/tools`, `<exe dir>/tools`, the exe folder, then `PATH`
+(`cgf-converter` / `KCD2-Convertor` / …). The produced GLB is
+validated (magic/version/length/JSON chunk) before success is
+reported, staging is deleted afterwards, and an existing output file
+confirms before overwriting. **Open in Blender** exports to
+`<config>/model-exports/<stem>.glb` and launches Blender (Settings
+path, tools folder, `PATH`, then the usual Windows/macOS install
+locations) with a one-shot import script beside the GLB — no add-on
+is installed and nothing is written into Blender's config.
+
+Rigged `.skin`/`.chr` exports resolve and stage the skeleton (`.chr`
+is its own; `.skin` tries an embedded `.chr` path, same-stem `.chr`,
+a folder `.cdf` referencing it, then the folder's only `.chr` —
+ambiguity and misses are named warnings, never guesses) and inject
+missing UVs into the GLB only when provable from the `.skin` chunk
+data (one mesh chunk, one referenced UV-shaped chunk, vertex count
+matching the GLB's single primitive); anything else warns by name and
+leaves the converter output untouched. A `.cdf` character exports
+every `CA_SKIN` attachment as its own GLB (attachment `Material`
+honoured, skeleton from `<Model File>` staged beside each part) into
+a folder named by the chosen output stem, plus an explicit generated
+`modforge-import.py` Blender script in that folder that imports all
+parts, segregates physics/shadow proxies into a `ModForge Proxies`
+collection hidden from renders, and merges duplicate armatures whose
+bone sets match (differing armatures are kept and printed).
+Non-`CA_SKIN` attachments and unresolved parts are named warnings;
+stale GLBs in the folder are named and left in place. Rigged single
+models likewise get a generated `<stem>.modforge-import.py` beside
+the GLB, which **Open in Blender** then uses.
+
+Round-trip compile (stage 3, Settings + `--compile-model` /
+`--install-blender-addon`): **Install Blender add-on…** explicitly
+installs ModForge's generated export add-on into a Blender addons
+folder you pick (never installed silently; a differing existing
+add-on is refused, `--overwrite` is the deliberate replace; enable
+it in Blender Preferences > Add-ons). The add-on (also runnable as
+a standalone script) exports static scenes as FBX and rigged
+(armature) scenes as DAE plus a `modforge-model.json` sidecar —
+material slots in order, helper-point empties (`slt_*`, `pck_ir_*`,
+`plc_*`, `sharpening_center`), physics proxies, textures, skeleton
+and inner-path scene properties. **Compile model (rc.exe)…** (or
+`--compile-model <model.fbx|.dae> <mod-folder> [--rc <path>]
+[--wine <path>] [--base <base.cgf|.skin>] [--overwrite]`) runs the
+official `rc.exe` bounded (no shell, timeout, captured output;
+discovery: Settings rc path, Steam-library/official-tools folders,
+tools folder, `PATH`; detect-never-redistribute — never bundled)
+to compile `.cgf`/`.skin`, DDS textures, `.mtl` in Blender
+material-slot order (an rc `.mtl` with a differing material set is
+kept verbatim and named) and, for rigged models with a skeleton
+reference, `.cdf` against the original game skeleton. Helper/
+physics chunks graft verbatim from a supplied base model only when
+provable from the CrCh chunk data; anything ungraftable is a named
+warning, never a silent drop. Output is loose mod files under
+`<mod>/Data/Objects/…`, shipped by the normal export/pack path;
+existing loose outputs refuse without overwrite confirmation.
+Windows-first: `rc.exe` is a Windows binary, and Linux/macOS via
+an explicitly configured Wine is unproven (the report says so).
+🖥️🎮 Not yet verified with a real Modding Tools `rc.exe`, Blender
+version, or in game (fake rc/Blender tests only); rc flags/output
+placement and helper/physics behaviour are the first checks there.
+🖥️ Model export stages 1–2 likewise not yet verified on
+a real model, converter build or Blender version (none in the build
+sandbox); converter flag/output-placement differences, skeleton
+staging sufficiency, UV chunk shape and the Blender script are the
+first things to check there.
 
 *Technical:* core `files` module (parallel pak index, path-safe preserving
-writes, `GenericXml` over the game-XML registry).
+writes, `GenericXml` over the game-XML registry); model export is core
+`model_export` (staging/resolution/discovery/bounded subprocess/GLB
+validation, shared by the GUI actions and `--export-glb`).
 
 #### ADB (Browser kind)
 
@@ -710,7 +1265,7 @@ the list would be. Search matches path, fragment-group ids and
 animation names. The detail pane has a **Form | Text** toggle at the top:
 Text edits the whole `.adb` as XML with live validation (errors inline with
 line/column, blocking switch-back/save/save-as/copy until fixed; lossy shapes
-warn). The detail pane shows FragDef/TagDef, group/fragment/
+warn only for the fallback shapes below). The detail pane shows FragDef/TagDef, group/fragment/
 blend counts and novel-shape warnings, and edits attributes throughout:
 AnimDB root, fragment groups and fragments, AnimLayer/ProcLayer
 entries (blend timings, animations, procedurals and their params), and
@@ -719,6 +1274,21 @@ place: **Save as…** or **Clone into mod** (`<mod>/Data/<inner path>`,
 overwrite confirmed) writes a loose copy; loose files save in place
 (Ctrl+S). **Load adb at startup** in Settings does the game-Data
 collect automatically.
+
+Edited saves patch only your edits into the original file
+(round-trip stage 3), like Materials: comments, mixed text,
+interleaved unknowns, layout, declaration encoding, BOM, CRLF
+and UTF-16 survive, deleting a fragment/group leaves its
+comments behind, moving one carries them, unedited save is
+byte-identical; forgiving-loader-only shapes fall back to a
+canonical reserialize with the **Edited save will drop/move**
+warning. Smart `.adb` merge output inherits the vanilla (else
+first source) document the same way — its comments/layout
+survive the merge, deleted entries leave their comments in
+place, and fragments inserted from non-base sources carry
+their attached comments with them — and the merge provenance
+note says which layout was written and how many comments
+were carried.
 
 *Technical:* typed `.adb` parser in core (unknown elements/attributes
 preserved, numeric values verbatim; semantic round-trip);
@@ -751,8 +1321,13 @@ or connect an existing script with the optional file picker. A missing script
 is a warning with a *Create script* button (entity-class template, opened in
 the editor immediately), never a rejection; when the script exists, *Open
 script* jumps straight to editing it. No script at all is valid too, like
-vanilla's area/volume classes. Loose `.ent` files pack into `data.pak` on
-export like other loose Data files.
+vanilla's area/volume classes. Edited `.ent` saves patch only the
+changed attributes into the original document — comments, child
+elements, CRLF and layout survive; only a shape the trivia tree
+refuses (invalid `--` inside a comment, …) re-renders canonically
+with the **Edited save will drop/move** warning naming the drops.
+Loose `.ent` files pack into `data.pak` on export like other loose
+Data files.
 
 *Why:* complex mods (e.g. mercenaries-style, 100+ Lua modules) are mostly code;
 the entry-point convention and load order are invisible until something breaks.
@@ -760,13 +1335,20 @@ the entry-point convention and load order are invisible until something breaks.
 *Technical:* deliberately no Lua interpreter — a cheap checker (unterminated
 strings/comments, block balance) plus reference checks. It will not catch logic
 errors, and a loop missing its `do` goes unflagged. The API table behind
-autocomplete is generated from call sites in the retail game's own Lua
-(`scripts/extract-lua-api.py` over `Data/Scripts.pak`, then
-`scripts/gen-lua-api.py`), plus a few manually added functions vanilla never
-calls. That covers what vanilla uses, not the full documented API — Warhorse's
-official ScriptBind docs ship only with the Modding Tools, and a TSV derived
-from them can merge through the same generator. Parameter names are inferred
-hints, not documentation.
+autocomplete (2,313 functions in 86 tables, up from 436 in 56) is generated
+by `scripts/gen-lua-api.py` from three merged sources: Warhorse's official
+ScriptBind documentation (`script_bind_2025_01_14`, shipped with the Modding
+Tools; mirrored by [muyuanjin/kcd2-mod-docs](https://github.com/muyuanjin/kcd2-mod-docs)
+and [tkhquang's KCD2Tools docs](https://tkhquang.github.io/KCD2Tools/script_bind/script_bind_2025_01_14/)),
+call sites in the retail game's own Lua (`scripts/extract-lua-api.py` over
+`Data/Scripts.pak`; snapshot in `scripts/lua-api-vanilla.tsv`, plus a few
+manually added functions vanilla never calls), and a `lua_dump_state` dump
+from the same mirror. Documented signatures win over inferred call-site
+ones, so parameter names are the documented ones where the docs give them;
+1,304 functions are confirmed in the retail game (vanilla call site or state
+dump) and rank above documentation-only ones. Only API names and signatures
+are taken from the docs — no description prose is copied, so the one-line
+summary under a completion exists only for the manually documented few.
 
 ### Archive (Pack / Unpack / Re-pack)
 
@@ -793,7 +1375,12 @@ through a folder — and without silently renaming inner paths to canonical casi
 *Technical:* paks are ZIP; writing is deflate level 9, streaming media
 (`.ogg`/`.bk2`/`.mp3`) stored uncompressed like the official tool, sorted entries,
 timestamps clamped to the ZIP epoch — deterministic output, same input → same
-bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
+bytes. Large packs (8+ entries, 8-512 MiB) compress entries in
+parallel and raw-copy them in order — same bytes, less wall time;
+the compressed entries are held in RAM for that path. Otherwise pack
+streams files from disk (the folder is never held in RAM)
+and a source changing mid-pack fails read-back verification instead of
+shipping torn bytes. Re-pack extracts through the same guarded readers as mod install (unsafe
 paths, duplicate/case-colliding entries and zip bombs rejected before anything is
 written; size/entry caps apply), writes and read-back-verifies the new pak beside
 the output, and only then swaps it into place, so a failure leaves the original
@@ -806,8 +1393,8 @@ prompt), and zip entries compressed with anything but deflate/store cannot be re
 
 One page, two directions. **Exporter:** the game's split textures
 (`x.dds` + `x.dds.1…N` mip levels + `x.dds.a` alpha) assembled into TIFF — or
-PNG with the format toggle — or one complete DDS, normal-map Z reconstruction,
-gloss merge/separate. **Importer:** the reverse, TIFF/PNG back into a split
+PNG/TGA with the format toggle — or one complete DDS, normal-map Z reconstruction,
+gloss merge/separate. **Importer:** the reverse, PNG/TGA/TIFF/JPEG back into a split
 DDS set, format profile picked from the file-name suffix (`_dif` BC7 sRGB,
 `_ddna` BC5, `_id` bit-exact), packed normal maps unpacked, alpha/gloss split
 back out to the `.a` companion, or one combined DDS instead of split parts.
@@ -817,6 +1404,13 @@ engine as the `ModForge tex convert` / `ModForge tex import` CLI.
 *Why:* CryEngine splits textures across files; normal image tools can't open them,
 and the alpha channel lives in a separate file that has to be merged back for
 editing and split out again for the game.
+
+`ModForge tex info <file.dds>` reports dimensions, mips, the detected
+format (BC type and sRGB from the header, not the name), companion
+parts, odd-but-legal header notes (NPOT, short mip chain, cubemap)
+and split-set problems (missing/extra/inert parts, mip sizes, alpha
+dimension mismatch) — the same typed set diagnosis `--validate`
+uses, so the three never disagree about a set.
 
 *Technical:* BC1/BC3/BC5/BC7/RGBA8 via `rusty_dds`; ID maps stay bit-exact;
 diffuse/emissive imports are tagged sRGB by format profile. Open question only
@@ -874,7 +1468,19 @@ Headless, `--export <mod-id> --single-data-pak` (and
 form without the merge. Merge order is
 explicit: ticking a mod appends it to the order (numbered `#1`, `#2`,
 … in the pick list), ↑/↓ reorder it, **All** takes list order and
-**A–Z** sorts the selection by name; reordering invalidates the
+**A–Z** sorts the selection by name, and **mod_order.txt order**
+(installed mode) reorders the ticked mods to the game's
+`Mods/mod_order.txt` order — the file is a whitelist (unlisted mods
+are disabled in game, `#` comments whole-line or inline, entries are
+modids or folder names, matched case-insensitively), so listed ticked
+mods take file order, ticked-but-unlisted mods append alphabetically
+with a note naming them, entries matching no installed mod and
+duplicate lines warn by name, and nothing is ticked or unticked by
+the preset. `;;` comments are also read as comments, defensively —
+that syntax is claimed for the game but unverified, so a file using
+it warns by name; ModForge writes `#` comments only. A missing
+`mod_order.txt` (game loads alphabetically) says so and changes
+nothing. Reordering invalidates the
 analysis, and the shown order is the order *whatever* and conflict
 defaults resolve in (later wins). **Find conflicts** (Analyze),
 the merge build itself, and **Check merged result** all run on a
@@ -890,11 +1496,19 @@ holds for a result that lands after you moved on: if the
 selection, picks, strategy or manifest form changed while
 Analyze or the build ran, the landing is discarded with a
 warning instead of overwriting your newer picks or exporting a
-merge the page no longer shows. The export after a finished
-build is the ordinary export job (busy spinner, no cancel);
-the check's scratch-export step likewise finishes once started,
-and its Cancel disables there instead of promising a stop it
-cannot do. unique or identical content
+merge the page no longer shows. The export phase itself (merge
+to a chosen folder, installed merge export, and ordinary Mods
+exports) likewise shows phase progress with **Cancel** at phase
+checkpoints (items/icons/localization/packing/pruning);
+cancelling there is a named partial export — paks already
+written stay recorded and the pre-export rollback backup is
+named — never a silent half-state. The legacy **Merge .pak
+files** section analyzes per source pak and merges per source
+with the same progress row and Cancel; its destination pak
+writes only after every entry is collected, so cancelling it
+leaves no partial pak. The check's scratch-export step finishes
+once started, and its Cancel disables there instead of promising
+a stop it cannot do. unique or identical content
 (items, config, text, icons, loose files under `Data/`/`Localization/` and
 mod-root extras) merges on its own; disagreements are conflicts you resolve
 per key/attribute/file — nothing is silently dropped. The same item id under
@@ -920,7 +1534,22 @@ marked *separate* in the preview. Parts only in the winner are carried,
 parts only in a loser are listed and kept (never silently deleted), and
 referenced text/icons no source ships are noted as missing. Bundle
 picks, unchecked/separate parts and explicit overrides are recorded in
-`merge-provenance.txt`. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
+`merge-provenance.txt`. **Localization fallback fill** is opt-in and off by
+default (Settings default + merge-page toggle and chain field, seeded from
+Settings): after the per-language merge, a key missing in a shipped
+language is copied from the first language in your ordered fallback chain
+that has it — the chain is yours to order (default `es, fr, de, en`) and
+always ends in English, which is appended when missing; an unknown
+language in the chain refuses the merge by name. A real translation is
+never overwritten (an empty string counts as one), languages the merge
+does not ship are not invented, and a filled value never fills another
+language (sources are the merged pools, not a cascade). Filled keys are
+marked as filled — count badge and per-language list in the plan, every
+key with its source language in `merge-provenance.txt` — because the
+copied text is not a translation, and whether the game itself falls back
+to another language for a missing key is unproven; that is why this is
+off by default and the filled text simply ships as ordinary text in that
+language's pak. A 0-byte vanilla-named `.tbl` is dropped with a warning (it crashes
 startup). Patch `.tbl` shadows/binary patch tables rename onto the merged
 modid (`perk__big_perks.tbl` → `perk__all_perks.tbl`): identical shadows
 from several sources dedupe at the renamed destination, differing binary
@@ -1112,7 +1741,10 @@ identical dedupe), every packed texture and loose file copied or generated with 
 files name the smart/detailed/sum-by/manual merge behind them), identical
 files deduped and from whom they were copied/packed, loose-file collision
 handling, the detailed `.adb`/XML/Lua entries (picked vs auto-took, real
-deletions listed, absences counted), and every warning, skipped/dropped
+deletions listed, absences counted), merge comment attachment
+(fragments inserted from non-base sources carry their comments in
+smart `.adb` and detailed XML merges, counted in provenance), and
+every warning, skipped/dropped
 entries included. Empty sections say `none`, so a missing section never
 means "not checked". What is lost is only per-source provenance inside
 the data itself for non-conflicting rows (which mod each such row came
@@ -1194,7 +1826,111 @@ consolidating one mod's paks is Pak merge above, which also
 merges item rows, localization and detailed .adb/XML/Lua.
 
 *Technical:* entries keyed by lowercased inner path, candidates compared by
-size + FNV-1a hash; output sorted, first source's casing kept.
+size + FNV-1a hash (streamed per entry — planning never holds a whole pak
+in RAM, and a corrupt/oversized entry fails planning with the strict
+read's verdict); output sorted, first source's casing kept.
+
+### Blacksmith recipe builder
+
+One guided spec generates the whole bundle a forgeable recipe needs, instead
+of five hand-kept tables drifting apart: a `Document` sketch row
+(`BlacksmithRecipeId` pointing at the recipe), a `BlacksmithRecipes` row
+(category tab, workpiece blank, minimum craftsmanship, ingredient and
+product children), a hidden teaching `perk` (never level-granted; the
+sketch teaches it), its `perk_script` row — plus `perk_recipe` when a
+template carries one — and the `ui_nm_recipe_<slug>` /
+`ui_in_recipe_<slug>` localisation rows the recipe's `UIName`/`UIDesc`
+name. Rows export as patch tables (`BlacksmithRecipes__<modid>.xml`,
+`item__<modid>.xml`, `perk__<modid>.xml`, `perk_script__<modid>.xml`), and
+a `blacksmith-recipe-provenance.txt` in the mod root names every generated
+row, file and key.
+
+Shapes are derived from the game data ModForge already knows — the table
+registry and, best of all, a **template**: picking a loaded vanilla or mod
+recipe clones its rows shape-for-shape (unknown attributes and child
+elements preserved, only ids, references, ingredients, products and text
+keys substituted), so the generated rows match that source's exact
+spelling. Without a template the registry-minimal shape is generated and
+the plan warns that it is unverified against vanilla. Either way the
+generated bundle still needs its in-game check: that the sketch teaches
+the recipe and the forge lists and crafts it.
+
+Every build starts as a **dry-run plan** naming each row, file and
+localisation key. Collisions (a recipe/document/perk id or localisation
+key the target mod or loaded pool already has) and ingredient/product ids
+missing from the loaded item pool are named errors and block the build;
+everything else — English-only localisation, a workpiece under an unusual
+tab, no template, unverified references when no item pool is loaded — is a
+warning. Localisation is English by default (other languages fall back to
+the English text or the key until translated); per-language name/
+description overrides and a copy-English-to-all-languages scope are spec
+options. Applying validates the generated bundle (rows present once,
+cross-references resolve, English keys defined, rows round-trip through
+the table writer) and restores the mod untouched if that check fails.
+
+In the app, the **Recipe builder** page is the guided form: target mod,
+template picker, name/description/tab/workpiece/skill/icon, ingredient
+and product rows (each section collapses on its own, each with its own
+picker search and ✕ clear button), live validation list and plan
+preview, and **Build into mod**. Templates, picker entries and
+ingredient/product reference checks use **vanilla plus already-loaded
+mods** — every template and picker row labels its source (`Vanilla` or
+`Title (modid)`), so an item or recipe another mod defines can be an
+ingredient, product or template. Opening the page loads nothing: a
+metadata-only mod (or the base game) contributes only after you load it
+from the page's **Load source** row, which goes through the shared load
+queue; manual item ids always work, and without any template the
+minimal shape is generated with its warning. Building edits the target
+mod in memory (a metadata-only target full-loads at that deliberate
+click); export writes the bundle like any other edit.
+
+The plan preview has a **Form/Text** toggle. **Text** shows the
+generated bundle as editable XML — one row element per generated row,
+comment headers naming each destination file. Edits are validated like
+the merge manual editor (sibling-row fragment, line/column parse
+errors): the row set is fixed (edit contents, don't add/remove rows),
+cross-references must stay coherent, and invalid text blocks both
+switching back to Form and **Build**, with the buffer kept intact.
+Valid text wins over the form for the generated rows until discarded
+(**Discard XML edits**); ingredient/product references, collisions and
+id shapes are rechecked against the loaded pools, so text can also fix
+a form error. Localisation rows still come from the form — only their
+keys follow the recipe row's `UIName`/`UIDesc` when you edit those.
+Comments in the text are annotations and never ship.
+
+Headless, the same build is `--blacksmith-recipe <mod-folder> <spec.json>
+[--dry-run] [--json]` (Command line below). The spec is one JSON object —
+unknown keys are named errors, never silently dropped:
+
+```json
+{
+  "name": "Guild Sword",
+  "description": "The sword every guild member forges once.",
+  "category": "ShortSword",
+  "workpiece": "sword",
+  "min_skill": 3,
+  "template_recipe_id": "r_vanilla_recipe_id",
+  "ingredients": [{"item": "<item-guid>", "amount": 2}],
+  "products": [{"item": "<item-guid>", "threshold": 40}],
+  "localization_scope": "english",
+  "localization": {"German": {"name": "Gildenschwert", "description": ""}}
+}
+```
+
+`recipe_id` (default `r_<slug>`), `document_id`/`perk_id` GUIDs,
+`perk_editor_name`, `icon` and per-row `extra_attrs` (verbatim attributes
+for shapes the builder does not model; identity/reference overrides are
+refused) are optional. A named `template_recipe_id` that cannot be found
+in the configured game dir's `Tables.pak` is an error, not a silent
+minimal-shape build.
+
+*Technical:* core `blacksmith_recipe` — typed spec (zero-amount
+ingredients and out-of-range product thresholds are unrepresentable),
+template extraction from any loaded pool, plan/apply with snapshot
+rollback, and a headless folder apply (backup, normal export pipeline,
+folder checker, rollback on checker errors). The recipe-builder gap was
+noted against KCD2 Recipe Builder by jigsawpizzle; no part of its bundled
+catalogue is used — templates come from your loaded game data.
 
 ### Config (.cfg)
 
@@ -1254,13 +1990,18 @@ source so uncertain guide data stays visible.
 
 *Technical:* the document is a list of typed lines (setting/bind/comment/blank),
 not a map — so round-tripping a hand-edited config doesn't destroy its comments.
-Writing normalizes settings to `cvar=value`, the form the game documents.
+An edited save patches only the touched lines into the original bytes
+(untouched spacing, comment markers, BOM, CRLF/LF endings and
+trailing-newline shape byte-preserved; a rewritten setting renders
+`cvar=value`, the form the game documents, keeping its line ending).
 A value starting with `--`/`//` (`key = --flag`) is a value regardless of
 spacing around `=`; only a marker after value content starts a comment, and
 only paired quotes protect markers inside a value (an apostrophe in `don't`
-does not swallow the trailing comment). A UTF-8 BOM is stripped and a
-non-UTF8 file decodes lossily on load instead of loading as empty (saving
-`mod.cfg` over a non-UTF8 file is still refused). `autoexec.cfg`/`user.cfg`
+does not swallow the trailing comment). A UTF-8 BOM is preserved on save and a
+non-UTF8 file decodes lossily on load instead of loading as empty; an
+edited save byte-patches untouched lines exactly and is refused only
+when a touched line itself holds non-UTF8 bytes (saving `mod.cfg`
+settings over a non-UTF8 file is still refused outright). `autoexec.cfg`/`user.cfg`
 merge case-insensitively, user winning. The
 English catalog is `assets/cfg/kcd2-cvars.en.tsv`; semantics follow CryEngine's
 console/config documentation, with per-row cleanup.cfg/community-guide sources.
@@ -1268,7 +2009,10 @@ console/config documentation, with per-row cleanup.cfg/community-guide sources.
 ### Settings
 
 Game directory (or mods-only folder, see above), author name, UI language,
-auto-load game data on startup, Nexus mods folder, refresh. **Load
+auto-load game data on startup, Nexus mods folder, **Cryengine Converter
+path** and **Blender path** for model export (empty = auto-discover:
+tools folder, then `PATH`; a folder containing the tool also works —
+see Files), refresh. **Load
 textures/materials/audio/LUA/files/adb at startup** (grouped as Browser kinds) pre-load those kinds from the game Data folder
 and work even when auto-load game data is off; each startup toggle has a
 **Load now** button beside it while that kind is not loaded, replaced by
@@ -1293,9 +2037,21 @@ data is not loaded or while the selected mod is still metadata-only
 demand — see Mods). Every
 Load button and Load now (game data, mods, localization, scripts, entities,
 materials, files, adb, audio) runs in the background: the window stays usable
-with only the sidebar spinner showing, and results swap in when ready. Item icons load with
+with only the sidebar spinner showing, and results swap in when ready.
+Every load queues instead of refusing while another load runs — Settings
+**Load now**/**Reload**, **Refresh all**, Browser kind **Load** prompts,
+**Load all kinds**, goto/relation Load buttons, mod pool loads: click as
+many as you want (clicking through kinds included), they run one at a time
+in click order, the button shows **Queued…** (click it again to cancel
+that one) then **Loading…**; the same kind+source clicked twice dedupes,
+Unload cancels a queued reload of that kind, and a load that cannot start
+warns without dropping the rest of the queue. Item icons load with
 game data (the old load-icons toggle is gone from Settings; the
-`loadAllIcons` config key is still honoured when set by hand). From a terminal,
+`loadAllIcons` config key is still honoured when set by hand).
+**Preview icons** in Settings (on by default, `previewIcons`)
+controls list thumbnails/item icons only: off skips their decode
+work and shows placeholders at the same row size; the detail big
+preview is unaffected. From a terminal,
 `ModForge --settings` shows current values and keys, and
 `ModForge --set KEY=VALUE` updates one setting at a time
 (e.g. `--set loadAllIcons=false`, `--set language=hu`). Author names the game
@@ -1324,7 +2080,10 @@ table XML (`<perk>` rows inside `<buffs>` in `buff__<mod>.xml` — the
 game database loader rejects the table; legitimately mixed tables like
 `item` pass) and unreadable `Data/*.pak` files (errors), and as
 warnings a non-empty `.tbl` (export does not pack loose binary
-tables), a vanilla-named table XML that overrides the whole vanilla
+tables) — and as an error a non-empty `.tbl` whose binary structure
+is inconsistent (header/row/string-blob sizes that do not add up;
+loose and packed, read whole up to 64 MiB; an unknown format version
+is not flagged, unknown is not proven broken), a vanilla-named table XML that overrides the whole vanilla
 table instead of patching it (`__<mod>` suffix), empty-id
 template rows (registered identity empty, composite part
 included — ModForge ignores them on load/merge/export),
@@ -1342,8 +2101,12 @@ included; vanilla-named overrides like `text_ui_items.xml` pass) — the game
 only applies/loads the `__<modid>` shapes, verified in its log, so the rest
 silently never apply — the same inner path shipped in several Data paks
 (the game opens paks lexicographically, only the last copy applies; the
-finding names the winning pak), `//`/`#` comments in a shipped root `.cfg`
-(the game rejects those lines; save rewrites them as `;`), a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split sets are checked for internal consistency from names, sizes and the main/alpha headers: the main payload must be a tail of the declared mip chain, each shipped part (`.dds.1`, `.dds.1a`, …) must be exactly its mip's size, extra parts beyond the chain and inert part names (`.dds.0`) are named, a set shipping some parts but missing others warns (the base game or another pak may supply them), and a shipped alpha companion (`.dds.a`) must have a valid header at the colour texture's dimensions. A main with no parts, a parts-only mip override, an absent alpha companion (opaque textures have none) and a declared chain shorter than a full chain to 1×1 are not flagged — a partial vanilla override looks exactly like that.
+finding names the winning pak), a `.gfx`/`.bk2` movie whose header
+cannot describe a movie (wrong signature, truncated, declared length
+mismatch, zero dimensions/frame rate, unknown Bink revision, audio
+descriptors/frame index past EOF; 4 KiB prefix read, nothing decoded),
+`//`/`#` comments in a shipped root `.cfg`
+(the game rejects those lines; save rewrites them as `;`), a manifest modid outside the id rule (kept verbatim), a modid containing digits — digits are allowed (shipped mods use them, e.g. `zfast_forward_r3`) but warn in the mod editor, export checks and `--validate`, since lowercase letters and underscore are preferred; never blocked — and a main `.dds` shorter than a DDS header (128 bytes, so it cannot load as a texture) or with an invalid header — bad magic, wrong header/pixel-format size, zero dimensions, a mip count the dimensions cannot hold (only when the mip-count flag claims one — the field is otherwise unused), a FourCC format with no FourCC, or a DX10 header cut off/naming no format; only the first 148 bytes are read, loose or packed, and non-power-of-two dimensions pass. Split sets are checked for internal consistency from names, sizes and the main/alpha headers: the main payload must be a tail of the declared mip chain, each shipped part (`.dds.1`, `.dds.1a`, …) must be exactly its mip's size, extra parts beyond the chain and inert part names (`.dds.0`) are named, a set shipping some parts but missing others warns (the base game or another pak may supply them), and a shipped alpha companion (`.dds.a`) must have a valid header at the colour texture's dimensions. A main with no parts, a parts-only mip override, an absent alpha companion (opaque textures have none) and a declared chain shorter than a full chain to 1×1 are not flagged — a partial vanilla override looks exactly like that. A `.jpg`/`.jpeg` with an invalid DQT (quantization table) segment — table id/precision out of range, as the base game itself ships in one quest image — warns `invalid-image-header` (256 KiB header prefix, loose + packed); the big preview repairs the header bytes in memory and decodes it, the file is never rewritten, and an unrepairable one names the invalid DQT instead of a generic decode failure.
 Localisation keys are checked too: keys referenced from table XML
 (`UIName`/`UIDesc`/`UIInfo` and similar, plus `StringName`) that the
 mod's own localisation does not define are a warning per referencing
@@ -1362,7 +2125,48 @@ as a dependency with the exact evidence paths and GitHub/Nexus
 links, in the GUI check, the import toast, `--validate` text and
 `--json` (`frameworks`). A dependency is not a finding and does not
 change the exit code: whether the framework is installed is your
-install, not this mod's defect. Nothing is rewritten.
+install, not this mod's defect (the Native (ASI) mods list does
+recognise an installed framework runtime and links out). Nothing
+is rewritten.
+
+The authored files themselves are checked too
+(`sound-pack-problem` / `animation-patch-problem` warnings, each
+naming the section/key/element), against the upstream author docs
+as tracked here: **Sound Framework v1.5.0 + Animation Framework
+v1.2.0 (docs reviewed 2026-12-30)** — re-read their `MODDING.md`
+guides and bump this line when upstream releases. Sound packs:
+section-name shape, duplicate keys (only `ReplacesVoice` repeats),
+sound/voice/adjust/mood section shapes, unknown keys named (they
+may be newer than the tracked docs), referenced `Files=` present
+beside the INI (loose or packed) in a playable format, event/bus/
+space shapes, documented numeric ranges (volume/pitch/variation,
+distances, instances, cooldown), voice recordings present in the
+mod's `Localization` (loose `<language>/` tree or voice pak),
+`TextKey` count (one shared or one per take) and definition in the
+mod's localisation, `Display` shape and text presence, mood known
+(default, defined by a pack in the mod, or named as possibly
+another pack's) and `MoodStrength`/pose weights in range. Speaker
+keys are not existence-checked (vanilla `soul_ui_name_*` keys are
+the normal case). Animation patches: clipswaps root/swap shape,
+duplicate/self swaps, controllerdefs sections/`Override` matching
+and `Mode` values, patch `.adb` parse/section/option-key/`Mode`
+shape, and the `__<modid>` suffix matching the manifest modid.
+Anything the base game or another mod may provide warns as "not
+in this mod", never as an error.
+
+Authoring helpers: **Sound pack scaffold** in the Mod Editor (or
+`--scaffold-sound-pack <mod-folder> [--apply]`) creates
+`SoundFramework/<modid>_sounds.ini` with a commented sound +
+voice-line starter, refusing to overwrite. `--anim-patch
+<vanilla.adb> <modified.adb> <mod-id> <database>__<mod-id>.adb
+[--apply]` exports an Animation Framework patch holding only what
+the modified database changes vs vanilla — changed/new options
+(matched by Tags/FragTags, GUIDs kept), `Mode="remove"` stubs for
+deleted options, changed blend variants, new sub-databases;
+identical groups are omitted whole (a copy would replace other
+mods' changes upstream), option-count changes and unknown-section
+differences are warned by name, and an identical database writes
+nothing.
 
 *Technical:* loose `Data/` files plus `Data/*.pak` entries are
 classified from name + size alone (central directory); only table XML
@@ -1377,6 +2181,37 @@ Export staging (`Data/_stage/`) is skipped; a shipped `_stage` folder anywhere e
 commands: 0 clean or warnings/info only, 1 on any error finding (or
 an unscannable folder), 2 on usage errors. `--json` prints the same
 findings machine-readably (severity, kind, path, origin, message).
+
+**PTF converter** (`--convert-ptf`, and the convert offer in the
+Check-mod-folder modal): a vanilla-named whole-table XML override
+becomes `<table>__<modid>.xml` holding only the rows that differ
+from the base game (Warbox "Save Patch" shape; whole differing
+rows, never attribute-level patches — no source documents those
+semantics). Loose and pak tables, registry identity (composite
+keys included) with a guid/id/name generic fallback, unknown row
+children carried verbatim, dummy empty-id rows dropped and
+counted, a row-identical override dropped and named, the 0-byte
+vanilla `.tbl` crash shadow dropped with it and the 0-byte patch
+shadow generated, non-table XML and localisation patches
+untouched. Dry-run plan first (exact files, changed/new/removed/
+dummy counts, warnings); apply re-checks source fingerprints,
+backs originals up, writes `ptf-conversion.txt` provenance,
+re-runs the checker and rolls back on any failure or newly
+introduced checker error. **Deletions are never guessed:** a
+patch table has no known way to express removing a vanilla row,
+so a table that removes rows stays a full override with the
+removed rows named (`--removals keep-full`, the default), converts
+anyway only on explicit `--removals drop` (removed rows come
+back, warned), or refuses the whole conversion
+(`--removals refuse`). A table deleting *every* vanilla row
+(dummy rows do not count — the perk-exclusivity shape) always
+stays whole except under `refuse`: whether a zero-row patch
+deletes everything or is ignored is still unanswered in game.
+Binary sibling `.tbl`, an existing patch of the same name,
+differing duplicate rows, foreign rows and unparseable XML also
+keep the table whole with the reason named; exit 1 whenever any
+table was kept whole. 🎮 In-game validation owed: a converted mod
+loads *and applies*, and the delete-all question.
 
 ## Command line
 
@@ -1413,6 +2248,16 @@ ModForge --list-mods [--json]            # mods in the configured game dir
                                          # (metadata + content inventory)
 ModForge --conflicts [--json]            # files shipped by >1 mod (exit 1 if any)
 ModForge --validate <mod-folder> [--json]  # manifest + PTF/table checks (exit 1 on errors)
+ModForge --blacksmith-recipe <mod-folder> <spec.json> [--dry-run] [--json]
+                                         # build a blacksmith recipe bundle
+                                         # (sketch/recipe/perk/perk_script/
+                                         # localisation) from a JSON spec;
+                                         # vanilla pool from the configured
+                                         # game dir validates refs and
+                                         # resolves template_recipe_id;
+                                         # backup + export + folder check,
+                                         # rollback on failure; --dry-run
+                                         # prints the plan, writes nothing
 ModForge --repack <archive> [--backup|--replace|--suffixed]
                                          # rewrite .pak/.zip/.7z/.rar/.tar/.tar.gz
                                          # as a .pak beside it (ModForge
@@ -1426,6 +2271,36 @@ ModForge --fix-ptf <mod-folder> [--apply] [--json]
                                          # dry-run unless --apply, which
                                          # backs originals up under
                                          # config Backups/ptf-fix/ first
+ModForge --convert-ptf <mod-folder> [--vanilla <path>]
+                       [--apply|--dry-run] [--json]
+                       [--removals keep-full|drop|refuse]
+                                         # whole-table XML overrides ->
+                                         # <table>__<modid>.xml patch
+                                         # tables, only rows differing
+                                         # from vanilla (game folder,
+                                         # Data/, Tables.pak or extracted
+                                         # tree; default: configured game
+                                         # dir); dry-run unless --apply
+                                         # (backups under config
+                                         # Backups/ptf-convert/, checker
+                                         # re-run, rollback on failure,
+                                         # ptf-conversion.txt provenance);
+                                         # exit 1 if any table kept whole
+ModForge --export-glb <model> <output.glb> [--objectdir <root>]
+                       [--converter <path>] [--blender <path>]
+                       [--open-blender] [--overwrite]
+                                         # model export headless:
+                                         # .cgf/.cga/.skin/.chr -> GLB via an
+                                         # external Cryengine Converter (never
+                                         # bundled; converterPath/blenderPath
+                                         # settings or discovery); .cdf ->
+                                         # CA_SKIN part GLBs + Blender script
+                                         # in a folder named by the output
+                                         # stem; companions/skeleton/material/
+                                         # textures resolve from --objectdir
+                                         # (game, Data or mod folder), else
+                                         # the model's folder; missing ones
+                                         # are named; overwrite never implied
 ModForge --scan-paks --snapshot snap.json  # game-patch regression snapshot;
                                          # later: --diff snap.json (exit 1 on
                                          # new parse failures)
@@ -1450,6 +2325,17 @@ Exit codes for the headless commands are listed under
   (Mods, Browser kinds, Config, catalog) have an ✕
   clear button when they contain text; Ctrl+F focuses the page search
   (in Browser, the active kind's search).
+
+- **Keyboard & accessibility.** **F1** lists every shortcut. Tab /
+  Shift+Tab moves focus in layout order; the focused control carries a
+  2px accent ring on a fill its text stays readable on (egui styles
+  focus with the *active* visuals — plain accent there put text at
+  1.5:1). The one theme is dark; every text colour on the fills it is
+  drawn on clears WCAG AA 4.5:1, pinned by a contrast test (muted text
+  was 3.3:1 and was brightened). Icon-only buttons (✕, ❐) carry a real
+  name as hover text and accesskit label, never the glyph alone.
+  CJK/symbol text falls back to embedded subset fonts, then a system
+  CJK font when present, so it renders without boxes on a bare install.
 
 - **Nothing is written until export/apply.** Editing happens in memory; closing
   with unexported changes asks first. Export keeps rollback copies.
@@ -1525,20 +2411,24 @@ tried by hand; the logic underneath is tested.
 | `--scan-paks`: Lua/cfg/ini entries get a syntax check (broken scripts/configs report as failures, not parsed); a mid-pak failure keeps partial verdicts | Tested |
 | `--scan-paks --audit-unused`: accepted-but-unused XML/JSON, unknown table rows and novel `.adb`/`.mtl`/format shapes grouped by signature with `Data/<pak>:<inner>` examples (`--json` too) | Tested |
 | Headless CLI exit codes (`--scan-paks`, `--list-mods`, `--conflicts`, `--validate`, `--export-plan`, `--export`, `--settings`/`--set`, `tex`): 0 success, 1 runtime error or findings (new `--diff` failures, remaining conflicts, `--validate` error findings), 2 usage error (`--scan-paks` validates usage before checking the root exists), so scripts/CI can tell "called wrong" from "found something" | Tested |
-| Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed | Tested |
+| Typed parsers: blend spaces (`.bspace`/`.comb`), `Prefab`, CommandExecutor `Commands` (incl. rootless fragments), animation JSON entries (`CompressionPresets`/`DBATable*`), `.cdf` character definitions, Skald quest/dialog Database parser, generic game XML registry (115 roots: BehaviorTrees, level Objects, unregistered database tables, Head, chrparams, Mannequin companions, config/library tail); `.mtl` FeatureSlots/Decals/MaterialPropagationFlags/MaterialRef typed; `.mtl`/`.adb`/Prefab/`.cdf`/blend/command/Skald/GameXml/table/STORM/localization/manifest typed models carry trivia (edited save patches original bytes, rootless fragments keep fragment form); animation JSON carries a raw-token backing (ordered keys, trailing commas, number formatting, unknown keys preserved; duplicate keys canonical) | Tested |
+| `.gfx` / `.bk2` header metadata in Browser Files + `--validate` header check (signature/length/dimensions/rate/audio descriptors, 4 KiB prefix, no decoding; truncation/flip sweeps never panic) | Tested (known-answer + corrupt fixtures); GUI not screenshot-verified |
+| Prefab / `.cdf` typed detail in Browser Files: object/attachment rows, safe in-place field edits (transform shape warned), clickable model/material/texture refs, scene warnings; generic Raw Form tree \| Text remains the whole-file editor | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
+| BehaviorTree / level-Objects / database-table / Mannequin-companion typed detail in Browser Files: named rows, safe in-place field edits, clickable refs, duplicate/shape warnings; generic Raw Form tree \| Text remains | Tested (summary/refs/warnings logic); GUI not screenshot-verified |
 
 ### Load order and conflicts
 
 | Feature | Status |
 |---|---|
 | Loadouts for 5 save files, `mod_order.txt` (atomic write) | Tested (logic), Manual (page) |
+| Merge `mod_order.txt` order preset (whitelist semantics, `#`/inline comments, defensive `;;` with warning, folder/id entries, unlisted appended alphabetically, missing/duplicate named) + Loadouts enabled count, soft ≥120 cap warning (128-crash reports cited, never blocks) and select-for-merge | Tested (parse/preset/threshold logic); GUI not screenshot-verified |
 | Summed buff parameters of a loadout | Tested (logic) |
 | Conflict checker: Mods + Steam Workshop, whitelist, grouped report, export | Tested (logic), Manual (page) |
 | Headless `--list-mods` / `--conflicts` (`--json` too; conflicts exit 1 when any remain after whitelist, for CI) | Tested |
 | Headless `--export <mod-id>` / `--export-preset <name>` (`--json` report; presets in config-dir `export-presets.json` via `--save/--list/--delete-export-preset`, unknown keys preserved, malformed file errors naming it): same core `export_mod_full` as the GUI Export button (byte-identical folder vs the manual manifest/config/packing sequence, test-pinned), version bump only when exported paks changed and never on first export, game-running/incomplete-load refusals unless explicitly allowed, duplicate-modid folders refuse naming both | Tested (core + CLI parse + synthetic end-to-end) |
-| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel) | Tested (fixture folders/paks per class); GUI not screenshot-verified |
+| PTF checker + headless `--validate <mod-folder>` (`--json` too): manifest parse, 0-byte vanilla `.tbl` crash class, patch `.tbl` shadow, binary `.tbl`, whole-table XML override, dummy empty-id template rows, missing Lua entry point, foreign row tags in table XML (perk rows in buffs), table XML well-formedness, unreadable pak, localisation keys referenced-but-undefined (warning, aggregated per file) and defined-but-unreferenced (info, per source), KCD2Tools Sound/Animation framework dependency detection with evidence paths + links (not a finding), truncated main `.dds` (<128 B header), invalid main-`.dds` headers (magic/sizes/dimensions/mip count/DX10, 148-byte prefix read) and split-DDS set inconsistency (main payload not a mip-chain tail, mis-sized/extra/inert parts, gated missing parts, broken/mismatched alpha companion; main-only, parts-only, absent alpha and NPOT pass) — loose + `Data/*.pak` entries, sorted/deduped findings, exit 1 on errors; GUI surface: Mod Editor **Check mod folder** (exact entries, worker thread) + import summary toast; `--fix-ptf` plan/apply (dry-run default, backups, changed-precondition skips reported) and the same fix offer in the Check-mod-folder modal (exact entries, Fix/Cancel); PTF converter `--convert-ptf` + convert offer in the same modal (dry-run plan, whole differing rows, removals keep-full/drop/refuse, delete-all always kept whole, backups + checker re-run + rollback, provenance file) | Tested (fixture folders/paks per class; converter: changed/new/removed/delete-all/identical/duplicate/dummy, loose+pak, case variants, rollback); GUI not screenshot-verified; converted mod applying in game 🎮 owed |
 | Loose-file conflicts, loadout-filtered scan, loadout-apply conflict warning | Tested (logic), Manual (page) |
-| `mod_order.txt` apply preserves comments/other entries, backs up, empty = alphabetical | Tested |
+| `mod_order.txt` apply writes exactly the loadout (whitelist: unlisted removed + named, comments kept, `.bak` backup, empty = nothing enabled) | Tested (logic); empty-file game reading 🎮 unproven |
 | Steam Workshop title lookup (cached, optional) | Tested with a fake fetcher; real network Manual |
 
 ### Textures
@@ -1546,7 +2436,7 @@ tried by hand; the logic underneath is tested.
 | Feature | Status |
 |---|---|
 | Split DDS assembly (`.1…N`), alpha companion (`.a`), BC1/BC3/BC5/BC7/RGBA8 | Tested |
-| Texture Exporter/Importer one page: DDS→TIFF/PNG toggle, reverse TIFF/PNG→split DDS (profile by suffix, normal unpack, gloss split-out) | Tested |
+| Texture Exporter/Importer one page: DDS→TIFF/PNG/TGA toggle, reverse PNG/TGA/TIFF/JPEG→split DDS (profile by suffix, normal unpack, gloss split-out) | Tested |
 | Normal-map Z reconstruction, float TIFF | Tested – verify against a real normal map |
 | ID maps stay bit-exact, raw DDS output, delete sources | Tested |
 | Batch / recursive conversion with per-file error reporting | Tested |
@@ -1568,7 +2458,7 @@ tried by hand; the logic underneath is tested.
 | Browser | Unified kinds (Files/Items/Storm/Localization/Textures/Audio/Materials/ADB/Scripts), one list + typed/raw detail sections per kind, navigation funnel (relations/Open in editor/Show in Files/history), row-kind raw anchor, Ctrl+F/arrow/Enter keyboard, one count/status/empty wording shape; kind switches keep loaded data and dirty edits | Tested (render/isolation/goto/history smoke), Manual (page) |
 | Audio | Browse/play .ogg/.wav from the game install (Data + Localization voiceover), mod folders, folders or single paks; .bank containers listed/cloneable, not playable: search path/source, clone into mod (voiceover to Localization/, rest to Data/) / extract preserving inner path with overwrite confirm | Tested (collect), Manual (page) |
 | Files | Browse/search all pak files (names+sizes index), preview text/XML/JSON/Lua or hex, structured XML tree edit, clone into mod / extract preserving inner path with overwrite confirm | Tested (core), Manual (page) |
-| Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG, whole-set clone/extract | Tested (assembly), Manual (page) |
+| Textures (Browser kind) | DDS list preset, split-set assembly from pak/loose parts, decoded preview with dimensions, Save as PNG/TGA/TIFF, replace in place, whole-set clone/extract | Tested (assembly), Manual (page) |
 | ADB | Browse/edit `.adb` animation databases from game Data paks, folders or single paks: search path/group/animation, edit root/group/fragment/layer/blend attributes, clone into mod; loose files save in place, pak entries Save as… a loose copy | Tested (parser/collect), Manual (page) |
 | Materials | Browse/edit `.mtl` from game Data paks, folders or single paks: search path/shader/surface/textures, edit attributes, textures/TexMod, PublicParams and sub-materials; loose files save in place, pak entries Save as… a loose copy | Tested (parser), Manual (page) |
 | Config (.cfg) | Comment/bind-preserving editor; English details for 487 bundled cvars, DumpCommandsVars import for the full game list, red duplicate/already-present highlighting, clear-duplicates, documented-vs-suggested value guidance |

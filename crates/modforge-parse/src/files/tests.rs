@@ -38,10 +38,11 @@ fn index_pak_and_loose_without_decompressing() {
         .unwrap();
     assert_eq!(&*perk.source, "Data/Tables.pak");
     assert_eq!(perk.size, 11);
-    assert_eq!(perk.kind(), "XML");
+    assert_eq!(perk.kind(), FileKind::Xml);
+    assert_eq!(perk.kind().label(), "XML");
     assert_eq!(read_indexed(perk).unwrap(), b"<database/>");
     let tbl = index.iter().find(|f| f.extension() == "tbl").unwrap();
-    assert_eq!(tbl.kind(), "Binary table");
+    assert_eq!(tbl.kind(), FileKind::BinaryTable);
 
     // Lowercase data/ mod folder: loose inner is still
     // Data-relative, not `data/…`.
@@ -163,6 +164,135 @@ fn type_filter_accepts_comma_alternatives() {
     assert!(TypeFilter::parse("").matches(&file("Libs/c.xml")));
     assert!(TypeFilter::parse(" , ").matches(&file("Libs/c.xml")));
     assert!(TypeFilter::parse(" LUA , ent ").matches(&file("Scripts/a.lua")));
+    // Kind-label spellings with spaces/slashes, and an
+    // extension that happens to spell a kind label: both
+    // matched before the enum and must keep matching.
+    assert!(TypeFilter::parse("binary table").matches(&file("Libs/c.tbl")));
+    assert!(TypeFilter::parse("Texture/Image").matches(&file("Objects/tex.png")));
+    assert!(TypeFilter::parse("audio").matches(&file("Odd/a.audio")));
+    assert!(!TypeFilter::parse("audio").matches(&file("Odd/a.bin")));
+    // Extensionless: explicit (none) token, combinable,
+    // census alias accepted; plain `none` is an extension.
+    assert!(TypeFilter::parse("(none)").matches(&file("LICENSE")));
+    assert!(TypeFilter::parse("(none)").matches(&file("Libs/Tables/README")));
+    assert!(!TypeFilter::parse("(none)").matches(&file("Libs/c.xml")));
+    assert!(TypeFilter::parse("(no extension),xml").matches(&file("LICENSE")));
+    assert!(TypeFilter::parse("(no extension),xml").matches(&file("Libs/c.xml")));
+    assert!(!TypeFilter::parse("(none)").matches(&file("Odd/a.none")));
+    assert!(TypeFilter::parse("none").matches(&file("Odd/a.none")));
+    assert!(!TypeFilter::parse("none").matches(&file("LICENSE")));
+}
+
+#[test]
+fn file_kind_labels_round_trip_and_cover_every_extension() {
+    // The label table is the external spelling contract.
+    let labels: Vec<&str> = FileKind::ALL.iter().map(|k| k.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "XML",
+            "Lua",
+            "JSON",
+            "Text",
+            "Texture/Image",
+            "Audio",
+            "Video",
+            "Scaleform movie",
+            "Mesh",
+            "Animation",
+            "Binary table",
+            "Archive",
+            "Binary",
+        ]
+    );
+    for kind in FileKind::ALL {
+        assert_eq!(FileKind::from_label(kind.label()), Some(kind));
+        assert_eq!(
+            FileKind::from_label(&kind.label().to_ascii_lowercase()),
+            Some(kind)
+        );
+    }
+    assert_eq!(FileKind::from_label("dds"), None);
+    assert_eq!(FileKind::from_label(""), None);
+    // Every extension arm of kind_of, incl. case and the
+    // over-long-extension fallback.
+    let kind =
+        |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None).kind();
+    for (inner, want) in [
+        ("a.XML", FileKind::Xml),
+        ("a.ent", FileKind::Xml),
+        ("a.mtl", FileKind::Xml),
+        ("a.adb", FileKind::Xml),
+        ("a.manifest", FileKind::Xml),
+        ("a.ui", FileKind::Xml),
+        ("a.bspace", FileKind::Xml),
+        ("a.comb", FileKind::Xml),
+        ("a.chrparams", FileKind::Xml),
+        ("a.cdf", FileKind::Xml),
+        ("a.animevents", FileKind::Xml),
+        ("a.xsd", FileKind::Xml),
+        ("a.lua", FileKind::Lua),
+        ("a.json", FileKind::Json),
+        ("a.txt", FileKind::Text),
+        ("a.cfg", FileKind::Text),
+        ("a.md", FileKind::Text),
+        ("a.properties", FileKind::Text),
+        ("a.csv", FileKind::Text),
+        ("a.ini", FileKind::Text),
+        ("a.log", FileKind::Text),
+        ("a.dds", FileKind::TextureImage),
+        ("a.dds.1", FileKind::TextureImage),
+        ("a.png", FileKind::TextureImage),
+        ("a.jpg", FileKind::TextureImage),
+        ("a.jpeg", FileKind::TextureImage),
+        ("a.tga", FileKind::TextureImage),
+        ("a.bmp", FileKind::TextureImage),
+        ("a.tif", FileKind::TextureImage),
+        ("a.tiff", FileKind::TextureImage),
+        ("a.ogg", FileKind::Audio),
+        ("a.wav", FileKind::Audio),
+        ("a.mp3", FileKind::Audio),
+        ("a.fsb", FileKind::Audio),
+        ("a.bank", FileKind::Audio),
+        ("a.bk2", FileKind::Video),
+        ("a.mp4", FileKind::Video),
+        ("a.webm", FileKind::Video),
+        ("a.usm", FileKind::Video),
+        ("a.gfx", FileKind::ScaleformMovie),
+        ("a.cgf", FileKind::Mesh),
+        ("a.cgfm", FileKind::Mesh),
+        ("a.cga", FileKind::Mesh),
+        ("a.cax", FileKind::Binary),
+        ("a.chr", FileKind::Mesh),
+        ("a.skin", FileKind::Mesh),
+        ("a.cgam", FileKind::Mesh),
+        ("a.skina", FileKind::Mesh),
+        ("a.skinm", FileKind::Mesh),
+        ("a.mesh", FileKind::Mesh),
+        ("a.anm", FileKind::Animation),
+        ("a.caf", FileKind::Animation),
+        ("a.dba", FileKind::Animation),
+        ("a.img", FileKind::Animation),
+        ("a.tbl", FileKind::BinaryTable),
+        ("SpawnParticleEffect.node", FileKind::Xml),
+        ("storm.dtd", FileKind::Text),
+        ("FeatureTests.sln", FileKind::Text),
+        ("update_items.py", FileKind::Text),
+        ("main_layer.widsh", FileKind::Text),
+        ("README.md", FileKind::Text),
+        ("areasmission0.bai", FileKind::Binary),
+        ("a.pak", FileKind::Archive),
+        ("a.zip", FileKind::Archive),
+        ("a.rar", FileKind::Archive),
+        ("a.7z", FileKind::Archive),
+        ("a.bin", FileKind::Binary),
+        ("noext", FileKind::Binary),
+        ("a.verylongextensionname", FileKind::Binary),
+    ] {
+        assert_eq!(kind(inner), want, "{inner}");
+    }
+    // One byte per row instead of a fat pointer.
+    assert_eq!(size_of::<FileKind>(), 1);
 }
 
 /// Synthetic base-game-scale filter benchmark (1M rows):
@@ -193,7 +323,8 @@ fn bench_type_filter() {
                 continue;
             }
             any = true;
-            if extension_of(&e.inner).eq_ignore_ascii_case(alt) || e.kind.eq_ignore_ascii_case(alt)
+            if extension_of(&e.inner).eq_ignore_ascii_case(alt)
+                || e.kind.label().eq_ignore_ascii_case(alt)
             {
                 return true;
             }
@@ -354,4 +485,355 @@ fn generic_xml_parse_str_detailed_errors() {
     assert_eq!(err.line, 2, "{err}");
     let _ = GenericXml::parse_str_detailed("").unwrap_err();
     let _ = GenericXml::parse_str_detailed("<a/><b/>").unwrap_err();
+}
+
+#[test]
+fn generic_xml_trivia_preserves_edited_save() {
+    let source = "<?xml version=\"1.0\" encoding=\"windows-1250\"?>\r\n<root>\r\n\t<!-- keep -->\r\n\t<row id='a'>before<unknown/>after</row>\r\n</root>\r\n";
+    let mut doc = GenericXml::parse(source.as_bytes()).unwrap();
+    assert!(doc.preserves_trivia());
+    assert!(doc.lossy.is_empty(), "{:?}", doc.lossy);
+    assert_eq!(doc.serialize(), source, "unedited save is byte-identical");
+    doc.root.children[0].set_attr("id", "b");
+    assert_eq!(doc.serialize(), source.replace("id='a'", "id='b'"));
+    // Delete the row: comment and layout stay.
+    doc.root.children.clear();
+    let rendered = doc.serialize();
+    assert!(rendered.contains("<!-- keep -->"), "{rendered}");
+    assert_eq!(GenericXml::parse_str(&rendered).unwrap().root, doc.root);
+}
+
+#[test]
+fn generic_xml_trivia_utf16_and_fallback() {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in "<root><!-- c --><a x=\"1\"/></root>".encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut doc = GenericXml::parse(&bytes).unwrap();
+    assert!(doc.preserves_trivia());
+    assert!(doc.lossy.is_empty(), "{:?}", doc.lossy);
+    assert_eq!(doc.serialize_bytes(), bytes);
+    doc.root.children[0].set_attr("x", "2");
+    let edited = doc.serialize_bytes();
+    assert!(edited.starts_with(&[0xFF, 0xFE]));
+    let back = GenericXml::parse(&edited).unwrap();
+    assert_eq!(back.root.children[0].attr("x"), Some("2"));
+    assert!(back.serialize().contains("<!-- c -->"));
+
+    // Forgiving-loader shape: canonical serializer + the
+    // old warnings, no trivia.
+    let fallback = GenericXml::parse_str("<!-- a -- b --><root/>").unwrap();
+    assert!(!fallback.preserves_trivia());
+    assert!(
+        fallback.lossy.iter().any(|w| w.contains("comment")),
+        "{:?}",
+        fallback.lossy
+    );
+    // Text-mode parse keeps the user's exact text.
+    let detailed = GenericXml::parse_str_detailed("<root><!-- mine --><a/></root>").unwrap();
+    assert!(detailed.preserves_trivia());
+    assert!(detailed.lossy.is_empty());
+    assert_eq!(detailed.serialize(), "<root><!-- mine --><a/></root>");
+}
+
+#[test]
+fn texture_set_rows_collapse_parts_per_source() {
+    let pak_a = PathBuf::from("Data/Textures.pak");
+    let pak_b = PathBuf::from("Data/Other.pak");
+    let entry = |pak: Option<PathBuf>, inner: &str, size: u64| {
+        IndexedFile::from_parts(pak, "src".to_owned(), inner.to_owned(), size, None)
+    };
+    let entries = vec![
+        entry(Some(pak_a.clone()), "tex/x.dds.2", 400),
+        entry(Some(pak_a.clone()), "tex/x.dds", 100),
+        entry(Some(pak_a.clone()), "tex/x.dds.1", 200),
+        entry(Some(pak_a.clone()), "tex/x.dds.a", 50),
+        // Same inner in another pak: a different texture.
+        entry(Some(pak_b), "tex/x.dds", 100),
+        entry(Some(pak_a), "tex/y_dif.tif", 999),
+    ];
+    let all: Vec<usize> = (0..entries.len()).collect();
+    let rows = texture_set_rows(&entries, &all);
+    assert_eq!(rows.len(), 3);
+    // Main is the representative even when a part came first.
+    assert_eq!(rows[0].representative, 1);
+    assert_eq!((rows[0].total_size, rows[0].parts), (750, 4));
+    assert_eq!(rows[1].representative, 4);
+    assert_eq!(rows[2].representative, 5);
+    // A search matching only one part still yields the set row.
+    let rows = texture_set_rows(&entries, &[2]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].representative, 2);
+}
+
+#[test]
+fn find_texture_set_prefers_loose_then_last_pak() {
+    let entry = |pak: Option<PathBuf>, inner: &str, loose: Option<PathBuf>| {
+        IndexedFile::from_parts(pak, "src".to_owned(), inner.to_owned(), 10, loose)
+    };
+    let pak_a = PathBuf::from("Data/A.pak");
+    let pak_b = PathBuf::from("Data/B.pak");
+    let entries = vec![
+        entry(Some(pak_a.clone()), "tex/x.dds", None),
+        entry(Some(pak_a), "tex/x.dds.1", None),
+        entry(Some(pak_b.clone()), "TEX/X.DDS", None),
+        entry(Some(pak_b), "TEX/X.DDS.1", None),
+        entry(
+            None,
+            "other/x.dds",
+            Some(PathBuf::from("mod/Data/other/x.dds")),
+        ),
+    ];
+    // Last pak main wins when no loose override exists.
+    let set = find_texture_set(&entries, "tex/x.dds");
+    assert_eq!(set.len(), 2);
+    assert_eq!(set[0].inner, "TEX/X.DDS");
+    // Loose override beats paks; other folder never matches.
+    let mut entries = entries;
+    entries.push(entry(
+        None,
+        "tex/x.dds",
+        Some(PathBuf::from("mod/Data/tex/x.dds")),
+    ));
+    let set = find_texture_set(&entries, "tex/x.dds.2");
+    assert_eq!(set.len(), 1);
+    assert!(set[0].loose.is_some());
+    assert!(find_texture_set(&entries, "tex/missing.dds").is_empty());
+    // Raster namesake matches by stem.
+    let entries = vec![entry(
+        None,
+        "tex/y.tif",
+        Some(PathBuf::from("mod/Data/tex/y.tif")),
+    )];
+    assert_eq!(find_texture_set(&entries, "tex/y.dds").len(), 1);
+}
+
+#[test]
+fn texture_sets_group_filtered_rows_once() {
+    let pak = PathBuf::from("Data/Textures.pak");
+    let entry = |inner: &str| {
+        IndexedFile::from_parts(
+            Some(pak.clone()),
+            "src".to_owned(),
+            inner.to_owned(),
+            10,
+            None,
+        )
+    };
+    let entries = vec![
+        entry("tex/x.dds.1"),
+        entry("tex/y.dds"),
+        entry("tex/x.dds"),
+        entry("tex/x.dds.a"),
+        entry("tex/z.tif"),
+    ];
+    let all: Vec<usize> = (0..entries.len()).collect();
+    let sets = texture_sets(&entries, &all);
+    assert_eq!(sets.len(), 3);
+    assert_eq!(sets[0].len(), 3);
+    assert_eq!(sets[1].len(), 1);
+    assert_eq!(sets[2][0].inner, "tex/z.tif");
+}
+
+#[test]
+fn handling_groups_match_actual_editors_and_parsers() {
+    use FileHandling::{NotParsed, Parsed, Special};
+    let cases: &[(&str, &str, FileHandling)] = &[
+        // Specially handled: dedicated editor/preview/player.
+        ("Objects/tex.dds", "loose", Special),
+        ("Objects/tex.dds.1", "loose", Special),
+        ("Objects/tex.tif", "loose", Special),
+        ("Music/x.ogg", "loose", Special),
+        ("Music/x.wav", "loose", Special),
+        ("Animations/x.adb", "loose", Special),
+        ("Objects/x.mtl", "loose", Special),
+        ("Entities/e.ent", "loose", Special),
+        ("Scripts/Mods/m.lua", "loose", Special),
+        ("Libs/Tables/item/food.xml", "loose", Special),
+        ("Libs/Storm/storm.xml", "loose", Special),
+        ("Localization/English/text.xml", "loose", Special),
+        ("text_ui.xml", "Localization/english_xml.pak", Special),
+        ("Objects/x.cdf", "loose", Special),
+        ("mod.manifest", "loose", Special),
+        ("mod.cfg", "loose", Special),
+        ("Data.pak", "loose", Special),
+        ("a.zip", "loose", Special),
+        ("a.rar", "loose", Special),
+        ("a.7z", "loose", Special),
+        // CrCh family: chunk-table preview + validate.
+        ("Objects/model.cgf", "loose", Special),
+        ("Objects/model.skin", "loose", Special),
+        ("Animations/a.caf", "loose", Special),
+        ("Animations/a.dba", "loose", Special),
+        ("Objects/a.cga", "loose", Special),
+        ("Objects/a.chr", "loose", Special),
+        ("Objects/a.cgfm", "loose", Special),
+        ("Objects/a.cgam", "loose", Special),
+        ("Objects/a.skina", "loose", Special),
+        ("Objects/a.skinm", "loose", Special),
+        ("Animations/a.anm", "loose", Special),
+        ("Animations/DirectionalBlends.img", "loose", Special),
+        // Movie headers.
+        ("Libs/UI/hud.gfx", "loose", Special),
+        ("Video/intro.bk2", "loose", Special),
+        // Parsed: format read, no dedicated editor.
+        ("readme.txt", "loose", Parsed),
+        ("data.json", "loose", Parsed),
+        ("notes.md", "loose", Parsed),
+        ("Libs/FlowNodes/SpawnParticleEffect.node", "loose", Parsed),
+        ("Libs/Storm/storm.dtd", "loose", Parsed),
+        ("Scripts/FeatureTests/FeatureTests.sln", "loose", Parsed),
+        ("Libs/Tables/item/update_items.py", "loose", Parsed),
+        ("Music/kcd/main_layer.widsh", "loose", Parsed),
+        ("a.csv", "loose", Parsed),
+        ("a.ini", "loose", Parsed),
+        ("Libs/UI/layout.xml", "loose", Parsed),
+        ("Libs/UI/x.ui", "loose", Parsed),
+        ("schema.xsd", "loose", Parsed),
+        ("Objects/tex.png", "loose", Special),
+        ("Objects/tex.jpg", "loose", Special),
+        ("Objects/tex.tga", "loose", Special),
+        ("Libs/Tables/item/food.tbl", "loose", Parsed),
+        ("odd.tbl", "loose", Parsed),
+        // Not parsed: recognized at most, never decoded.
+        ("Music/x.bank", "loose", NotParsed),
+        ("Objects/flag.cax", "loose", NotParsed),
+        ("Music/x.fsb", "loose", NotParsed),
+        ("Music/x.mp3", "loose", NotParsed),
+        ("Music/x.flac", "loose", NotParsed),
+        ("Video/x.mp4", "loose", NotParsed),
+        ("Video/x.webm", "loose", NotParsed),
+        ("Objects/x.mesh", "loose", NotParsed),
+        ("Animations/x.bai", "loose", NotParsed),
+        ("a.bin", "loose", NotParsed),
+        ("noext", "loose", NotParsed),
+    ];
+    for (inner, source, want) in cases {
+        assert_eq!(handling_of(inner, source), *want, "{inner} in {source}");
+    }
+    // Every FileKind extension lands in the group its
+    // handling implies; new kind_of arms fail here until
+    // grouped deliberately.
+    for inner in [
+        "a.ent",
+        "a.mtl",
+        "a.adb",
+        "a.manifest",
+        "a.cdf",
+        "a.lua",
+        "a.dds",
+        "a.ogg",
+        "a.wav",
+        "a.gfx",
+        "a.bk2",
+        "a.cgf",
+        "a.caf",
+        "a.dba",
+        "a.cfg",
+        "a.pak",
+    ] {
+        assert_eq!(handling_of(inner, "loose"), Special, "{inner}");
+    }
+}
+
+#[test]
+fn file_type_census_groups_counts_and_scope() {
+    let file = |inner: &str, source: &str| {
+        IndexedFile::new(None, source.into(), inner.to_owned(), 1, None)
+    };
+    let entries = vec![
+        file("Objects/a.dds", "loose"),
+        file("Objects/b.DDS", "loose"),
+        file("Objects/c.dds.1", "loose"),
+        file("Libs/Tables/item/food.xml", "loose"),
+        file("Libs/UI/layout.xml", "loose"),
+        file("text_ui.xml", "Localization/english_xml.pak"),
+        file("readme.txt", "loose"),
+        file("data.json", "loose"),
+        file("Objects/model.cgf", "loose"),
+        file("Animations/a.dba", "loose"),
+        file("Music/x.bank", "loose"),
+        file("noext", "loose"),
+        file("a.bin", "loose"),
+    ];
+    let census = file_type_census(&entries);
+    assert_eq!(census.total, entries.len());
+    assert_eq!(census.group_total(FileHandling::Special), 7);
+    assert_eq!(census.group_total(FileHandling::Parsed), 3);
+    assert_eq!(census.group_total(FileHandling::NotParsed), 3);
+    let special = &census.groups[0].1;
+    // Count desc, then extension asc; case folded; xml in
+    // two groups by location (table/localization vs UI).
+    assert_eq!(special[0], ("dds".to_owned(), 2));
+    assert_eq!(special[1], ("xml".to_owned(), 2));
+    assert!(special.contains(&("dds.*".to_owned(), 1)));
+    assert!(special.contains(&("cgf".to_owned(), 1)));
+    assert!(special.contains(&("dba".to_owned(), 1)));
+    let parsed = &census.groups[1].1;
+    assert!(parsed.contains(&("xml".to_owned(), 1)));
+    assert!(parsed.contains(&("txt".to_owned(), 1)));
+    let not_parsed = &census.groups[2].1;
+    assert!(not_parsed.contains(&("(no extension)".to_owned(), 1)));
+    assert!(not_parsed.contains(&("bank".to_owned(), 1)));
+    // Groups sum to the total: nothing double-counted.
+    let summed: usize = census
+        .groups
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().map(|(_, count)| count))
+        .sum();
+    assert_eq!(summed, census.total);
+    assert_eq!(file_type_census(&[]).total, 0);
+}
+
+#[test]
+fn sniff_text_accepts_text_rejects_binary() {
+    // Real shapes from the game data (2027-01-02).
+    assert!(sniff_text(b"<SimpleScript name=\"Effects:SpawnParticleEffect\"/>").is_some());
+    assert!(sniff_text(b"SQC MUSIC ENGINE WIDSH FILE VERSION 1.22\nSETUP\n").is_some());
+    assert!(sniff_text("héllo\twörld\n".as_bytes()).is_some());
+    assert!(sniff_text(b"").is_some());
+    // .bai air and CrCh/CAXCACHE heads stay binary.
+    assert!(sniff_text(&[0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_none());
+    assert!(sniff_text(b"CAXCACHE\x01\xf5\x0aD\xfe\xdeA\x16").is_none());
+    assert!(sniff_text(&[0x01; 64]).is_none());
+    // A stray control in long text is tolerated (<=1%).
+    let mut text = vec![b'a'; 1000];
+    text[500] = 0x07;
+    assert!(sniff_text(&text).is_some());
+}
+
+#[test]
+fn binary_note_names_cax_and_bai_only() {
+    let note = binary_note("Objects/flag.cax", b"CAXCACHE....", 344_000).unwrap();
+    assert!(note.contains("CAXCACHE"), "{note}");
+    let note = binary_note("areasmission0.bai", &[0x18; 12], 12).unwrap();
+    assert!(note.contains(".bai") && note.contains("12 B"), "{note}");
+    assert!(binary_note("a.cgf", b"CrCh", 4).is_none());
+    assert!(binary_note("a.xml", b"<x/>", 4).is_none());
+}
+
+#[test]
+fn raster_image_files_are_the_decodable_set() {
+    for name in ["a.png", "a.JPG", "a.jpeg", "a.tga", "a.bmp", "a.webp"] {
+        assert!(is_raster_image_file(name), "{name}");
+    }
+    for name in ["a.dds", "a.tif", "a.gif", "a.png.bak", "png"] {
+        assert!(!is_raster_image_file(name), "{name}");
+    }
+    // Textures kind = DDS/TIF + raster, and its preset
+    // filter matches exactly that set (jpg/png big view
+    // in Textures, not only Files).
+    let filter = TypeFilter::parse(TEXTURES_TYPE_FILTER);
+    let file = |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None);
+    for name in [
+        "a.dds", "a.dds.1", "a.dds.a", "a.tif", "a.tiff", "a.png", "a.jpg", "a.jpeg", "a.tga",
+        "a.bmp", "a.webp",
+    ] {
+        assert!(is_textures_kind_file(name), "{name}");
+        assert!(filter.matches(&file(name)), "{name}");
+    }
+    for name in ["a.gif", "a.xml", "a.dds.bak"] {
+        assert!(!is_textures_kind_file(name), "{name}");
+        assert!(!filter.matches(&file(name)), "{name}");
+    }
 }

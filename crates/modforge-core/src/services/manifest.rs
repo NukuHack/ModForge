@@ -1,21 +1,31 @@
 use crate::cfg::load_mod_config;
 use crate::error::{Error, Result};
-use crate::localization::load_game_localizations;
-use crate::model::{CarriedEntry, Icon, ModData, ModLoadLevel};
+use crate::localization::load_localizations_with_trivia;
+use crate::model::{CarriedEntry, HeldLooseFile, Icon, ModData, ModLoadLevel};
 use crate::paths::{canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner};
 use crate::util::random_string;
-use crate::xml::{parse, XmlNode};
+use crate::xml::trivia::TypedTrivia;
+use crate::xml::{clean_node, parse, XmlNode};
 use std::path::{Path, PathBuf};
 
 use super::icons::load_mod_icons_mode;
 use super::icons::IconLoading;
-use super::items::load_items_counted;
+use super::items::load_items_counted_with_trivia;
 
 // ── Manifest ──────────────────────────────────────────────────────────────
 
 #[must_use]
 pub fn parse_manifest(bytes: &[u8]) -> Option<ModData> {
-    Some(parse_manifest_root(parse(bytes)?))
+    let root = parse(bytes)?;
+    // Stage-4 backing: baseline is the cleaned semantic
+    // tree (the typed projection diff sync expects), so
+    // layout whitespace/padding the model cannot see
+    // survives untouched. Forgiving-loader-only shapes
+    // refuse and save canonical + warnings.
+    let trivia = TypedTrivia::parse_bytes(bytes, clean_node(&root));
+    let mut mod_data = parse_manifest_root(root);
+    mod_data.manifest_trivia = trivia;
+    Some(mod_data)
 }
 
 /// Fields + carried tree from a parsed manifest root.
@@ -74,6 +84,9 @@ const fn manifest_fields(mod_data: &ModData) -> [(&'static str, &String); 6] {
 /// exactly what a save would write.
 #[must_use]
 pub fn render_manifest(mod_data: &ModData) -> String {
+    if let Some((text, _)) = manifest_trivia_render(mod_data, None) {
+        return text;
+    }
     let root = match &mod_data.manifest_tree {
         Some(tree) => {
             let mut root = tree.clone();
@@ -83,6 +96,40 @@ pub fn render_manifest(mod_data: &ModData) -> String {
         None => canonical_manifest_root(mod_data),
     };
     render_manifest_root(&root)
+}
+
+/// Edited manifest through a trivia backing: the model's
+/// own when it carries a tree, else the on-disk
+/// manifest's (a programmatic/merged model patches the
+/// disk document, comments included). `None` = no
+/// backing or sync/verify refused: canonical render +
+/// lossy warnings, never a silently wrong document.
+fn manifest_trivia_render(
+    mod_data: &ModData,
+    existing: Option<&ModData>,
+) -> Option<(String, Vec<u8>)> {
+    // A model carrying a tree without a backing renders
+    // canonical from that tree: falling back to the disk
+    // backing would silently drop text-edit unknowns the
+    // disk document never had.
+    let (tree, trivia) = if mod_data.manifest_tree.is_some() {
+        (
+            mod_data.manifest_tree.as_ref()?,
+            mod_data.manifest_trivia.as_ref()?,
+        )
+    } else {
+        let existing = existing?;
+        (
+            existing.manifest_tree.as_ref()?,
+            existing.manifest_trivia.as_ref()?,
+        )
+    };
+    let mut patched = tree.clone();
+    patch_manifest(&mut patched, mod_data);
+    let current = clean_node(&patched);
+    trivia.render(&current, |text| {
+        crate::xml::parse_str(text).is_some_and(|root| clean_node(&root) == current)
+    })
 }
 
 /// Manifest document text for a root: declaration +
@@ -153,40 +200,6 @@ const MANIFEST_KNOWN_TAGS: [&str; 8] = [
     "kcd_version",
 ];
 
-/// A manifest tree reduced to its unknown content:
-/// known-field text cleared (the fields supersede it),
-/// whitespace-only text cleared (indentation is not
-/// content), and plain known-field/`info`/`supports`
-/// elements dropped — their presence alone is not
-/// content, patching re-adds them. A known element
-/// carrying unknown attrs or children stays: patching
-/// preserves those, so they are unknown content and an
-/// edit to them must dirty/write like any other.
-/// `None` (no tree ever parsed) reduces to the
-/// canonical tree's unknowns, i.e. just the root
-/// element with its `xmlns` attrs.
-fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
-    fn normalize(node: &mut XmlNode) {
-        for child in &mut node.children {
-            normalize(child);
-        }
-        if MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
-            node.text.clear();
-        }
-        node.children.retain(|c| {
-            !((MANIFEST_KNOWN_TAGS.contains(&c.tag.as_str())
-                || c.tag == "info"
-                || c.tag == "supports")
-                && c.attrs.is_empty()
-                && c.children.is_empty()
-                && c.text.is_empty())
-        });
-    }
-    let mut root = tree.cloned().unwrap_or_else(kcd_mod_root);
-    normalize(&mut root);
-    root
-}
-
 /// Whether two carried manifest trees hold the same
 /// unknown content, ignoring the known-field elements
 /// (stale copies the fields supersede). The mod form's
@@ -194,11 +207,66 @@ fn manifest_unknowns(tree: Option<&XmlNode>) -> XmlNode {
 /// unknown element is dirty even when every form field
 /// is unchanged, and reverting a known field in the
 /// form after editing it in text is clean again.
+///
+/// Borrowed compare, no strip-clones: the reduction the
+/// old shape materialized (known-field text cleared,
+/// whitespace-only text cleared, plain known-field /
+/// `info` / `supports` elements dropped — their presence
+/// alone is not content, patching re-adds them; a known
+/// element carrying unknown attrs or children stays) is
+/// applied as predicates while walking both trees.
+/// `None` (no tree ever parsed) compares as the
+/// canonical root element with its `xmlns` attrs.
 #[must_use]
 pub fn manifest_unknowns_equal(a: Option<&XmlNode>, b: Option<&XmlNode>) -> bool {
     // Fast path: identical trees (the clean per-frame
-    // dirty check) skip the strip clones.
-    a == b || manifest_unknowns(a) == manifest_unknowns(b)
+    // dirty check) skip the walk.
+    if a == b {
+        return true;
+    }
+    let canonical;
+    let a = if let Some(tree) = a {
+        tree
+    } else {
+        canonical = kcd_mod_root();
+        &canonical
+    };
+    let canonical_b;
+    let b = if let Some(tree) = b {
+        tree
+    } else {
+        canonical_b = kcd_mod_root();
+        &canonical_b
+    };
+    fn effective_text(node: &XmlNode) -> &str {
+        if MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
+            ""
+        } else {
+            &node.text
+        }
+    }
+    fn kept(node: &XmlNode) -> bool {
+        !((MANIFEST_KNOWN_TAGS.contains(&node.tag.as_str())
+            || node.tag == "info"
+            || node.tag == "supports")
+            && node.attrs.is_empty()
+            && effective_text(node).is_empty()
+            && !node.children.iter().any(kept))
+    }
+    fn equal(a: &XmlNode, b: &XmlNode) -> bool {
+        a.tag == b.tag && a.attrs == b.attrs && effective_text(a) == effective_text(b) && {
+            let mut a_children = a.children.iter().filter(|c| kept(c));
+            let mut b_children = b.children.iter().filter(|c| kept(c));
+            loop {
+                match (a_children.next(), b_children.next()) {
+                    (Some(x), Some(y)) if equal(x, y) => {}
+                    (None, None) => break true,
+                    _ => break false,
+                }
+            }
+        }
+    }
+    equal(a, b)
 }
 
 /// Fields + unknown content: everything a manifest
@@ -236,7 +304,14 @@ fn patch_field(root: &mut XmlNode, info_index: usize, tag: &str, value: &str) {
     let mut kept = false;
     remove_duplicates(root, tag, &mut kept);
     if let Some(el) = find_deep_mut(root, tag) {
-        value.clone_into(&mut el.text);
+        // Authored padding/casing that already means the
+        // field value stays verbatim (trivia save touches
+        // only real edits).
+        if el.text.trim() != value
+            && !(tag == "modifies_level" && el.text.trim().eq_ignore_ascii_case(value))
+        {
+            value.clone_into(&mut el.text);
+        }
     } else {
         let mut el = XmlNode::new(tag);
         value.clone_into(&mut el.text);
@@ -290,12 +365,29 @@ fn patch_manifest(root: &mut XmlNode, mod_data: &ModData) {
         .iter()
         .position(|c| c.tag == "version" || c.tag == "kcd_version")
         .unwrap_or(supports.children.len());
-    supports
-        .children
-        .retain(|c| c.tag != "version" && c.tag != "kcd_version");
+    // Reuse authored version elements whose text still
+    // matches (attrs/children on them survive); only
+    // added/changed versions are rebuilt plain.
+    let mut old_versions: Vec<XmlNode> = Vec::new();
+    supports.children.retain(|c| {
+        if c.tag == "version" || c.tag == "kcd_version" {
+            old_versions.push(c.clone());
+            false
+        } else {
+            true
+        }
+    });
     for (offset, version) in mod_data.supports_game_versions.iter().enumerate() {
-        let mut el = XmlNode::new("version");
-        el.text.clone_from(version);
+        let el = if let Some(i) = old_versions
+            .iter()
+            .position(|old| old.text.trim() == version)
+        {
+            old_versions.remove(i)
+        } else {
+            let mut el = XmlNode::new("version");
+            el.text.clone_from(version);
+            el
+        };
         supports.children.insert(insert_at + offset, el);
     }
 }
@@ -358,68 +450,15 @@ pub fn manifest_lossy_warnings(game_dir: &str, mod_data: &ModData) -> Vec<String
     if manifest_matches_disk(&existing, mod_data) {
         return Vec::new();
     }
-    manifest_rewrite_warnings(&bytes)
+    manifest_rewrite_warnings(&bytes, &existing, mod_data)
 }
 
-/// Lossy-shape warnings for rewriting the manifest at
-/// `bytes` (caller has established it does not already
-/// match the model, so a save really rewrites it).
-fn manifest_rewrite_warnings(bytes: &[u8]) -> Vec<String> {
-    let shapes = manifest_shape_warnings(bytes, |_| false);
-    if shapes.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
-            "mod.manifest edited save will drop/move: {}",
-            shapes.join("; ")
-        )]
-    }
-}
-
-/// A manifest parsed back from text-mode XML: the model
-/// (fields + carried tree, unknowns included) and the
-/// lossy-shape warnings the editor shows live.
-#[derive(Debug)]
-pub struct ManifestTextParse {
-    pub mod_data: ModData,
-    pub warnings: Vec<String>,
-}
-
-/// Parse mod-form text-mode XML into the manifest model.
-/// Strict like the other text editors: malformed XML is
-/// an error with line/column (the caller keeps the text
-/// intact and blocks switch/save), the root must stay
-/// `<kcd_mod>`, and shapes the model drops/moves warn
-/// instead of vanishing — comments/PIs/CDATA/mixed text,
-/// duplicate known-field elements (patching keeps the
-/// first), a `modifies_level` that is not true/false.
-/// Unknown elements/attributes are not warnings: they
-/// ride in the carried tree and survive the next form
-/// save/export. Field validation (blank name, invalid
-/// modid/supported version) stays with the form's save
-/// validation, warn-don't-block at parse time.
-pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextParse, String> {
-    let root = crate::xml::parse_str_detailed(text).map_err(|e| e.to_string())?;
-    if root.tag != "kcd_mod" {
-        return Err(crate::xml::XmlParseError::at_root(
-            text,
-            format!("expected root element <kcd_mod>, found <{}>", root.tag),
-        )
-        .to_string());
-    }
-    // BOM/CRLF excluded like the other text editors: the
-    // buffer is LF text, pasting CRLF is not a per-keystroke loss.
-    let mut warnings = manifest_shape_warnings(text.as_bytes(), |shape| {
-        matches!(
-            shape,
-            crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
-        )
-    });
-    if let Some(warning) = crate::xml::root_text_warning(&root) {
-        warnings.push(warning);
-    }
-    // Single-valued fields only: <version>/<kcd_version>
-    // legitimately repeat under <supports>.
+/// Semantic drops patching still causes even through a
+/// trivia backing (duplicate known fields removed,
+/// version elements not reused, non-bool
+/// modifies_level): named, never silent.
+fn manifest_semantic_warnings(root: &XmlNode, mod_data: &ModData) -> Vec<String> {
+    let mut warnings = Vec::new();
     for tag in [
         "name",
         "description",
@@ -437,34 +476,28 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
             ));
         }
     }
-    // Supported-version elements are rebuilt plain on
-    // save (patch_manifest), so attrs/children on them
-    // would vanish — warn instead of dropping silently.
-    // (Attrs/children on the other known elements are
-    // preserved by patching and need no warning.)
     let mut version_els = Vec::new();
     root.find_all_deep("kcd_version", &mut version_els);
     if let Some(supports) = root.find_deep("supports") {
         version_els.extend(supports.children.iter().filter(|c| c.tag == "version"));
     }
-    if version_els
+    let mut wanted: Vec<&str> = mod_data
+        .supports_game_versions
         .iter()
-        .any(|el| !el.attrs.is_empty() || !el.children.is_empty())
-    {
+        .map(String::as_str)
+        .collect();
+    let dropped = version_els.iter().any(|el| {
+        let reused = wanted
+            .iter()
+            .position(|v| *v == el.text.trim())
+            .map(|i| wanted.remove(i));
+        reused.is_none() && (!el.attrs.is_empty() || !el.children.is_empty())
+    });
+    if dropped {
         warnings.push(
             "attributes/children on <version>/<kcd_version> elements are dropped on save"
                 .to_owned(),
         );
-    }
-    // The manifest renderer hides `_`-prefixed attrs
-    // (internal markers elsewhere); in a manifest they
-    // would vanish on save, so name them.
-    fn has_underscore_attr(node: &XmlNode) -> bool {
-        node.attrs.iter().any(|(name, _)| name.starts_with('_'))
-            || node.children.iter().any(has_underscore_attr)
-    }
-    if has_underscore_attr(&root) {
-        warnings.push("attributes starting with '_' are dropped on save".to_owned());
     }
     if let Some(el) = root.find_deep("modifies_level") {
         let value = el.text.trim();
@@ -474,7 +507,109 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
             ));
         }
     }
-    let mod_data = parse_manifest_root(root);
+    warnings
+}
+
+/// Lossy-shape warnings for rewriting the manifest at
+/// `bytes` (caller has established it does not already
+/// match the model, so a save really rewrites it).
+fn manifest_rewrite_warnings(bytes: &[u8], existing: &ModData, mod_data: &ModData) -> Vec<String> {
+    // Through a trivia backing only the semantic drops
+    // remain; canonical fallback drops the shapes too.
+    let source_root = mod_data
+        .manifest_tree
+        .as_ref()
+        .or(existing.manifest_tree.as_ref());
+    let mut drops =
+        source_root.map_or_else(Vec::new, |root| manifest_semantic_warnings(root, mod_data));
+    if manifest_trivia_render(mod_data, Some(existing)).is_none() {
+        drops.extend(manifest_shape_warnings(bytes, |_| false));
+        if let Some(root) = source_root
+            && has_underscore_attr(root)
+        {
+            drops.push("attributes starting with '_' are dropped on save".to_owned());
+        }
+    }
+    if drops.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "mod.manifest edited save will drop/move: {}",
+            drops.join("; ")
+        )]
+    }
+}
+
+fn has_underscore_attr(node: &XmlNode) -> bool {
+    node.attrs.iter().any(|(name, _)| name.starts_with('_'))
+        || node.children.iter().any(has_underscore_attr)
+}
+
+/// A manifest parsed back from text-mode XML: the model
+/// (fields + carried tree, unknowns included) and the
+/// lossy-shape warnings the editor shows live.
+#[derive(Debug)]
+pub struct ManifestTextParse {
+    pub mod_data: ModData,
+    pub warnings: Vec<String>,
+}
+
+/// Parse mod-form text-mode XML into the manifest model.
+/// Strict like the other text editors: malformed XML is
+/// an error with line/column (the caller keeps the text
+/// intact and blocks switch/save), the root must stay
+/// `<kcd_mod>`, and shapes the model drops/moves warn
+/// instead of vanishing — duplicate known-field elements
+/// (patching keeps the first), a `modifies_level` that
+/// is not true/false. Comments/formatting ride the
+/// trivia backing and survive the save.
+/// Unknown elements/attributes are not warnings: they
+/// ride in the carried tree and survive the next form
+/// save/export. Field validation (blank name, invalid
+/// modid/supported version) stays with the form's save
+/// validation, warn-don't-block at parse time.
+pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextParse, String> {
+    let root = crate::xml::parse_str_detailed(text).map_err(|e| e.to_string())?;
+    if root.tag != "kcd_mod" {
+        return Err(crate::xml::XmlParseError::at_root(
+            text,
+            format!("expected root element <kcd_mod>, found <{}>", root.tag),
+        )
+        .to_string());
+    }
+    // Stage-4 backing from the buffer itself: comments,
+    // formatting and root text the user typed survive
+    // the switch back to the form and the save, so they
+    // are not warnings when the backing carries. The
+    // semantic drops patching still causes always warn.
+    let trivia = TypedTrivia::parse_str(text, clean_node(&root));
+    let mut mod_data = parse_manifest_root(root);
+    mod_data.manifest_trivia = trivia;
+    let mut warnings = Vec::new();
+    if mod_data.manifest_trivia.is_none() {
+        // BOM/CRLF excluded like the other text editors:
+        // the buffer is LF text, pasting CRLF is not a
+        // per-keystroke loss.
+        warnings.extend(manifest_shape_warnings(text.as_bytes(), |shape| {
+            matches!(
+                shape,
+                crate::xml::LossyShape::Bom | crate::xml::LossyShape::Crlf
+            )
+        }));
+        if let Some(root) = &mod_data.manifest_tree
+            && let Some(warning) = crate::xml::root_text_warning(root)
+        {
+            warnings.push(warning);
+        }
+        if let Some(root) = &mod_data.manifest_tree
+            && has_underscore_attr(root)
+        {
+            warnings.push("attributes starting with '_' are dropped on save".to_owned());
+        }
+    }
+    if let Some(root) = &mod_data.manifest_tree {
+        warnings.extend(manifest_semantic_warnings(root, &mod_data));
+    }
     Ok(ManifestTextParse { mod_data, warnings })
 }
 
@@ -490,7 +625,9 @@ pub fn manifest_from_xml_text(text: &str) -> std::result::Result<ManifestTextPar
 /// into the carried tree — or the on-disk tree when the
 /// model never parsed one — so unknown fields/elements
 /// survive, including unknowns a text edit added, changed
-/// or removed. An existing
+/// or removed; through the trivia backing (stage 4) the
+/// patch lands in the original document, so comments,
+/// formatting and encoding survive too. An existing
 /// non-empty manifest that does not parse is an error, never
 /// a silent overwrite. Returns the lossy-shape warnings for
 /// a rewrite (see [`manifest_lossy_warnings`]) so callers
@@ -508,7 +645,14 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
             if manifest_matches_disk(&existing, mod_data) {
                 return Ok(Vec::new());
             }
-            let warnings = manifest_rewrite_warnings(&bytes);
+            let warnings = manifest_rewrite_warnings(&bytes, &existing, mod_data);
+            // Stage 4: patch into the original document
+            // (model's backing, else the disk one) so
+            // comments/formatting/encoding survive.
+            if let Some((_, content)) = manifest_trivia_render(mod_data, Some(&existing)) {
+                crate::util::write_atomic(&manifest, &content)?;
+                return Ok(warnings);
+            }
             // Carried tree wins (it holds text edits the
             // disk file does not); a model without one
             // patches the disk tree, preserving unknowns
@@ -530,7 +674,13 @@ pub fn write_manifest(game_dir: &str, mod_data: &ModData) -> Result<Vec<String>>
             )));
         }
     }
-    crate::util::write_atomic(&manifest, render_manifest(mod_data).as_bytes())?;
+    // No usable existing manifest: the model's own
+    // backing still renders in its original encoding.
+    let content = manifest_trivia_render(mod_data, None).map_or_else(
+        || render_manifest(mod_data).into_bytes(),
+        |(_, bytes)| bytes,
+    );
+    crate::util::write_atomic(&manifest, &content)?;
     Ok(Vec::new())
 }
 
@@ -642,6 +792,8 @@ fn fill_inventory(mod_data: &mut ModData, mod_path: &Path) {
     mod_data.content = inventory.counts;
     mod_data.pak_bytes = inventory.pak_bytes;
     mod_data.largest_pak = inventory.largest_pak;
+    mod_data.loose_bytes = inventory.loose_bytes;
+    mod_data.largest_loose = inventory.largest_loose;
     mod_data.skipped_pak_entries = mod_data.skipped_pak_entries.max(inventory.unreadable_paks);
     for warning in inventory.warnings {
         if !mod_data.load_warnings.contains(&warning) {
@@ -774,6 +926,154 @@ pub fn collect_carried_from_paks(
     (carried, skipped, warnings)
 }
 
+/// Hold every loose file of a mod folder in memory:
+/// non-pak files under `Data/`/`Localization/` (case
+/// variants merged, `Data/_stage` excluded) plus root
+/// files except the model-generated manifest/config.
+/// Paks are not held as files — their unrepresented
+/// entries are [`CarriedEntry`]s. Symlinks are not
+/// followed (target could live outside the mod) and
+/// unreadable files warn by name: a held set that quietly
+/// missed a file would lose it on delete-then-export.
+/// Case-variant duplicates of one destination keep the
+/// canonical-spelling copy and warn.
+#[must_use]
+pub fn collect_held_loose(mod_path: &Path) -> (Vec<HeldLooseFile>, Vec<String>) {
+    let mut warnings = Vec::new();
+    // (dest, path, canonical-spelling rank)
+    let mut found: Vec<(String, PathBuf, usize)> = Vec::new();
+    fn walk(
+        dir: &Path,
+        top: &str,
+        rank: usize,
+        found: &mut Vec<(String, PathBuf, usize)>,
+        warnings: &mut Vec<String>,
+    ) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        entries.sort();
+        for path in entries {
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if meta.file_type().is_symlink() {
+                warnings.push(format!(
+                    "symlink {} is not held in memory (target could live outside the mod)",
+                    path.display()
+                ));
+                continue;
+            }
+            if meta.is_dir() {
+                if top == "Data" && name.eq_ignore_ascii_case("_stage") {
+                    continue;
+                }
+                walk(&path, &format!("{top}/{name}"), rank, found, warnings);
+            } else if meta.is_file() {
+                if crate::util::ends_with_ignore_case(&name, ".pak") {
+                    continue;
+                }
+                let dest = format!("{top}/{name}");
+                let inner = dest.split_once('/').map_or(dest.as_str(), |(_, i)| i);
+                if top.starts_with("Data") && is_stage_inner(inner) {
+                    continue;
+                }
+                found.push((dest, path, rank));
+            }
+        }
+    }
+    for (top, dirs) in [
+        ("Data", child_dirs_ci(mod_path, "Data")),
+        ("Localization", child_dirs_ci(mod_path, "Localization")),
+    ] {
+        for dir in dirs {
+            let canonical = dir.file_name().is_some_and(|n| n.to_string_lossy() == top);
+            walk(
+                &dir,
+                top,
+                usize::from(!canonical),
+                &mut found,
+                &mut warnings,
+            );
+        }
+    }
+    // Root files (top level only, like the inventory).
+    let mut root: Vec<PathBuf> = std::fs::read_dir(mod_path)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    root.sort();
+    for path in root {
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if meta.file_type().is_symlink() {
+            if !name.eq_ignore_ascii_case("Data") && !name.eq_ignore_ascii_case("Localization") {
+                warnings.push(format!(
+                    "symlink {} is not held in memory (target could live outside the mod)",
+                    path.display()
+                ));
+            }
+            continue;
+        }
+        if !meta.is_file()
+            || crate::util::ends_with_ignore_case(&name, ".pak")
+            || name.eq_ignore_ascii_case("mod.manifest")
+            || name.eq_ignore_ascii_case("mod.cfg")
+        {
+            continue;
+        }
+        found.push((name, path, 0));
+    }
+    // Canonicalize the top + known inner folders; dedupe
+    // case-insensitively, canonical spelling first.
+    let mut mapped: Vec<(String, PathBuf, usize)> = found
+        .into_iter()
+        .map(|(dest, path, rank)| {
+            let dest = match dest.split_once('/') {
+                Some((top, inner)) => {
+                    let top = if top.eq_ignore_ascii_case("Data") {
+                        "Data"
+                    } else {
+                        "Localization"
+                    };
+                    format!("{top}/{}", canonical_inner_path(inner))
+                }
+                None => dest,
+            };
+            (dest, path, rank)
+        })
+        .collect();
+    mapped.sort_by_key(|entry| (entry.2, entry.0.to_lowercase()));
+    let mut held: Vec<HeldLooseFile> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (dest, path, _) in mapped {
+        if !seen.insert(dest.to_lowercase()) {
+            warnings.push(format!(
+                "loose file {} duplicates {dest} under another casing; only one copy is held in memory",
+                path.display()
+            ));
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => held.push(HeldLooseFile::new(dest, bytes)),
+            Err(e) => warnings.push(format!(
+                "loose file {} could not be read ({e}); it is not held in memory",
+                path.display()
+            )),
+        }
+    }
+    held.sort_by_key(|entry| entry.dest.to_lowercase());
+    (held, warnings)
+}
+
 /// Every pak of a mod folder as `(path, top, origin)`:
 /// Data/Localization trees (nested paks included, as
 /// merge discovery expands them) plus root paks as Data.
@@ -831,10 +1131,10 @@ fn mod_paks(mod_path: &Path) -> Vec<(PathBuf, String, String)> {
 /// load, naming the pak: loading proceeds, but the user
 /// hears about the RAM before it is spent.
 pub const LARGE_PAK_BYTES: u64 = 100 * 1024 * 1024;
-/// A mod whose paks total over this size (1 GiB) refuses
+/// A mod whose paks + loose files total over this size (1 GiB) refuses
 /// full load without an explicit user confirmation
 /// (GUI popup / `--allow-large-mod`): a full load holds
-/// the mod's pak content in RAM.
+/// the mod's pak and loose content in RAM.
 pub const HUGE_MOD_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Whether a full load may proceed for an over-limit mod.
@@ -853,21 +1153,36 @@ pub enum LargeModLoad {
 pub struct TooLargeMod {
     pub id: String,
     pub pak_bytes: u64,
+    pub loose_bytes: u64,
     pub largest_pak: Option<(String, u64)>,
+    pub largest_loose: Option<(String, u64)>,
+}
+
+impl TooLargeMod {
+    /// Pak + loose bytes a full load would hold.
+    #[must_use]
+    pub const fn load_bytes(&self) -> u64 {
+        self.pak_bytes + self.loose_bytes
+    }
 }
 
 impl std::fmt::Display for TooLargeMod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "mod '{}' has {} of pak files (over the {} in-memory load limit); \
+            "mod '{}' has {} of pak + loose files (over the {} in-memory load limit); \
              a full load holds its content in RAM — confirm to load it anyway",
             self.id,
-            format_bytes(self.pak_bytes),
+            format_bytes(self.load_bytes()),
             format_bytes(HUGE_MOD_BYTES),
         )?;
         if let Some((name, size)) = &self.largest_pak {
             write!(f, "; largest pak {name} is {}", format_bytes(*size))?;
+        }
+        if let Some((name, size)) = &self.largest_loose
+            && *size > LARGE_PAK_BYTES
+        {
+            write!(f, "; largest loose file {name} is {}", format_bytes(*size))?;
         }
         Ok(())
     }
@@ -891,24 +1206,19 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Pak byte totals of a mod folder from file sizes only
-/// (the metadata scan's inventory numbers, recomputed
-/// cheaply for a checked load).
-fn pak_size_totals(mod_path: &Path) -> (u64, Option<(String, u64)>) {
-    let mut total = 0u64;
-    let mut largest: Option<(String, u64)> = None;
-    for (pak, _, _) in mod_paks(mod_path) {
-        let size = std::fs::metadata(&pak).map_or(0, |m| m.len());
-        total += size;
-        let name = pak
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if largest.as_ref().is_none_or(|(_, s)| size > *s) {
-            largest = Some((name, size));
-        }
-    }
-    (total, largest)
+/// Pak + loose byte totals of a mod folder from file
+/// sizes only (the metadata scan's inventory numbers,
+/// recomputed for a checked load).
+type LoadSizeTotals = (u64, u64, Option<(String, u64)>, Option<(String, u64)>);
+
+fn load_size_totals(mod_path: &Path) -> LoadSizeTotals {
+    let inventory = crate::inventory::collect_mod_inventory(mod_path);
+    (
+        inventory.pak_bytes,
+        inventory.loose_bytes,
+        inventory.largest_pak,
+        inventory.largest_loose,
+    )
 }
 
 /// The >100 MiB single-pak warning, when the largest pak
@@ -926,6 +1236,20 @@ pub fn large_pak_warning(largest_pak: &Option<(String, u64)>) -> Option<String> 
     })
 }
 
+/// The >100 MiB single-loose-file warning, same policy
+/// as [`large_pak_warning`]: a full load holds the file.
+#[must_use]
+pub fn large_loose_warning(largest_loose: &Option<(String, u64)>) -> Option<String> {
+    let (name, size) = largest_loose.as_ref()?;
+    (*size > LARGE_PAK_BYTES).then(|| {
+        format!(
+            "loose file {name} is {} (over {}); loading it into memory",
+            format_bytes(*size),
+            format_bytes(LARGE_PAK_BYTES)
+        )
+    })
+}
+
 /// Full load with the size guard: an over-1 GiB mod
 /// returns [`TooLargeMod`] unless `large` is
 /// [`LargeModLoad::Allow`] (the user's confirmation).
@@ -934,12 +1258,14 @@ pub fn load_mod_checked(
     loading: IconLoading,
     large: LargeModLoad,
 ) -> std::result::Result<ModData, TooLargeMod> {
-    let (pak_bytes, largest_pak) = pak_size_totals(mod_path);
-    if pak_bytes > HUGE_MOD_BYTES && large == LargeModLoad::Refuse {
+    let (pak_bytes, loose_bytes, largest_pak, largest_loose) = load_size_totals(mod_path);
+    if pak_bytes + loose_bytes > HUGE_MOD_BYTES && large == LargeModLoad::Refuse {
         return Err(TooLargeMod {
             id: load_mod_manifest(mod_path).id,
             pak_bytes,
+            loose_bytes,
             largest_pak,
+            largest_loose,
         });
     }
     let mut mod_data = load_mod_with_icon_loading(mod_path, loading);
@@ -956,7 +1282,8 @@ pub fn load_mod(mod_path: &Path) -> ModData {
 pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModData {
     let mut mod_data = load_mod_manifest(mod_path);
     load_config_with_warnings(&mut mod_data, mod_path);
-    mod_data.localizations = load_game_localizations(&mod_path.to_string_lossy());
+    (mod_data.localizations, mod_data.localization_trivia) =
+        load_localizations_with_trivia(&mod_path.to_string_lossy());
     // Case-variant Data folders (a stupid mod shipping
     // `data/x.pak` beside loose files in `Data/`) all load:
     // on case-sensitive filesystems picking one spelling
@@ -979,8 +1306,10 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
     let mut skipped = 0usize;
     let mut templates = 0usize;
     for dir in &data_dirs {
-        let (mut dir_items, dir_skipped, dir_templates) = load_items_counted(dir);
+        let (mut dir_items, dir_skipped, dir_templates, dir_trivia) =
+            load_items_counted_with_trivia(dir);
         items.append(&mut dir_items);
+        mod_data.table_trivia.extend(dir_trivia);
         skipped += dir_skipped;
         templates += dir_templates;
     }
@@ -1000,6 +1329,16 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
     let (carried, carried_skipped, carried_warnings) =
         collect_carried_from_paks(&mod_paks(mod_path), mod_data.icons());
     mod_data.carried = carried;
+    // Hold loose files too, in their own field: deleting
+    // the folder after a full load loses neither pak
+    // entries nor loose Data/Localization/root files.
+    let (held_loose, held_warnings) = collect_held_loose(mod_path);
+    mod_data.held_loose = held_loose;
+    for warning in held_warnings {
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
+    }
     // One incomplete-load count: the same unreadable pak
     // is seen by both the item load and the carried load,
     // so take the larger, never the sum.
@@ -1018,10 +1357,16 @@ pub fn load_mod_with_icon_loading(mod_path: &Path, loading: IconLoading) -> ModD
         }
     }
     fill_inventory(&mut mod_data, mod_path);
-    if let Some(warning) = large_pak_warning(&mod_data.largest_pak)
-        && !mod_data.load_warnings.contains(&warning)
+    for warning in [
+        large_pak_warning(&mod_data.largest_pak),
+        large_loose_warning(&mod_data.largest_loose),
+    ]
+    .into_iter()
+    .flatten()
     {
-        mod_data.load_warnings.push(warning);
+        if !mod_data.load_warnings.contains(&warning) {
+            mod_data.load_warnings.push(warning);
+        }
     }
     mod_data.load_level = ModLoadLevel::Full;
     mod_data
@@ -1074,16 +1419,20 @@ impl ModData {
         }
         // Size guard from recorded totals; a manifest-only
         // mod has none yet, so measure before deciding.
-        if self.pak_bytes == 0 {
-            let (pak_bytes, largest_pak) = pak_size_totals(&source);
+        if self.load_bytes() == 0 {
+            let (pak_bytes, loose_bytes, largest_pak, largest_loose) = load_size_totals(&source);
             self.pak_bytes = pak_bytes;
+            self.loose_bytes = loose_bytes;
             self.largest_pak = largest_pak;
+            self.largest_loose = largest_loose;
         }
-        if self.pak_bytes > HUGE_MOD_BYTES && !self.allow_large_load {
+        if self.load_bytes() > HUGE_MOD_BYTES && !self.allow_large_load {
             let error = TooLargeMod {
                 id: self.id.clone(),
                 pak_bytes: self.pak_bytes,
+                loose_bytes: self.loose_bytes,
                 largest_pak: self.largest_pak.clone(),
+                largest_loose: self.largest_loose.clone(),
             };
             let warning = error.to_string();
             if !self.load_warnings.contains(&warning) {
@@ -1112,6 +1461,7 @@ impl ModData {
         // clobbered by the disk tree the full load parsed.
         if self.manifest_tree.is_some() {
             full.manifest_tree.clone_from(&self.manifest_tree);
+            full.manifest_trivia.clone_from(&self.manifest_trivia);
         }
         if !self.config.is_empty() {
             full.config.clone_from(&self.config);

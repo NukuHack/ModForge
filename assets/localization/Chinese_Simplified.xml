@@ -1470,4 +1470,814 @@
 		<Cell/>
 		<Cell>文本</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>通道：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>Mip:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>缩放：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>适应</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>替换…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>替换到模组…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>替换纹理？</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>配置：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>自动（按后缀）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>输出：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>与现有相同</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>分割集</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>合并</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>比较</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>并排</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>闪烁</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>滑块</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>显示另一张</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>批量导出已筛选…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>批量导出</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>预制体编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>角色定义 (.cdf) 编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>展开一行可编辑其字段；点击引用可跳转。其余内容（包括未知元素/属性）在下方 Raw file 部分的 Form 树或 Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>下方已打开 Text 模式 — 请在那里完成；类型化字段暂停，以免两者冲突。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…还有 {0} 行 — 下方 Raw file 树显示全部。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform 影片 (.gfx) — 仅头部，未解码</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 视频 (.bk2) — 仅头部，未解码</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>头部问题</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt 顺序</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>将勾选的模组按游戏 mod_order.txt 顺序重排（未列出的勾选模组按字母顺序附加；不会勾选或取消勾选）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>此配置中启用了 {0} 个模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>将这些选入合并</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>转换 {0} 张表（已备份原文件）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>仍转换删除原版行的表（被删行会恢复；删全部的表始终保持整表）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>将整表覆盖转换为补丁表：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>应用 {0} 项修复（已备份原文件）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>可修复的条目：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>导出 GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>在 Blender 中打开</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>使用外部 Cryengine Converter 将此模型转换为 GLB（设置：转换器路径；从不捆绑）。材质和纹理取自此来源；缺失的会列出名称。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>导出 GLB（外部 Cryengine Converter），并用一次性导入脚本在 Blender 中打开。不会安装任何插件。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>将此 .cdf 角色的 CA_SKIN 部件转换为 GLB，放入以输出文件名命名的文件夹，并暂存骨骼及生成 Blender 导入脚本（分离代理、合并重复骨架）。使用外部 Cryengine Converter，绝不捆绑；缺失的部件/材质/纹理会被指出。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>导出此 .cdf 角色的部件，并用生成的导入脚本在 Blender 中打开（分离代理、合并重复骨架）。不安装任何插件。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter 路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender 路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>留空 = 自动查找（tools 文件夹，然后 PATH）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>正在将模型导出为 GLB…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>原生 (ASI) 模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>仅识别：ModForge 从不构建、注入或运行原生代码。原生模组会挂钩游戏内部，游戏更新后容易失效，崩溃时先怀疑它们。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>在 Bin/、游戏根目录或 Mods/*/KCSE/Plugins/ 中未找到。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>禁用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>启用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>编辑 INI</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>重命名即禁用机制：加载器只拾取真正的 .asi/.dll 扩展名。文件内容不变，重命名后的文件就是它自己的备份。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>注释和顺序会保留；保存前原文件备份为 &lt;名称&gt;.ini.modforge.bak。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>声音包脚手架</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>在 SoundFramework/ 中创建起始 INI 包（从不覆盖现有包）；检查模组文件夹会验证它。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak 分割上限</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = 关闭。较大的 Data pak 将导出为 name-part0.pak、name-part1.pak 等；本地化 pak 不分割。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>复制 modding_eula.txt 到新模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>首次保存新模组时，从游戏/工具安装中原样复制（找不到则警告；从不编造文本）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>已从 mod_order.txt 中移除（不在此配置中，现已禁用）：{0}。原文件保留为 mod_order.txt.bak。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>复制路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak 供给（仅开发）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>仅开发：检测 KCD2Tools HotPak，并将其 Paks= 监视配置指向导出的 pak，以便在运行的游戏中热重载。上游仍在开发中——请勿在正常游玩中使用。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak（仅开发）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>开发工具，上游仍在开发中——请勿在正常游玩中使用。ModForge 只将 Paks= 指向你导出的 pak；挂载/重载仍由 HotPak 负责。保存 INI 即可在运行的游戏中生效。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>检测 HotPak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>打开 HotPak 页面</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>尚未检查——检测会扫描游戏文件夹（根目录、Bin/、plugins/、scripts/）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>在游戏文件夹中未找到 HotPak。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>导出的 pak：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>已复制 pak 路径</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>将 Paks= 指向此 pak</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>重写 {0} 中的 Paks=？
+
+当前值：{1}
+新值（整体替换）：{2}
+
+之前的 INI 将备份为 .modforge.bak。保存 INI 即可在运行的游戏中生效（开发工具——不用于正常游玩）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks= 现在指向 {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>之前的 Paks= 值：{0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>键盘快捷键</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — 此列表
+Tab / Shift+Tab — 移动键盘焦点（强调色环）
+Enter / Space — 激活聚焦的控件
+Ctrl/Cmd+F — 聚焦页面搜索
+Ctrl/Cmd+S — 保存当前页面
+Esc — 关闭对话框，否则返回
+Alt+Left / Alt+Right — 后退/前进（鼠标侧键亦可）
+Up / Down — 在浏览器和配置列表中移动；Enter 打开
+配置：Right 添加，Left 移除，Shift+Up/Down 重新排序
+音频：Space 播放/暂停（无焦点时）
+Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_builder</Cell>
+		<Cell/>
+		<Cell>配方生成器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_note</Cell>
+		<Cell/>
+		<Cell>生成草图、配方、技能与本地化行的完整组合</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_target_mod</Cell>
+		<Cell/>
+		<Cell>目标模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_no_mod</Cell>
+		<Cell/>
+		<Cell>（未选择模组）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template</Cell>
+		<Cell/>
+		<Cell>原版模板</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_none</Cell>
+		<Cell/>
+		<Cell>（无 — 最小结构）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_clone_template</Cell>
+		<Cell/>
+		<Cell>克隆模板字段</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_game_not_loaded</Cell>
+		<Cell/>
+		<Cell>基础游戏物品未加载 — 无原版模板/选择器；已加载模组和手动 ID 仍可用</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_name</Cell>
+		<Cell/>
+		<Cell>名称</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_description</Cell>
+		<Cell/>
+		<Cell>描述</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id</Cell>
+		<Cell/>
+		<Cell>配方 ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id_hint</Cell>
+		<Cell/>
+		<Cell>留空 = r_&lt;名称&gt;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_category</Cell>
+		<Cell/>
+		<Cell>锻造页签</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_workpiece</Cell>
+		<Cell/>
+		<Cell>坯料</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_min_skill</Cell>
+		<Cell/>
+		<Cell>最低工艺</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_icon</Cell>
+		<Cell/>
+		<Cell>图标</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_localization_all</Cell>
+		<Cell/>
+		<Cell>英文复制到所有语言</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_ingredients</Cell>
+		<Cell/>
+		<Cell>材料</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_amount</Cell>
+		<Cell/>
+		<Cell>数量</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_ingredient</Cell>
+		<Cell/>
+		<Cell>添加材料</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_products</Cell>
+		<Cell/>
+		<Cell>产物</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_threshold</Cell>
+		<Cell/>
+		<Cell>最低品质</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_product</Cell>
+		<Cell/>
+		<Cell>添加产物</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker</Cell>
+		<Cell/>
+		<Cell>物品选择器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_search</Cell>
+		<Cell/>
+		<Cell>搜索已加载物品</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_note</Cell>
+		<Cell/>
+		<Cell>仅已加载物品，每行显示来源；+ 添加到此部分</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_plan</Cell>
+		<Cell/>
+		<Cell>验证与计划预览</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_build</Cell>
+		<Cell/>
+		<Cell>生成到模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_built</Cell>
+		<Cell/>
+		<Cell>配方 {0} 已生成到 {1} — 导出以写入</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>用回退链填充缺失的本地化</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>可选功能，默认关闭。合并后，已包含语言中缺失的键会从回退链中第一个拥有该键的语言复制（链以英语结尾）；真实译文永不被覆盖，填充的键会列在计划和 merge-provenance.txt 中。游戏本身是否会对缺失键回退尚未证实——填充文本作为普通文本包含，而非译文。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>回退链：</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>松散覆盖最后加载（zzz_ pak）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>可选功能，默认关闭。松散的 Data 文件会打包到 Data/zzz_&lt;modid&gt;_loose.pak 而不是 data.pak，从而按字典 pak 顺序在本 mod 的其他 Data pak 之后生效。zzz_ pak 获胜是从文件名顺序推断的，尚未在游戏中证实（mod 内部、相对于其他 mod/mod_order.txt 以及补丁表）。单个 Data pak（pak 合并 / Workshop）会拒绝此组合；pak 拆分会在每个部分保留 zzz_ 前缀。关闭时现有命名不变。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>行为树编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>关卡对象编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>数据库表编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin 伴随文件编辑器</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald 任务/对话图</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>只读图：拖动平移，Ctrl+滚轮或 +/- 缩放，点击节点查看详情。边仅在引用属性命名同一条目中的另一个节点时出现——未知形状只显示条目节点，绝不虚构边。结构编辑在下方 Raw Form 树 | Text 中。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>搜索节点…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>rc.exe 路径（KCD2 Modding Tools）</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>安装 Blender 插件…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>编译模型（rc.exe）…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_thumbnail_hover</Cell>
+		<Cell/>
+		<Cell>Thumbnail from the smallest mip (main part only); select for the full preview.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form</Cell>
+		<Cell/>
+		<Cell>Schema form (XSD)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_load</Cell>
+		<Cell/>
+		<Cell>Load schema form…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_hint</Cell>
+		<Cell/>
+		<Cell>Discover this document's XSD (declared schema location, else file-stem match) in the loaded index / game folder and edit declared fields with live enum/range validation. Unknown attributes are preserved.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel_export_hover</Cell>
+		<Cell/>
+		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>立即加载</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>排队中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>加载中…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>排在正在运行的加载之后 — 点击取消</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} 无法开始加载；队列其余部分继续</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh 分块文件 — 仅分块表，未解码</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek 动画 — 已识别，未解码</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>分块表问题</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>打开条目原始编辑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>打开物品原始编辑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>单行原始编辑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>将所在文件克隆到模组</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>包装上下文按原样保留并在两种模式中显示；如需编辑请使用整文件 Raw 部分。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>正在加载所在文件…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>文件中此标识的第 {0} 行，共 {1} 行</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>位于 pak 内：pak 本身不会被重写——使用另存为或克隆到模组可写出编辑后的所在文件。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>保存到所在文件</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>所在文件另存为…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>单行原始编辑不可用：未配置游戏目录（设置）。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>原版</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>模板和选择器使用原版 + 已加载的模组；打开此页不会加载任何内容</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>加载来源</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>所选模板的来源未加载 — 在下方加载它或选择其他模板</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>编辑生成的行 XML；本地化行仍来自表单（编辑 UIName/UIDesc 会重命名其键）。无效 XML 会阻止构建和切换回去。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML 文本编辑已生效，生成的行以它为准。</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>放弃 XML 编辑</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>预览图标</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>显示列表缩略图和物品图标（纹理行、物品列表）。关闭时跳过解码并显示占位符；详情大预览仍可用。默认开启。</Cell>
+	</Row>
 </Table>

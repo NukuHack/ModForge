@@ -112,9 +112,16 @@ pub fn plan_ptf_fix(mod_dir: &Path) -> Result<Vec<PtfFixAction>> {
 /// and the GUI fix offer.
 #[must_use]
 pub fn backup_dir_for(config_dir: &Path, folder: &Path) -> PathBuf {
+    backup_dir_for_kind(config_dir, folder, "ptf-fix")
+}
+
+/// [`backup_dir_for`] for another operation kind
+/// (`ptf-convert`): same uniqueness rule, own subtree.
+#[must_use]
+pub fn backup_dir_for_kind(config_dir: &Path, folder: &Path, kind: &str) -> PathBuf {
     let base = config_dir
         .join("Backups")
-        .join("ptf-fix")
+        .join(kind)
         .join(folder.file_name().unwrap_or_default());
     let mut backup_dir = base.clone();
     let mut n = 2;

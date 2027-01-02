@@ -1,8 +1,9 @@
 //! Modal dialogs and confirm-action dispatch.
 
 use super::{
-    open_in_browser, App, BundleIds, CloseState, ConfirmAction, GameRunningGate, JobMsg, Modal,
-    PendingDiscard, MUTED, SURFACE,
+    open_in_browser, App, BrowserKind, BundleIds, CloseState, ConfirmAction, GameRunningGate,
+    JobMsg, ModCheckAction, Modal, NativeAction, PageSource, PendingDiscard, QueuedLoad, MUTED,
+    SURFACE,
 };
 
 impl App {
@@ -116,35 +117,72 @@ impl App {
                             close = true;
                         }
                     }
-                    Modal::ModCheck { title, body, fix } => {
+                    Modal::ModCheck {
+                        title,
+                        body,
+                        offer,
+                        action,
+                    } => {
                         ui.heading(title.as_str());
                         ui.add_space(8.0);
+                        // Headings/labels resolved before the
+                        // scroll closure borrows the offer.
+                        let fix_heading = self.t("ui_ptf_fixable_entries");
+                        let convert_heading = self.t("ui_ptf_convert_heading");
+                        let drop_label = self.t("ui_ptf_convert_drop_removals");
                         Self::modal_scroll(ui, "modal_mod_check", 300.0, |ui| {
                             ui.label(body.as_str());
-                            if let Some((_, entries)) = fix {
-                                ui.add_space(8.0);
-                                ui.label(egui::RichText::new("Fixable entries:").strong());
-                                for entry in entries {
-                                    ui.label(format!("• {entry}"));
+                            if let Some(offer) = offer {
+                                if !offer.fix_entries.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(&fix_heading).strong());
+                                    for entry in &offer.fix_entries {
+                                        ui.label(format!("• {entry}"));
+                                    }
+                                }
+                                if let Some(convert) = &mut offer.convert {
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(&convert_heading).strong());
+                                    for line in &convert.lines {
+                                        ui.label(line.as_str());
+                                    }
+                                    ui.checkbox(&mut convert.drop_removals, &drop_label);
                                 }
                             }
                         });
                         ui.add_space(14.0);
-                        match fix {
-                            Some((_, entries)) => {
-                                let label = format!(
-                                    "Fix {} entr{} (originals backed up)",
-                                    entries.len(),
-                                    if entries.len() == 1 { "y" } else { "ies" }
-                                );
-                                close = self.modal_action(ui, &label, || confirmed = true);
-                            }
-                            None => {
-                                if ui.button("OK").clicked() {
-                                    close = true;
+                        // One row, buttons only for offers that
+                        // exist; the row shape is fixed for the
+                        // life of the modal (no layout shift).
+                        ui.horizontal(|ui| {
+                            if let Some(offer) = offer {
+                                if !offer.fix_entries.is_empty() {
+                                    let label = self.tf(
+                                        "ui_ptf_fix_button",
+                                        &[&offer.fix_entries.len().to_string()],
+                                    );
+                                    if ui.button(label).clicked() {
+                                        *action = ModCheckAction::Fix;
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                }
+                                if let Some(convert) = &offer.convert {
+                                    let label = self.tf(
+                                        "ui_ptf_convert_button",
+                                        &[&convert.actionable.to_string()],
+                                    );
+                                    if ui.button(label).clicked() {
+                                        *action = ModCheckAction::Convert;
+                                        confirmed = true;
+                                        close = true;
+                                    }
                                 }
                             }
-                        }
+                            if ui.button(self.t("ui_close")).clicked() {
+                                close = true;
+                            }
+                        });
                     }
                     Modal::AddToMod { selected, .. } => {
                         ui.heading(self.t("ui_add_to_mod_title"));
@@ -253,6 +291,85 @@ impl App {
                         let ok = self.t("ui_mod_export_as");
                         close = self.modal_action(ui, &ok, || confirmed = true);
                     }
+                    Modal::NativeMods { report, action } => {
+                        ui.heading(self.t("ui_native_mods_title"));
+                        ui.add_space(8.0);
+                        ui.label(self.t("ui_native_mods_note"));
+                        ui.add_space(8.0);
+                        let disable_label = self.t("ui_native_disable");
+                        let enable_label = self.t("ui_native_enable");
+                        let ini_label = self.t("ui_native_edit_ini");
+                        Self::modal_scroll(ui, "modal_native_mods", 320.0, |ui| {
+                            if report.entries.is_empty() {
+                                ui.label(self.t("ui_native_none"));
+                            }
+                            for entry in &report.entries {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!(
+                                        "{} [{}] {}",
+                                        if entry.kind.loads() { "loads" } else { "inert" },
+                                        entry.kind.name(),
+                                        entry.rel
+                                    ));
+                                    use modforge_core::native_mod::NativeKind as K;
+                                    let toggle = match entry.kind {
+                                        K::Asi | K::KcsePlugin => {
+                                            ui.button(&disable_label).clicked().then_some(false)
+                                        }
+                                        K::Disabled => {
+                                            ui.button(&enable_label).clicked().then_some(true)
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(enable) = toggle {
+                                        *action = NativeAction::Toggle {
+                                            path: entry.path.clone(),
+                                            enable,
+                                        };
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                    let ini = entry.ini.clone().or_else(|| {
+                                        (entry.kind == K::IniConfig).then(|| entry.path.clone())
+                                    });
+                                    if let Some(ini) = ini
+                                        && ui.button(&ini_label).clicked()
+                                    {
+                                        *action = NativeAction::EditIni(ini);
+                                        confirmed = true;
+                                        close = true;
+                                    }
+                                });
+                            }
+                            for note in &report.notes {
+                                ui.add_space(4.0);
+                                ui.label(note.as_str());
+                            }
+                            for warning in &report.warnings {
+                                ui.add_space(4.0);
+                                ui.label(format!("\u{26a0} {warning}"));
+                            }
+                        });
+                        ui.add_space(14.0);
+                        if ui.button(self.t("ui_close")).clicked() {
+                            close = true;
+                        }
+                    }
+                    Modal::NativeIni { path, text } => {
+                        ui.heading(format!("INI — {}", path.display()));
+                        ui.add_space(8.0);
+                        ui.label(self.t("ui_native_ini_note"));
+                        ui.add_space(8.0);
+                        Self::modal_scroll(ui, "modal_native_ini", 320.0, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(text)
+                                    .desired_width(f32::INFINITY)
+                                    .code_editor(),
+                            );
+                        });
+                        let save_label = self.t("ui_settings_save");
+                        close = self.modal_action(ui, &save_label, || confirmed = true);
+                    }
                     Modal::LargeModLoad { body, .. } => {
                         ui.heading("Large mod");
                         ui.add_space(8.0);
@@ -324,12 +441,60 @@ impl App {
                 );
             }
             Modal::Message { .. } => {}
+            Modal::NativeMods { action, .. } => match action {
+                NativeAction::None => {}
+                NativeAction::Toggle { path, enable } => {
+                    match modforge_core::native_mod::plan_toggle(&path, enable) {
+                        Ok((from, to)) => {
+                            let title = self.t(if enable {
+                                "ui_native_enable"
+                            } else {
+                                "ui_native_disable"
+                            });
+                            let body = format!(
+                                "{} -> {}\n\n{}",
+                                from.display(),
+                                to.display(),
+                                self.t("ui_native_toggle_note")
+                            );
+                            self.confirm(title, body, ConfirmAction::NativeToggle { path, enable });
+                        }
+                        Err(e) => self.error(e.to_string()),
+                    }
+                }
+                NativeAction::EditIni(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.modal = Some(Modal::NativeIni { path, text });
+                    }
+                    Err(e) => self.error(format!("{}: {e}", path.display())),
+                },
+            },
+            Modal::NativeIni { path, text } => {
+                match modforge_core::native_mod::save_ini_text(&path, &text) {
+                    Ok(backup) => {
+                        self.success(format!("{} (backup {})", path.display(), backup.display()));
+                    }
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
             Modal::LargeModLoad { mods, action, .. } => {
                 self.confirm_large_load(&mods, action);
             }
-            Modal::ModCheck { fix, .. } => {
-                if let Some((folder, _)) = fix {
-                    self.apply_ptf_fix_offer(folder);
+            Modal::ModCheck { offer, action, .. } => {
+                if let Some(offer) = offer {
+                    match action {
+                        ModCheckAction::Fix => self.apply_ptf_fix_offer(offer.folder),
+                        ModCheckAction::Convert => {
+                            if let Some(convert) = offer.convert {
+                                self.apply_ptf_convert_offer(
+                                    offer.folder,
+                                    convert.game_dir,
+                                    convert.drop_removals,
+                                );
+                            }
+                        }
+                        ModCheckAction::None => {}
+                    }
                 }
             }
         }
@@ -423,6 +588,12 @@ impl App {
                     Some(PendingDiscard::OpenLangEditorStandalone(key, value)) => {
                         self.open_lang_editor_standalone(key, value);
                     }
+                    Some(PendingDiscard::OpenSingleRawItem(item, source, occurrence)) => {
+                        self.open_single_raw_item(item, source, occurrence);
+                    }
+                    Some(PendingDiscard::OpenSingleRawLang(key, value, language, source)) => {
+                        self.open_single_raw_lang(key, value, language, source);
+                    }
                     Some(PendingDiscard::OpenScript(index, expected)) => {
                         // Verify the clicked script is still at
                         // that index (a load may have landed
@@ -440,7 +611,17 @@ impl App {
                         }
                     }
                     Some(PendingDiscard::ReloadScripts) => {
-                        self.scripts_reload();
+                        let source = self.browser.kinds[BrowserKind::Scripts]
+                            .list
+                            .pointed
+                            .clone();
+                        self.enqueue_load(QueuedLoad::Kind {
+                            kind: BrowserKind::Scripts,
+                            source,
+                            entities: false,
+                            after: None,
+                            discard_confirmed: true,
+                        });
                     }
                     Some(PendingDiscard::OpenModEdit(index)) => {
                         self.open_mod_edit(index);
@@ -451,14 +632,20 @@ impl App {
                     Some(PendingDiscard::NewMod) => {
                         self.new_mod();
                     }
-                    Some(PendingDiscard::LoadMaterials(path, label)) => {
-                        self.load_materials_from(path, label);
+                    Some(PendingDiscard::LoadMaterials(path, _label)) => {
+                        self.enqueue_load(QueuedLoad::kind(
+                            BrowserKind::Materials,
+                            PageSource::Custom(path),
+                        ));
                     }
-                    Some(PendingDiscard::LoadFiles(path, label, target, kind)) => {
-                        self.load_files_from(target, kind, path, label);
+                    Some(PendingDiscard::LoadFiles(path, _label, _target, kind)) => {
+                        self.enqueue_load(QueuedLoad::kind(kind, PageSource::Custom(path)));
                     }
-                    Some(PendingDiscard::LoadAdb(path, label)) => {
-                        self.load_adb_from(path, label);
+                    Some(PendingDiscard::LoadAdb(path, _label)) => {
+                        self.enqueue_load(QueuedLoad::kind(
+                            BrowserKind::Adb,
+                            PageSource::Custom(path),
+                        ));
                     }
                     Some(PendingDiscard::OpenFile(index, target, kind, source, inner)) => {
                         if self
@@ -479,6 +666,35 @@ impl App {
                 self.discard_confirmed = false;
             }
             ConfirmAction::OverwriteFile => self.run_pending_write(),
+            ConfirmAction::OverwriteGlb => self.run_pending_model_export(),
+            ConfirmAction::ReplaceTexture { reload_after } => {
+                if let Some(plan) = self.pending_texture_replace.take() {
+                    self.spawn_job("ui_loading", move |tx| {
+                        let result = modforge_core::tex::replace::apply_replace(&plan)
+                            .map(|outcome| {
+                                let mut msg = format!(
+                                    "Replaced {} ({} file(s) written",
+                                    plan.dest_base.display(),
+                                    outcome.written.len()
+                                );
+                                if !outcome.removed.is_empty() {
+                                    use std::fmt::Write as _;
+                                    let _ =
+                                        write!(msg, ", {} stale removed", outcome.removed.len());
+                                }
+                                msg.push(')');
+                                if let Some(dir) = &outcome.backup_dir {
+                                    use std::fmt::Write as _;
+                                    let _ =
+                                        write!(msg, "; originals backed up in {}", dir.display());
+                                }
+                                msg
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(JobMsg::TextureReplaced(result, reload_after));
+                    });
+                }
+            }
             ConfirmAction::ExportAnyway { index, incomplete } => {
                 self.start_export(index, GameRunningGate::Confirmed, incomplete);
             }
@@ -491,6 +707,37 @@ impl App {
             }
             ConfirmAction::InstallAnyway(files) => {
                 self.install_archives(files, GameRunningGate::Confirmed);
+            }
+            ConfirmAction::NativeToggle { path, enable } => {
+                match modforge_core::native_mod::apply_toggle(&path, enable) {
+                    Ok(to) => self.success(format!(
+                        "{} {}",
+                        if enable { "Enabled" } else { "Disabled" },
+                        to.display()
+                    )),
+                    Err(e) => self.error(e.to_string()),
+                }
+            }
+            ConfirmAction::HotPakPoint { ini, pak } => {
+                match modforge_core::hotpak::point_paks(&ini, &pak) {
+                    Ok((previous, backup)) => {
+                        self.success_key("ui_hotpak_pointed", &[&pak.display().to_string()]);
+                        if let Some(previous) = previous.filter(|v| !v.is_empty()) {
+                            self.info_key("ui_hotpak_previous", &[&previous]);
+                        }
+                        if let Some(backup) = backup {
+                            self.info(format!("Backup: {}", backup.display()));
+                        }
+                        // Refresh the cached detection so the
+                        // Settings section shows the new value.
+                        if !self.settings.game_dir.is_empty() {
+                            self.hotpak_found = Some(modforge_core::hotpak::detect_hotpak(
+                                std::path::Path::new(&self.settings.game_dir),
+                            ));
+                        }
+                    }
+                    Err(e) => self.error(e.to_string()),
+                }
             }
             ConfirmAction::QuitAnyway => {
                 // ctx not available here; the Closing state is acted on

@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use crate::jobs::{run_job_catching, JobFailure};
 pub use crate::jobs::{JobMsg, JobRecovery, ScriptsPayload};
-use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource};
+use crate::pages::{AdbEntryState, LoadToken, MaterialEntryState, PageSource, ScriptsAfterLoad};
 
 mod modal;
 mod nav;
@@ -39,6 +39,59 @@ pub use shell::{
 mod state;
 
 pub use state::*;
+
+/// One load the user clicked, anywhere loads are offered
+/// (Settings, Browser kind Load prompts, goto Load,
+/// relation Load buttons, Load all kinds, Refresh all).
+/// Loads are single-flight (`App::busy`), so clicks queue
+/// FIFO in `App::load_queue` instead of being refused
+/// while one runs. Identity is kind + source (mod id /
+/// language), so the same kind from two sources queues
+/// twice and the same click twice dedupes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuedLoad {
+    GameData,
+    Mods,
+    Kind {
+        kind: BrowserKind,
+        source: PageSource,
+        /// Scripts only: collect entities in the same job.
+        entities: bool,
+        /// Scripts only: reselect/open after landing.
+        after: Option<ScriptsAfterLoad>,
+        /// Scripts only: user already confirmed discarding
+        /// dirty edits (the confirm modal), so the dirty
+        /// guard does not ask again at start.
+        discard_confirmed: bool,
+    },
+    Language(Language),
+    /// Full-load one metadata-only mod, by id (indices
+    /// move under a queued rescan; ids do not).
+    ModContent {
+        id: String,
+        then: Option<PendingModAction>,
+    },
+    /// Entities for the scripts source (scripts loaded).
+    Entities(PageSource),
+    /// Settings Refresh all (game data + mods, one job).
+    ReloadAll,
+    /// Browser Load all kinds (one combined job).
+    AllKinds,
+    /// Settings-save startup kinds (one combined job).
+    StartupKinds,
+}
+
+impl QueuedLoad {
+    pub const fn kind(kind: BrowserKind, source: PageSource) -> Self {
+        Self::Kind {
+            kind,
+            source,
+            entities: false,
+            after: None,
+            discard_confirmed: false,
+        }
+    }
+}
 
 pub struct App {
     pub forge: Option<Forge>,
@@ -71,6 +124,17 @@ pub struct App {
     /// modal, so two parked writes can never both be
     /// awaiting an answer).
     pub pending_write: Option<crate::pages::PendingFileWrite>,
+    /// Model GLB export parked behind the overwrite confirm.
+    pub pending_model_export: Option<crate::pages::PendingModelExport>,
+    /// Encoded texture-replace plan parked behind its
+    /// confirm modal (dropped on cancel, bytes and all).
+    pub pending_texture_replace: Option<Box<modforge_core::tex::replace::ReplacePlan>>,
+    /// Reload the Textures index once the replace job's
+    /// JobDone clears busy (spawning from its result
+    /// handler would be refused as busy).
+    pub pending_texture_reload: bool,
+    /// (done, total) of the running texture worker job.
+    pub texture_job_progress: Option<(usize, usize)>,
     /// True only while a confirmed discard action runs:
     /// guards let it through without pre-clearing dirty
     /// flags, so a failed/refused action leaves the dirty
@@ -87,6 +151,11 @@ pub struct App {
     /// settings save rescanning mods and reloading for icons):
     /// runs when busy clears instead of being dropped.
     pub pending_reload_all: bool,
+    /// FIFO queue of user-clicked loads (Settings Load
+    /// now/Reload, Refresh all, Load all kinds): clicks
+    /// enqueue instead of being busy-refused, one load
+    /// runs at a time in click order.
+    pub load_queue: LoadQueue<QueuedLoad>,
     /// Mod ids whose pools are full-loading on a worker
     /// (metadata scan -> full). Browser pool kinds show
     /// Loading for these; cleared when the load lands
@@ -183,6 +252,13 @@ pub struct App {
     pub item_editor: Option<crate::editors::ItemEditor>,
     pub lang_editor: Option<crate::editors::LangEditor>,
     pub storm_editor: Option<crate::editors::StormEditor>,
+    /// Scoped single-row raw editor (one slot, like the
+    /// other modal editors; opening another row replaces
+    /// it behind the dirty-discard confirm).
+    pub single_raw_editor: Option<crate::editors::SingleRawEditor>,
+    /// Generation counter keying single-raw worker loads:
+    /// a landing for a superseded open is dropped.
+    pub single_raw_generation: u64,
     // Localization list state lives in `browser.kinds`;
     // only its row caches stay here.
     /// Cached localization rows; rebuilding them scans every item and
@@ -217,34 +293,10 @@ pub struct App {
     pub textures: crate::pages::FilesState,
     pub adb: crate::pages::AdbState,
     pub skin: crate::pages::SkinState,
+    pub recipe: crate::pages::RecipeState,
     pub merge: crate::pages::MergeState,
     pub scripts: crate::pages::ScriptsState,
-    pub config_doc: Option<modforge_core::cfg::CfgDocument>,
-    pub config_path: Option<PathBuf>,
-    pub config_dirty: bool,
-    /// Config text-mode buffer; cfg text always parses
-    /// (unknown lines stay raw), so no error state.
-    pub config_text: Option<crate::pages::TextBuffer>,
-    /// Rendered cfg as loaded/last saved, for text-mode
-    /// derived dirty.
-    pub config_saved_text: Option<String>,
-    pub config_history: crate::editors::History<modforge_core::cfg::CfgDocument>,
-    pub config_search: String,
-    pub config_catalog_search: String,
-    /// None = all categories (was the magic string "All").
-    pub config_catalog_category: Option<&'static str>,
-    pub config_selected: Option<usize>,
-    pub config_selected_catalog: Option<String>,
-    pub config_issues_only: bool,
-    pub config_duplicates_only: bool,
-    pub config_add_comments: bool,
-    pub config_dump: Vec<modforge_core::cfg::DumpedCvar>,
-    pub config_dump_path: Option<PathBuf>,
-    pub config_merge_open: bool,
-    pub config_merge_decisions:
-        std::collections::HashMap<String, crate::pages::ConfigDuplicateDecision>,
-    pub config_merge_expanded: std::collections::HashSet<usize>,
-    pub config_cache: crate::pages::ConfigCache,
+    pub config: crate::pages::ConfigPageCtx,
     // archive / convert / kcd
     pub archive: crate::pages::ArchiveState,
     pub kcd: KcdPrefs,
@@ -277,6 +329,12 @@ pub struct App {
     /// overlap caching.
     pub conflict_report_gen: u64,
     pub conflict_text: String,
+    /// HotPak detection result, only after the explicit
+    /// Detect click in Settings (never scanned at startup);
+    /// `None` = not checked yet.
+    pub hotpak_found: Option<Vec<modforge_core::hotpak::HotPakInstall>>,
+    /// Exported pak path to point HotPak's `Paks=` at.
+    pub hotpak_pak: String,
 }
 
 macro_rules! toast_methods {
@@ -337,12 +395,17 @@ impl App {
             modal: None,
             pending_discard: None,
             pending_write: None,
+            pending_model_export: None,
+            pending_texture_replace: None,
+            pending_texture_reload: false,
+            texture_job_progress: None,
             discard_confirmed: false,
             tx,
             rx,
             busy: None,
             pending_rescan_mods: false,
             pending_reload_all: false,
+            load_queue: LoadQueue::default(),
             mod_content_loading: Default::default(),
             seen_warnings: Default::default(),
             large_load_confirmed: Default::default(),
@@ -379,6 +442,8 @@ impl App {
             item_editor: None,
             lang_editor: None,
             storm_editor: None,
+            single_raw_editor: None,
+            single_raw_generation: 0,
             lang_cache: None,
             lang_filtered: None,
             settings: Default::default(),
@@ -391,28 +456,10 @@ impl App {
             textures: crate::pages::FilesState::default(),
             adb: crate::pages::AdbState::default(),
             skin: crate::pages::SkinState::default(),
+            recipe: crate::pages::RecipeState::default(),
             merge: crate::pages::MergeState::default(),
             scripts: crate::pages::ScriptsState::default(),
-            config_doc: None,
-            config_path: None,
-            config_dirty: false,
-            config_text: None,
-            config_saved_text: None,
-            config_history: crate::editors::History::default(),
-            config_search: String::new(),
-            config_catalog_search: String::new(),
-            config_catalog_category: None,
-            config_selected: None,
-            config_selected_catalog: None,
-            config_issues_only: false,
-            config_duplicates_only: false,
-            config_add_comments: true,
-            config_dump: Vec::new(),
-            config_dump_path: None,
-            config_merge_open: false,
-            config_merge_decisions: Default::default(),
-            config_merge_expanded: Default::default(),
-            config_cache: Default::default(),
+            config: Default::default(),
             archive: Default::default(),
             kcd: KcdPrefs::default(),
             kcd_log: Vec::new(),
@@ -429,6 +476,8 @@ impl App {
             conflict_report: None,
             conflict_report_gen: 0,
             conflict_text: String::new(),
+            hotpak_found: None,
+            hotpak_pak: String::new(),
         }
     }
 
@@ -1185,7 +1234,8 @@ impl App {
             // filter (Textures DDS); afterwards the user's
             // own filter text is what stays.
             if kind == BrowserKind::Textures {
-                "dds,dds.*,tif,tiff".clone_into(&mut self.browser.kinds[kind].list.type_filter);
+                modforge_core::files::TEXTURES_TYPE_FILTER
+                    .clone_into(&mut self.browser.kinds[kind].list.type_filter);
             }
             if kind == BrowserKind::Storm {
                 self.set_item_type_filter(modforge_core::model::ItemEntry::by_class("Storm"));
@@ -1441,12 +1491,16 @@ impl App {
             DirtySource::StormEditor,
             self.storm_editor.as_ref().is_some_and(|e| e.dirty),
         );
+        out.set(
+            DirtySource::SingleRawEditor,
+            self.single_raw_editor.as_ref().is_some_and(|e| e.dirty),
+        );
         out.set(DirtySource::Scripts, self.scripts.dirty);
         out.set(DirtySource::Materials, self.materials.dirty);
         out.set(DirtySource::Files, self.files.dirty());
         out.set(DirtySource::Textures, self.textures.dirty());
         out.set(DirtySource::Adb, self.adb.dirty);
-        out.set(DirtySource::Config, self.config_dirty);
+        out.set(DirtySource::Config, self.config.dirty);
         out.set(DirtySource::ModForm, self.mod_form_dirty());
         out.set(DirtySource::Settings, self.settings_dirty());
         out.set(DirtySource::Loadouts, self.loadouts_dirty());
@@ -1557,6 +1611,19 @@ impl App {
                         ));
                     }
                 }
+                DirtySource::SingleRawEditor => {
+                    if let Some(editor) = &self.single_raw_editor {
+                        out.push((
+                            source,
+                            format!(
+                                "{}: {} ({})",
+                                page(Page::SingleRaw),
+                                editor.identity_label(),
+                                editor.containing_label()
+                            ),
+                        ));
+                    }
+                }
                 DirtySource::Scripts => {
                     let inner = self
                         .selected_index(BrowserKind::Scripts)
@@ -1620,7 +1687,8 @@ impl App {
                 }
                 DirtySource::Config => {
                     let path = self
-                        .config_path
+                        .config
+                        .path
                         .as_ref()
                         .map_or_else(|| "<unknown cfg>".to_owned(), |p| p.display().to_string());
                     out.push((source, format!("{}: '{path}'", page(Page::Config))));
@@ -1762,6 +1830,7 @@ impl App {
                 DirtySource::ItemEditor => self.item_editor = None,
                 DirtySource::LangEditor => self.lang_editor = None,
                 DirtySource::StormEditor => self.storm_editor = None,
+                DirtySource::SingleRawEditor => self.single_raw_editor = None,
                 _ => {}
             }
         }
@@ -1849,6 +1918,16 @@ impl App {
                 editor.storm().serialize()
             );
         }
+        if let Some(editor) = &self.single_raw_editor
+            && editor.dirty
+        {
+            let _ = writeln!(
+                out,
+                "== {} ==\n{}\n",
+                reason_for(DirtySource::SingleRawEditor),
+                editor.recovery_text()
+            );
+        }
         if self.scripts.dirty {
             let _ = writeln!(
                 out,
@@ -1857,8 +1936,8 @@ impl App {
                 self.scripts.text
             );
         }
-        if self.config_dirty
-            && let Some(doc) = &self.config_doc
+        if self.config.dirty
+            && let Some(doc) = &self.config.doc
         {
             let _ = writeln!(out, "== {} ==\n{doc}\n", reason_for(DirtySource::Config));
         }
@@ -2016,6 +2095,8 @@ impl App {
             state.list.pending_source = None;
         }
         self.pending_write = None;
+        self.pending_model_export = None;
+        self.pending_texture_replace = None;
     }
 
     /// Drop every cached preview/detail derived from data
@@ -2183,6 +2264,9 @@ impl App {
         if let Some(e) = &mut self.storm_editor {
             e.target_mod = remap(e.target_mod);
         }
+        if let Some(e) = &mut self.single_raw_editor {
+            e.remap_source(&remap);
+        }
         // Every modal carrying a mod index remaps; a vanished
         // target closes the modal (plain usize, no None state)
         // instead of acting on whichever mod took its place.
@@ -2215,7 +2299,11 @@ impl App {
                 Some(n) => *i = n,
                 None => self.pending_discard = None,
             },
-            Some(PendingDiscard::OpenItemEditor(_, source)) => {
+            Some(
+                PendingDiscard::OpenItemEditor(_, source)
+                | PendingDiscard::OpenSingleRawItem(_, source, _)
+                | PendingDiscard::OpenSingleRawLang(_, _, _, source),
+            ) => {
                 *source = remap(*source);
             }
             _ => {}
@@ -2300,11 +2388,200 @@ impl App {
         })
     }
 
+    /// Queue a user-clicked load — anywhere loads are
+    /// offered. While another job runs the click queues
+    /// FIFO instead of being busy-refused; clicking a
+    /// queued load again cancels it, clicking the running
+    /// one dedupes. Starts immediately when idle. No load
+    /// is ever started that the user did not click.
+    pub fn enqueue_load(&mut self, load: QueuedLoad) {
+        // Dirty scripts ask before queueing, exactly as the
+        // direct click did; the confirm runs the reload
+        // itself, outside the queue.
+        if matches!(
+            load,
+            QueuedLoad::Kind {
+                kind: BrowserKind::Scripts,
+                discard_confirmed: false,
+                ..
+            }
+        ) && self.scripts.dirty
+            && self.load_queue.state(&load) == LoadQueueState::Idle
+        {
+            self.confirm_discard(PendingDiscard::ReloadScripts);
+            return;
+        }
+        self.load_queue.enqueue(load);
+        self.pump_load_queue();
+    }
+
+    /// Queue a scripts reload (after-save/create flows),
+    /// carrying its reselect/open continuation.
+    pub fn enqueue_scripts_reload(&mut self, after: Option<ScriptsAfterLoad>, entities: bool) {
+        let source = self.browser.kinds[BrowserKind::Scripts]
+            .list
+            .pointed
+            .clone();
+        self.enqueue_load(QueuedLoad::Kind {
+            kind: BrowserKind::Scripts,
+            source,
+            entities,
+            after,
+            discard_confirmed: false,
+        });
+    }
+
+    /// Queued-load identity for full-loading mod `index`.
+    pub fn mod_content_load(&self, index: usize) -> Option<QueuedLoad> {
+        self.forge
+            .as_ref()
+            .and_then(|f| f.mods.get(index))
+            .map(|m| QueuedLoad::ModContent {
+                id: m.id.clone(),
+                then: None,
+            })
+    }
+
+    /// Queue state of a kind from any source (Settings
+    /// rows, whose selector may have moved since queueing).
+    pub fn kind_queue_state(&self, kind: BrowserKind) -> LoadQueueState {
+        self.load_queue.state_matching(|load| {
+            matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == kind)
+                || (kind == BrowserKind::Scripts && matches!(load, QueuedLoad::Entities(_)))
+        })
+    }
+
+    /// Button label for a load: idle label, Queued… or
+    /// Loading… — visible wherever it was triggered.
+    pub fn queued_load_label<'a>(
+        &'a self,
+        load: &QueuedLoad,
+        idle: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        match self.load_queue.state(load) {
+            LoadQueueState::Running => std::borrow::Cow::Owned(self.t("ui_load_loading")),
+            LoadQueueState::Queued(_) => std::borrow::Cow::Owned(self.t("ui_load_queued")),
+            LoadQueueState::Idle => std::borrow::Cow::Borrowed(idle),
+        }
+    }
+
+    /// Start queued loads while idle, in click order. A
+    /// load that cannot start (no game dir, dirty scripts
+    /// by the time its turn came, …) toasts and the rest
+    /// of the queue still runs.
+    pub fn pump_load_queue(&mut self) {
+        while self.busy.is_none() {
+            let Some(load) = self.load_queue.take_next() else {
+                return;
+            };
+            if self.start_queued_load(&load) {
+                return;
+            }
+            self.load_queue.finish_running();
+            let name = self.queued_load_name(&load);
+            self.warn_key("ui_load_queue_failed", &[&name]);
+        }
+    }
+
+    fn queued_load_name(&self, load: &QueuedLoad) -> String {
+        match load {
+            QueuedLoad::GameData => "Game data".to_owned(),
+            QueuedLoad::Mods => "Mods".to_owned(),
+            QueuedLoad::Kind { kind, .. } => self.t(kind.title_key()),
+            QueuedLoad::Language(lang) => lang.display_name().to_owned(),
+            QueuedLoad::ModContent { id, .. } => id.clone(),
+            QueuedLoad::Entities(_) => "Entities".to_owned(),
+            QueuedLoad::ReloadAll => self.t("ui_refresh_all"),
+            QueuedLoad::AllKinds => "Load all kinds".to_owned(),
+            QueuedLoad::StartupKinds => "Load kinds".to_owned(),
+        }
+    }
+
+    /// Start one queued load now; true when a job spawned
+    /// (or a confirm modal parked it, the large-mod gate).
+    /// Pump only calls this while idle, so a spawned job
+    /// is visible as `busy`.
+    fn start_queued_load(&mut self, load: &QueuedLoad) -> bool {
+        match load {
+            QueuedLoad::GameData => self.load_game_data_async(),
+            QueuedLoad::Mods => self.rescan_mods_announcing(true),
+            QueuedLoad::Kind {
+                kind: BrowserKind::Scripts,
+                source,
+                entities,
+                after,
+                discard_confirmed,
+            } => {
+                // Dirtied while queued: never discard edits
+                // the click did not see (unless confirmed).
+                if self.scripts.dirty && !discard_confirmed {
+                    return false;
+                }
+                self.set_scripts_pointed(source.clone());
+                self.scripts_reload_with(after.clone(), *entities)
+            }
+            QueuedLoad::Kind { kind, source, .. } => {
+                self.load_kind(*kind, source) && self.busy.is_some()
+            }
+            QueuedLoad::Language(lang) => {
+                self.load_language_async_for(*lang);
+                self.busy.is_some()
+            }
+            QueuedLoad::ModContent { id, then } => {
+                let Some(index) = self
+                    .forge
+                    .as_ref()
+                    .and_then(|f| f.mods.iter().position(|m| &m.id == id))
+                else {
+                    return false;
+                };
+                match self.ensure_mod_loaded_async(index, then.clone()) {
+                    ModLoadStart::Started => true,
+                    // Already full (loaded meanwhile): run
+                    // the continuation, queue continues.
+                    ModLoadStart::AlreadyFull => {
+                        self.load_queue.finish_running();
+                        self.on_mod_content_loaded(Vec::new(), then.clone());
+                        self.pump_load_queue();
+                        true
+                    }
+                    ModLoadStart::Refused => {
+                        matches!(self.modal, Some(Modal::LargeModLoad { .. }))
+                    }
+                }
+            }
+            QueuedLoad::Entities(_) => {
+                self.ensure_entities_loaded();
+                self.busy.is_some() || self.scripts.entities_loaded
+            }
+            QueuedLoad::ReloadAll => {
+                self.reload_all();
+                self.busy.is_some()
+            }
+            QueuedLoad::AllKinds => {
+                self.load_all_kinds();
+                self.busy.is_some() || matches!(self.modal, Some(Modal::LargeModLoad { .. }))
+            }
+            QueuedLoad::StartupKinds => {
+                self.autoload_startup_pages();
+                self.busy.is_some()
+            }
+        }
+    }
+
     /// Is this mod index's pool load in flight?
     pub fn mod_is_loading(&self, index: Option<usize>) -> bool {
         index
             .and_then(|i| self.forge.as_ref().and_then(|f| f.mods.get(i)))
             .is_some_and(|m| self.mod_content_loading.contains(&m.id))
+    }
+
+    /// Settings "preview icons" (default on): list
+    /// thumbnails/item icons decode only when enabled.
+    pub fn preview_icons(&self) -> bool {
+        self.forge
+            .as_ref()
+            .is_none_or(|f| f.user_config.preview_icons)
     }
 
     pub fn icon_loading(&self) -> modforge_core::services::IconLoading {
@@ -2345,14 +2622,14 @@ impl App {
             })
             .filter(|m| {
                 m.is_metadata()
-                    && m.pak_bytes > modforge_core::services::HUGE_MOD_BYTES
-                    && self.large_load_confirmed.get(&m.id) != Some(&m.pak_bytes)
+                    && m.load_bytes() > modforge_core::services::HUGE_MOD_BYTES
+                    && self.large_load_confirmed.get(&m.id) != Some(&m.load_bytes())
                     && !m.allow_large_load
             })
             .map(|m| LargeModInfo {
                 id: m.id.clone(),
                 title: m.title().to_owned(),
-                pak_bytes: m.pak_bytes,
+                pak_bytes: m.load_bytes(),
                 largest_pak: m.largest_pak.clone(),
             })
             .collect()
@@ -2389,7 +2666,7 @@ impl App {
             );
         }
         body.push_str(
-            "\nLoading a mod holds its pak content in RAM. Over 1.00 GiB needs your explicit go-ahead; cancelling leaves the mod unloaded (metadata only).",
+            "\nLoading a mod holds its pak and loose content in RAM. Over 1.00 GiB needs your explicit go-ahead; cancelling leaves the mod unloaded (metadata only).",
         );
         self.modal = Some(Modal::LargeModLoad {
             body,
@@ -2405,14 +2682,14 @@ impl App {
     /// Popup confirmed: remember per mod+size for the
     /// session, mark the mods allowed, run the action.
     pub fn confirm_large_load(&mut self, mods: &[(String, u64)], action: LargeLoadAction) {
-        for (id, pak_bytes) in mods {
-            self.large_load_confirmed.insert(id.clone(), *pak_bytes);
+        for (id, load_bytes) in mods {
+            self.large_load_confirmed.insert(id.clone(), *load_bytes);
         }
         if let Some(forge) = &mut self.forge {
             for m in &mut forge.mods {
                 if mods
                     .iter()
-                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.load_bytes())
                 {
                     m.allow_large_load = true;
                 }
@@ -2422,21 +2699,36 @@ impl App {
             for m in &mut scan.mods {
                 if mods
                     .iter()
-                    .any(|(id, bytes)| id == &m.id && *bytes == m.pak_bytes)
+                    .any(|(id, bytes)| id == &m.id && *bytes == m.load_bytes())
                 {
                     m.allow_large_load = true;
                 }
             }
         }
-        match action {
-            LargeLoadAction::EnsureMod { index, then } => {
-                self.ensure_mod_loaded_async(index, then);
+        // The confirmed load may be the queue's running
+        // slot parked on this modal: free it, then queue
+        // the load so it starts (or waits its turn).
+        let load = match action {
+            LargeLoadAction::EnsureMod { index, then } => self
+                .forge
+                .as_ref()
+                .and_then(|f| f.mods.get(index))
+                .map(|m| QueuedLoad::ModContent {
+                    id: m.id.clone(),
+                    then,
+                }),
+            LargeLoadAction::MergeAnalyze => {
+                self.merge_mods_analyze();
+                None
             }
-            LargeLoadAction::MergeAnalyze => self.merge_mods_analyze(),
-            LargeLoadAction::LoadAllKinds => self.load_all_kinds(),
-            LargeLoadAction::LoadOnly { index } => {
-                self.ensure_mod_loaded_async(index, None);
+            LargeLoadAction::LoadAllKinds => Some(QueuedLoad::AllKinds),
+            LargeLoadAction::LoadOnly { index } => self.mod_content_load(index),
+        };
+        if let Some(load) = load {
+            if self.load_queue.running_is(|running| running == &load) {
+                self.load_queue.finish_running();
             }
+            self.enqueue_load(load);
         }
     }
 
@@ -2469,7 +2761,7 @@ impl App {
         let Some(mut m) = self.forge.as_ref().and_then(|f| f.mods.get(index)).cloned() else {
             return ModLoadStart::Refused;
         };
-        if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+        if self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes()) {
             m.allow_large_load = true;
         }
         let icon_loading = self.icon_loading();
@@ -2519,7 +2811,7 @@ impl App {
             .as_mut()
             .and_then(|f| f.mods.get_mut(index))
             .is_some_and(|m| {
-                if confirmed == Some(m.pak_bytes) {
+                if confirmed == Some(m.load_bytes()) {
                     m.allow_large_load = true;
                 }
                 let before = m.load_warnings.len();
@@ -2767,6 +3059,68 @@ impl App {
         });
     }
 
+    /// Apply the PTF conversion offer from the check modal:
+    /// re-plan on the worker with the modal's removals
+    /// choice, back originals up, report applied/kept-full
+    /// in a follow-up modal. Same core as
+    /// `--convert-ptf --apply`; delete-all tables stay
+    /// whole under either removals choice.
+    pub(super) fn apply_ptf_convert_offer(
+        &mut self,
+        folder: PathBuf,
+        game_dir: String,
+        drop_removals: bool,
+    ) {
+        let config_dir = modforge_core::paths::config_dir();
+        self.spawn_job("ui_loading", move |tx| {
+            let body = (|| -> Result<String, String> {
+                use modforge_core::ptf_convert::{RemovalPolicy, TableAction};
+                let removals = if drop_removals {
+                    RemovalPolicy::DropRemovals
+                } else {
+                    RemovalPolicy::KeepFull
+                };
+                let plan = modforge_core::ptf_convert::plan_convert_ptf(
+                    &folder,
+                    Path::new(&game_dir),
+                    removals,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut lines = plan.describe_lines();
+                if !plan.has_work() {
+                    lines.push("Nothing to convert.".to_owned());
+                    return Ok(lines.join("\n"));
+                }
+                let backup = modforge_core::ptf_fix::backup_dir_for_kind(
+                    &config_dir,
+                    &folder,
+                    "ptf-convert",
+                );
+                let outcome =
+                    modforge_core::ptf_convert::apply_convert_ptf(&folder, &plan, &backup)
+                        .map_err(|e| e.to_string())?;
+                lines.extend(outcome.applied.iter().map(|l| format!("did {l}")));
+                lines.extend(
+                    plan.tables
+                        .iter()
+                        .filter(|t| matches!(t.action, TableAction::KeepFull { .. }))
+                        .map(modforge_core::ptf_convert::TableConversion::describe),
+                );
+                lines.extend(outcome.warnings.iter().map(|w| format!("warning: {w}")));
+                lines.push(outcome.validation);
+                lines.push(format!("Originals backed up in {}", backup.display()));
+                lines.push("Run Check mod folder again to verify.".to_owned());
+                Ok(lines.join("\n"))
+            })()
+            .unwrap_or_else(|e| format!("Conversion failed: {e}"));
+            let _ = tx.send(JobMsg::ModCheckDone(
+                "PTF conversion".to_owned(),
+                body,
+                None,
+            ));
+        });
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             // Busy clears on JobDone/Failed, not on the first
@@ -2776,6 +3130,9 @@ impl App {
                 JobMsg::SystemFonts(fonts) => install_fonts(ctx, fonts),
                 JobMsg::GameDataLoaded(token, data, announce) => {
                     self.on_game_data_loaded(&token, *data, announce);
+                }
+                JobMsg::ModelExportDone(result, blender) => {
+                    self.on_model_export_done(result, blender);
                 }
                 JobMsg::FileWritten(Ok(msg)) => self.success(msg),
                 JobMsg::FileWritten(Err(msg)) => self.error(msg),
@@ -2793,6 +3150,7 @@ impl App {
                 JobMsg::EntitiesLoaded(token, entities) => self.on_entities_loaded(token, entities),
                 JobMsg::JobDone => {
                     self.busy = None;
+                    self.texture_job_progress = None;
                     // A merge build that landed just before
                     // this JobDone queued its export here:
                     // the busy slot it needed is free now.
@@ -2830,11 +3188,16 @@ impl App {
                     };
                     self.show_message_modal(title, body);
                 }
-                JobMsg::ModCheckDone(title, body, fix) => {
+                JobMsg::ModCheckDone(title, body, offer) => {
                     if self.modal.is_some() {
                         self.success(format!("{title}: {body}"));
                     } else {
-                        self.modal = Some(Modal::ModCheck { title, body, fix });
+                        self.modal = Some(Modal::ModCheck {
+                            title,
+                            body,
+                            offer,
+                            action: ModCheckAction::None,
+                        });
                     }
                 }
                 JobMsg::ModContentLoaded { loaded, then } => {
@@ -2882,7 +3245,7 @@ impl App {
                     ids,
                     kind,
                     choices_rev,
-                    strategy,
+                    options,
                     plan,
                 } => {
                     self.on_mod_merge_plan(
@@ -2891,7 +3254,7 @@ impl App {
                         ids,
                         kind,
                         choices_rev,
-                        strategy,
+                        options,
                         plan.map(|plan| *plan),
                     );
                 }
@@ -2900,7 +3263,7 @@ impl App {
                     ids,
                     kind,
                     choices_rev,
-                    strategy,
+                    options,
                     meta,
                     output_root,
                     game_dir,
@@ -2911,7 +3274,7 @@ impl App {
                         ids,
                         kind,
                         choices_rev,
-                        strategy,
+                        options,
                         meta,
                         output_root,
                         game_dir,
@@ -2934,6 +3297,9 @@ impl App {
                 JobMsg::AudioWaveform(location, peaks, duration) => {
                     self.on_audio_waveform(location, peaks, duration);
                 }
+                JobMsg::AudioDurations(generation, results) => {
+                    self.on_audio_durations(generation, results);
+                }
                 JobMsg::FileDetailLoaded(target, location, detail) => {
                     let state = self.files_state_mut(target);
                     if state.detail_pending.as_deref() == Some(location.as_str()) {
@@ -2944,8 +3310,124 @@ impl App {
                 JobMsg::RowRawResolved(key, containing) => {
                     self.on_row_raw_resolved(&key, containing);
                 }
+                JobMsg::SingleRawLoaded(generation, result) => {
+                    self.on_single_raw_loaded(generation, result);
+                }
                 JobMsg::TexturePreviewLoaded(location, result) => {
                     self.on_texture_preview_loaded(ctx, location, result);
+                }
+                JobMsg::TextureThumbLoaded(location, rgba) => {
+                    self.browser.texture_thumb_pending.remove(&location);
+                    let (handle, size) = match &rgba {
+                        Some(rgba) => {
+                            let image = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width as usize, rgba.height as usize],
+                                &rgba.pixels,
+                            );
+                            (
+                                Some(ctx.load_texture(
+                                    format!("browser-thumb-{location}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                )),
+                                rgba.pixels.len(),
+                            )
+                        }
+                        None => (None, 64),
+                    };
+                    self.browser
+                        .texture_thumbs
+                        .insert(location, TextureThumb { handle }, size);
+                }
+                JobMsg::XsdSchemaLoaded(location, result) => {
+                    if let Some(state) = &mut self.browser.xsd_form
+                        && state.location == location
+                    {
+                        state.pending = false;
+                        match result {
+                            Ok((name, schema)) => {
+                                state.schema_name = name;
+                                state.schema = Some(schema);
+                                state.error = None;
+                            }
+                            Err(error) => state.error = Some(error),
+                        }
+                    }
+                }
+                JobMsg::TextureReplacePlanned(result, reload_after) => match result {
+                    Ok(plan) => {
+                        let body = plan.describe();
+                        self.pending_texture_replace = Some(plan);
+                        let title = self.t("ui_tex_replace_title");
+                        self.confirm(title, body, ConfirmAction::ReplaceTexture { reload_after });
+                    }
+                    Err(msg) => self.error(msg),
+                },
+                JobMsg::TextureReplaced(result, reload_after) => match result {
+                    Ok(msg) => {
+                        self.success(msg);
+                        if reload_after {
+                            self.pending_texture_reload = true;
+                        }
+                    }
+                    Err(msg) => self.error(msg),
+                },
+                JobMsg::TextureJobProgress(done, total) => {
+                    self.texture_job_progress = Some((done, total));
+                }
+                JobMsg::TextureBulkDone(body) => {
+                    let title = self.t("ui_tex_bulk_done");
+                    self.show_message_modal(title, body);
+                }
+                JobMsg::TextureCompareLoaded(
+                    location,
+                    other_label,
+                    current_total,
+                    other_total,
+                    result,
+                    index,
+                ) => {
+                    if let Some(index) = index {
+                        self.browser.texture_compare_index = Some(index);
+                    }
+                    if self.browser.texture_compare_pending.as_deref() == Some(location.as_str()) {
+                        self.browser.texture_compare_pending = None;
+                        match result {
+                            Ok((mips, note)) => {
+                                let (channel, mip) = self.browser.texture_preview.as_ref().map_or(
+                                    (modforge_core::tex::codec::ChannelView::Rgba, 0),
+                                    |p| (p.channel, p.mip),
+                                );
+                                let handle =
+                                    mips.get(mip.min(mips.len().saturating_sub(1))).map(|rgba| {
+                                        let pixels = channel.apply(&rgba.pixels);
+                                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                                            [rgba.width as usize, rgba.height as usize],
+                                            &pixels,
+                                        );
+                                        ctx.load_texture(
+                                            format!("browser-tex-compare-{location}"),
+                                            image,
+                                            egui::TextureOptions::LINEAR,
+                                        )
+                                    });
+                                self.browser.texture_compare = Some(TextureCompare {
+                                    location,
+                                    other_label,
+                                    handle,
+                                    mips,
+                                    note,
+                                    other_total,
+                                    current_total,
+                                    mode: CompareMode::SideBySide,
+                                    slider: 0.5,
+                                    blink_other: false,
+                                    view_dirty: false,
+                                });
+                            }
+                            Err(msg) => self.error(msg),
+                        }
+                    }
                 }
                 JobMsg::MaterialsLoaded(token, label, entries, skipped, discard) => {
                     self.on_materials_loaded(token, label, entries, skipped, discard.as_deref());
@@ -2995,6 +3477,33 @@ impl App {
         if self.pending_reload_all && self.busy.is_none() {
             self.pending_reload_all = false;
             self.reload_all();
+        }
+        if self.pending_texture_reload && self.busy.is_none() {
+            self.pending_texture_reload = false;
+            let source = self.browser.kinds[BrowserKind::Textures]
+                .list
+                .pointed
+                .clone();
+            self.load_files_source(FilesTarget::Textures, BrowserKind::Textures, &source);
+        }
+        // Load queue: the running load's job (or an
+        // unrelated job queued loads waited behind) is
+        // done — start the next clicked load. A parked
+        // large-mod confirm still owns the running slot.
+        if self.busy.is_none()
+            && !matches!(
+                self.modal,
+                Some(
+                    Modal::LargeModLoad { .. }
+                        | Modal::Confirm {
+                            action: ConfirmAction::DiscardPending,
+                            ..
+                        }
+                )
+            )
+        {
+            self.load_queue.finish_running();
+            self.pump_load_queue();
         }
     }
 
@@ -3196,6 +3705,7 @@ impl App {
         outcome: Result<modforge_core::services::FullExportOutcome, CoreError>,
         pending: Option<crate::pages::PendingMergeCopies>,
     ) {
+        self.finish_merge_job(crate::pages::MergeJobKind::Export);
         // A failed export hands the merge prefiles back so
         // the retry still copies the merged loose files.
         if pending.is_some() && self.merge.pending_copies.is_none() {
@@ -3311,6 +3821,7 @@ impl App {
     }
 
     fn on_merge_plan_done(&mut self, result: Result<Box<MergePlan>, CoreError>) {
+        self.finish_merge_job(crate::pages::MergeJobKind::PakAnalyze);
         match result {
             Ok(plan) => {
                 self.merge.choices.clear();
@@ -3323,6 +3834,7 @@ impl App {
     }
 
     fn on_merge_done(&mut self, dest: &Path, result: Result<MergeReport, CoreError>) {
+        self.finish_merge_job(crate::pages::MergeJobKind::PakMerge);
         match result {
             Ok(report) => {
                 // Fresh pak-merge state: the plan was
@@ -3397,8 +3909,36 @@ impl App {
             self.select_kind_entry(BrowserKind::Audio, 0);
         }
         self.audio.filter_cache = None;
+        self.audio.reset_probe();
         self.audio.source_label = label;
         self.audio.loaded_source = Some(source);
+    }
+
+    fn on_audio_durations(
+        &mut self,
+        generation: u64,
+        results: Vec<(usize, Option<std::time::Duration>)>,
+    ) {
+        if generation != self.audio.probe_generation {
+            return; // stale probe (load/unload/deactivated)
+        }
+        let mut landed = 0usize;
+        for (index, duration) in results {
+            if let Some(slot) = self.audio.durations.get_mut(index) {
+                *slot = duration.map_or(
+                    crate::pages::DurationProbe::Unprobeable,
+                    crate::pages::DurationProbe::Known,
+                );
+                landed += 1;
+            }
+            if let Some(in_flight) = self.audio.probe_in_flight.get_mut(index) {
+                *in_flight = false;
+            }
+        }
+        if landed > 0 {
+            self.audio.probe_done += landed;
+            self.audio.durations_version = self.audio.durations_version.wrapping_add(1);
+        }
     }
 
     fn on_audio_waveform(
@@ -3454,35 +3994,37 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         location: String,
-        result: Result<(Rgba, String), String>,
+        result: Result<(Vec<Rgba>, String), String>,
     ) {
         if self.browser.texture_pending.as_deref() == Some(location.as_str()) {
             self.browser.texture_pending = None;
             self.browser.texture_preview = Some(match result {
-                Ok((rgba, note)) => {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [rgba.width as usize, rgba.height as usize],
-                        &rgba.pixels,
-                    );
-                    TexturePreview {
-                        handle: Some(ctx.load_texture(
+                Ok((mips, note)) => {
+                    let handle = mips.first().map(|rgba| {
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width as usize, rgba.height as usize],
+                            &rgba.pixels,
+                        );
+                        ctx.load_texture(
                             format!("browser-tex-{location}"),
                             image,
                             egui::TextureOptions::LINEAR,
-                        )),
-                        width: rgba.width,
-                        height: rgba.height,
+                        )
+                    });
+                    TexturePreview {
+                        handle,
+                        mips,
                         location,
                         note,
+                        channel: modforge_core::tex::codec::ChannelView::Rgba,
+                        mip: 0,
+                        zoom: None,
+                        pan: egui::Vec2::ZERO,
+                        view_dirty: false,
+                        nearest: false,
                     }
                 }
-                Err(note) => TexturePreview {
-                    location,
-                    handle: None,
-                    width: 0,
-                    height: 0,
-                    note,
-                },
+                Err(note) => TexturePreview::failed(location, note),
             });
         }
     }
@@ -3589,12 +4131,16 @@ impl App {
                 state.detail_entry = None;
                 state.type_cache = None;
                 state.filter_cache = None;
+                state.texture_rows_cache = None;
+                state.texture_total_cache = None;
                 state.source_label = label;
                 state.loaded_source = Some(source);
             };
             if target.is_textures() {
                 self.browser.texture_preview = None;
                 self.browser.texture_pending = None;
+                self.browser.texture_compare = None;
+                self.browser.texture_compare_pending = None;
             }
             // Selections reading this index follow
             // row identity across the reload.
@@ -3896,13 +4442,20 @@ impl App {
             self.request_close();
         }
         // QOL shortcuts: Ctrl/Cmd+F focuses the page search, Esc goes back
-        let (find, esc, save) = ctx.input(|i| {
+        let (find, esc, save, help) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(egui::Key::F),
                 i.key_pressed(egui::Key::Escape),
                 i.modifiers.command && i.key_pressed(egui::Key::S),
+                i.key_pressed(egui::Key::F1),
             )
         });
+        if help && self.modal.is_none() {
+            self.modal = Some(Modal::Message {
+                title: self.t("ui_shortcuts_title"),
+                body: self.t("ui_shortcuts_body"),
+            });
+        }
         if save && self.modal.is_none() {
             self.save_current_page();
         }

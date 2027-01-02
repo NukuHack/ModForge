@@ -1,7 +1,7 @@
 //! Window shell helpers: theme, fonts, opening files/URLs in
 //! the OS default handler.
 
-use super::{ACCENT, BG, SURFACE, TEXT, TITLEBAR};
+use super::{ACCENT, ACTIVE_BG, BG, HOVER_BG, INACTIVE_BG, SURFACE, TEXT, TITLEBAR};
 use std::path::{Path, PathBuf};
 
 pub fn apply_theme(ctx: &egui::Context) {
@@ -15,9 +15,22 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke.color = TITLEBAR;
     visuals.widgets.noninteractive.bg_fill = SURFACE;
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x31, 0x32, 0x44);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x45, 0x47, 0x5a);
-    visuals.widgets.active.bg_fill = ACCENT;
+    visuals.widgets.inactive.bg_fill = INACTIVE_BG;
+    visuals.widgets.hovered.bg_fill = HOVER_BG;
+    // egui styles a keyboard-focused widget with the
+    // *active* visuals, so this fill + stroke are the
+    // focus indicator: a 2px ACCENT ring on a fill TEXT
+    // stays readable on (plain ACCENT put it at 1.5:1).
+    visuals.widgets.active.bg_fill = ACTIVE_BG;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0, ACCENT);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+    ] {
+        widget.fg_stroke.color = TEXT;
+    }
     ctx.set_visuals(visuals);
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -130,6 +143,14 @@ pub(super) fn system_cjk_fonts() -> Vec<Vec<u8>> {
 }
 
 pub fn install_fonts(ctx: &egui::Context, system: Vec<Vec<u8>>) {
+    ctx.set_fonts(font_definitions(system));
+}
+
+/// The font stack: egui's bundled fonts, then the embedded
+/// symbol/CJK subsets and any system CJK fonts as fallback
+/// (split out so tests can pin the fallback order).
+#[must_use]
+pub fn font_definitions(system: Vec<Vec<u8>>) -> egui::FontDefinitions {
     // Embedded fallback subsets (assets/fonts/, scripts/subset-fonts.py):
     // egui's bundled font has no CJK/Cyrillic-ext/arrows, which rendered
     // as boxes on systems without a CJK font installed.
@@ -166,7 +187,7 @@ pub fn install_fonts(ctx: &egui::Context, system: Vec<Vec<u8>>) {
         list.extend((0..system_count).map(|i| format!("cjk-system-{i}")));
         list.push("cjk-subset".to_owned());
     }
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 fn spawn(program: &str, args: &[&str]) {
@@ -721,5 +742,83 @@ mod tests {
         assert_eq!(pipes.len(), 3);
         assert!(pipes.iter().all(|p| p.starts_with("/home/u")));
         assert!(pipes.iter().all(|p| p.ends_with("steam.pipe")));
+    }
+}
+
+/// WCAG 2.x contrast ratio between two opaque colours.
+/// Test-only: it exists to pin the palette (below).
+#[cfg(test)]
+#[must_use]
+pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
+    fn luminance(c: egui::Color32) -> f32 {
+        let channel = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::super::{DANGER, MUTED, SUCCESS, WARNING};
+    use super::*;
+
+    /// The one theme is dark (no light theme exists to
+    /// measure): every text colour on every panel/widget
+    /// fill it is drawn on must clear WCAG AA 4.5:1 for
+    /// normal text. Hover is transient and carries TEXT
+    /// (6.3:1); ACCENT/DANGER on the hover fill measure
+    /// 4.3/3.9 and are not text-on-hover pairs in the UI
+    /// (button text is TEXT), so they are not pinned here.
+    #[test]
+    fn palette_text_pairs_clear_wcag_aa() {
+        let fills = [
+            ("BG", BG),
+            ("SURFACE", SURFACE),
+            ("TITLEBAR", TITLEBAR),
+            ("INACTIVE_BG", INACTIVE_BG),
+            ("ACTIVE_BG", ACTIVE_BG),
+        ];
+        for (fg_name, fg) in [
+            ("TEXT", TEXT),
+            ("MUTED", MUTED),
+            ("ACCENT", ACCENT),
+            ("DANGER", DANGER),
+            ("SUCCESS", SUCCESS),
+            ("WARNING", WARNING),
+        ] {
+            for (bg_name, bg) in fills {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= 4.5, "{fg_name} on {bg_name}: {ratio:.2}:1 < 4.5:1");
+            }
+        }
+        // Selected-row text (TITLEBAR on ACCENT selection)
+        // and button text on the hover fill.
+        assert!(contrast_ratio(TITLEBAR, ACCENT) >= 4.5);
+        assert!(contrast_ratio(TEXT, HOVER_BG) >= 4.5);
+        // The focus ring itself against the panel behind it
+        // (non-text floor is 3:1; ACCENT clears 4.5 anyway).
+        assert!(contrast_ratio(ACCENT, BG) >= 4.5);
+    }
+
+    #[test]
+    fn embedded_font_fallbacks_are_registered() {
+        let fonts = font_definitions(Vec::new());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let list = &fonts.families[&family];
+            let symbols = list.iter().position(|n| n == "symbols").unwrap();
+            let cjk = list.iter().position(|n| n == "cjk-subset").unwrap();
+            assert!(symbols > 0 && cjk > symbols, "{family:?}: {list:?}");
+        }
+        assert!(AsRef::<[u8]>::as_ref(&*fonts.font_data["symbols"].font).len() > 10_000);
+        assert!(AsRef::<[u8]>::as_ref(&*fonts.font_data["cjk-subset"].font).len() > 10_000);
     }
 }

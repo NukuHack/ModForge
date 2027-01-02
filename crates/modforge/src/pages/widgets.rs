@@ -366,6 +366,20 @@ pub fn detail_column_ui<R>(
     })
 }
 
+/// Selectable/copyable text (detail-heading paths/names):
+/// a real egui label with text selection on, wrapping
+/// inside its column. The painted `truncated_label`
+/// cannot be selected, and a truncated galley would copy
+/// only the visible part — paths need the whole string.
+pub fn selectable_text_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) -> egui::Response {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(size).color(color)).selectable(true))
+}
+
 /// One line of text in exactly `width` px, truncated
 /// with an ellipsis by pixel width (full text on hover
 /// at the call site). For row extras and detail headers
@@ -953,7 +967,18 @@ pub(in crate::pages) fn small_hover_button(
     label: impl Into<egui::WidgetText>,
     hover: &str,
 ) -> bool {
-    ui.small_button(label).on_hover_text(hover).clicked()
+    let response = ui.small_button(label).on_hover_text(hover);
+    // The hover text is also the accesskit name: an
+    // icon-only glyph ("✕") alone names nothing.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hover));
+    response.clicked()
+}
+
+/// Icon-only small button with a real name: hover text for
+/// sighted users, accesskit label for screen readers. The
+/// glyph alone ("✕", "❐") must never be the only name.
+pub fn icon_small_button(ui: &mut egui::Ui, glyph: &str, label: &str) -> bool {
+    small_hover_button(ui, glyph, label)
 }
 
 /// Normal-size accent button for "special" actions sitting
@@ -1088,13 +1113,13 @@ pub fn removable_list<T>(
         if side_by_side {
             ui.horizontal_top(|ui| {
                 changed |= row(ui, i, item);
-                if ui.small_button("✕").clicked() {
+                if icon_small_button(ui, "✕", "Remove row") {
                     remove = Some(i);
                 }
             });
         } else {
             changed |= row(ui, i, item);
-            if ui.small_button("✕").clicked() {
+            if icon_small_button(ui, "✕", "Remove row") {
                 remove = Some(i);
             }
         }
@@ -1244,10 +1269,7 @@ pub fn attr_row(ui: &mut egui::Ui, row_width: f32, name: &str, value: &mut Strin
                     .desired_width(field_width),
             )
             .changed();
-        remove = ui
-            .small_button("✕")
-            .on_hover_text(format!("Remove {name}"))
-            .clicked();
+        remove = icon_small_button(ui, "✕", &format!("Remove {name}"));
     });
     (changed, remove)
 }
@@ -1278,21 +1300,6 @@ pub fn attr_rows(ui: &mut egui::Ui, attrs: &mut Vec<(String, String)>) -> bool {
 /// Empty-state load button, where the list would be: the only
 /// load trigger besides Settings (startup toggle / Load now)
 /// and opening a folder/file. Selecting a source never loads.
-/// Spinner + label where a Load button would be, while a
-/// background load runs (sidebar busy label says the same;
-/// this keeps the empty list area honest instead of offering
-/// a button that would be refused as busy).
-pub fn loading_label(ui: &mut egui::Ui, text: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(24.0);
-        ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
-            ui.spinner();
-            ui.label(text);
-        });
-    });
-}
-
 fn load_button(ui: &mut egui::Ui, text: &str) -> bool {
     let mut clicked = false;
     ui.vertical_centered(|ui| {
@@ -1310,13 +1317,6 @@ pub fn load_prompt(ui: &mut egui::Ui, button: &str, note: &str) -> bool {
     let clicked = load_button(ui, button);
     muted_label(ui, note);
     clicked
-}
-
-/// `load_prompt` while the load runs: spinner where the
-/// button was, same note under it.
-pub fn loading_prompt(ui: &mut egui::Ui, loading: &str, note: &str) {
-    loading_label(ui, loading);
-    muted_label(ui, note);
 }
 
 #[cfg(test)]
@@ -1382,14 +1382,19 @@ pub fn text_buffer_ui(
     buffer: &mut TextBuffer,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     rows: usize,
+    // Accessible name: the buffer has no visible label of
+    // its own (the card/page title names it visually).
+    name: &str,
 ) -> bool {
-    let resp = ui.add(
-        egui::TextEdit::multiline(&mut buffer.text)
-            .id_salt(id_salt)
-            .code_editor()
-            .desired_rows(rows)
-            .desired_width(f32::INFINITY),
-    );
+    let resp = ui
+        .add(
+            egui::TextEdit::multiline(&mut buffer.text)
+                .id_salt(id_salt)
+                .code_editor()
+                .desired_rows(rows)
+                .desired_width(f32::INFINITY),
+        )
+        .accessible_name(name.to_owned());
     if let Some(error) = &buffer.error {
         ui.label(egui::RichText::new(error).color(DANGER).size(12.0));
     }

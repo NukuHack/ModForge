@@ -5,6 +5,7 @@ pub use crate::data_tables::{display_name, BuffOp, ItemEntry};
 use crate::data_tables::{BUFF_PARAMS, VALUE_ENUMS};
 use crate::language::Language;
 use crate::util::{format_double, format_double_java, is_uuid, parse_double, stem_of};
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -749,10 +750,17 @@ impl ModItem {
         self.find_attr_exact(name).map(Attribute::serialize)
     }
     /// Human label borrowed from the row: `perk_name`/`buff_name`/`Name`/…
-    /// when present as a plain string, else the id. No allocation, for
+    /// when present as a plain string, else the id. A STORM
+    /// document is labelled by its inner path instead: its
+    /// id is a generated `storm_<hex>` with no meaning to
+    /// read (the id stays available where identity matters —
+    /// copy-id, delete confirm, details). No allocation, for
     /// filtering/rendering thousands of rows per frame.
     #[must_use]
     pub fn display_label_ref(&self) -> &str {
+        if self.is_storm() && !self.path.inner().is_empty() {
+            return self.path.inner();
+        }
         // One pass over the attributes (filtering scans every row):
         // remember the first occurrence of each label name, in
         // priority order, then pick the first usable one.
@@ -785,9 +793,14 @@ impl ModItem {
             })
             .unwrap_or(&self.id)
     }
-    /// Human label: `perk_name`/`buff_name`/`Name`/… when present, else id.
+    /// Human label: `perk_name`/`buff_name`/`Name`/… when
+    /// present, else id; a STORM document by its inner path
+    /// (see [`Self::display_label_ref`]).
     #[must_use]
     pub fn display_label(&self) -> String {
+        if self.is_storm() {
+            return self.display_label_ref().to_owned();
+        }
         // non-string name attributes (rare) still serialize as before
         for name in ["perk_name", "buff_name", "Name", "name", "item_name"] {
             if let Some(attr) = self.find_attr_exact(name)
@@ -925,7 +938,9 @@ pub struct Icon {
 /// the mod folder after loading cannot lose content:
 /// export and merge fill from memory whatever disk no
 /// longer has (disk stays authoritative when present).
-/// Loose files are deliberately not held (see GUIDE).
+/// Loose files are held separately ([`HeldLooseFile`]):
+/// mixing them in here would silently change loose-vs-pak
+/// precedence on export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarriedEntry {
     /// Mod-relative destination, slash form, canonical
@@ -995,11 +1010,75 @@ impl CarriedEntry {
     }
 }
 
+/// One loose file held in memory by a full load: every
+/// non-pak file under `Data/`/`Localization/` plus root
+/// files (manifest/config excluded — the model generates
+/// those). Distinct from [`CarriedEntry`] on purpose:
+/// export/Browser fall back to these bytes only when the
+/// disk file is gone, so loose-vs-pak precedence and
+/// packing semantics are exactly the disk ones whenever
+/// the folder still exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLooseFile {
+    /// Mod-relative destination, slash form, canonical
+    /// top casing: `Data/...`, `Localization/...`, or a
+    /// root filename.
+    pub dest: String,
+    /// File bytes, shared on clone.
+    pub data: std::sync::Arc<[u8]>,
+}
+
+impl HeldLooseFile {
+    #[must_use]
+    pub fn new(dest: String, data: Vec<u8>) -> Self {
+        Self {
+            dest,
+            data: data.into(),
+        }
+    }
+    /// Destination top folder (`Data`/`Localization`), or
+    /// `""` for a root file.
+    #[must_use]
+    pub fn top(&self) -> &str {
+        match self.dest.split_once('/') {
+            Some((top, _)) if top.eq_ignore_ascii_case("Data") => "Data",
+            Some((top, _)) if top.eq_ignore_ascii_case("Localization") => "Localization",
+            _ => "",
+        }
+    }
+    /// Inner path below the top folder (the whole dest
+    /// for a root file).
+    #[must_use]
+    pub fn inner(&self) -> &str {
+        match self.top() {
+            "" => &self.dest,
+            top => &self.dest[top.len() + 1..],
+        }
+    }
+}
+
+/// Trivia backing for one source table file (round-trip
+/// stage 4): the exact-projection document the rows at
+/// `source` were loaded from. Export patches edited rows
+/// into it when every row staging to one output file
+/// came from this single source file; multi-source
+/// staging (merge, several files consolidating),
+/// duplicate-row `_dup` splits and forgiving-loader-only
+/// shapes fall back to the canonical table writer with
+/// the stage-1 lossy warnings. Backings are per file,
+/// never shared across mods: a merged mod carries none.
+#[derive(Debug, Clone)]
+pub struct TableTrivia {
+    pub source: ItemPath,
+    pub trivia: TypedTrivia,
+}
+
 /// How much of a mod is in memory. The mods scan loads
 /// `Metadata` only (manifest + config + content
 /// inventory); a `Full` load additionally holds the
 /// parsed item/localization/icon pools AND every pak
-/// entry no pool represents ([`CarriedEntry`]), so the
+/// entry no pool represents ([`CarriedEntry`]) and every
+/// loose file ([`HeldLooseFile`]), so the
 /// mod can be exported or merged after its folder is
 /// deleted. Full loads happen on demand
 /// (`ensure_content_loaded`) when a page or operation
@@ -1019,8 +1098,18 @@ pub enum ModLoadLevel {
 #[derive(Debug, Default)]
 pub struct ModData {
     pub items: Vec<ModItem>,
+    /// Per-source-file table trivia backings (see
+    /// [`TableTrivia`]); empty for merged/programmatic
+    /// mods and the base game (streaming load).
+    pub table_trivia: Vec<TableTrivia>,
     pub config: IndexMap<String, String>,
     pub localizations: BTreeMap<Language, IndexMap<String, String>>,
+    /// Per-language single-source localization trivia
+    /// backings (stage 4): edited export patches only
+    /// edited rows into the source table. Empty for
+    /// merged/programmatic mods, multi-file languages
+    /// and the base game.
+    pub localization_trivia: BTreeMap<Language, TypedTrivia>,
     /// Private so every mutation invalidates `icon_index`;
     /// read via [`ModData::icons`].
     icons: Vec<Icon>,
@@ -1049,6 +1138,14 @@ pub struct ModData {
     /// on-disk manifest (preserving its unknowns) or
     /// renders the canonical one, as before.
     pub manifest_tree: Option<XmlNode>,
+    /// Trivia backing for the manifest document
+    /// `manifest_tree` was parsed from (stage 4): an
+    /// edited save patches known fields into the
+    /// original bytes, so comments/formatting/encoding
+    /// survive. `None` for new/merged/programmatic mods
+    /// and forgiving-loader-only shapes (canonical
+    /// render + lossy warnings).
+    pub manifest_trivia: Option<TypedTrivia>,
     /// Load problems worth showing (skipped unreadable pak
     /// entries): an incomplete load must not look clean,
     /// especially before export prunes stale paks.
@@ -1083,10 +1180,21 @@ pub struct ModData {
     /// full load (see [`CarriedEntry`]). Empty on a
     /// metadata load: the scan counts, it does not hold.
     pub carried: Vec<CarriedEntry>,
+    /// Loose files held as bytes by a full load (see
+    /// [`HeldLooseFile`]). Empty on a metadata load.
+    pub held_loose: Vec<HeldLooseFile>,
     /// Total pak file bytes in the mod folder, recorded
     /// by the inventory at both load levels (file sizes,
     /// no decompression): the >1 GiB full-load guard input.
     pub pak_bytes: u64,
+    /// Total loose (non-pak) file bytes under
+    /// `Data/`/`Localization/` + root, recorded by the
+    /// inventory: with `pak_bytes`, the >1 GiB full-load
+    /// guard input now that loose files are held too.
+    pub loose_bytes: u64,
+    /// Largest single loose file `(dest, bytes)`: the
+    /// >100 MiB load warning names it, like a pak.
+    pub largest_loose: Option<(String, u64)>,
     /// Largest single pak `(filename, bytes)`: the
     /// >100 MiB load warning names it.
     pub largest_pak: Option<(String, u64)>,
@@ -1107,8 +1215,10 @@ impl Clone for ModData {
         }
         ModData {
             items: self.items.clone(),
+            table_trivia: self.table_trivia.clone(),
             config: self.config.clone(),
             localizations: self.localizations.clone(),
+            localization_trivia: self.localization_trivia.clone(),
             icons: self.icons.clone(),
             icon_index,
             supports_game_versions: self.supports_game_versions.clone(),
@@ -1120,6 +1230,7 @@ impl Clone for ModData {
             created_on: self.created_on.clone(),
             modifies_level: self.modifies_level,
             manifest_tree: self.manifest_tree.clone(),
+            manifest_trivia: self.manifest_trivia.clone(),
             load_warnings: self.load_warnings.clone(),
             skipped_pak_entries: self.skipped_pak_entries,
             source_folder: self.source_folder.clone(),
@@ -1127,7 +1238,10 @@ impl Clone for ModData {
             load_level: self.load_level,
             content: self.content,
             carried: self.carried.clone(),
+            held_loose: self.held_loose.clone(),
             pak_bytes: self.pak_bytes,
+            loose_bytes: self.loose_bytes,
+            largest_loose: self.largest_loose.clone(),
             largest_pak: self.largest_pak.clone(),
             allow_large_load: self.allow_large_load,
         }
@@ -1232,12 +1346,25 @@ impl ModData {
             || self.localizations.values().any(|m| !m.is_empty())
             || !self.icons.is_empty()
             || !self.carried.is_empty()
+            || !self.held_loose.is_empty()
     }
     /// Bytes held in carried pak entries (the RAM cost of
     /// a full load beyond the pools).
     #[must_use]
     pub fn carried_bytes(&self) -> usize {
         self.carried.iter().map(|e| e.data.len()).sum()
+    }
+    /// Bytes held in loose files (the other RAM cost of a
+    /// full load beyond the pools).
+    #[must_use]
+    pub fn held_loose_bytes(&self) -> usize {
+        self.held_loose.iter().map(|e| e.data.len()).sum()
+    }
+    /// On-disk bytes a full load would hold (paks + loose
+    /// files): the >1 GiB guard input.
+    #[must_use]
+    pub const fn load_bytes(&self) -> u64 {
+        self.pak_bytes + self.loose_bytes
     }
     /// Any content at all: parsed pools or inventoried
     /// files. A script/adb-only mod is content even with

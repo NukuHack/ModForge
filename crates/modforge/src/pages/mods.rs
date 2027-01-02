@@ -4,12 +4,12 @@ use std::fmt::Write as _;
 
 use super::{
     card, cfg, check_mod_items, danger_button, dropped_files, export_as_plan, export_mod_as,
-    filled_frame, form_row, form_text_toggle, generate_mod_id, is_user_mod, load_mod_metadata,
-    load_prompt, loading_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
+    filled_frame, form_row, form_text_toggle, generate_mod_id, icon_small_button, is_user_mod,
+    load_mod_metadata, load_prompt, manifest_lossy_warnings, mod_id_valid, mods_dir, muted_label,
     muted_small, open_in_file_manager, page_header, primary_button, search_field, section_label,
     text_buffer_ui, trash_list, trash_move, trash_restore, write_manifest, App, ConfirmAction,
-    ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModData, ModForm, ModItem, Modal,
-    Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
+    ConvertOffer, ExportOptions, GameRunningGate, IncompleteLoadGate, JobMsg, ModCheckOffer,
+    ModData, ModForm, ModItem, Modal, Page, PathBuf, TextBuffer, SUCCESS, TITLEBAR, WARNING,
 };
 
 impl App {
@@ -141,6 +141,13 @@ impl App {
             if ui.button(self.t("ui_mod_restore")).clicked() {
                 self.restore_pick();
             }
+            if ui
+                .button(self.t("ui_native_mods_title"))
+                .on_hover_text(self.t("ui_native_mods_note"))
+                .clicked()
+            {
+                self.open_native_mods();
+            }
             // Mods root derives from the configured game
             // directory (a mods-only workspace is its own
             // root); without one there is nothing to open.
@@ -218,9 +225,9 @@ impl App {
                     // offer the deliberate load here in the list
                     // area, like the other pages.
                     let note = self.t("ui_mods_not_loaded");
-                    if self.busy.is_some() {
-                        loading_prompt(ui, &self.t("ui_loading"), &note);
-                    } else if load_prompt(ui, &self.t("ui_load_mods"), &note) {
+                    let idle = self.t("ui_load_mods");
+                    let label = self.queued_load_label(&crate::app::QueuedLoad::Mods, &idle);
+                    if load_prompt(ui, &label, &note) {
                         load_clicked = true;
                     }
                 }
@@ -289,8 +296,8 @@ impl App {
             }
         });
         if load_clicked && self.game_dir_or_warn().is_some() {
-            // Async scan; the count toast fires when it lands.
-            self.rescan_mods_announcing(true);
+            // Queued scan; the count toast fires when it lands.
+            self.enqueue_load(crate::app::QueuedLoad::Mods);
         }
         if let Some(id) = copied_id {
             self.success_key("ui_copied_id", &[&id]);
@@ -416,6 +423,23 @@ impl App {
         });
     }
 
+    /// Native (ASI/DLL) mods in the game folder: shallow
+    /// scan of the loader/KCSE locations on the click
+    /// (never at startup), list + rename toggle + INI
+    /// edit in a modal. Nothing is executed.
+    pub(super) fn open_native_mods(&mut self) {
+        let game_dir = self.forge().user_config.game_dir.clone();
+        if game_dir.trim().is_empty() {
+            self.warn_key("ui_loadout_no_gamedir", &[]);
+            return;
+        }
+        let report = modforge_core::native_mod::scan_game_native(std::path::Path::new(&game_dir));
+        self.modal = Some(Modal::NativeMods {
+            report,
+            action: crate::app::NativeAction::None,
+        });
+    }
+
     pub(super) fn restore_pick(&mut self) {
         let trash = self.forge().config_dir.join("Trash");
         let entries = trash_list(&trash);
@@ -496,9 +520,11 @@ impl App {
                     .save(&forge.config_dir.join("recent-mods.properties"));
             }
             self.navigate(Page::ModEdit);
-            // Pools load on a worker; the form works
-            // meanwhile (manifest/config are already in).
-            self.ensure_mod_loaded_async(index, None);
+            // Pools load on a worker (queued behind any
+            // running load); the form works meanwhile.
+            if let Some(load) = self.mod_content_load(index) {
+                self.enqueue_load(load);
+            }
         }
     }
 
@@ -556,7 +582,8 @@ impl App {
         let mut text_changed = false;
         card(ui, "", |ui| {
             if let Some(buffer) = &mut form.text {
-                text_changed = text_buffer_ui(ui, buffer, ("mod_manifest_text", index), 28);
+                text_changed =
+                    text_buffer_ui(ui, buffer, ("mod_manifest_text", index), 28, "Manifest XML");
                 return;
             }
             egui::Grid::new("mod_form")
@@ -592,7 +619,7 @@ impl App {
             for (i, v) in form.supported.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(v);
-                    if ui.button("✕").clicked() {
+                    if icon_small_button(ui, "✕", "Remove version") {
                         remove = Some(i);
                     }
                 });
@@ -636,6 +663,13 @@ impl App {
                 .clicked()
             {
                 self.check_mod_folder(index);
+            }
+            if ui
+                .button(self.t("ui_sound_pack_scaffold"))
+                .on_hover_text(self.t("ui_sound_pack_scaffold_note"))
+                .clicked()
+            {
+                self.scaffold_sound_pack(index);
             }
             if ui
                 .button("Import table diff…")
@@ -683,26 +717,67 @@ impl App {
             .filter(|f| f.is_dir())
             .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
         let title = format!("Mod check — {}", m.title());
+        let game_dir = forge.user_config.game_dir.clone();
         // Worker thread: the checker walks loose files, reads
         // pak central directories and decompresses table XML —
         // on the click it froze the frame for a large mod.
         self.spawn_job("ui_loading", move |tx| {
-            let (body, fix) = match modforge_core::validate::validate_mod_folder(&folder) {
+            let (body, offer) = match modforge_core::validate::validate_mod_folder(&folder) {
                 Ok(report) => {
                     // Exact fixable entries ride along: the
                     // modal offers the fix, never applies it
                     // silently (same plan as --fix-ptf).
-                    let plan = modforge_core::ptf_fix::plan_ptf_fix(&folder)
-                        .unwrap_or_default();
-                    let fix = (!plan.is_empty()).then(|| {
-                        (
-                            folder.clone(),
-                            plan.iter()
-                                .map(modforge_core::ptf_fix::PtfFixAction::describe)
-                                .collect(),
-                        )
+                    let fix_entries: Vec<String> =
+                        modforge_core::ptf_fix::plan_ptf_fix(&folder)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(modforge_core::ptf_fix::PtfFixAction::describe)
+                            .collect();
+                    // PTF conversion dry-run against the
+                    // configured game dir (same plan as
+                    // --convert-ptf): exact tables, counts and
+                    // kept-full reasons in the modal. A plan
+                    // failure is named in the body only when
+                    // the checker actually saw whole-table
+                    // overrides to convert.
+                    let mut body = report.to_text();
+                    let convert = if game_dir.trim().is_empty() {
+                        None
+                    } else {
+                        match modforge_core::ptf_convert::plan_convert_ptf(
+                            &folder,
+                            std::path::Path::new(&game_dir),
+                            modforge_core::ptf_convert::RemovalPolicy::KeepFull,
+                        ) {
+                            Ok(plan) if !plan.tables.is_empty() => Some(ConvertOffer {
+                                game_dir: game_dir.clone(),
+                                lines: plan.describe_lines(),
+                                actionable: plan.actionable(),
+                                drop_removals: false,
+                            }),
+                            Ok(_) => None,
+                            Err(e) => {
+                                if report.findings.iter().any(|f| {
+                                    f.kind
+                                        == modforge_core::validate::FindingKind::VanillaTableOverride
+                                }) {
+                                    let _ = write!(
+                                        body,
+                                        "\nPTF conversion unavailable: {e}\n"
+                                    );
+                                }
+                                None
+                            }
+                        }
+                    };
+                    let offer = (!fix_entries.is_empty() || convert.is_some()).then(|| {
+                        ModCheckOffer {
+                            folder: folder.clone(),
+                            fix_entries,
+                            convert,
+                        }
                     });
-                    (report.to_text(), fix)
+                    (body, offer)
                 }
                 Err(e) => (
                     format!(
@@ -712,8 +787,28 @@ impl App {
                     None,
                 ),
             };
-            let _ = tx.send(JobMsg::ModCheckDone(title, body, fix));
+            let _ = tx.send(JobMsg::ModCheckDone(title, body, offer));
         });
+    }
+
+    /// Create the Sound Framework pack scaffold in this
+    /// mod's folder (explicit click; refuses overwrite).
+    pub(super) fn scaffold_sound_pack(&mut self, index: usize) {
+        let Some(forge) = self.forge.as_ref() else {
+            return;
+        };
+        let Some(m) = forge.mods.get(index) else {
+            return;
+        };
+        let folder = m
+            .source_folder
+            .clone()
+            .filter(|f| f.is_dir())
+            .unwrap_or_else(|| m.folder_in(&forge.user_config.game_dir));
+        match modforge_core::framework_authoring::scaffold_sound_pack(&folder, &m.id) {
+            Ok(dest) => self.success(format!("Created {}", dest.display())),
+            Err(e) => self.error(e.to_string()),
+        }
     }
 
     /// Full form validation, duplicate id included: save and
@@ -827,22 +922,53 @@ impl App {
         // Write from a candidate clone: the stored mod (and
         // the form's dirty state against it) only changes
         // once manifest + mod.cfg are actually on disk.
-        let (ok, msg, lossy) = {
+        let (ok, msg, lossy, eula_note) = {
             let forge = self.forge();
             let Some(mut candidate) = forge.mods.get(index).cloned() else {
                 return false;
             };
             self.mod_form.apply(&mut candidate);
+            // New mod = no manifest on disk yet: the one
+            // moment modding_eula.txt copy-if-found runs
+            // (existing mods are never touched).
+            let folder_before = candidate.folder_in(&forge.user_config.game_dir);
+            let is_new = !folder_before.join("mod.manifest").exists();
             let manifest_result = write_manifest(&forge.user_config.game_dir, &candidate);
             let manifest_ok = manifest_result.is_ok();
             let lossy = manifest_result.unwrap_or_default();
             let folder = candidate.folder_in(&forge.user_config.game_dir);
             let cfg_result = cfg::save_mod_config(&folder, &candidate.id, &candidate.config);
             let ok = manifest_ok && cfg_result.is_ok();
+            let eula_note = if ok && is_new && forge.user_config.copy_modding_eula {
+                use modforge_core::eula::{copy_eula_to_mod, EulaCopy};
+                match copy_eula_to_mod(
+                    &folder,
+                    std::path::Path::new(&forge.user_config.game_dir),
+                    &forge.config_dir,
+                ) {
+                    Ok(EulaCopy::Copied { source, dest }) => Some((
+                        true,
+                        format!(
+                            "Copied modding_eula.txt from {} to {}",
+                            source.display(),
+                            dest.display()
+                        ),
+                    )),
+                    Ok(EulaCopy::AlreadyIdentical { .. }) => None,
+                    Ok(EulaCopy::SourceMissing) => Some((
+                        false,
+                        "modding_eula.txt not found in the game/tools install; new mod saved without it (requirement unproven — GUIDE Mods)".to_owned(),
+                    )),
+                    Err(e) => Some((false, e.to_string())),
+                }
+            } else {
+                None
+            };
             (
                 ok,
                 ok.then(|| self.tf("ui_manifest_saved", &[&candidate.name])),
                 lossy,
+                eula_note,
             )
         };
         if ok {
@@ -850,6 +976,13 @@ impl App {
         }
         for warning in lossy {
             self.warn(warning);
+        }
+        if let Some((copied, note)) = eula_note {
+            if copied {
+                self.success(note);
+            } else {
+                self.warn(note);
+            }
         }
         if let Some(msg) = msg {
             self.success(msg);
@@ -929,9 +1062,11 @@ impl App {
         // Preview/checks read the pools: a metadata-only
         // mod full-loads first, preview continues on land.
         let id = self.forge().mods[index].id.clone();
-        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::Export(id)))
-            != crate::app::ModLoadStart::AlreadyFull
-        {
+        if self.forge().mods[index].is_metadata() {
+            self.enqueue_load(crate::app::QueuedLoad::ModContent {
+                id: id.clone(),
+                then: Some(crate::app::PendingModAction::Export(id)),
+            });
             return;
         }
         self.export_preview(index);
@@ -999,9 +1134,11 @@ impl App {
         self.apply_mod_form(index);
         self.mark_unexported(index);
         let id = self.forge().mods[index].id.clone();
-        if self.ensure_mod_loaded_async(index, Some(crate::app::PendingModAction::ExportAs(id)))
-            != crate::app::ModLoadStart::AlreadyFull
-        {
+        if self.forge().mods[index].is_metadata() {
+            self.enqueue_load(crate::app::QueuedLoad::ModContent {
+                id: id.clone(),
+                then: Some(crate::app::PendingModAction::ExportAs(id)),
+            });
             return;
         }
         self.export_as_preview(index);
@@ -1093,6 +1230,8 @@ impl App {
         }
         let config_dir = forge.config_dir.clone();
         let game_dir = forge.user_config.game_dir.clone();
+        let pak_split_limit = forge.user_config.pak_split_limit_bytes();
+        let loose_overrides_last = forge.user_config.loose_overrides_last;
         self.spawn_job("ui_loading", move |tx| {
             let outcome = export_mod_as(
                 &m,
@@ -1102,6 +1241,8 @@ impl App {
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak: false,
+                    pak_split_limit,
+                    loose_overrides_last,
                 },
             );
             let _ = tx.send(JobMsg::ExportedAs(m.id, dest, outcome));
@@ -1143,6 +1284,8 @@ impl App {
             return;
         }
         let config_dir = forge.config_dir.clone();
+        let pak_split_setting = forge.user_config.pak_split_limit_bytes();
+        let loose_overrides_setting = forge.user_config.loose_overrides_last;
         let Some(game_dir) = self.game_dir_or_warn() else {
             return;
         };
@@ -1163,17 +1306,36 @@ impl App {
         let single_data_pak = prefiles
             .as_ref()
             .is_some_and(|pending| pending.single_data_pak);
-        self.spawn_job("ui_loading", move |tx| {
+        // Merge single-pak export never splits (the two
+        // contradict); a normal export follows the setting.
+        let pak_split_limit = if single_data_pak {
+            None
+        } else {
+            pak_split_setting
+        };
+        // A merge export uses the naming the merge was
+        // built with; an ordinary export follows Settings.
+        // Single-Data-pak never combines (export refuses).
+        let loose_overrides_last = !single_data_pak
+            && prefiles
+                .as_ref()
+                .map_or(loose_overrides_setting, |pending| {
+                    pending.loose_overrides_last
+                });
+        let sink = self.begin_labelled_job(super::MergeJobKind::Export, 9);
+        let spawned = self.spawn_job("ui_loading", move |tx| {
             // One core call owns manifest/config/packing/
             // version bump/post-merge check, so headless
             // --export produces exactly this output.
-            let outcome = modforge_core::services::export_mod_full(
+            let outcome = modforge_core::services::export_mod_full_progress(
                 &mut m,
                 &game_dir,
                 &config_dir,
                 ExportOptions {
                     allow_incomplete_load: incomplete == IncompleteLoadGate::ConfirmedInPreview,
                     single_data_pak,
+                    pak_split_limit,
+                    loose_overrides_last,
                 },
                 prefiles
                     .as_ref()
@@ -1181,12 +1343,16 @@ impl App {
                         copies: &pending.copies,
                         provenance: &pending.provenance,
                     }),
+                Some(&sink),
             );
             // Failure hands the merge prefiles back for the
             // retry; success consumes them.
             let returned = outcome.is_err().then_some(prefiles).flatten();
             let _ = tx.send(JobMsg::Exported(m.id, snapshot, outcome, returned));
         });
+        if !spawned {
+            self.merge.job = None;
+        }
     }
 
     pub fn delete_mod(&mut self, index: usize) {

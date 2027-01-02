@@ -44,7 +44,10 @@ pub(super) trait EntryKind {
     fn badge(entry: &EntryState<Self::Doc>) -> Option<String>;
     /// Collect entries from a folder/pak/file (runs on the
     /// load job thread; search haystacks built there too).
-    fn collect(path: &std::path::Path) -> (Vec<EntryState<Self::Doc>>, usize);
+    fn collect(
+        path: &std::path::Path,
+        held: Option<&modforge_core::held_kinds::HeldSnapshot>,
+    ) -> (Vec<EntryState<Self::Doc>>, usize);
     fn loaded_msg(
         token: super::LoadToken<PageSource>,
         label: String,
@@ -101,13 +104,14 @@ pub(super) trait EntryKind {
         // carries the source): marking it here stranded the
         // page loaded-but-empty when spawn was busy-refused.
         let source = app.browser.kinds[Self::KIND].list.pointed.clone();
+        let held = app.held_snapshot(&source);
         let discard_fingerprint = if app.discard_confirmed {
             Self::pane(app).dirty_fingerprint(Self::FINGERPRINT_PREFIX, &app.files)
         } else {
             None
         };
         crate::jobs::spawn_gated!(app, Self::pane_mut(app).load_gate, source, |token, tx| {
-            let (entries, skipped) = Self::collect(&path);
+            let (entries, skipped) = Self::collect(&path, held.as_ref());
             let _ = tx.send(Self::loaded_msg(
                 token,
                 label,
@@ -259,10 +263,9 @@ pub(super) trait EntryKind {
             },
         );
         warning_line(ui, "Novel shapes", entry.novel_shapes());
-        let text_changed = entry
-            .text
-            .as_mut()
-            .is_some_and(|buffer| text_buffer_ui(ui, buffer, (Self::DETAIL_ID, selected), 36));
+        let text_changed = entry.text.as_mut().is_some_and(|buffer| {
+            text_buffer_ui(ui, buffer, (Self::DETAIL_ID, selected), 36, "Entry XML")
+        });
         if text_changed {
             let entry = &mut Self::pane_mut(app).entries[selected];
             let text = entry
@@ -375,7 +378,10 @@ pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
             if app.list_load_prompt(
                 ui,
                 app.kind_load_state(K::KIND).is_loaded(),
-                K::pane(app).load_gate.is_loading() || app.busy.is_some(),
+                &crate::app::QueuedLoad::kind(
+                    K::KIND,
+                    app.browser.kinds[K::KIND].list.pointed.clone(),
+                ),
                 K::LOAD_LABEL,
                 LOAD_NOTE,
                 indices.is_empty(),
@@ -431,7 +437,7 @@ pub(super) fn entry_page<K: EntryKind>(app: &mut App, ui: &mut egui::Ui) {
     app.note_list_visible(K::LIST_ID, visible);
     if load_clicked {
         let source = app.browser.kinds[K::KIND].list.pointed.clone();
-        K::load_source(app, &source);
+        app.enqueue_load(crate::app::QueuedLoad::kind(K::KIND, source));
     }
     if let Some(idx) = select {
         app.select_kind_entry(K::KIND, idx);

@@ -77,7 +77,7 @@ impl App {
         ui.add_space(12.0);
         use Page::{
             Archive, Browser, Config, Conflicts, Home, KcdConverter, Loadouts, Merge, Mods,
-            Settings, Skin,
+            RecipeBuilder, Settings, Skin,
         };
         // Page list scrolls on short windows; header (above) and
         // Settings/version footer (below) stay fixed. Reserve the
@@ -103,6 +103,7 @@ impl App {
                     KcdConverter,
                     Skin,
                     Merge,
+                    RecipeBuilder,
                     Config,
                 ] {
                     if self.nav_button(ui, page) {

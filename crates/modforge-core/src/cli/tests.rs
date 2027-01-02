@@ -146,6 +146,68 @@ fn top_level_shapes() {
     parse_args(&argv(&["--repack", "a.zip", "b.zip"])).unwrap_err();
     parse_args(&argv(&["--repack", "a.pak", "--backup", "--replace"])).unwrap_err();
     parse_args(&argv(&["--repack", "a.pak", "--force"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--convert-ptf", "Mods/x"])),
+        Ok(Command::ConvertPtf {
+            apply: false,
+            json: false,
+            vanilla: None,
+            removals: crate::ptf_convert::RemovalPolicy::KeepFull,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--convert-ptf",
+            "--vanilla",
+            "game",
+            "Mods/x",
+            "--apply",
+            "--json",
+            "--removals",
+            "drop",
+        ])),
+        Ok(Command::ConvertPtf {
+            apply: true,
+            json: true,
+            removals: crate::ptf_convert::RemovalPolicy::DropRemovals,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--convert-ptf"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--apply", "--dry-run"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--removals", "yolo"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--vanilla"])).unwrap_err();
+    parse_args(&argv(&["--convert-ptf", "Mods/x", "--force"])).unwrap_err();
+    assert!(matches!(
+        parse_args(&argv(&["--export-glb", "rock.cgf", "rock.glb"])),
+        Ok(Command::ExportGlb {
+            open_blender: false,
+            overwrite: false,
+            objectdir: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--export-glb",
+            "--objectdir",
+            "game",
+            "rock.cgf",
+            "rock.glb",
+            "--open-blender",
+            "--overwrite",
+        ])),
+        Ok(Command::ExportGlb {
+            open_blender: true,
+            overwrite: true,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--export-glb", "rock.cgf"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "b.glb"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "--force"])).unwrap_err();
+    parse_args(&argv(&["--export-glb", "a.cgf", "a.glb", "--objectdir"])).unwrap_err();
     parse_args(&argv(&["--fix-ptf"])).unwrap_err();
     parse_args(&argv(&["--export-preset"])).unwrap_err();
     parse_args(&argv(&["--save-export-preset", "only-name"])).unwrap_err();
@@ -337,4 +399,103 @@ fn scan_filter_shows() {
     filter.skip_exts.clear();
     filter.grep = Some("tex".into());
     assert!(filter.shows(&failure("a/TEX.dds")));
+}
+
+#[test]
+fn export_pak_split_flag() {
+    assert!(matches!(
+        parse_args(&argv(&["--export", "m", "--pak-split-mib", "64"])),
+        Ok(Command::Export {
+            pak_split_mib: Some(64),
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--export-plan", "m", "--pak-split-mib=0"])),
+        Ok(Command::ExportPlan {
+            pak_split_mib: Some(0),
+            ..
+        })
+    ));
+    parse_args(&argv(&["--export", "m", "--pak-split-mib", "9999"])).unwrap_err();
+    parse_args(&argv(&["--export", "m", "--pak-split-mib"])).unwrap_err();
+}
+
+#[test]
+fn blacksmith_recipe_shapes() {
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--blacksmith-recipe",
+            "Mods/my_mod",
+            "recipe.json",
+            "--dry-run",
+            "--json"
+        ])),
+        Ok(Command::BlacksmithRecipe {
+            dry_run: true,
+            json: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--blacksmith-recipe",
+            "Mods/my_mod",
+            "recipe.json"
+        ])),
+        Ok(Command::BlacksmithRecipe {
+            dry_run: false,
+            json: false,
+            ..
+        })
+    ));
+    parse_args(&argv(&["--blacksmith-recipe", "Mods/my_mod"])).unwrap_err();
+    parse_args(&argv(&[
+        "--blacksmith-recipe",
+        "Mods/my_mod",
+        "recipe.json",
+        "--apply",
+    ]))
+    .unwrap_err();
+}
+
+#[test]
+fn tbl_info_args() {
+    assert!(matches!(
+        parse_args(&argv(&["--tbl-info", "perk.tbl", "--json"])),
+        Ok(Command::TblInfo { json: true, .. })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&["--tbl-info", "perk.tbl"])),
+        Ok(Command::TblInfo { json: false, .. })
+    ));
+    parse_args(&argv(&["--tbl-info"])).unwrap_err();
+    parse_args(&argv(&["--tbl-info", "a.tbl", "b.tbl"])).unwrap_err();
+}
+
+#[test]
+fn native_package_args() {
+    assert!(matches!(
+        parse_args(&argv(&["--native-package", "folder", "out.zip", "--apply"])),
+        Ok(Command::NativePackage {
+            apply: true,
+            kcse_mod: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse_args(&argv(&[
+            "--native-package",
+            "folder",
+            "out.zip",
+            "--kcse-mod",
+            "fw_mod"
+        ])),
+        Ok(Command::NativePackage {
+            kcse_mod: Some(ref m),
+            ..
+        }) if m == "fw_mod"
+    ));
+    parse_args(&argv(&["--native-package", "folder"])).unwrap_err();
+    parse_args(&argv(&["--native-package", "f", "o", "--kcse-mod"])).unwrap_err();
 }

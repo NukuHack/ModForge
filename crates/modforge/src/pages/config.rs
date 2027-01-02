@@ -10,17 +10,77 @@ use super::{
     ACCENT, CFG_RED, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
 };
 
+/// Config page state (`PageCtx` for one page): the open
+/// document and everything the page derives or remembers
+/// about it, grouped out of `App`'s flat field list.
+/// Defaults match the old `App::blank` initializers
+/// exactly (`add_comments` starts on).
+pub struct ConfigPageCtx {
+    pub doc: Option<cfg::CfgDocument>,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    /// Text-mode buffer; cfg text always parses (unknown
+    /// lines stay raw), so no error state.
+    pub text: Option<TextBuffer>,
+    /// Rendered cfg as loaded/last saved, for text-mode
+    /// derived dirty.
+    pub saved_text: Option<String>,
+    pub history: crate::editors::History<cfg::CfgDocument>,
+    pub search: String,
+    pub catalog_search: String,
+    /// None = all categories (was the magic string "All").
+    pub catalog_category: Option<&'static str>,
+    pub selected: Option<usize>,
+    pub selected_catalog: Option<String>,
+    pub issues_only: bool,
+    pub duplicates_only: bool,
+    pub add_comments: bool,
+    pub dump: Vec<cfg::DumpedCvar>,
+    pub dump_path: Option<PathBuf>,
+    pub merge_open: bool,
+    pub merge_decisions: std::collections::HashMap<String, ConfigDuplicateDecision>,
+    pub merge_expanded: std::collections::HashSet<usize>,
+    pub cache: ConfigCache,
+}
+
+impl Default for ConfigPageCtx {
+    fn default() -> Self {
+        ConfigPageCtx {
+            doc: None,
+            path: None,
+            dirty: false,
+            text: None,
+            saved_text: None,
+            history: crate::editors::History::default(),
+            search: String::new(),
+            catalog_search: String::new(),
+            catalog_category: None,
+            selected: None,
+            selected_catalog: None,
+            issues_only: false,
+            duplicates_only: false,
+            add_comments: true,
+            dump: Vec::new(),
+            dump_path: None,
+            merge_open: false,
+            merge_decisions: Default::default(),
+            merge_expanded: Default::default(),
+            cache: Default::default(),
+        }
+    }
+}
+
 impl App {
     /// Refresh analysis/summary/active/commented caches if the
     /// document changed since last frame.
     pub(super) fn config_snapshot(&mut self) {
-        let hash = self.config_doc.as_ref().map(cfg_doc_hash);
-        if self.config_cache.hash == hash {
+        let hash = self.config.doc.as_ref().map(cfg_doc_hash);
+        if self.config.cache.hash == hash {
             return;
         }
         // Reset doc-derived caches; catalog/categories are keyed by
         // the dump hash, not the document, so they survive.
-        let cache = &mut self.config_cache;
+        let cache = &mut self.config.cache;
         *cache = ConfigCache {
             hash,
             catalog_key: cache.catalog_key.take(),
@@ -30,7 +90,7 @@ impl App {
             entries: std::mem::take(&mut cache.entries),
             ..Default::default()
         };
-        let Some(doc) = &self.config_doc else {
+        let Some(doc) = &self.config.doc else {
             return;
         };
         let analysis = doc.analysis();
@@ -52,11 +112,11 @@ impl App {
             summary.empty_values += usize::from(a.empty_value);
             summary.commented_settings += usize::from(a.commented_key.is_some());
         }
-        self.config_cache.summary = summary;
+        self.config.cache.summary = summary;
         // Commented keys from the analysis pass, plus the
         // raw-line fallback for semicolon settings inside block
         // comments (analysis only parses those as plain settings).
-        self.config_cache.commented = doc
+        self.config.cache.commented = doc
             .lines
             .iter()
             .zip(&analysis)
@@ -73,32 +133,32 @@ impl App {
             })
             .map(|key| key.to_ascii_lowercase())
             .collect();
-        self.config_cache.active_counts = doc.active_key_counts();
-        self.config_cache.analysis = analysis;
+        self.config.cache.active_counts = doc.active_key_counts();
+        self.config.cache.analysis = analysis;
     }
 
     pub(super) fn ensure_config_filtered(&mut self) {
         self.config_snapshot();
-        if self.config_cache.filtered_key.as_ref().is_some_and(|key| {
-            key.0 == self.config_search
-                && key.1 == self.config_issues_only
-                && key.2 == self.config_duplicates_only
+        if self.config.cache.filtered_key.as_ref().is_some_and(|key| {
+            key.0 == self.config.search
+                && key.1 == self.config.issues_only
+                && key.2 == self.config.duplicates_only
         }) {
             return;
         }
-        let search = self.config_search.to_ascii_lowercase();
-        let analysis = &self.config_cache.analysis;
-        let filtered: Vec<usize> = match &self.config_doc {
+        let search = self.config.search.to_ascii_lowercase();
+        let analysis = &self.config.cache.analysis;
+        let filtered: Vec<usize> = match &self.config.doc {
             Some(doc) => doc
                 .lines
                 .iter()
                 .enumerate()
                 .filter(|(i, line)| {
                     let a = &analysis[*i];
-                    if self.config_duplicates_only && !a.duplicate.is_duplicate() {
+                    if self.config.duplicates_only && !a.duplicate.is_duplicate() {
                         return false;
                     }
-                    if self.config_issues_only && !cfg_line_has_issue(line, a) {
+                    if self.config.issues_only && !cfg_line_has_issue(line, a) {
                         return false;
                     }
                     search.is_empty() || cfg_line_matches(line, a, &search)
@@ -107,19 +167,20 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
-        self.config_cache.filtered_key = Some((
-            self.config_search.clone(),
-            self.config_issues_only,
-            self.config_duplicates_only,
+        self.config.cache.filtered_key = Some((
+            self.config.search.clone(),
+            self.config.issues_only,
+            self.config.duplicates_only,
         ));
-        self.config_cache.filtered = filtered;
+        self.config.cache.filtered = filtered;
     }
 
     pub(super) fn ensure_config_groups(&mut self) {
         self.config_snapshot();
-        if self.config_cache.groups.is_none() {
-            self.config_cache.groups = Some(
-                self.config_doc
+        if self.config.cache.groups.is_none() {
+            self.config.cache.groups = Some(
+                self.config
+                    .doc
                     .as_ref()
                     .map(cfg::CfgDocument::duplicate_groups)
                     .unwrap_or_default(),
@@ -132,23 +193,23 @@ impl App {
     /// dump only changes on import/clear, which reset
     /// `dump_hash` in the cache.
     pub(super) fn config_dump_hash(&mut self) -> u64 {
-        if let Some(hash) = self.config_cache.dump_hash {
+        if let Some(hash) = self.config.cache.dump_hash {
             return hash;
         }
-        let hash = fnv_hash(self.config_dump.iter().flat_map(|d| {
+        let hash = fnv_hash(self.config.dump.iter().flat_map(|d| {
             [
                 d.name.as_bytes(),
                 d.value().unwrap_or_default().as_bytes(),
                 if d.is_command() { &b"c"[..] } else { &b"v"[..] },
             ]
         }));
-        self.config_cache.dump_hash = Some(hash);
+        self.config.cache.dump_hash = Some(hash);
         hash
     }
 
     pub(super) fn ensure_config_categories(&mut self) {
         let dump_hash = self.config_dump_hash();
-        if self.config_cache.categories_key == dump_hash && !self.config_cache.categories.is_empty()
+        if self.config.cache.categories_key == dump_hash && !self.config.cache.categories.is_empty()
         {
             return;
         }
@@ -161,26 +222,26 @@ impl App {
         for info in cfg::cvar_catalog() {
             push(info.category.as_str());
         }
-        for dump in &self.config_dump {
+        for dump in &self.config.dump {
             push(cfg::cvar_category(&dump.name));
         }
         drop(push);
         categories.sort_unstable();
-        self.config_cache.categories_key = dump_hash;
-        self.config_cache.categories = categories;
+        self.config.cache.categories_key = dump_hash;
+        self.config.cache.categories = categories;
     }
 
     pub(super) fn ensure_config_catalog_entries(&mut self) {
         let dump_hash = self.config_dump_hash();
-        if self.config_cache.catalog_key.as_ref().is_some_and(|key| {
-            key.0 == self.config_catalog_search
-                && key.1 == self.config_catalog_category
+        if self.config.cache.catalog_key.as_ref().is_some_and(|key| {
+            key.0 == self.config.catalog_search
+                && key.1 == self.config.catalog_category
                 && key.2 == dump_hash
         }) {
             return;
         }
-        let search = self.config_catalog_search.to_ascii_lowercase();
-        let category_filter = self.config_catalog_category;
+        let search = self.config.catalog_search.to_ascii_lowercase();
+        let category_filter = self.config.catalog_category;
         let mut entries: Vec<ConfigCatalogEntry> = Vec::new();
         for info in cfg::cvar_catalog() {
             if category_filter.is_some_and(|c| info.category != c) {
@@ -197,7 +258,7 @@ impl App {
                 is_command: false,
             });
         }
-        for dump in &self.config_dump {
+        for dump in &self.config.dump {
             if cfg::cvar_info(&dump.name).is_some() {
                 continue;
             }
@@ -234,18 +295,18 @@ impl App {
             });
         }
         entries.sort_by_cached_key(|entry| entry.key.to_ascii_lowercase());
-        self.config_cache.catalog_key = Some((
-            self.config_catalog_search.clone(),
-            self.config_catalog_category,
+        self.config.cache.catalog_key = Some((
+            self.config.catalog_search.clone(),
+            self.config.catalog_category,
             dump_hash,
         ));
-        self.config_cache.entries = entries;
+        self.config.cache.entries = entries;
     }
 
     /// `system.cfg` is parsed read-only: view/search cvars,
     /// no edit/save (the game owns it; tweaks go in user.cfg).
     pub(super) fn config_readonly(&self) -> bool {
-        self.config_path.as_deref().is_some_and(cfg::is_system_cfg)
+        self.config.path.as_deref().is_some_and(cfg::is_system_cfg)
     }
 
     pub(super) fn config_page(&mut self, ui: &mut egui::Ui) {
@@ -326,58 +387,59 @@ impl App {
                 } else {
                     match std::fs::read_to_string(&file) {
                         Ok(text) => {
-                            self.config_dump = cfg::parse_cvar_dump(&text);
-                            self.config_cache.dump_hash = None;
-                            let count = self.config_dump.len();
-                            self.config_dump_path = Some(file);
+                            self.config.dump = cfg::parse_cvar_dump(&text);
+                            self.config.cache.dump_hash = None;
+                            let count = self.config.dump.len();
+                            self.config.dump_path = Some(file);
                             self.success(format!("Loaded {count} cvars/commands from dump"));
                         }
                         Err(e) => self.error(format!("Cannot read dump: {e}")),
                     }
                 }
             }
-            if self.config_doc.is_some() && !self.config_readonly() {
+            if self.config.doc.is_some() && !self.config_readonly() {
                 if primary_button(ui, "Save").clicked() {
                     self.save_config();
                 }
                 let (can_undo, can_redo) = (
-                    self.config_history.can_undo(),
-                    self.config_history.can_redo(),
+                    self.config.history.can_undo(),
+                    self.config.history.can_redo(),
                 );
                 let (undo_label, redo_label) = (self.tr("ui_undo"), self.tr("ui_redo"));
                 let (do_undo, do_redo) =
                     undo_redo_buttons(ui, &undo_label, &redo_label, can_undo, can_redo, None);
                 if do_undo || do_redo {
-                    let state = self.config_history.step(do_undo);
+                    let state = self.config.history.step(do_undo);
                     if let Some(doc) = state {
-                        self.config_dirty = self
-                            .config_saved_text
+                        self.config.dirty = self
+                            .config
+                            .saved_text
                             .as_ref()
                             .is_none_or(|saved| doc.to_string() != *saved);
-                        if self.config_text.is_some() {
-                            self.config_text = Some(TextBuffer::new(doc.to_string()));
+                        if self.config.text.is_some() {
+                            self.config.text = Some(TextBuffer::new(doc.to_string()));
                         }
-                        self.config_doc = Some(doc);
+                        self.config.doc = Some(doc);
                         self.config_reset_selection();
                     }
                 }
             }
-            if self.config_doc.is_some() {
-                let reload_label = if self.config_dirty {
+            if self.config.doc.is_some() {
+                let reload_label = if self.config.dirty {
                     "Reload / discard"
                 } else {
                     "Reload"
                 };
                 if ui.button(reload_label).clicked()
-                    && let Some(path) = self.config_path.take()
+                    && let Some(path) = self.config.path.take()
                 {
-                    self.config_doc = Some(cfg::CfgDocument::load(&path));
-                    self.config_path = Some(path);
-                    self.config_dirty = false;
-                    self.config_text = None;
-                    self.config_saved_text = self.config_doc.as_ref().map(ToString::to_string);
-                    if let Some(doc) = &self.config_doc {
-                        self.config_history = crate::editors::History::new(doc.clone());
+                    self.config.doc = Some(cfg::CfgDocument::load(&path));
+                    self.config.path = Some(path);
+                    self.config.dirty = false;
+                    self.config.text = None;
+                    self.config.saved_text = self.config.doc.as_ref().map(ToString::to_string);
+                    if let Some(doc) = &self.config.doc {
+                        self.config.history = crate::editors::History::new(doc.clone());
                     }
                     self.config_reset_selection();
                 }
@@ -386,7 +448,7 @@ impl App {
         muted_small(ui, "Documented values are states with documented meanings. Suggested values/ranges are \
                  editing guidance, not hard engine limits: an undocumented value may be accepted, \
                  ignored or clamped by game code. Duplicate active keys are red; the last assignment wins.");
-        if self.config_path.is_none() {
+        if self.config.path.is_none() {
             muted_label(
                 ui,
                 "Open a cfg file to edit it. You can still browse the English cvar catalog below.",
@@ -397,21 +459,22 @@ impl App {
         ui.label(
             egui::RichText::new(format!(
                 "{}{}",
-                self.config_path
+                self.config
+                    .path
                     .as_ref()
                     .map_or_else(|| "<no file>".to_owned(), |p| p.display().to_string()),
                 if self.config_readonly() {
                     "  (read-only — view/search only; put tweaks in user.cfg)"
-                } else if self.config_dirty {
+                } else if self.config.dirty {
                     "  (unsaved)"
                 } else {
                     ""
                 }
             ))
-            .color(if self.config_dirty { WARNING } else { MUTED })
+            .color(if self.config.dirty { WARNING } else { MUTED })
             .size(12.0),
         );
-        if let Some(doc) = &self.config_doc {
+        if let Some(doc) = &self.config.doc {
             if !self.config_readonly() {
                 warning_line(ui, "Edited save", &doc.lossy_warnings());
             }
@@ -424,46 +487,49 @@ impl App {
         // system.cfg stays read-only in both modes.
         let (form_label, text_label) = (self.t("ui_edit_form"), self.t("ui_edit_text"));
         if let Some(to_text) =
-            form_text_toggle(ui, self.config_text.is_some(), &form_label, &text_label)
+            form_text_toggle(ui, self.config.text.is_some(), &form_label, &text_label)
         {
             if to_text {
-                if let Some(doc) = &self.config_doc {
-                    self.config_text = Some(TextBuffer::new(doc.to_string()));
+                if let Some(doc) = &self.config.doc {
+                    self.config.text = Some(TextBuffer::new(doc.to_string()));
                 }
             } else {
-                self.config_text = None;
+                self.config.text = None;
             }
         }
-        if self.config_text.is_some() {
+        if self.config.text.is_some() {
             let readonly = self.config_readonly();
             let mut text_changed = false;
             ui.add_enabled_ui(!readonly, |ui| {
-                if let Some(buffer) = &mut self.config_text {
-                    text_changed = text_buffer_ui(ui, buffer, "config_text", 36);
+                if let Some(buffer) = &mut self.config.text {
+                    text_changed = text_buffer_ui(ui, buffer, "config_text", 36, "Config text");
                 }
             });
             if text_changed {
                 let text = self
-                    .config_text
+                    .config
+                    .text
                     .as_ref()
                     .map(|b| b.text.clone())
                     .unwrap_or_default();
-                if let Some(doc) = &mut self.config_doc {
+                if let Some(doc) = &mut self.config.doc {
                     doc.replace_text(&text);
-                    self.config_dirty = self
-                        .config_saved_text
+                    self.config.dirty = self
+                        .config
+                        .saved_text
                         .as_ref()
                         .is_none_or(|saved| doc.to_string() != *saved);
                     let snapshot = doc.clone();
-                    self.config_history
+                    self.config
+                        .history
                         .checkpoint(&snapshot, false, |a, b| a == b);
                 }
             }
             return;
         }
         self.config_snapshot();
-        let summary = self.config_cache.summary.clone();
-        let line_count = self.config_doc.as_ref().map_or(0, |d| d.lines.len());
+        let summary = self.config.cache.summary.clone();
+        let line_count = self.config.doc.as_ref().map_or(0, |d| d.lines.len());
         ui.horizontal_wrapped(|ui| {
             cfg_badge(
                 ui,
@@ -481,7 +547,7 @@ impl App {
                 );
                 if !self.config_readonly()
                     && ui
-                    .button(if self.config_merge_open {
+                    .button(if self.config.merge_open {
                         "Hide duplicate merge"
                     } else {
                         "Merge duplicates…"
@@ -491,7 +557,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.config_merge_open = !self.config_merge_open;
+                    self.config.merge_open = !self.config.merge_open;
                 }
                 if !self.config_readonly()
                     && ui
@@ -517,47 +583,47 @@ impl App {
                 WARNING,
             );
             cfg_badge_if(ui, summary.binds, &format!("{} binds", summary.binds), SUCCESS);
-            if let Some(dump_path) = &self.config_dump_path {
+            if let Some(dump_path) = &self.config.dump_path {
                 cfg_badge(
                     ui,
                     &format!(
                         "dump: {} entries ({})",
-                        self.config_dump.len(),
+                        self.config.dump.len(),
                         dump_path.display()
                     ),
                     SUCCESS,
                 );
             }
         });
-        if self.config_merge_open && !self.config_readonly() {
+        if self.config.merge_open && !self.config_readonly() {
             // Take the groups out: merge needs &mut self, so a plain
             // borrow of the cache cannot span it. Restored unless a
             // doc edit refreshed the cache in the meantime (snapshot
             // reset also drops stale groups on the next ensure).
             self.ensure_config_groups();
-            let groups = self.config_cache.groups.take().unwrap_or_default();
-            if let Some(mut doc) = self.config_doc.take() {
+            let groups = self.config.cache.groups.take().unwrap_or_default();
+            if let Some(mut doc) = self.config.doc.take() {
                 self.config_duplicate_merge(ui, &mut doc, &groups);
-                self.config_doc = Some(doc);
+                self.config.doc = Some(doc);
             }
-            if self.config_cache.groups.is_none() {
-                self.config_cache.groups = Some(groups);
+            if self.config.cache.groups.is_none() {
+                self.config.cache.groups = Some(groups);
             }
         }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter file:");
             search_field(
                 ui,
-                &mut self.config_search,
+                &mut self.config.search,
                 "key, value, comment, description…",
                 320.0,
                 Some("config_search"),
             );
-            ui.checkbox(&mut self.config_issues_only, "Issues only");
-            ui.checkbox(&mut self.config_duplicates_only, "Duplicates only");
+            ui.checkbox(&mut self.config.issues_only, "Issues only");
+            ui.checkbox(&mut self.config.duplicates_only, "Duplicates only");
             if !self.config_readonly() {
                 ui.checkbox(
-                    &mut self.config_add_comments,
+                    &mut self.config.add_comments,
                     "Add explanation comments from catalog",
                 );
             }
@@ -566,8 +632,8 @@ impl App {
         self.ensure_config_filtered();
         // Disjoint plain borrows: filtered/analysis read the cache
         // while rows edit config_doc in place; actions are deferred.
-        let filtered: &[usize] = &self.config_cache.filtered;
-        let analysis: &[cfg::CfgLineAnalysis] = &self.config_cache.analysis;
+        let filtered: &[usize] = &self.config.cache.filtered;
+        let analysis: &[cfg::CfgLineAnalysis] = &self.config.cache.analysis;
         muted_small(
             ui,
             format!("Showing {} of {} lines", filtered.len(), line_count),
@@ -582,10 +648,10 @@ impl App {
         }
         let mut action: Option<RowAction> = None;
         let mut changed = false;
-        let selected = self.config_selected;
+        let selected = self.config.selected;
         let editable = !self.config_readonly();
         let config_list_height = self.page_list_height(330.0);
-        if let Some(doc) = &mut self.config_doc {
+        if let Some(doc) = &mut self.config.doc {
             vscroll_min("config_lines", 320.0, config_list_height)
                 .show_rows(ui, 30.0, filtered.len(), |ui, range| {
                     // Uniform rows: every line kind gets the same
@@ -747,8 +813,8 @@ impl App {
         }
         match action {
             Some(RowAction::Select(i)) => {
-                self.config_selected = Some(i);
-                self.config_selected_catalog = None;
+                self.config.selected = Some(i);
+                self.config.selected_catalog = None;
             }
             Some(RowAction::Remove(i)) => {
                 if self.config_edit(|doc| {
@@ -757,17 +823,17 @@ impl App {
                         true
                     }
                 }) {
-                    self.config_selected = None;
+                    self.config.selected = None;
                 }
             }
             Some(RowAction::CommentOut(i)) => {
                 if self.config_edit(|doc| doc.comment_out(i)) {
-                    self.config_selected = Some(i);
+                    self.config.selected = Some(i);
                 }
             }
             Some(RowAction::Enable(i)) if self.config_edit(|doc| doc.enable_commented(i)) => {
-                self.config_selected = Some(i);
-                self.config_selected_catalog = None;
+                self.config.selected = Some(i);
+                self.config.selected_catalog = None;
             }
             Some(RowAction::Enable(_)) | None => {}
         }
@@ -818,7 +884,7 @@ impl App {
             let Some(effective) = group.occurrences.last() else {
                 continue;
             };
-            let decision = self.config_merge_decisions.entry(lower).or_insert_with(|| {
+            let decision = self.config.merge_decisions.entry(lower).or_insert_with(|| {
                 ConfigDuplicateDecision {
                     keep_index: effective.index,
                     use_last_position: false,
@@ -848,7 +914,8 @@ impl App {
         let resolved_count = groups
             .iter()
             .filter(|group| {
-                self.config_merge_decisions
+                self.config
+                    .merge_decisions
                     .get(&group.key.to_ascii_lowercase())
                     .is_some_and(|decision| decision.explicit)
             })
@@ -893,7 +960,7 @@ impl App {
             vscroll("config_duplicate_merge", self.page_list_height(430.0)).show(ui, |ui| {
                 for group in groups {
                     let lower = group.key.to_ascii_lowercase();
-                    let Some(decision) = self.config_merge_decisions.get_mut(&lower) else {
+                    let Some(decision) = self.config.merge_decisions.get_mut(&lower) else {
                         continue;
                     };
                     filled_frame(TITLEBAR, 8.0, (10, 8)).show(ui, |ui| {
@@ -1003,7 +1070,7 @@ impl App {
                                         cfg_badge(ui, "effective now", ACCENT);
                                     }
                                     let expanded =
-                                        self.config_merge_expanded.contains(&occurrence.index);
+                                        self.config.merge_expanded.contains(&occurrence.index);
                                     if small_hover_button(
                                         ui,
                                         if expanded {
@@ -1014,13 +1081,13 @@ impl App {
                                         "Show 2 lines before/after (comments)",
                                     ) {
                                         if expanded {
-                                            self.config_merge_expanded.remove(&occurrence.index);
+                                            self.config.merge_expanded.remove(&occurrence.index);
                                         } else {
-                                            self.config_merge_expanded.insert(occurrence.index);
+                                            self.config.merge_expanded.insert(occurrence.index);
                                         }
                                     }
                                 });
-                                if self.config_merge_expanded.contains(&occurrence.index) {
+                                if self.config.merge_expanded.contains(&occurrence.index) {
                                     let start = occurrence.index.saturating_sub(2);
                                     let end = (occurrence.index + 3).min(doc.lines.len());
                                     for (context_index, context_line) in
@@ -1149,14 +1216,15 @@ impl App {
             Some(MergeAction::ApplyResolved) => groups
                 .iter()
                 .filter(|group| {
-                    self.config_merge_decisions
+                    self.config
+                        .merge_decisions
                         .get(&group.key.to_ascii_lowercase())
                         .is_some_and(|decision| decision.explicit)
                 })
                 .map(|group| group.key.as_str())
                 .collect(),
             Some(MergeAction::Close) => {
-                self.config_merge_open = false;
+                self.config.merge_open = false;
                 Vec::new()
             }
             None => Vec::new(),
@@ -1168,7 +1236,8 @@ impl App {
             .iter()
             .copied()
             .filter(|key| {
-                self.config_merge_decisions
+                self.config
+                    .merge_decisions
                     .get(&key.to_ascii_lowercase())
                     .is_some_and(|decision| !decision.key.trim().eq_ignore_ascii_case(key))
             })
@@ -1186,7 +1255,7 @@ impl App {
             // Reverse order: deleting later lines cannot shift the
             // indices of earlier groups still to be applied.
             for key in apply_keys.iter().rev() {
-                let Some(decision) = self.config_merge_decisions.get(&key.to_ascii_lowercase())
+                let Some(decision) = self.config.merge_decisions.get(&key.to_ascii_lowercase())
                 else {
                     continue;
                 };
@@ -1218,9 +1287,9 @@ impl App {
                 }
             }
             if merged_keys > 0 {
-                self.config_dirty = true;
-                self.config_history.checkpoint(doc, true, |a, b| a == b);
-                self.config_selected = None;
+                self.config.dirty = true;
+                self.config.history.checkpoint(doc, true, |a, b| a == b);
+                self.config.selected = None;
                 self.config_clear_merge();
                 self.success(format!(
                     "Merged {merged_keys} duplicate key(s), {changed_lines} line(s) removed/commented"
@@ -1237,30 +1306,30 @@ impl App {
     /// Presence of a key in the open file, from cache;
     /// None when no file is open.
     pub(super) fn config_presence(&mut self, key: &str) -> Option<ConfigPresence> {
-        self.config_doc.as_ref()?;
+        self.config.doc.as_ref()?;
         self.config_snapshot();
         let lower = key.to_ascii_lowercase();
         Some(ConfigPresence {
-            present: self.config_cache.active_counts.contains_key(&lower),
-            commented: self.config_cache.commented.contains(&lower),
+            present: self.config.cache.active_counts.contains_key(&lower),
+            commented: self.config.cache.commented.contains(&lower),
         })
     }
 
     pub(super) fn config_details(&mut self, ui: &mut egui::Ui) {
-        if let Some(key) = self.config_selected_catalog.take() {
-            let presence = if self.config_doc.is_none() {
+        if let Some(key) = self.config.selected_catalog.take() {
+            let presence = if self.config.doc.is_none() {
                 None
             } else {
                 self.config_presence(&key)
             };
             self.config_catalog_details(ui, &key, presence);
-            if self.config_selected_catalog.is_none() {
-                self.config_selected_catalog = Some(key);
+            if self.config.selected_catalog.is_none() {
+                self.config.selected_catalog = Some(key);
             }
             return;
         }
-        let selected = self.config_selected;
-        let line_count = self.config_doc.as_ref().map_or(0, |d| d.lines.len());
+        let selected = self.config.selected;
+        let line_count = self.config.doc.as_ref().map_or(0, |d| d.lines.len());
         let Some(index) = selected.filter(|i| *i < line_count) else {
             muted_label(ui, "Select a line number or a catalog entry for details.");
             return;
@@ -1270,16 +1339,17 @@ impl App {
         // analysis out: the card needs &mut self, so a plain borrow
         // of the cache cannot span it; restored below unless a doc
         // edit refreshed the cache in the meantime.
-        let analysis = std::mem::take(&mut self.config_cache.analysis);
+        let analysis = std::mem::take(&mut self.config.cache.analysis);
         let (Some(a), Some(line)) = (
             analysis.get(index),
-            self.config_doc
+            self.config
+                .doc
                 .as_ref()
                 .and_then(|doc| doc.lines.get(index))
                 .cloned(),
         ) else {
-            if self.config_cache.analysis.is_empty() {
-                self.config_cache.analysis = analysis;
+            if self.config.cache.analysis.is_empty() {
+                self.config.cache.analysis = analysis;
             }
             return;
         };
@@ -1324,8 +1394,8 @@ impl App {
                 }
             }
         });
-        if self.config_cache.analysis.is_empty() {
-            self.config_cache.analysis = analysis;
+        if self.config.cache.analysis.is_empty() {
+            self.config.cache.analysis = analysis;
         }
     }
 
@@ -1341,7 +1411,8 @@ impl App {
     }
 
     pub(super) fn config_dump_entry(&self, key: &str) -> Option<&cfg::DumpedCvar> {
-        self.config_dump
+        self.config
+            .dump
             .iter()
             .find(|d| d.name.eq_ignore_ascii_case(key))
     }
@@ -1525,7 +1596,7 @@ impl App {
     }
 
     pub(super) fn config_jump_to_key(&mut self, key: &str) {
-        let Some(doc) = &self.config_doc else {
+        let Some(doc) = &self.config.doc else {
             return;
         };
         let analysis = doc.analysis();
@@ -1549,11 +1620,11 @@ impl App {
             })
             .map(|(i, _)| i);
         if let Some(index) = active.or(commented) {
-            self.config_selected = Some(index);
-            self.config_selected_catalog = None;
-            self.config_search.clear();
-            self.config_issues_only = false;
-            self.config_duplicates_only = false;
+            self.config.selected = Some(index);
+            self.config.selected_catalog = None;
+            self.config.search.clear();
+            self.config.issues_only = false;
+            self.config.duplicates_only = false;
         }
     }
 
@@ -1565,7 +1636,7 @@ impl App {
         let dump = self
             .config_dump_entry(key)
             .map(|d| (d.is_command(), d.value().map(str::to_owned)));
-        let Some(doc) = &mut self.config_doc else {
+        let Some(doc) = &mut self.config.doc else {
             self.warn("Open a cfg file first".to_owned());
             return;
         };
@@ -1574,7 +1645,7 @@ impl App {
             return;
         }
         if dump.as_ref().is_some_and(|d| d.0) && info.is_none() {
-            if self.config_add_comments {
+            if self.config.add_comments {
                 doc.lines.push(cfg::CfgLine::Raw(format!(
                     "; {key}: console command from imported dump"
                 )));
@@ -1585,7 +1656,7 @@ impl App {
                 || dump.and_then(|d| d.1).unwrap_or_default(),
                 cfg::CvarInfo::add_value,
             );
-            if self.config_add_comments {
+            if self.config.add_comments {
                 if let Some(info) = info {
                     for line in info.detail_lines() {
                         doc.lines.push(cfg::CfgLine::Raw(format!("; {line}")));
@@ -1605,8 +1676,8 @@ impl App {
                 doc.set(key, &value, comment);
             }
         }
-        self.config_selected = Some(doc.lines.len() - 1);
-        self.config_selected_catalog = None;
+        self.config.selected = Some(doc.lines.len() - 1);
+        self.config.selected_catalog = None;
         self.config_checkpoint(true);
     }
 
@@ -1623,12 +1694,12 @@ impl App {
         self.ensure_config_categories();
         // Disjoint plain borrows: categories read the cache while
         // the search/category/dump fields edit in place.
-        let categories: &[&'static str] = &self.config_cache.categories;
-        let catalog_search = &mut self.config_catalog_search;
-        let catalog_category = &mut self.config_catalog_category;
-        let config_dump = &mut self.config_dump;
-        let config_dump_path = &mut self.config_dump_path;
-        let dump_hash = &mut self.config_cache.dump_hash;
+        let categories: &[&'static str] = &self.config.cache.categories;
+        let catalog_search = &mut self.config.catalog_search;
+        let catalog_category = &mut self.config.catalog_category;
+        let config_dump = &mut self.config.dump;
+        let config_dump_path = &mut self.config.dump_path;
+        let dump_hash = &mut self.config.cache.dump_hash;
         ui.horizontal_wrapped(|ui| {
             ui.label("Search catalog:");
             search_field(
@@ -1656,13 +1727,13 @@ impl App {
         self.ensure_config_catalog_entries();
         muted_small(
             ui,
-            format!("{} catalog entries", self.config_cache.entries.len()),
+            format!("{} catalog entries", self.config.cache.entries.len()),
         );
         self.config_snapshot();
         // Plain borrows; row actions are deferred past the closure.
-        let entries: &[ConfigCatalogEntry] = &self.config_cache.entries;
-        let active_counts = &self.config_cache.active_counts;
-        let commented_keys = &self.config_cache.commented;
+        let entries: &[ConfigCatalogEntry] = &self.config.cache.entries;
+        let active_counts = &self.config.cache.active_counts;
+        let commented_keys = &self.config.cache.commented;
         #[derive(Clone)]
         enum CatalogAction {
             Details(String),
@@ -1670,7 +1741,7 @@ impl App {
             Jump(String),
         }
         let mut action: Option<CatalogAction> = None;
-        let selected_catalog = &self.config_selected_catalog;
+        let selected_catalog = &self.config.selected_catalog;
         let description_width = (self.page_width * 0.46).clamp(260.0, 980.0);
         vscroll_min("config_catalog", 240.0, self.page_list_height(300.0)).show_rows(
             ui,
@@ -1745,7 +1816,7 @@ impl App {
                                     action =
                                         Some(CatalogAction::Add(entry.key.clone().into_owned()));
                                 }
-                            } else if self.config_doc.is_some() && !self.config_readonly() {
+                            } else if self.config.doc.is_some() && !self.config_readonly() {
                                 let label = if entry.is_command {
                                     "Add command"
                                 } else {
@@ -1763,8 +1834,8 @@ impl App {
         );
         match action {
             Some(CatalogAction::Details(key)) => {
-                self.config_selected_catalog = Some(key);
-                self.config_selected = None;
+                self.config.selected_catalog = Some(key);
+                self.config.selected = None;
             }
             Some(CatalogAction::Add(key)) => self.config_add_catalog_entry(&key),
             Some(CatalogAction::Jump(key)) => self.config_jump_to_key(&key),
@@ -1779,19 +1850,19 @@ impl App {
             removed > 0
         });
         if removed > 0 {
-            self.config_selected = None;
+            self.config.selected = None;
             self.success(format!("Removed {removed} duplicate lines"));
         }
     }
 
     pub(super) fn config_clear_merge(&mut self) {
-        self.config_merge_decisions.clear();
-        self.config_merge_expanded.clear();
+        self.config.merge_decisions.clear();
+        self.config.merge_expanded.clear();
     }
 
     pub(super) fn config_reset_selection(&mut self) {
-        self.config_selected = None;
-        self.config_selected_catalog = None;
+        self.config.selected = None;
+        self.config.selected_catalog = None;
         self.config_clear_merge();
     }
 
@@ -1804,11 +1875,12 @@ impl App {
         if self.config_readonly() {
             return;
         }
-        if let Some(doc) = &self.config_doc {
+        if let Some(doc) = &self.config.doc {
             let snapshot = doc.clone();
-            self.config_history
+            self.config
+                .history
                 .checkpoint(&snapshot, force, |a, b| a == b);
-            self.config_dirty = true;
+            self.config.dirty = true;
         }
     }
 
@@ -1819,7 +1891,7 @@ impl App {
         if self.config_readonly() {
             return false;
         }
-        let changed = self.config_doc.as_mut().is_some_and(edit);
+        let changed = self.config.doc.as_mut().is_some_and(edit);
         if changed {
             self.config_checkpoint(true);
         }
@@ -1830,29 +1902,29 @@ impl App {
         if self.config_edit(|doc| {
             doc.lines.push(line);
             true
-        }) && let Some(doc) = &self.config_doc
+        }) && let Some(doc) = &self.config.doc
         {
-            self.config_selected = Some(doc.lines.len() - 1);
+            self.config.selected = Some(doc.lines.len() - 1);
         }
     }
 
     pub(super) fn open_config(&mut self, path: PathBuf) {
         // No same-path exemption: re-opening the current
         // file discards unsaved edits just like another file.
-        if self.config_dirty {
+        if self.config.dirty {
             self.warn(
                 "Unsaved cfg changes: save them, or Reload / discard before opening a file."
                     .to_owned(),
             );
             return;
         }
-        self.config_doc = Some(cfg::CfgDocument::load(&path));
-        self.config_path = Some(path);
-        self.config_dirty = false;
-        self.config_text = None;
-        self.config_saved_text = self.config_doc.as_ref().map(ToString::to_string);
-        if let Some(doc) = &self.config_doc {
-            self.config_history = crate::editors::History::new(doc.clone());
+        self.config.doc = Some(cfg::CfgDocument::load(&path));
+        self.config.path = Some(path);
+        self.config.dirty = false;
+        self.config.text = None;
+        self.config.saved_text = self.config.doc.as_ref().map(ToString::to_string);
+        if let Some(doc) = &self.config.doc {
+            self.config.history = crate::editors::History::new(doc.clone());
         }
         self.config_reset_selection();
     }
@@ -1864,7 +1936,7 @@ impl App {
             );
             return;
         }
-        let (Some(doc), Some(path)) = (&self.config_doc, &self.config_path) else {
+        let (Some(doc), Some(path)) = (&self.config.doc, &self.config.path) else {
             return;
         };
         let lossy = if doc.is_unedited() {
@@ -1874,8 +1946,8 @@ impl App {
         };
         match doc.save(path) {
             Ok(()) => {
-                self.config_dirty = false;
-                self.config_saved_text = Some(doc.to_string());
+                self.config.dirty = false;
+                self.config.saved_text = Some(doc.to_string());
                 self.success(super::EntrySave::saved_message(path, &lossy));
             }
             Err(e) => self.error(format!("Save failed: {e}")),

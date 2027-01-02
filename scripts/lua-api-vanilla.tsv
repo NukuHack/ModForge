@@ -1,0 +1,437 @@
+table	function	signature	summary	confirmed	uses
+AI	AddCoverEntity	AI.AddCoverEntity(arg1)		y	1
+AI	AssignPFPropertiesToPathType	AI.AssignPFPropertiesToPathType(arg1)		y	1
+AI	AssignPathTypeToSOUser	AI.AssignPathTypeToSOUser(arg1, arg2)		y	1
+AI	AutoDisable	AI.AutoDisable(arg1, arg2)		y	4
+AI	BreakEvent	AI.BreakEvent(arg1, arg2, arg3)		y	3
+AI	ChangeParameter	AI.ChangeParameter(arg1, AIPARAM_FACTION, arg3)		y	1
+AI	FreeSignal	AI.FreeSignal(arg1, arg2, arg3, arg4, arg5, g_SignalData)		y	1
+AI	GetFactionOf	AI.GetFactionOf(arg1)		y	4
+AI	GetReactionOf	AI.GetReactionOf(arg1, arg2)		y	1
+AI	GetTypeOf	AI.GetTypeOf(arg1)		y	3
+AI	LogEvent	AI.LogEvent(arg1)		y	3
+AI	ResetParameters	AI.ResetParameters(arg1, bIsReload, arg3, arg4, arg5, arg6)		y	2
+AI	SetStance	AI.SetStance(arg1, E_ACTORSTANCE_NORMAL)		y	1
+AI	Signal	AI.Signal(SIGNALFILTER_SENDER, arg2, arg3, arg4, g_SignalData)		y	4
+ActionMapManager	EnableActionMap	ActionMapManager.EnableActionMap(arg1, arg2)		y	3
+ActionMapManager	SetActionListener	ActionMapManager.SetActionListener(arg1, arg2)		y	2
+Actor	AcceptChatRequest	actor:AcceptChatRequest()		y	1
+Actor	AddBlood	actor:AddBlood(arg1, arg2)		y	20
+Actor	AddDirt	actor:AddDirt(dirt)		y	6
+Actor	Butcher	actor:Butcher(arg1)		y	1
+Actor	CanBeButchered	actor:CanBeButchered()		y	1
+Actor	CanChat	actor:CanChat(arg1)		y	1
+Actor	CanDoMercyKill	actor:CanDoMercyKill(arg1)		y	1
+Actor	CanFollow	actor:CanFollow(arg1)		y	1
+Actor	CanGrabCorpse	actor:CanGrabCorpse(arg1)		y	1
+Actor	CanHorsePullDown	actor:CanHorsePullDown(arg1)		y	1
+Actor	CanInteractWith	actor:CanInteractWith(arg1)		y	4
+Actor	CanLoot	actor:CanLoot(arg1)		y	1
+Actor	CanStealthKill	actor:CanStealthKill(arg1)		y	1
+Actor	CanStealthKnockout	actor:CanStealthKnockout(arg1)		y	1
+Actor	CanTalk	actor:CanTalk(arg1)		y	3
+Actor	CreateActor	Actor.CreateActor(channelId, params)		y	1
+Actor	DoChat	actor:DoChat(arg1, arg2)		y	2
+Actor	EquipClothingPreset	actor:EquipClothingPreset(pres)		y	7
+Actor	EquipInventoryItem	actor:EquipInventoryItem(w1)		y	4
+Actor	EquipWeaponPreset	actor:EquipWeaponPreset(wpn)		y	4
+Actor	GetChannel	actor:GetChannel()		y	4
+Actor	GetHealth	actor:GetHealth()		y	4
+Actor	GetInitialClothingPreset	actor:GetInitialClothingPreset()		y	3
+Actor	GetSpectatorMode	actor:GetSpectatorMode()		y	1
+Actor	HasAcceptedChat	actor:HasAcceptedChat()		y	1
+Actor	HasChatRequest	actor:HasChatRequest()		y	1
+Actor	HasItemsInInventory	actor:HasItemsInInventory()		y	1
+Actor	IsBodyMoreDirty	actor:IsBodyMoreDirty(arg1)		y	1
+Actor	IsCarryingCorpse	actor:IsCarryingCorpse()		y	1
+Actor	IsDead	actor:IsDead()		y	1
+Actor	IsFollowing	actor:IsFollowing(arg1)		y	1
+Actor	IsMoreDirty	actor:IsMoreDirty(arg1)		y	1
+Actor	IsPlayer	actor:IsPlayer()		y	15
+Actor	IsPlayerInButcheringDistance	actor:IsPlayerInButcheringDistance()		y	1
+Actor	IsUnconscious	actor:IsUnconscious()		y	3
+Actor	IsWaitingForDialogueReply	actor:IsWaitingForDialogueReply()		y	2
+Actor	OpenChat	actor:OpenChat(arg1)		y	1
+Actor	OpenItemMultiselectionFilter	actor:OpenItemMultiselectionFilter(arg1, arg2)		y	1
+Actor	OpenItemSelectionFilter	actor:OpenItemSelectionFilter(arg1, arg2)		y	1
+Actor	OpenItemSelectionSharpening	actor:OpenItemSelectionSharpening(arg1)		y	1
+Actor	OpenItemTransferStore	actor:OpenItemTransferStore(arg1, inventoryToOpen, arg3, arg4)		y	2
+Actor	PlayerSetViewAngles	actor:PlayerSetViewAngles(arg1)		y	2
+Actor	RequestDialog	actor:RequestDialog(arg1, arg2, arg3, arg4)		y	2
+Actor	RequestGrabCorpse	actor:RequestGrabCorpse(arg1)		y	1
+Actor	RequestHorsePullDown	actor:RequestHorsePullDown(arg1)		y	1
+Actor	RequestItemExchange	actor:RequestItemExchange(arg1)		y	3
+Actor	RequestKnockOut	actor:RequestKnockOut(arg1)		y	1
+Actor	RequestMercyKill	actor:RequestMercyKill(arg1)		y	1
+Actor	RequestStealthKill	actor:RequestStealthKill(arg1)		y	1
+Actor	Revive	actor:Revive(arg1)		y	1
+Actor	SetExtensionParams	actor:SetExtensionParams(arg1, arg2)		y	2
+Actor	SetMovementRestriction	actor:SetMovementRestriction(bAllowSprint, bAllowRun)		y	1
+Actor	SetViewShake	actor:SetViewShake(arg1, arg2, arg3, arg4, rnd)		y	1
+Actor	StartFollow	actor:StartFollow(arg1)		y	1
+Actor	StartInteractiveActionByName	actor:StartInteractiveActionByName(npcAnim, arg2, arg3, arg4)		y	1
+Alchemy	GetDisableReason	Alchemy.GetDisableReason(arg1, arg2)		y	1
+Alchemy	GetFlagTextFor	Alchemy.GetFlagTextFor(arg1, arg2)		y	1
+Alchemy	GetUsableFor	Alchemy.GetUsableFor(arg1, arg2)		y	1
+Alchemy	IsCrossCenteringEnabled	Alchemy.IsCrossCenteringEnabled(arg1, arg2)		y	1
+Alchemy	IsUsableByHold	Alchemy.IsUsableByHold(arg1, arg2)		y	1
+Alchemy	IsUsableEnabledFor	Alchemy.IsUsableEnabledFor(arg1, arg2)		y	2
+Alchemy	IsUsableVisibleFor	Alchemy.IsUsableVisibleFor(arg1, arg2)		y	1
+Alchemy	OnUse	Alchemy.OnUse(arg1)		y	2
+Alchemy	ResetTable	Alchemy.ResetTable(arg1)		y	1
+Alchemy	StartAlchemy	Alchemy.StartAlchemy(arg1, arg2)		y	1
+AnimDoor	GetObjectAnimName	animDoor:GetObjectAnimName(userId, isOpened, arg3, arg4)		y	1
+AnimDoor	GetUserAnimName	animDoor:GetUserAnimName(userId, isOpened, arg3, arg4)		y	1
+AnimDoor	IsInteractive	animDoor:IsInteractive()		y	1
+AnimDoor	ReportClosed	animDoor:ReportClosed(arg1)		y	1
+AnimDoor	ReportManipulationStart	animDoor:ReportManipulationStart()		y	1
+AnimDoor	ReportOpened	animDoor:ReportOpened(arg1)		y	1
+AnimDoor	UpdateBeforeAnimation	animDoor:UpdateBeforeAnimation(userId)		y	1
+Blacksmithing	CanUse	Blacksmithing.CanUse(arg1, arg2)		y	1
+Boids	CreateFlock	Boids.CreateFlock(self, arg2, params)		y	6
+Boids	EnableFlock	Boids.EnableFlock(self, arg2)		y	14
+Boids	OnBoidHit	Boids.OnBoidHit(arg1, self, hit)		y	2
+Boids	OnPickup	Boids.OnPickup(arg1, self, bPickup, fThrowSpeed)		y	1
+Boids	SetAttractionPoint	Boids.SetAttractionPoint(self, point)		y	1
+Boids	SetFlockParams	Boids.SetFlockParams(self, params)		y	6
+Boids	SetFlockPercentEnabled	Boids.SetFlockPercentEnabled(self, arg2)		y	6
+CIPileBind	CanDeposit	CIPileBind.CanDeposit(arg1, arg2)		y	1
+CIPileBind	CanPackAndPick	CIPileBind.CanPackAndPick(arg1, arg2)		y	1
+CIPileBind	CanPickUp	CIPileBind.CanPickUp(arg1, arg2)		y	1
+CIPileBind	Deposit	CIPileBind.Deposit(arg1, arg2)		y	1
+CIPileBind	PickUp	CIPileBind.PickUp(arg1, arg2)		y	1
+Calendar	GetGameTime	Calendar.GetGameTime()		y	3
+Calendar	GetWorldHourOfDay	Calendar.GetWorldHourOfDay()		y	5
+Calendar	GetWorldTime	Calendar.GetWorldTime()		y	1
+Calendar	SetWorldTime	Calendar.SetWorldTime(arg1)		y	2
+CarryableItemBind	CanPickUp	CarryableItemBind.CanPickUp(arg1, arg2)		y	1
+CarryableItemBind	PickUp	CarryableItemBind.PickUp(arg1, arg2)		y	1
+Cart	BlockByStash	Cart.BlockByStash(arg1)		y	2
+Cart	CanPlayerMount	Cart.CanPlayerMount(arg1, arg2)		y	1
+Cart	IsEntityOnMovingCart	Cart.IsEntityOnMovingCart(arg1)		y	1
+Cart	MountPlayer	Cart.MountPlayer(arg1, arg2)		y	1
+CryAction	DontSyncPhysics	CryAction.DontSyncPhysics(arg1)		y	1
+CryAction	ForceGameObjectUpdate	CryAction.ForceGameObjectUpdate(arg1, arg2)		y	1
+CryAction	GetServerTime	CryAction.GetServerTime()		y	5
+CryAction	HasAI	CryAction.HasAI(arg1)		y	1
+CryAction	IsClient	CryAction.IsClient()		y	6
+CryAction	IsImmersivenessEnabled	CryAction.IsImmersivenessEnabled()		y	6
+CryAction	IsServer	CryAction.IsServer()		y	17
+CryAction	RegisterWithAI	CryAction.RegisterWithAI(arg1, arg2[, arg3, arg4, arg5, arg6])		y	6
+CryAction	SendGameplayEvent	CryAction.SendGameplayEvent(NULL_ENTITY, eGE_GameStarted)		y	1
+Database	GetColumnInfo	Database.GetColumnInfo(tableName, c)		y	1
+Database	GetTableColumnData	Database.GetTableColumnData(tableName, arg2)		y	1
+Database	GetTableInfo	Database.GetTableInfo(tableName)		y	2
+Database	GetTableLine	Database.GetTableLine(tableName, n)		y	1
+DialogModule	SetAIInteractionState	DialogModule.SetAIInteractionState(soulid, arg2)		y	1
+Dog	Bond	dog:Bond(arg1)		y	1
+Dog	CanBondNow	dog:CanBondNow()		y	1
+Dog	IsBondable	dog:IsBondable(user)		y	1
+EditorAI	AssignPFPropertiesToPathType	EditorAI.AssignPFPropertiesToPathType(arg1)		y	1
+EditorUtil	AssignInventoryToStash	EditorUtil.AssignInventoryToStash(arg1, generatedInventory)		y	2
+Entity	AwakePhysics	entity:AwakePhysics(arg1)		y	2
+Entity	CanGrabObject	entity:CanGrabObject(self)		y	3
+Entity	ExecuteAudioTrigger	entity:ExecuteAudioTrigger(arg1, arg2)		y	1
+Entity	GetDefaultAuxAudioProxyID	entity:GetDefaultAuxAudioProxyID()		y	2
+Entity	GetDirectionVector	entity:GetDirectionVector([arg1])		y	2
+Entity	GetName	entity:GetName()		y	4
+Entity	GetPos	entity:GetPos()		y	2
+Entity	GetRawId	entity:GetRawId()		y	2
+Entity	GetTimeOfDayHour	Entity.GetTimeOfDayHour()		y	1
+Entity	GetWorldPos	entity:GetWorldPos([vecToPlayer])		y	15
+Entity	OnUseMountedWeaponRequest	entity:OnUseMountedWeaponRequest(arg1)		y	1
+Entity	Physicalize	entity:Physicalize(nSlot, physType, TempPhysParams)		y	1
+Entity	SetAudioRtpcValue	entity:SetAudioRtpcValue(paramId, value, arg3)		y	1
+Entity	SetPhysicParams	entity:SetPhysicParams(arg1, arg2)		y	5
+Entity	SetWorldPos	entity:SetWorldPos(arg1)		y	1
+EntityModule	AnimCharSetBodyBlood	EntityModule.AnimCharSetBodyBlood(arg1, zone, value01)		y	1
+EntityModule	CanUseInventory	EntityModule.CanUseInventory(inventoryToOpen)		y	1
+EntityModule	GetEntityScriptMisc	EntityModule.GetEntityScriptMisc(entityId)		y	1
+EntityModule	GetInventoryOwner	EntityModule.GetInventoryOwner(arg1)		y	1
+EntityModule	HasPlayerVisibleItems	EntityModule.HasPlayerVisibleItems(arg1)		y	1
+EntityModule	WillSleepingOnThisBedSave	EntityModule.WillSleepingOnThisBedSave(arg1)		y	1
+EnvironmentModule	GetRainIntensity	EnvironmentModule.GetRainIntensity()		y	1
+EnvironmentModule	RebuildClouds	EnvironmentModule.RebuildClouds()		y	2
+ForgeBuilder	CanUse	ForgeBuilder.CanUse(arg1, arg2)		y	1
+ForgeBuilder	StartMinigame	ForgeBuilder.StartMinigame(arg1, arg2)		y	1
+Framework	IsValidWUID	Framework.IsValidWUID(arg1)		y	5
+Framework	WUIDToMsg	Framework.WUIDToMsg(arg1)		y	5
+Game	AddSaveLock	Game.AddSaveLock(lockName, uiReason)		y	1
+Game	AddTacticalEntity	Game.AddTacticalEntity(arg1, eTacticalEntity_Hazard)		y	4
+Game	CacheResource	Game.CacheResource(requesterName, arg2, eGameCacheResourceType_StaticObject, textureFlags)		y	7
+Game	CreatePrefab	Game.CreatePrefab(arg1, arg2, arg3)		y	1
+Game	DebugDrawCylinder	Game.DebugDrawCylinder(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9)		y	3
+Game	DeletePrefab	Game.DeletePrefab(arg1)		y	2
+Game	HideCurrentTutorial	Game.HideCurrentTutorial()		y	1
+Game	HidePrefab	Game.HidePrefab(arg1, arg2)		y	2
+Game	IsLoadingEngineSaveGame	Game.IsLoadingEngineSaveGame()		y	1
+Game	IsPlayer	Game.IsPlayer(entityId)		y	2
+Game	MovePrefab	Game.MovePrefab(arg1)		y	1
+Game	PauseGame	Game.PauseGame(arg1)		y	1
+Game	RegisterWithAutoAimManager	Game.RegisterWithAutoAimManager(arg1, arg2, arg3, arg4)		y	1
+Game	RemoveSaveLock	Game.RemoveSaveLock(lockName)		y	1
+Game	RemoveTacticalEntity	Game.RemoveTacticalEntity(arg1, eTacticalEntity_Story)		y	7
+Game	ResetEntity	Game.ResetEntity(arg1)		y	2
+Game	SendEventToGameObject	Game.SendEventToGameObject(arg1, arg2)		y	7
+Game	SendInfoText	Game.SendInfoText(arg1[, arg2])		y	6
+Game	ShowCaptionObjectMessage	Game.ShowCaptionObjectMessage(arg1)		y	1
+Game	ShowItemsTransfer	Game.ShowItemsTransfer(itemID, amount)		y	10
+Game	ShowMainMenu	Game.ShowMainMenu()		y	1
+Game	ShowStatCheckResult	Game.ShowStatCheckResult(eSequenceType_Speach, arg2)		y	6
+Game	ShowTutorial	Game.ShowTutorial(msg)		y	6
+Game	SpawnPrefab	Game.SpawnPrefab(arg1, arg2, arg3)		y	1
+Game	UnregisterFromAutoAimManager	Game.UnregisterFromAutoAimManager(arg1)		y	3
+GameRules	AddSpawnGroup	game:AddSpawnGroup(arg1)		y	1
+GameRules	AddSpawnLocation	game:AddSpawnLocation(arg1, arg2, arg3, arg4)		y	3
+GameRules	AddSpawnLocationToSpawnGroup	game:AddSpawnLocationToSpawnGroup(arg1, arg2)		y	1
+GameRules	DisableSpawnLocation	game:DisableSpawnLocation(arg1, arg2)		y	1
+GameRules	EnableSpawnLocation	game:EnableSpawnLocation(arg1, arg2, arg3)		y	1
+GameRules	GetFirstSpawnLocation	game:GetFirstSpawnLocation(arg1)		y	1
+GameRules	GetHitMaterialId	game:GetHitMaterialId(material)		y	1
+GameRules	GetHitTypeId	game:GetHitTypeId(type)		y	3
+GameRules	GetTeam	game:GetTeam(shooterId)		y	5
+GameRules	GetTeamId	game:GetTeamId(arg1)		y	3
+GameRules	IsMultiplayer	game:IsMultiplayer()		y	2
+GameRules	MakeMovementVisibleToAI	game:MakeMovementVisibleToAI(arg1)		y	1
+GameRules	RemoveSpawnGroup	game:RemoveSpawnGroup(arg1)		y	2
+GameRules	RemoveSpawnLocation	game:RemoveSpawnLocation(arg1, arg2)		y	3
+GameRules	RemoveSpawnLocationFromSpawnGroup	game:RemoveSpawnLocationFromSpawnGroup(arg1, arg2)		y	1
+GameRules	ServerHit	game:ServerHit(targetId, shooterId, weaponId, dmg, radius, materialId, partId, typeId, pos, dir, normal)		y	1
+GameRules	SetTeam	game:SetTeam(teamId, arg2)		y	3
+GameRules	SetTeamDefaultSpawnGroup	game:SetTeamDefaultSpawnGroup(teamId, arg2)		y	1
+GameToken	GetToken	GameToken.GetToken(arg1)		y	1
+GameToken	SetToken	GameToken.SetToken(arg1, g_GameTokenPreviousLevel)		y	1
+HUD	ClearObjectiveEntity	HUD.ClearObjectiveEntity(arg1)		y	1
+HUD	SetObjectiveEntity	HUD.SetObjectiveEntity(arg1, target)		y	1
+HUD	SetObjectivePathHelperEntity	HUD.SetObjectivePathHelperEntity(arg1, arg2)		y	1
+HUD	SetObjectiveStatus	HUD.SetObjectiveStatus(arg1, arg2, arg3)		y	4
+Horse	HasRider	horse:HasRider()		y	2
+Horse	IsMountable	horse:IsMountable()		y	1
+Horse	SetWorldPos	horse:SetWorldPos(arg1)		y	1
+Human	CanBeRobbed	human:CanBeRobbed()		y	1
+Human	CanUseLadder	human:CanUseLadder(arg1, arg2, arg3)		y	2
+Human	DoBonding	human:DoBonding(arg1)		y	1
+Human	DrawWeapon	human:DrawWeapon()		y	4
+Human	ForceDismount	human:ForceDismount()		y	1
+Human	GetTorchLightArchetype	human:GetTorchLightArchetype()		y	1
+Human	GrabOnLadder	human:GrabOnLadder(arg1)		y	1
+Human	IsPickpocketing	human:IsPickpocketing()		y	2
+Human	Mount	human:Mount(arg1)		y	1
+Human	RequestPickpocketing	human:RequestPickpocketing(arg1)		y	1
+Human	StartBookTranscription	human:StartBookTranscription(arg1)		y	1
+Human	ToggleWeaponSet	human:ToggleWeaponSet(arg1)		y	3
+InteractionTrigger	IsHoldEnabled	interactionTrigger:IsHoldEnabled()		y	3
+InteractionTrigger	IsPressEnabled	interactionTrigger:IsPressEnabled()		y	3
+InteractionTrigger	SetHeld	interactionTrigger:SetHeld()		y	1
+InteractionTrigger	SetPressed	interactionTrigger:SetPressed()		y	1
+InteractionTrigger	SetPriority	interactionTrigger:SetPriority(arg1)		y	2
+InteractiveObject	AbortUse	interactiveObject:AbortUse()		y	1
+InteractiveObject	CanUse	interactiveObject:CanUse(arg1)		y	1
+InteractiveObject	StopUse	interactiveObject:StopUse(user)		y	1
+InteractiveObject	Use	interactiveObject:Use(arg1)		y	2
+Inventory	AddItem	inventory:AddItem(id)		y	7
+Inventory	CreateItem	inventory:CreateItem(itemID, health, amount)		y	1
+Inventory	DeleteItem	inventory:DeleteItem(item, arg2)		y	1
+Inventory	DeleteItemOfClass	inventory:DeleteItemOfClass(itemGUID, arg2)		y	2
+Inventory	FindItem	inventory:FindItem(weaponId)		y	7
+Inventory	GetCountOfClass	inventory:GetCountOfClass(what)		y	2
+Inventory	GetId	inventory:GetId()		y	1
+Inventory	GetMoney	inventory:GetMoney()		y	7
+Item	BelongsToDeadBody	item:BelongsToDeadBody()		y	1
+Item	CanPickUp	item:CanPickUp(arg1)		y	1
+Item	CanSteal	item:CanSteal(arg1)		y	2
+Item	CanUse	item:CanUse(arg1)		y	3
+Item	CanUseVehicle	item:CanUseVehicle(arg1)		y	2
+Item	GetEntityHoldingInHand	item:GetEntityHoldingInHand()		y	1
+Item	GetSlot	item:GetSlot(arg1)		y	1
+Item	GetUIName	item:GetUIName()		y	2
+Item	GetUsableText	item:GetUsableText()		y	1
+Item	IsDestroyed	item:IsDestroyed()		y	2
+Item	IsMounted	item:IsMounted()		y	1
+Item	OnHit	item:OnHit(hit)		y	2
+Item	OnSteal	item:OnSteal(arg1)		y	1
+Item	OnUsed	item:OnUsed(arg1)		y	2
+Item	Reset	item:Reset()		y	5
+Item	SetMountedAngleLimits	item:SetMountedAngleLimits(arg1, arg2, arg3)		y	2
+ItemManager	CreateItem	ItemManager.CreateItem(arg1, arg2, amount)		y	7
+ItemManager	GetItemUIName	ItemManager.GetItemUIName(guidItemPicked)		y	1
+LockBase	PlayerHoldsKey	lockBase:PlayerHoldsKey(arg1)		y	7
+LockBase	ReportLocked	lockBase:ReportLocked()		y	3
+LockBase	ReportUnlocked	lockBase:ReportUnlocked()		y	3
+Minigame	CanStartReadingMinigame	Minigame.CanStartReadingMinigame(arg1)		y	1
+Minigame	CanUseMinigame	Minigame.CanUseMinigame(arg1[, E_MUF_CombatDanger])		y	12
+Minigame	StartHerbGathering	Minigame.StartHerbGathering(arg1)		y	1
+Minigame	StartHoleDigging	Minigame.StartHoleDigging(arg1)		y	1
+Minigame	StartLockPicking	Minigame.StartLockPicking(arg1)		y	3
+Movie	PlaySequence	Movie.PlaySequence(arg1)		y	3
+Net	Expose	Net.Expose(arg1)		y	1
+Particle	SpawnEffect	Particle.SpawnEffect(sEffect, pos, arg3[, arg4])		y	6
+Physics	RayWorldIntersection	Physics.RayWorldIntersection(arg1, arg2, arg3, ent_all, arg5, arg6, g_HitTable)		y	1
+Physics	SamplePhysEnvironment	Physics.SamplePhysEnvironment(arg1, arg2[, arg3])		y	2
+Player	AddLuaActions	player:AddLuaActions(actions)		y	5
+Player	CanChangeStanceObject	player:CanChangeStanceObject(arg1)		y	2
+Player	CanMountHorse	player:CanMountHorse(arg1)		y	1
+Player	GetAngles	player:GetAngles()		y	4
+Player	GetFlyMode	player:GetFlyMode()		y	1
+Player	GetHorseId	player:GetHorseId()		y	1
+Player	GetPlayerHorse	player:GetPlayerHorse()		y	1
+Player	GetPos	player:GetPos()		y	6
+Player	GetWorldDir	player:GetWorldDir()		y	1
+Player	GetWorldPos	player:GetWorldPos()		y	4
+Player	HorseInspect	player:HorseInspect(arg1)		y	1
+Player	IsCombatChatTarget	player:IsCombatChatTarget(arg1)		y	1
+Player	IsLaying	player:IsLaying()		y	1
+Player	IsSitting	player:IsSitting()		y	1
+Player	RequestDogObjective	player:RequestDogObjective(arg1)		y	1
+Player	SetFlyMode	player:SetFlyMode(arg1)		y	3
+Player	SetWorldPos	player:SetWorldPos(arg1)		y	2
+PlayerStateHandler	ChangeStance	PlayerStateHandler.ChangeStance(arg1, arg2)		y	1
+PlayerStateHandler	ChangeUnstance	PlayerStateHandler.ChangeUnstance(arg1, arg2, arg3)		y	1
+PlayerStateHandler	ChangeUnstanceJoined	PlayerStateHandler.ChangeUnstanceJoined(arg1, arg2, arg3, arg4)		y	1
+PlayerStateHandler	EndHostResourcesPlayAnimationAction	PlayerStateHandler.EndHostResourcesPlayAnimationAction()		y	2
+PlayerStateHandler	HostResourcesPlayAnimationAction	PlayerStateHandler.HostResourcesPlayAnimationAction(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9)		y	1
+PlayerStateHandler	PlayAnimationAction	PlayerStateHandler.PlayAnimationAction(INVALID_WUID, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11)		y	2
+PlayerStateHandler	PlayAnimationActionJoined	PlayerStateHandler.PlayAnimationActionJoined(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12)		y	1
+PlayerStateHandler	StartMinigame	PlayerStateHandler.StartMinigame(arg1, arg2, resourceObjectId, arg4, E_Urgency_Instant)		y	2
+RPG	AddLocationPoint	RPG.AddLocationPoint(arg1)		y	2
+RPG	CaptionObjectUsed	RPG.CaptionObjectUsed(arg1, arg2)		y	1
+RPG	GetIndulgencePrice	RPG.GetIndulgencePrice()		y	2
+RPG	IsPublicEnemy	RPG.IsPublicEnemy(ownerWuid)		y	1
+RPG	ReconcileWithPublicFriends	RPG.ReconcileWithPublicFriends()		y	1
+Script	LoadScript	Script.LoadScript(path)	Loads and executes another Lua script file.	y	0
+Script	ReloadScript	Script.ReloadScript(path)		y	113
+Script	SetTimer	Script.SetTimer(arg1, arg2)		y	2
+Sharpening	Start	Sharpening.Start(arg1, arg2, itemId)		y	1
+Shops	DoMoneyTransaction	Shops.DoMoneyTransaction(shopkeeperId, deciGroschen, playFarewellBark)		y	1
+Shops	GetShopDBIdByKeeper	Shops.GetShopDBIdByKeeper(arg1)		y	1
+Shops	GetShopMoney	Shops.GetShopMoney(arg1)		y	1
+Shops	IsLinkedWithShop	Shops.IsLinkedWithShop(arg1)		y	1
+Shops	OnPropertyChange	Shops.OnPropertyChange(arg1)		y	1
+SkipTime	GetSkipTimeMessageUIString	SkipTime.GetSkipTimeMessageUIString(messageType)		y	1
+Soul	AddAllCodexPerks	soul:AddAllCodexPerks()		y	1
+Soul	AddBuff	soul:AddBuff(arg1)		y	10
+Soul	AddMetaRoleByName	soul:AddMetaRoleByName(arg1)		y	1
+Soul	AddPerk	soul:AddPerk(perkGuid)		y	2
+Soul	CalculateBarterDominance	soul:CalculateBarterDominance(arg1)		y	1
+Soul	CanEatItem	soul:CanEatItem(arg1)		y	1
+Soul	DealDamage	soul:DealDamage(hitToHealth, hitToStamina, arg3, arg4)		y	1
+Soul	EatItem	soul:EatItem(arg1)		y	1
+Soul	GetDerivedStat	soul:GetDerivedStat(arg1[, arg2, arg3])		y	3
+Soul	GetFactionID	soul:GetFactionID()		y	2
+Soul	GetGender	soul:GetGender()		y	3
+Soul	GetReadCaptionObjectText	soul:GetReadCaptionObjectText()		y	1
+Soul	GetSkillLevel	soul:GetSkillLevel(arg1)		y	4
+Soul	GetSocialClass	soul:GetSocialClass()		y	3
+Soul	GetStatLevel	soul:GetStatLevel(statName)		y	5
+Soul	HasAbility	soul:HasAbility(arg1)		y	2
+Soul	HasPerk	soul:HasPerk(arg1, arg2)		y	4
+Soul	HasScriptContext	soul:HasScriptContext(arg1)		y	11
+Soul	HaveSkill	soul:HaveSkill(arg1)		y	5
+Soul	IsDialogRestricted	soul:IsDialogRestricted(arg1)		y	2
+Soul	IsInCombatDanger	soul:IsInCombatDanger()		y	10
+Soul	IsInCombatMode	soul:IsInCombatMode()		y	1
+Soul	IsInTenseCircumstance	soul:IsInTenseCircumstance()		y	4
+Soul	IsLegalToLoot	soul:IsLegalToLoot()		y	1
+Soul	ModifyPlayerReputation	soul:ModifyPlayerReputation(arg1, arg2)		y	1
+Soul	RemoveBuff	soul:RemoveBuff(arg1)		y	2
+Soul	RemoveMetaRoleByName	soul:RemoveMetaRoleByName(arg1)		y	1
+Soul	RemovePerk	soul:RemovePerk(perkGuid)		y	1
+Soul	SetSkillLevelDebug	soul:SetSkillLevelDebug(skillName, weaponSkillOverride)		y	25
+Soul	SetStatLevelDebug	soul:SetStatLevelDebug(statName, arg2)		y	11
+Sound	GetAudioEnvironmentID	Sound.GetAudioEnvironmentID(sEnvironmentName)		y	1
+Sound	GetAudioRtpcID	Sound.GetAudioRtpcID(sRtpcName)		y	1
+Sound	GetAudioSwitchID	Sound.GetAudioSwitchID(sSwitchName)		y	1
+Sound	GetAudioSwitchStateID	Sound.GetAudioSwitchStateID(hSwitchID, name)		y	1
+Sound	GetAudioTriggerID	Sound.GetAudioTriggerID(sTriggerName)		y	1
+Sound	IsPlaying	Sound.IsPlaying(arg1)		y	3
+Sound	Load3DSound	Sound.Load3DSound(arg1, SOUND_DEFAULT_3D[, arg3, arg4, arg5, arg6])		y	7
+Sound	PlaySound	Sound.PlaySound(arg1)		y	1
+Sound	SetAudioRtpcValue	Sound.SetAudioRtpcValue(arg1, arg2)		y	1
+Sound	SetMinMaxDistance	Sound.SetMinMaxDistance(arg1, arg2, arg3)		y	1
+Sound	SetSoundLoop	Sound.SetSoundLoop(arg1, arg2)		y	4
+Sound	SetSoundPosition	Sound.SetSoundPosition(arg1, arg2)		y	1
+Sound	SetSoundVolume	Sound.SetSoundVolume(arg1, arg2)		y	1
+Sound	StopSound	Sound.StopSound(arg1)		y	1
+Stash	DumpItemsToWorld	stash:DumpItemsToWorld()		y	1
+Stash	GetMasterInventory	stash:GetMasterInventory()		y	1
+Stash	GetPos	stash:GetPos()		y	1
+Stash	IsPhaseModelLoaded	stash:IsPhaseModelLoaded()		y	1
+Stash	LoadOriginalModel	stash:LoadOriginalModel()		y	2
+Stash	LoadPhaseModel	stash:LoadPhaseModel()		y	2
+Stash	ReportClosed	stash:ReportClosed()		y	1
+Stash	ReportOpened	stash:ReportOpened(arg1)		y	1
+StoneThrowing	CanUse	StoneThrowing.CanUse(arg1, arg2)		y	1
+StoneThrowing	StartMinigame	StoneThrowing.StartMinigame(arg1, arg2)		y	1
+System	ActivatePortal	System.ActivatePortal(arg1, arg2, arg3)		y	4
+System	AddCCommand	System.AddCCommand(name, command, help)	Adds a console command.	y	0
+System	DrawLabel	System.DrawLabel(pos, arg2, val, arg4, arg5, arg6, alpha)		y	1
+System	DrawText	System.DrawText(arg1, arg2, arg3[, arg4])		y	2
+System	ExecuteCommand	System.ExecuteCommand(arg1)		y	13
+System	GetArchetypeProperties	System.GetArchetypeProperties(arg1)		y	2
+System	GetCVar	System.GetCVar(arg1)		y	7
+System	GetEntities	System.GetEntities()		y	1
+System	GetEntity	System.GetEntity(entityId)		y	31
+System	GetEntityByName	System.GetEntityByName(en)		y	36
+System	GetNearestEntityByName	System.GetNearestEntityByName(name)		y	1
+System	GetViewCameraDir	System.GetViewCameraDir()		y	2
+System	GetViewCameraFov	System.GetViewCameraFov()		y	1
+System	GetViewCameraPos	System.GetViewCameraPos()		y	2
+System	GetViewCameraUpDir	System.GetViewCameraUpDir()		y	1
+System	GetViewport	System.GetViewport()		y	1
+System	GetWind	System.GetWind()		y	2
+System	IsDevModeEnable	System.IsDevModeEnable()		y	1
+System	IsEditing	System.IsEditing()		y	2
+System	IsEditor	System.IsEditor()		y	18
+System	IsMultiplayer	System.IsMultiplayer()		y	6
+System	Log	System.Log(arg1)		y	26
+System	LogAlways	System.LogAlways(message)	Writes a message to the game log, even in release builds.	y	0
+System	RemoveEntity	System.RemoveEntity(entityId)		y	4
+System	ScanDirectory	System.ScanDirectory(path, arg2)		y	2
+System	SetCVar	System.SetCVar(arg1, version)		y	36
+System	SetScreenFx	System.SetScreenFx(arg1, arg2)		y	18
+System	SetSkyHighlight	System.SetSkyHighlight(arg1)		y	4
+System	SetVolumetricFogModifiers	System.SetVolumetricFogModifiers(densityMod, atmosphereMod)		y	1
+System	SetWind	System.SetWind(arg1)		y	4
+System	ShowDebugger	System.ShowDebugger()		y	1
+System	SpawnEntity	System.SpawnEntity(params[, arg2])		y	5
+System	ViewDistanceGet	System.ViewDistanceGet()		y	2
+System	ViewDistanceSet	System.ViewDistanceSet(arg1)		y	2
+Trace	Error	Trace.Error(arg1)		y	3
+Trace	Info	Trace.Info(arg1)		y	1
+Trace	Warning	Trace.Warning(arg1)		y	2
+UI	OnApseLinkNodeDespawn	UI.OnApseLinkNodeDespawn(arg1)		y	1
+UI	OnApseLinkNodeSpawn	UI.OnApseLinkNodeSpawn(arg1)		y	1
+UI	OnForgeBuilderLinkNodeDespawn	UI.OnForgeBuilderLinkNodeDespawn(arg1)		y	1
+UI	OnForgeBuilderLinkNodeSpawn	UI.OnForgeBuilderLinkNodeSpawn(arg1)		y	1
+UI	OnShopLinkNodeDespawn	UI.OnShopLinkNodeDespawn(arg1)		y	1
+UI	OnShopLinkNodeSpawn	UI.OnShopLinkNodeSpawn(arg1)		y	1
+UIAction	RegisterEventSystemListener	UIAction.RegisterEventSystemListener(table, system, event, callback)	Registers a callback for a system event such as OnGameplayStarted.	y	0
+Variables	GetGlobal	Variables.GetGlobal(arg1)		y	22
+Variables	GetLocal	Variables.GetLocal(varname, g_varContext)		y	1
+Variables	SetGlobal	Variables.SetGlobal(gvar, minimum)		y	47
+Variables	SetLocal	Variables.SetLocal(varname, g_varContext, value)		y	1
+XGenAIModule	AddLink	XGenAIModule.AddLink(arg1, arg2, arg3)		y	2
+XGenAIModule	DespawnPerceptibleVolume	XGenAIModule.DespawnPerceptibleVolume(volume)		y	1
+XGenAIModule	FindLinks	XGenAIModule.FindLinks(slotWuid, arg2)		y	8
+XGenAIModule	GetBrainVariable	XGenAIModule.GetBrainVariable(arg1, arg2)		y	1
+XGenAIModule	GetEntityByWUID	XGenAIModule.GetEntityByWUID(entity)		y	5
+XGenAIModule	GetMyWUID	XGenAIModule.GetMyWUID(self)		y	8
+XGenAIModule	GetOwner	XGenAIModule.GetOwner(arg1)		y	2
+XGenAIModule	HasClothingLink	XGenAIModule.HasClothingLink(arg1)		y	1
+XGenAIModule	IsOneshotAvailable	XGenAIModule.IsOneshotAvailable(arg1, arg2)		y	2
+XGenAIModule	IsOneshotBlocked	XGenAIModule.IsOneshotBlocked(arg1, arg2)		y	2
+XGenAIModule	IsPointInAreaWithLabel	XGenAIModule.IsPointInAreaWithLabel(arg1, arg2)		y	1
+XGenAIModule	IsStanceAvailable	XGenAIModule.IsStanceAvailable(arg1)		y	2
+XGenAIModule	IsStanceBlocked	XGenAIModule.IsStanceBlocked(arg1)		y	2
+XGenAIModule	IsUnstanceAvailable	XGenAIModule.IsUnstanceAvailable(arg1, arg2)		y	2
+XGenAIModule	IsUnstanceBlocked	XGenAIModule.IsUnstanceBlocked(arg1, arg2)		y	2
+XGenAIModule	LootInventoryBegin	XGenAIModule.LootInventoryBegin(inventoryToOpen)		y	1
+XGenAIModule	MakeTableFromType	XGenAIModule.MakeTableFromType(typeName)		y	1
+XGenAIModule	ProduceSoundWUID	XGenAIModule.ProduceSoundWUID(soundKind, arg2, multiplier)		y	1
+XGenAIModule	SendMessageToEntity	XGenAIModule.SendMessageToEntity(v, arg2, arg3)		y	9
+XGenAIModule	SendMessageToEntityArray	XGenAIModule.SendMessageToEntityArray(v, arg2, items)		y	1
+XGenAIModule	SendMessageToEntityData	XGenAIModule.SendMessageToEntityData(entity, type, content)		y	22
+XGenAIModule	SpawnEntity	XGenAIModule.SpawnEntity(spawnParams)		y	1
+XGenAIModule	SpawnPerceptibleVolume	XGenAIModule.SpawnPerceptibleVolume(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9)		y	2
+XGenAIModule	_GetDataVariable	XGenAIModule._GetDataVariable(k)		y	1
+XGenAIModule	_SetDataVariable	XGenAIModule._SetDataVariable(k)		y	1

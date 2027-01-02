@@ -13,8 +13,8 @@
 //! separate; Textures here is browse/preview/clone/PNG.
 
 use super::{
-    kind_controls, list_key, load_prompt, loading_prompt, muted_label, page_header_with_action,
-    stepped_pos, App, BrowserKind, FilesTarget, ListKey,
+    kind_controls, list_key, load_prompt, muted_label, page_header_with_action, stepped_pos, App,
+    BrowserKind, FilesTarget, ListKey,
 };
 use crate::app::{GotoIdentity, LoadPolicy, PendingSelection, SelectionId};
 
@@ -277,9 +277,11 @@ impl App {
     }
 
     /// The list-column head every kind shares: Load prompt
-    /// (or loading spinner) when not loaded, empty-list
-    /// wording when loaded but filtered to nothing.
-    /// Returns true when Load was clicked.
+    /// when not loaded, empty-list wording when loaded but
+    /// filtered to nothing. Returns true on click; the
+    /// caller enqueues `load` FIFO — while another load
+    /// runs the prompt stays clickable and queues; queued
+    /// shows Queued… (click cancels), running Loading….
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per prompt input; a struct would just rename them"
@@ -288,7 +290,7 @@ impl App {
         &self,
         ui: &mut egui::Ui,
         loaded: bool,
-        loading: bool,
+        load: &crate::app::QueuedLoad,
         load_label: &str,
         note: &str,
         filtered_empty: bool,
@@ -299,13 +301,10 @@ impl App {
             if filtered_empty {
                 self.empty_list_label(ui, total, noun);
             }
-            false
-        } else if loading {
-            loading_prompt(ui, &self.t("ui_loading"), note);
-            false
-        } else {
-            load_prompt(ui, load_label, note)
+            return false;
         }
+        let label = self.queued_load_label(load, load_label);
+        load_prompt(ui, &label, note)
     }
 
     /// Drop one kind's filtered-row cache (the next frame
@@ -320,6 +319,8 @@ impl App {
             BrowserKind::Textures => {
                 self.textures.filter_cache = None;
                 self.textures.type_cache = None;
+                self.textures.texture_rows_cache = None;
+                self.textures.texture_total_cache = None;
             }
             BrowserKind::Audio => self.audio.filter_cache = None,
             BrowserKind::Materials => self.materials.filter_cache = None,
@@ -334,7 +335,7 @@ impl App {
     /// action). Pool kinds with a mod source full-load
     /// that mod; with the base game they ride game data /
     /// language loading (false: callers handle those).
-    pub(super) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
+    pub(crate) fn load_kind(&mut self, kind: BrowserKind, source: &super::PageSource) -> bool {
         match kind {
             BrowserKind::Files => {
                 self.load_files_source(FilesTarget::Shared, BrowserKind::Files, source);
@@ -359,7 +360,7 @@ impl App {
     }
 
     /// The source a kind's selector currently points at.
-    pub(super) fn pointed_source(&self, kind: BrowserKind) -> super::PageSource {
+    pub(crate) fn pointed_source(&self, kind: BrowserKind) -> super::PageSource {
         self.browser.kinds[kind].list.pointed.clone()
     }
 
@@ -407,10 +408,10 @@ impl App {
                 }
                 _ => list.search = basename(identity.label()),
             }
-            match kind {
-                BrowserKind::Textures => "dds,dds.*,tif,tiff".clone_into(&mut list.type_filter),
-                BrowserKind::Files => list.type_filter.clear(),
-                _ => {}
+            if kind == BrowserKind::Textures {
+                modforge_core::files::TEXTURES_TYPE_FILTER.clone_into(&mut list.type_filter);
+            } else if kind == BrowserKind::Files {
+                list.type_filter.clear();
             }
         }
         self.invalidate_filter_cache(kind);
@@ -442,24 +443,26 @@ impl App {
             source: source.clone(),
         });
         self.apply_pending_selection();
-        if self.browser.pending_selection.is_some()
-            && policy == LoadPolicy::OnClick
-            && !self.load_kind(kind, &source)
-        {
-            match kind {
-                BrowserKind::Localization
-                    if source.mod_index().is_none() && !self.kind_load_state(kind).is_loaded() =>
-                {
+        if self.browser.pending_selection.is_some() && policy == LoadPolicy::OnClick {
+            // Queue the load this click needs; clicking
+            // through kinds never waits on a running load.
+            let load = match (kind, source.mod_index()) {
+                (BrowserKind::Localization, None) if !self.kind_load_state(kind).is_loaded() => {
                     // The chosen language may not be in the
                     // game-data snapshot; load it directly.
-                    self.load_language_async();
+                    Some(crate::app::QueuedLoad::Language(self.lang_choice()))
                 }
-                BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization
-                    if source.mod_index().is_none() =>
-                {
-                    self.load_game_data_async();
+                (BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization, None) => {
+                    Some(crate::app::QueuedLoad::GameData)
                 }
-                _ => {}
+                (
+                    BrowserKind::Items | BrowserKind::Storm | BrowserKind::Localization,
+                    Some(index),
+                ) => self.mod_content_load(index),
+                _ => Some(crate::app::QueuedLoad::kind(kind, source)),
+            };
+            if let Some(load) = load {
+                self.enqueue_load(load);
             }
         }
         self.record_nav();
@@ -874,7 +877,7 @@ impl App {
             state.list.type_filter.clear();
             state.list.clear_selection();
             if kind == BrowserKind::Textures {
-                "dds,dds.*,tif,tiff".clone_into(&mut state.list.type_filter);
+                modforge_core::files::TEXTURES_TYPE_FILTER.clone_into(&mut state.list.type_filter);
             }
             state.visited = kind == current;
             match &mut state.extra {
@@ -926,7 +929,7 @@ impl App {
         let scripts_token = scripts_gate.as_ref().map(|(token, _)| token.clone());
         let game_gate = load_game.then(|| self.game_gate.begin(game_dir.clone()));
         let game_token = game_gate.as_ref().map(|(token, _)| token.clone());
-        let collect = super::KindCollect {
+        let mut collect = super::KindCollect {
             root,
             label,
             files: Some(files_token),
@@ -936,6 +939,7 @@ impl App {
             audio: Some(audio_token),
             audio_game_dir: matches!(source, super::PageSource::BaseGame)
                 .then(|| std::path::PathBuf::from(&game_dir)),
+            held: self.held_snapshot(&source),
             scripts: match (scripts_folder, scripts_token) {
                 (Some(folder), Some(token)) => Some((token, folder, mod_id.clone(), true)),
                 _ => None,
@@ -948,7 +952,7 @@ impl App {
             .filter(|m| m.is_metadata())
             .cloned();
         if let Some(m) = &mut mod_to_load
-            && self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes)
+            && self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes())
         {
             m.allow_large_load = true;
         }
@@ -959,6 +963,11 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             if let Some(m) = &mut mod_to_load {
                 m.ensure_content_loaded(icon_loading);
+                // Held bytes exist only after this load.
+                let snap = modforge_core::held_kinds::HeldSnapshot::of(m);
+                if !snap.is_empty() {
+                    collect.held = Some(snap);
+                }
                 let _ = tx.send(super::JobMsg::ModContentLoaded {
                     loaded: vec![m.clone()],
                     then: None,
@@ -1004,11 +1013,13 @@ impl App {
             self.t(self.browser.kind.title_key())
         );
         let note = self.browser.kind.spec().note;
+        let load_all_label =
+            self.queued_load_label(&crate::app::QueuedLoad::AllKinds, "Load all kinds");
         let load_all = page_header_with_action(
             ui,
             &title,
             note,
-            "Load all kinds",
+            &load_all_label,
             "Load every Browser kind for the current mod/base game; selectors move there, searches/filters clear",
         );
         let mut switch: Option<BrowserKind> = None;
@@ -1027,7 +1038,7 @@ impl App {
             self.set_browser(kind);
         }
         if load_all {
-            self.load_all_kinds();
+            self.enqueue_load(crate::app::QueuedLoad::AllKinds);
         }
         ui.add_space(4.0);
 
@@ -1051,55 +1062,29 @@ impl App {
 /// (for XML) location. `None` = the Files detail (preview +
 /// raw section) is its editor already.
 pub(super) fn editor_kind_for(inner: &str, source: &str) -> Option<BrowserKind> {
-    // Shared classification home (inventory); the two
-    // guards keep this jump's old shape: raster images
-    // that are not DDS/TIFF and .flac stay in Files.
-    // Source-aware: a bare inner `text_ui.xml` inside
-    // `Localization/english_xml.pak` (any casing) is
-    // localization, though the inner path alone has no
-    // folder to judge by.
     use modforge_core::inventory::ContentKind as Kind;
-    let source_file = source.rsplit(['/', '\\']).next().unwrap_or(source);
-    let source_stem = source_file
-        .get(..source_file.len().saturating_sub(4))
-        .filter(|_| {
-            source_file
-                .get(source_file.len().saturating_sub(4)..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(".pak"))
-        })
-        .unwrap_or(source_file);
-    let lang_stem = source_stem
-        .to_lowercase()
-        .strip_suffix("_xml")
-        .map(str::to_owned)
-        .unwrap_or_else(|| source_stem.to_owned());
-    let in_localization_pak = source
-        .split(['/', '\\'])
-        .next()
-        .is_some_and(|top| top.eq_ignore_ascii_case("Localization"))
-        || modforge_core::language::Language::from_any(&lang_stem).is_some();
-    let dest;
-    let classify_as =
-        if in_localization_pak && modforge_core::util::ends_with_ignore_case(inner, ".xml") {
-            dest = format!("Localization/{inner}");
-            &dest
-        } else {
-            inner
-        };
-    match modforge_core::inventory::classify_content(classify_as) {
-        Kind::Texture | Kind::Icon if modforge_core::files::is_texture_file(inner) => {
+    // Source-aware classification is shared with the Files
+    // file-type census (parse inventory), so the editor
+    // jump and the census grouping cannot drift apart.
+    match modforge_core::inventory::classify_content_source(inner, source) {
+        Kind::TableXml => Some(BrowserKind::Items),
+        Kind::Storm => Some(BrowserKind::Storm),
+        Kind::Localization => Some(BrowserKind::Localization),
+        Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
+        Kind::Adb => Some(BrowserKind::Adb),
+        Kind::Material => Some(BrowserKind::Materials),
+        Kind::Texture | Kind::Icon if modforge_core::files::is_textures_kind_file(inner) => {
             Some(BrowserKind::Textures)
         }
-        Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
-        Kind::Material => Some(BrowserKind::Materials),
-        Kind::Adb => Some(BrowserKind::Adb),
-        Kind::Audio if !modforge_core::util::ends_with_ignore_case(inner, ".flac") => {
+        Kind::Audio
+            if !inner
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("flac")) =>
+        {
             Some(BrowserKind::Audio)
         }
-        Kind::Localization => Some(BrowserKind::Localization),
-        Kind::Storm => Some(BrowserKind::Storm),
-        Kind::TableXml => Some(BrowserKind::Items),
-        _ => None,
+        Kind::Texture | Kind::Icon | Kind::Audio | Kind::Xml | Kind::Other => None,
     }
 }
 

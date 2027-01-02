@@ -302,7 +302,6 @@ where
             }
         }
     }
-    drop(zip);
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(budget.max(1))
@@ -631,7 +630,7 @@ impl PakWriteData<'_> {
 /// writer and read-back verification so both agree on what a
 /// correct pak contains.
 fn write_order<'a>(
-    entries: &'a [(String, PakWriteData<'a>)],
+    entries: &'a [(&'a str, PakWriteData<'a>)],
     verbatim: bool,
 ) -> Vec<(String, &'a PakWriteData<'a>)> {
     let mut sorted: Vec<(String, &PakWriteData<'_>)> = entries
@@ -656,19 +655,14 @@ fn write_order<'a>(
 /// before it replaces the previous pak or reaches the game.
 /// Decompression also validates each entry's CRC.
 pub fn verify_pak(path: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .map(|(name, data)| (name.as_str(), PakWriteData::Bytes(data)))
         .collect();
-    verify_pak_inner(path, &staged, false)
+    verify_pak_ordered(path, &write_order(&staged, false))
 }
 
-fn verify_pak_inner(
-    path: &Path,
-    entries: &[(String, PakWriteData<'_>)],
-    verbatim: bool,
-) -> Result<()> {
-    let expected = write_order(entries, verbatim);
+fn verify_pak_ordered(path: &Path, expected: &[(String, &PakWriteData<'_>)]) -> Result<()> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)
         .map_err(|e| Error::msg(format!("pak verification failed: cannot reopen: {e}")))?;
     if zip.len() != expected.len() {
@@ -709,9 +703,23 @@ fn verify_pak_inner(
 }
 
 pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, data)| (name.clone(), PakWriteData::Bytes(data)))
+        .map(|(name, data)| (name.as_str(), PakWriteData::Bytes(data)))
+        .collect();
+    write_pak_inner(dest, &staged, false)
+}
+
+/// Write a pak from files on disk with canonical inner-path
+/// casing (like [`write_pak`]), streamed so the folder being
+/// packed is never held in RAM. Same atomic temp +
+/// read-back verification; a source file that changes
+/// mid-pack fails verification instead of shipping torn
+/// bytes.
+pub fn write_pak_files(dest: &Path, entries: &[(String, PathBuf)]) -> Result<()> {
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
+        .iter()
+        .map(|(name, path)| (name.as_str(), PakWriteData::File(path)))
         .collect();
     write_pak_inner(dest, &staged, false)
 }
@@ -725,27 +733,29 @@ pub fn write_pak(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 /// the re-pack writer: the output carries exactly the source
 /// archive's inner paths and contents.
 pub fn write_pak_verbatim_files(dest: &Path, entries: &[(String, PathBuf)]) -> Result<()> {
-    let staged: Vec<(String, PakWriteData<'_>)> = entries
+    let staged: Vec<(&str, PakWriteData<'_>)> = entries
         .iter()
-        .map(|(name, path)| (name.clone(), PakWriteData::File(path)))
+        .map(|(name, path)| (name.as_str(), PakWriteData::File(path)))
         .collect();
     write_pak_inner(dest, &staged, true)
 }
 
 fn write_pak_inner(
     dest: &Path,
-    entries: &[(String, PakWriteData<'_>)],
+    entries: &[(&str, PakWriteData<'_>)],
     verbatim: bool,
 ) -> Result<()> {
     // validate + dedupe (case-insensitive: the game FS is too)
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in entries {
-        let normalized = name.replace('\\', "/");
+        let normalized = normalized(name);
         if normalized.starts_with('/')
             || normalized.split('/').any(|c| c == ".." || c.contains(':'))
             || normalized.is_empty()
         {
-            return Err(Error::UnsafePath { name: name.clone() });
+            return Err(Error::UnsafePath {
+                name: (*name).to_owned(),
+            });
         }
         if !seen.insert(normalized.to_lowercase()) {
             return Err(Error::msg(format!("duplicate pak entry: {name}")));
@@ -768,18 +778,62 @@ fn write_pak_inner(
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dest.with_extension(format!("pak.tmp-{}-{n}", std::process::id()));
     let result = (|| -> Result<()> {
+        // Canonicalize + sort once: verification used to
+        // recompute the whole write order (a canonical
+        // casing pass and sort per entry, twice per pack).
+        let order = write_order(entries, verbatim);
         let file = std::fs::File::create(&tmp)?;
         let mut zip = zip::ZipWriter::new(file);
-        for (name, data) in write_order(entries, verbatim) {
-            zip.start_file(&name, zip_options_for(&name))?;
-            data.write_to(&mut zip)?;
+        // Parallel entry compression (measured 2026-12-31):
+        // deflate level 9 dominates large-pack time and entries
+        // are independent, so above a size threshold each entry
+        // is compressed into its own in-memory zip on the
+        // shared worker pool (largest first) and raw-copied in
+        // write order. Same options per entry, so the pak is
+        // byte-identical to the sequential writer (pinned by
+        // test); below the threshold the sequential path keeps
+        // small exports allocation- and thread-free. The cap
+        // bounds the compressed bytes held in RAM — a huge
+        // re-pack still streams.
+        let total: u64 = order.iter().map(|(_, data)| data.len().unwrap_or(0)).sum();
+        let parallel = order.len() >= 8
+            && (8 * 1024 * 1024..=512 * 1024 * 1024).contains(&total)
+            && std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) > 1;
+        if parallel {
+            let mut slots: Vec<usize> = (0..order.len()).collect();
+            slots.sort_by_key(|&i| std::cmp::Reverse(order[i].1.len().unwrap_or(0)));
+            let compressed = crate::util::parallel_slots(
+                &slots,
+                usize::MAX,
+                crate::util::PanicPolicy::Resume,
+                |i| -> Result<Vec<u8>> {
+                    let (name, data) = &order[i];
+                    let mut cursor = std::io::Cursor::new(Vec::new());
+                    let mut one = zip::ZipWriter::new(&mut cursor);
+                    one.start_file(name, zip_options_for(name))?;
+                    data.write_to(&mut one)?;
+                    one.finish()?;
+                    Ok(cursor.into_inner())
+                },
+            );
+            for slot in compressed {
+                let bytes = slot.expect("parallel_slots fills every slot")?;
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+                let entry = archive.by_index(0)?;
+                zip.raw_copy_file(entry)?;
+            }
+        } else {
+            for (name, data) in &order {
+                zip.start_file(name, zip_options_for(name))?;
+                data.write_to(&mut zip)?;
+            }
         }
         let file = zip.finish()?;
         file.sync_all()?;
         // Read back and verify before the atomic replace: a
         // truncated/corrupt pak must never become the final file
         // (the previous pak stays untouched on failure).
-        verify_pak_inner(&tmp, entries, verbatim)?;
+        verify_pak_ordered(&tmp, &order)?;
         crate::props::replace_file(&tmp, dest)
     })();
     result.inspect_err(|_| {
@@ -808,9 +862,11 @@ pub fn pack_folder(src: &Path, dest: &Path, filter: impl Fn(&str) -> bool) -> Re
         if !filter(&rel) {
             continue;
         }
-        entries.push((rel, std::fs::read(&file)?));
+        entries.push((rel, file));
     }
-    write_pak(dest, &entries)
+    // Streamed from disk: packing a folder used to read
+    // every file whole into RAM first.
+    write_pak_files(dest, &entries)
 }
 
 /// Unpack a zip/pak into `dest`. Entries that would escape `dest` are
@@ -860,7 +916,11 @@ pub fn unpack_archive(
 /// `..` escapes. Returns None for unsafe or empty names.
 #[must_use]
 pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
-    let normalized = entry.replace('\\', "/");
+    // Borrowed when no backslash needs normalizing: the
+    // archive Guard already normalized once and hands the
+    // result here, so re-replacing allocated per entry for
+    // an identical string (normalize-once, remaining half).
+    let normalized = normalized(entry);
     let mut out = base.to_path_buf();
     let mut any = false;
     for part in normalized.split('/') {
@@ -888,9 +948,18 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
                     .split('.')
                     .next()
                     .unwrap_or("")
-                    .trim_end_matches([' ', '.'])
-                    .to_uppercase();
-                if RESERVED.contains(&stem.as_str()) {
+                    .trim_end_matches([' ', '.']);
+                // ASCII stems compare in place; a
+                // non-ASCII stem (superscript variants
+                // included) keeps the full
+                // Unicode uppercase — dotless `ı` uppercases
+                // to `I`, so `conın$` is still CONIN$.
+                let reserved = if stem.is_ascii() {
+                    RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
+                } else {
+                    RESERVED.contains(&stem.to_uppercase().as_str())
+                };
+                if reserved {
                     return None;
                 }
                 out.push(part);
@@ -960,6 +1029,11 @@ pub trait Collected {
     fn loose(&self) -> Option<&Path>;
     fn pak(&self) -> Option<&Path>;
     fn size(&self) -> u64;
+    /// Held bytes (folder gone after full load), when the
+    /// collector had a held source.
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        None
+    }
 
     /// `source:inner`, or just `inner` for loose files.
     fn location(&self) -> String {
@@ -975,6 +1049,12 @@ pub trait Collected {
     /// clone/save-as of an unedited entry writes these
     /// verbatim instead of reserializing the model.
     fn read_raw(&self) -> Result<Vec<u8>> {
+        if let Some(held) = self.held()
+            && self.loose().is_none_or(|path| !path.is_file())
+            && self.pak().is_none_or(|path| !path.is_file())
+        {
+            return Ok(held.to_vec());
+        }
         read_collected_bytes(self.loose(), self.pak(), self.inner())?.ok_or_else(|| {
             Error::msg(format!(
                 "{} not readable (missing or over the size cap)",
@@ -1312,22 +1392,121 @@ pub struct MergePlan {
     identical: usize,
 }
 
+/// Streamed fingerprint of every file entry in one pak, in
+/// central-directory order: the strict `read_entries`
+/// verdicts (first corrupt/oversized entry fails the pak
+/// with the same message, same caps, zero-size entries
+/// never touch their deflate stream, unreadable central
+/// entries skipped) without holding any entry's bytes —
+/// planning a merge of texture paks held each whole pak
+/// in RAM just to hash it.
+fn hash_entries_streaming(
+    path: &Path,
+    mut on_entry: impl FnMut(String, Fingerprint),
+) -> Result<()> {
+    let mut zip = open_pak(path)?;
+    let mut wanted: Vec<(usize, String)> = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(entry) = zip.by_index_data(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        wanted.push((i, normalized(&raw_name).into_owned()));
+    }
+    let mut total: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
+    for (i, name) in wanted {
+        let buf = &mut buf;
+        let fingerprint = zip.by_index(i).map_err(Error::from).and_then(|mut entry| {
+            if entry.size() == 0 {
+                return Ok(Some(Fingerprint::of_bytes(&[])));
+            }
+            if entry.size() > MAX_PAK_ENTRY_BYTES {
+                return Ok(None);
+            }
+            // Capped like `read_capped`: a header that
+            // understates its size stops at the cap.
+            let mut hash = crate::util::fnv1a(&[]);
+            let mut len = 0u64;
+            let mut limited = entry.by_ref().take(MAX_PAK_ENTRY_BYTES + 1);
+            loop {
+                let n = limited.read(buf)?;
+                if n == 0 {
+                    break;
+                }
+                len += n as u64;
+                hash = crate::util::fnv1a_update(hash, &buf[..n]);
+            }
+            Ok((len <= MAX_PAK_ENTRY_BYTES).then_some(Fingerprint { len, hash }))
+        });
+        let fingerprint = match fingerprint {
+            Ok(Some(fingerprint)) => fingerprint,
+            Ok(None) => {
+                return Err(Error::msg(format!("pak entry too large: {name}")));
+            }
+            Err(e) => return Err(Error::msg(e.to_string())),
+        };
+        total += fingerprint.len;
+        if total > MAX_PAK_TOTAL_BYTES {
+            return Err(Error::msg("pak expands beyond the allowed size".to_owned()));
+        }
+        on_entry(name, fingerprint);
+    }
+    Ok(())
+}
+
+/// Legacy Merge Paks progress callback: `(phase, done,
+/// total)` per source (analyze) / per entry (merge).
+/// Returning `false` cancels at that checkpoint; analyze
+/// writes nothing, merge writes only at the very end
+/// (`write_pak`), so a cancelled merge leaves no partial
+/// destination pak.
+pub type PakProgressSink = std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync>;
+
+fn pak_checkpoint(
+    sink: Option<&PakProgressSink>,
+    phase: &'static str,
+    done: usize,
+    total: usize,
+) -> Result<()> {
+    match sink {
+        Some(sink) if !sink(phase, done, total) => Err(Error::Cancelled {
+            detail: format!("pak merge cancelled during {phase}"),
+        }),
+        _ => Ok(()),
+    }
+}
+
 pub fn plan_merge(sources: &[PathBuf]) -> Result<MergePlan> {
+    plan_merge_progress(sources, None)
+}
+
+/// [`plan_merge`] with progress/cancel per source pak.
+pub fn plan_merge_progress(
+    sources: &[PathBuf],
+    progress: Option<&PakProgressSink>,
+) -> Result<MergePlan> {
     let mut entries: std::collections::BTreeMap<String, Vec<MergeCandidate>> =
         std::collections::BTreeMap::new();
     let mut display_names = std::collections::BTreeMap::new();
     for (source, path) in sources.iter().enumerate() {
-        for entry in read_entries(path)? {
-            let key = entry.name.to_lowercase();
+        pak_checkpoint(progress, "Analyzing paks", source, sources.len())?;
+        hash_entries_streaming(path, |name, fingerprint| {
+            let key = name.to_lowercase();
             if !display_names.contains_key(&key) {
-                display_names.insert(key.clone(), entry.name);
+                display_names.insert(key.clone(), name);
             }
             entries.entry(key).or_default().push(MergeCandidate {
                 source,
-                size: entry.data.len(),
-                hash: Fingerprint::of_bytes(&entry.data).hash,
+                size: fingerprint.len as usize,
+                hash: fingerprint.hash,
             });
-        }
+        })?;
     }
     let mut conflict_keys = Vec::new();
     let mut identical = 0;
@@ -1398,6 +1577,20 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
     custom: &std::collections::HashMap<String, String, T>,
     dest: &Path,
 ) -> Result<MergeReport> {
+    execute_merge_custom_progress(plan, choices, custom, dest, None)
+}
+
+/// [`execute_merge_custom`] with progress/cancel per
+/// source read; the destination pak writes only after
+/// every entry is collected, so cancel leaves no partial
+/// output.
+pub fn execute_merge_custom_progress<S: std::hash::BuildHasher, T: std::hash::BuildHasher>(
+    plan: &MergePlan,
+    choices: &std::collections::HashMap<String, usize, S>,
+    custom: &std::collections::HashMap<String, String, T>,
+    dest: &Path,
+    progress: Option<&PakProgressSink>,
+) -> Result<MergeReport> {
     let mut custom_keys: Vec<&String> = custom.keys().collect();
     custom_keys.sort_unstable();
     for key in &custom_keys {
@@ -1445,7 +1638,9 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
         wanted.entry(winner).or_default().push((key, *candidate));
     }
     let mut merged: Vec<(String, Vec<u8>)> = Vec::new();
-    for (source, keys) in wanted {
+    let wanted_total = wanted.len();
+    for (done, (source, keys)) in wanted.into_iter().enumerate() {
+        pak_checkpoint(progress, "Reading merged entries", done, wanted_total)?;
         let Some(path) = plan.sources.get(source) else {
             return Err(Error::msg(format!("merge plan has no source {source}")));
         };
@@ -1487,6 +1682,7 @@ pub fn execute_merge_custom<S: std::hash::BuildHasher, T: std::hash::BuildHasher
             .unwrap_or_else(|| (*key).clone());
         merged.push((display, custom[*key].clone().into_bytes()));
     }
+    pak_checkpoint(progress, "Writing merged pak", wanted_total, wanted_total)?;
     merged.sort_by_cached_key(|a| a.0.to_lowercase());
     merged.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
     let report = MergeReport {

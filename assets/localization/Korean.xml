@@ -1470,4 +1470,814 @@
 		<Cell/>
 		<Cell>텍스트</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_tex_channel</Cell>
+		<Cell/>
+		<Cell>채널:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_mip</Cell>
+		<Cell/>
+		<Cell>밉:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_zoom</Cell>
+		<Cell/>
+		<Cell>확대:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_fit</Cell>
+		<Cell/>
+		<Cell>맞춤</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace</Cell>
+		<Cell/>
+		<Cell>교체…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_into_mod</Cell>
+		<Cell/>
+		<Cell>모드에 교체…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_replace_title</Cell>
+		<Cell/>
+		<Cell>텍스처를 교체할까요?</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile</Cell>
+		<Cell/>
+		<Cell>프로필:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_profile_auto</Cell>
+		<Cell/>
+		<Cell>자동(접미사)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_output_shape</Cell>
+		<Cell/>
+		<Cell>출력:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_match</Cell>
+		<Cell/>
+		<Cell>기존과 동일</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_split</Cell>
+		<Cell/>
+		<Cell>분할 세트</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_shape_combined</Cell>
+		<Cell/>
+		<Cell>결합</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare</Cell>
+		<Cell/>
+		<Cell>비교</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_side</Cell>
+		<Cell/>
+		<Cell>나란히</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_blink</Cell>
+		<Cell/>
+		<Cell>깜빡임</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_slider</Cell>
+		<Cell/>
+		<Cell>슬라이더</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_compare_other</Cell>
+		<Cell/>
+		<Cell>다른 쪽 보기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_export</Cell>
+		<Cell/>
+		<Cell>필터링된 항목 일괄 내보내기…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_bulk_done</Cell>
+		<Cell/>
+		<Cell>일괄 내보내기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_prefab</Cell>
+		<Cell/>
+		<Cell>프리팹 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_cdf</Cell>
+		<Cell/>
+		<Cell>캐릭터 정의 (.cdf) 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_hint</Cell>
+		<Cell/>
+		<Cell>행을 펼치면 필드를 편집할 수 있고, 참조를 클릭하면 이동합니다. 나머지(알 수 없는 요소/속성 포함)는 아래 Raw file 섹션의 Form 트리나 Text에 있습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_text_mode</Cell>
+		<Cell/>
+		<Cell>아래에 Text 모드가 열려 있습니다 — 거기서 마치세요. 충돌을 피하기 위해 타입 필드는 일시 중지됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_scene_more</Cell>
+		<Cell/>
+		<Cell>…외 {0}행 — 아래 Raw file 트리에 모두 표시됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_gfx</Cell>
+		<Cell/>
+		<Cell>Scaleform 무비 (.gfx) — 헤더만, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_bk2</Cell>
+		<Cell/>
+		<Cell>Bink 2 비디오 (.bk2) — 헤더만, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_movie_problems</Cell>
+		<Cell/>
+		<Cell>헤더 문제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order</Cell>
+		<Cell/>
+		<Cell>mod_order.txt 순서</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_mod_order_hover</Cell>
+		<Cell/>
+		<Cell>선택한 모드를 게임 mod_order.txt 순서로 재배열합니다(목록에 없는 선택 모드는 알파벳순으로 뒤에 추가; 선택 상태는 바뀌지 않음)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_enabled_count</Cell>
+		<Cell/>
+		<Cell>이 로드아웃에서 활성화된 모드 {0}개</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_select_merge</Cell>
+		<Cell/>
+		<Cell>병합 대상으로 선택</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_button</Cell>
+		<Cell/>
+		<Cell>테이블 {0}개 변환 (원본 백업됨)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_drop_removals</Cell>
+		<Cell/>
+		<Cell>바닐라 행을 제거하는 테이블도 변환 (제거된 행은 돌아오며, 전체 삭제 테이블은 항상 그대로 유지)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_convert_heading</Cell>
+		<Cell/>
+		<Cell>전체 테이블 덮어쓰기를 패치 테이블로 변환:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fix_button</Cell>
+		<Cell/>
+		<Cell>수정 {0}개 적용 (원본 백업됨)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_ptf_fixable_entries</Cell>
+		<Cell/>
+		<Cell>수정 가능한 항목:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb</Cell>
+		<Cell/>
+		<Cell>GLB 내보내기…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender</Cell>
+		<Cell/>
+		<Cell>Blender에서 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_glb_hover</Cell>
+		<Cell/>
+		<Cell>외부 Cryengine Converter로 이 모델을 GLB로 변환합니다(설정: 변환기 경로, 번들되지 않음). 재질과 텍스처는 이 소스에서 가져오며, 누락된 항목은 이름으로 표시됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_in_blender_hover</Cell>
+		<Cell/>
+		<Cell>GLB를 내보내고(외부 Cryengine Converter) 일회성 가져오기 스크립트로 Blender에서 엽니다. 애드온은 설치되지 않습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_export_character_hover</Cell>
+		<Cell/>
+		<Cell>이 .cdf 캐릭터의 CA_SKIN 파트를 출력 이름의 폴더에 GLB로 변환하고, 스켈레톤을 준비하며 Blender 가져오기 스크립트를 생성합니다(프록시 분리, 중복 아마추어 병합). 외부 Cryengine Converter를 사용하며 번들하지 않습니다. 누락된 파트/머티리얼/텍스처는 이름으로 표시됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_character_blender_hover</Cell>
+		<Cell/>
+		<Cell>이 .cdf 캐릭터의 파트를 내보내고 생성된 가져오기 스크립트로 Blender에서 엽니다(프록시 분리, 중복 아마추어 병합). 애드온은 설치되지 않습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_converter_path</Cell>
+		<Cell/>
+		<Cell>Cryengine Converter 경로</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_blender_path</Cell>
+		<Cell/>
+		<Cell>Blender 경로</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tool_path_placeholder</Cell>
+		<Cell/>
+		<Cell>비어 있음 = 자동 검색(tools 폴더, 그다음 PATH)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_exporting</Cell>
+		<Cell/>
+		<Cell>모델을 GLB로 내보내는 중…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_title</Cell>
+		<Cell/>
+		<Cell>네이티브 (ASI) 모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_mods_note</Cell>
+		<Cell/>
+		<Cell>인식 전용: ModForge는 네이티브 코드를 빌드, 주입, 실행하지 않습니다. 네이티브 모드는 게임 내부에 후킹하며 패치 후 깨지고 충돌 시 첫 번째 용의자입니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_none</Cell>
+		<Cell/>
+		<Cell>Bin/, 게임 루트, Mods/*/KCSE/Plugins/에서 찾지 못했습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_disable</Cell>
+		<Cell/>
+		<Cell>비활성화</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_enable</Cell>
+		<Cell/>
+		<Cell>활성화</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_edit_ini</Cell>
+		<Cell/>
+		<Cell>INI 편집</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_toggle_note</Cell>
+		<Cell/>
+		<Cell>이름 변경이 비활성화 메커니즘입니다: 로더는 실제 .asi/.dll 확장자만 가져옵니다. 내용은 그대로이며 이름이 바뀐 파일이 자체 백업입니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_native_ini_note</Cell>
+		<Cell/>
+		<Cell>주석과 순서가 보존됩니다. 저장 시 원본이 먼저 &lt;이름&gt;.ini.modforge.bak으로 백업됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold</Cell>
+		<Cell/>
+		<Cell>사운드 팩 스캐폴드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_sound_pack_scaffold_note</Cell>
+		<Cell/>
+		<Cell>SoundFramework/에 시작 INI 팩 생성(덮어쓰지 않음). Check mod folder로 검증합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit</Cell>
+		<Cell/>
+		<Cell>Pak 분할 한도</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_pak_split_limit_note</Cell>
+		<Cell/>
+		<Cell>0 = 끔. 큰 Data pak은 name-part0.pak, name-part1.pak 등으로 내보냅니다. 현지화 pak은 나누지 않습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula</Cell>
+		<Cell/>
+		<Cell>modding_eula.txt를 새 모드에 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_modding_eula_note</Cell>
+		<Cell/>
+		<Cell>새 모드 첫 저장 시 게임/도구 설치에서 그대로 복사(없으면 경고, 텍스트를 만들지 않음).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loadout_removed_entries</Cell>
+		<Cell/>
+		<Cell>mod_order.txt에서 제거됨(이 구성에 없어 비활성화됨): {0}. 이전 파일은 mod_order.txt.bak으로 보관되었습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_copy_path</Cell>
+		<Cell/>
+		<Cell>경로 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding</Cell>
+		<Cell/>
+		<Cell>HotPak 연동(개발 전용)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_feeding_note</Cell>
+		<Cell/>
+		<Cell>개발 전용: KCD2Tools HotPak을 감지하고 Paks= 감시 설정을 내보낸 pak으로 지정해 실행 중인 게임에서 핫 리로드합니다. 업스트림은 아직 개발 중입니다 — 일반 플레이에서는 사용하지 마세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_title</Cell>
+		<Cell/>
+		<Cell>HotPak(개발 전용)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_note</Cell>
+		<Cell/>
+		<Cell>개발 도구이며 업스트림은 아직 개발 중입니다 — 일반 플레이에서는 사용하지 마세요. ModForge는 Paks=를 내보낸 pak으로 지정할 뿐이며, 마운트/리로드 는 HotPak의 역할입니다. INI를 저장하면 실행 중인 게임에 적용됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_detect</Cell>
+		<Cell/>
+		<Cell>HotPak 감지</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_open</Cell>
+		<Cell/>
+		<Cell>HotPak 페이지 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_unchecked</Cell>
+		<Cell/>
+		<Cell>아직 확인 안 됨 — 감지는 게임 폴더(루트, Bin/, plugins/, scripts/)를 스캔합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_none</Cell>
+		<Cell/>
+		<Cell>게임 폴더에서 HotPak을 찾을 수 없습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pak</Cell>
+		<Cell/>
+		<Cell>내보낸 pak:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_copied</Cell>
+		<Cell/>
+		<Cell>pak 경로 복사됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point</Cell>
+		<Cell/>
+		<Cell>Paks=를 이 pak으로 지정</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_point_confirm</Cell>
+		<Cell/>
+		<Cell>{0}의 Paks=를 다시 쓸까요?
+
+현재 값: {1}
+새 값(전체 교체): {2}
+
+이전 INI는 .modforge.bak으로 백업됩니다. INI를 저장하면 실행 중인 게임에 적용됩니다(개발 도구 — 일반 플레이용 아님).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_pointed</Cell>
+		<Cell/>
+		<Cell>HotPak Paks=가 이제 {0}을(를) 가리킵니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_hotpak_previous</Cell>
+		<Cell/>
+		<Cell>이전 Paks= 값: {0}</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_title</Cell>
+		<Cell/>
+		<Cell>키보드 단축키</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_shortcuts_body</Cell>
+		<Cell/>
+		<Cell>F1 — 이 목록
+Tab / Shift+Tab — 키보드 포커스 이동(강조 링)
+Enter / Space — 포커스된 컨트롤 활성화
+Ctrl/Cmd+F — 페이지 검색 포커스
+Ctrl/Cmd+S — 현재 페이지 저장
+Esc — 대화상자 닫기, 아니면 뒤로
+Alt+Left / Alt+Right — 뒤로 / 앞으로(마우스 측면 버튼도)
+Up / Down — 브라우저 및 구성 목록 이동; Enter 열기
+구성: Right 추가, Left 제거, Shift+Up/Down 순서 변경
+오디오: Space 재생/일시정지(포커스 없을 때)
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취소 / 다시 실행</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_builder</Cell>
+		<Cell/>
+		<Cell>레시피 빌더</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_note</Cell>
+		<Cell/>
+		<Cell>스케치, 레시피, 퍽, 현지화 행 전체 생성</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_target_mod</Cell>
+		<Cell/>
+		<Cell>대상 모드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_no_mod</Cell>
+		<Cell/>
+		<Cell>(모드 없음)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template</Cell>
+		<Cell/>
+		<Cell>바닐라 템플릿</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_none</Cell>
+		<Cell/>
+		<Cell>(없음 — 최소 형태)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_clone_template</Cell>
+		<Cell/>
+		<Cell>템플릿 필드 복제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_game_not_loaded</Cell>
+		<Cell/>
+		<Cell>기본 게임 아이템이 로드되지 않음 — 바닐라 템플릿/선택기 없음. 로드된 모드와 수동 ID는 사용 가능</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_name</Cell>
+		<Cell/>
+		<Cell>이름</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_description</Cell>
+		<Cell/>
+		<Cell>설명</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id</Cell>
+		<Cell/>
+		<Cell>레시피 ID</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_id_hint</Cell>
+		<Cell/>
+		<Cell>비움 = r_&lt;이름&gt;</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_category</Cell>
+		<Cell/>
+		<Cell>대장간 탭</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_workpiece</Cell>
+		<Cell/>
+		<Cell>작업물</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_min_skill</Cell>
+		<Cell/>
+		<Cell>최소 제작</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_icon</Cell>
+		<Cell/>
+		<Cell>아이콘</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_localization_all</Cell>
+		<Cell/>
+		<Cell>영어를 모든 언어로 복사</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_ingredients</Cell>
+		<Cell/>
+		<Cell>재료</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_amount</Cell>
+		<Cell/>
+		<Cell>수량</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_ingredient</Cell>
+		<Cell/>
+		<Cell>재료 추가</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_products</Cell>
+		<Cell/>
+		<Cell>결과물</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_threshold</Cell>
+		<Cell/>
+		<Cell>최소 품질</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_add_product</Cell>
+		<Cell/>
+		<Cell>결과물 추가</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker</Cell>
+		<Cell/>
+		<Cell>아이템 선택기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_search</Cell>
+		<Cell/>
+		<Cell>로드된 아이템 검색</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_picker_note</Cell>
+		<Cell/>
+		<Cell>로드된 아이템만, 행마다 소스 표시; +는 이 섹션에 추가</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_plan</Cell>
+		<Cell/>
+		<Cell>검증 및 계획 미리보기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_build</Cell>
+		<Cell/>
+		<Cell>모드에 생성</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_built</Cell>
+		<Cell/>
+		<Cell>레시피 {0}을(를) {1}에 생성 — 내보내기로 기록</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback</Cell>
+		<Cell/>
+		<Cell>누락된 현지화를 대체 체인으로 채우기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_note</Cell>
+		<Cell/>
+		<Cell>선택 사항이며 기본값은 꺼짐입니다. 병합 후 포함된 언어에 없는 키는 체인에서 해당 키를 가진 첫 번째 언어에서 복사됩니다(체인은 영어로 끝남). 실제 번역은 절대 덮어쓰지 않으며 채워진 키는 계획과 merge-provenance.txt에 나열됩니다. 누락된 키에 대해 게임 자체가 대체 언어를 사용하는지는 입증되지 않았습니다. 채워진 텍스트는 번역이 아닌 일반 텍스트로 포함됩니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_merge_loc_fallback_chain</Cell>
+		<Cell/>
+		<Cell>대체 체인:</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last</Cell>
+		<Cell/>
+		<Cell>느슨한 재정의가 마지막에 로드됨 (zzz_ pak)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_loose_overrides_last_note</Cell>
+		<Cell/>
+		<Cell>선택 사항이며 기본값은 꺼짐입니다. 느슨한 Data 파일은 data.pak 대신 Data/zzz_&lt;modid&gt;_loose.pak으로 패키징되어 사전식 pak 순서에서 이 모드의 다른 Data pak 뒤에 적용됩니다. zzz_ pak이 이긴다는 것은 파일 이름 순서에서 추론한 것으로 게임에서 입증되지 않았습니다(모드 내부, 다른 모드/mod_order.txt에 대해, 패치 테이블에 대해). 단일 Data pak(pak 병합 / Workshop)은 이 조합을 거부합니다. pak 분할은 모든 파트에 zzz_ 접두사를 유지합니다. 꺼져 있는 동안 기존 이름은 변하지 않습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_behaviortrees</Cell>
+		<Cell/>
+		<Cell>행동 트리 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_objects</Cell>
+		<Cell/>
+		<Cell>레벨 오브젝트 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_database</Cell>
+		<Cell/>
+		<Cell>데이터베이스 테이블 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_typed_mannequin</Cell>
+		<Cell/>
+		<Cell>Mannequin 동반 파일 편집기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_graph</Cell>
+		<Cell/>
+		<Cell>Skald 퀘스트/대화 그래프</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_hint</Cell>
+		<Cell/>
+		<Cell>읽기 전용 그래프: 드래그로 이동, Ctrl+스크롤 또는 +/- 로 확대, 노드를 클릭하면 상세. 간선은 참조 속성이 같은 항목의 다른 노드를 가리킬 때만 존재합니다 — 알 수 없는 형태는 항목 노드만 표시하며 간선을 지어내지 않습니다. 구조 편집은 아래 Raw Form 트리 | Text 에서.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_skald_search</Cell>
+		<Cell/>
+		<Cell>노드 검색…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_rc_path</Cell>
+		<Cell/>
+		<Cell>rc.exe 경로(KCD2 Modding Tools)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon</Cell>
+		<Cell/>
+		<Cell>Blender 애드온 설치…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_install_blender_addon_hover</Cell>
+		<Cell/>
+		<Cell>Explicitly install ModForge's generated KCD2 export add-on into a Blender addons folder you pick. Never installed silently; enable it in Blender Preferences &gt; Add-ons afterwards.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model</Cell>
+		<Cell/>
+		<Cell>모델 컴파일(rc.exe)…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_compile_model_hover</Cell>
+		<Cell/>
+		<Cell>Pick a Blender FBX (static) / DAE (rigged) export, then a mod folder: rc.exe compiles .cgf/.skin + DDS + .mtl (+ .cdf) as loose mod files. Windows-first; Wine on Linux/macOS is unproven.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_model_compiling</Cell>
+		<Cell/>
+		<Cell>Compiling model with rc.exe…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_tex_thumbnail_hover</Cell>
+		<Cell/>
+		<Cell>Thumbnail from the smallest mip (main part only); select for the full preview.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form</Cell>
+		<Cell/>
+		<Cell>Schema form (XSD)</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_load</Cell>
+		<Cell/>
+		<Cell>Load schema form…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_xsd_form_hint</Cell>
+		<Cell/>
+		<Cell>Discover this document's XSD (declared schema location, else file-stem match) in the loaded index / game folder and edit declared fields with live enum/range validation. Unknown attributes are preserved.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_cancel_export_hover</Cell>
+		<Cell/>
+		<Cell>Stops export at the next phase checkpoint. Paks already written stay recorded; the pre-export rollback backup is in the config Backups folder.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_now</Cell>
+		<Cell/>
+		<Cell>지금 불러오기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued</Cell>
+		<Cell/>
+		<Cell>대기 중…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_loading</Cell>
+		<Cell/>
+		<Cell>불러오는 중…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queued_hint</Cell>
+		<Cell/>
+		<Cell>실행 중인 불러오기 뒤에 대기 중 — 클릭하면 취소</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_load_queue_failed</Cell>
+		<Cell/>
+		<Cell>{0} 불러오기를 시작할 수 없습니다. 대기열의 나머지는 계속됩니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_title</Cell>
+		<Cell/>
+		<Cell>CrCh 청크 파일 — 청크 테이블만, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek 애니메이션 — 인식됨, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_crch_problems</Cell>
+		<Cell/>
+		<Cell>청크 테이블 문제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_entry_raw</Cell>
+		<Cell/>
+		<Cell>항목 Raw 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_open_item_raw</Cell>
+		<Cell/>
+		<Cell>아이템 Raw 열기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw</Cell>
+		<Cell/>
+		<Cell>단일 행 Raw</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_clone</Cell>
+		<Cell/>
+		<Cell>포함 파일을 모드에 복제</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_context</Cell>
+		<Cell/>
+		<Cell>래퍼 컨텍스트는 원본 그대로 유지되어 두 모드 모두에 표시됩니다. 편집은 전체 파일 Raw 섹션에서 하세요.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_loading</Cell>
+		<Cell/>
+		<Cell>포함 파일 불러오는 중…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_occurrence</Cell>
+		<Cell/>
+		<Cell>파일 내 동일 식별 행 {1}개 중 {0}번째</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_pak_note</Cell>
+		<Cell/>
+		<Cell>pak 안에 있습니다. pak 자체는 다시 쓰지 않습니다. 다른 이름으로 저장 또는 모드에 복제로 편집된 파일을 씁니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save</Cell>
+		<Cell/>
+		<Cell>포함 파일에 저장</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_save_as</Cell>
+		<Cell/>
+		<Cell>포함 파일 다른 이름으로 저장…</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_single_raw_unavailable</Cell>
+		<Cell/>
+		<Cell>단일 행 Raw를 사용할 수 없습니다. 게임 폴더가 설정되지 않았습니다(설정).</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_vanilla</Cell>
+		<Cell/>
+		<Cell>바닐라</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_sources_note</Cell>
+		<Cell/>
+		<Cell>템플릿과 선택기는 바닐라 + 로드된 모드를 사용합니다. 이 페이지를 열어도 아무것도 로드되지 않습니다</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_load_source</Cell>
+		<Cell/>
+		<Cell>소스 로드</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_template_unavailable</Cell>
+		<Cell/>
+		<Cell>선택한 템플릿 소스가 로드되지 않았습니다. 아래에서 로드하거나 다른 템플릿을 선택하세요</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_note</Cell>
+		<Cell/>
+		<Cell>생성된 행을 XML로 편집하세요. 현지화 행은 여전히 양식에서 옵니다(UIName/UIDesc 편집 시 키 이름 변경). 잘못된 XML은 빌드와 전환을 막습니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_edited</Cell>
+		<Cell/>
+		<Cell>XML 텍스트 편집이 활성화되어 생성된 행에서는 양식보다 우선합니다.</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_recipe_xml_reset</Cell>
+		<Cell/>
+		<Cell>XML 편집 버리기</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>미리보기 아이콘</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>목록 썸네일과 아이템 아이콘 표시(텍스처 행, 아이템 목록). 끄면 디코딩을 건너뛰고 자리 표시자를 표시하며 큰 상세 미리보기는 유지됩니다. 기본 켜짐.</Cell>
+	</Row>
 </Table>

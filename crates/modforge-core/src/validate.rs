@@ -40,6 +40,11 @@
 //! framework is installed is the user's install, not this
 //! mod's defect.
 //!
+//! `.gfx` / `.bk2` movies are header-checked too (signature,
+//! declared length, dimensions/frame rate, audio descriptors):
+//! only a 4 KiB prefix is read, loose or pak, nothing decoded —
+//! see `modforge_parse::movie`.
+//!
 //! Main `.dds` textures are header-checked too (magic, header
 //! sizes, non-zero dimensions, a mip count the dimensions can
 //! hold, DX10 extension present): only the first 148 bytes are
@@ -229,78 +234,13 @@ pub fn is_main_dds(inner: &str) -> bool {
 }
 
 /// Problems in a main `.dds` header, joined for the finding
-/// detail; `None` = nothing to flag. `bytes` is the first
-/// [`DDS_DX10_HEADER_BYTES`] bytes (or the whole file when
-/// shorter — under a header is [`FindingKind::TruncatedDds`]'s
-/// call, reported by name+size, so this stays silent there),
-/// `total_size` the entry's full size. Only shapes that cannot
-/// be a texture are flagged — magic, the two fixed header
-/// sizes, zero dimensions, a mip count larger than the
-/// dimensions can hold (or zero while the mip flag claims
-/// one), a FourCC pixel format with no FourCC, a DX10 FourCC
-/// whose extension header is cut off or names no format.
-/// Non-power-of-two dimensions and unusual formats are the
-/// mod's business (UI textures are legitimately NPOT) and
-/// pass.
+/// detail; `None` = nothing to flag. The check itself is
+/// the typed set unit's ([`crate::tex::set::header_problems`],
+/// shared with preview/CLI format detection); this keeps
+/// the validator's public name.
 #[must_use]
 pub fn dds_header_problems(bytes: &[u8], total_size: u64) -> Option<String> {
-    if bytes.len() < DDS_HEADER_BYTES as usize {
-        return None;
-    }
-    let u32_at = |off: usize| {
-        u32::from_le_bytes(
-            bytes[off..off + 4]
-                .try_into()
-                .expect("header slice checked"),
-        )
-    };
-    let mut problems: Vec<String> = Vec::new();
-    if &bytes[..4] != b"DDS " {
-        problems.push("bad magic (not \"DDS \")".to_owned());
-    }
-    if u32_at(4) != 124 {
-        problems.push(format!("header size {} (want 124)", u32_at(4)));
-    }
-    let (height, width) = (u32_at(12), u32_at(16));
-    if width == 0 || height == 0 {
-        problems.push(format!("zero dimension ({width}x{height})"));
-    } else if u32_at(8) & 0x2_0000 != 0 {
-        // DDSD_MIPMAPCOUNT: only then is dwMipMapCount
-        // meaningful — without the flag the field is unused
-        // and writers leave anything in it, so flagging a
-        // large value there warned on legal textures.
-        // Levels in a full chain down to 1x1; more mips than
-        // that is a lying header no loader can honour.
-        let max_mips = 32 - width.max(height).leading_zeros();
-        let mips = u32_at(28);
-        if mips > max_mips {
-            problems.push(format!(
-                "mip count {mips} exceeds the {max_mips} levels {width}x{height} can hold"
-            ));
-        } else if mips == 0 {
-            problems.push("mip flag set but mip count is 0".to_owned());
-        }
-    }
-    if u32_at(76) != 32 {
-        problems.push(format!("pixel-format size {} (want 32)", u32_at(76)));
-    }
-    let four_cc = &bytes[84..88];
-    // DDPF_FOURCC gates the field: without it those bytes are
-    // the RGB bit count/masks union, not a FourCC at all.
-    let has_four_cc = u32_at(80) & 0x4 != 0;
-    if has_four_cc && four_cc == [0, 0, 0, 0] {
-        problems.push("FourCC pixel format with no FourCC".to_owned());
-    }
-    if has_four_cc && four_cc == b"DX10" {
-        if total_size < DDS_DX10_HEADER_BYTES {
-            problems.push(format!(
-                "DX10 header cut off ({total_size} bytes, want at least {DDS_DX10_HEADER_BYTES})"
-            ));
-        } else if bytes.len() >= 132 && u32_at(128) == 0 {
-            problems.push("DX10 header names no DXGI format".to_owned());
-        }
-    }
-    (!problems.is_empty()).then(|| problems.join("; "))
+    crate::tex::set::header_problems(bytes, total_size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, const_enum::VariantName)]
@@ -319,6 +259,12 @@ pub enum FindingKind {
     EmptyPatchTbl,
     /// Non-empty `.tbl`: export does not pack it loose.
     BinaryTbl,
+    /// Non-empty `.tbl` whose version-3 structure is
+    /// inconsistent (header/row/string-blob sizes do not
+    /// add up): the game database loader would reject it.
+    /// An unknown format version is not this — unknown is
+    /// not proven broken.
+    InvalidBinaryTbl,
     /// Vanilla-named table XML: whole-table override.
     VanillaTableOverride,
     /// Table XML row(s) with an empty identity id
@@ -408,6 +354,65 @@ pub enum FindingKind {
     /// CryEngine cfg syntax, the game logs an error per
     /// line and ignores it. Save rewrites them as `;`.
     InvalidCfgComment,
+    /// Sound Framework pack INI problem: missing referenced
+    /// file/recording/text key, out-of-range or unknown
+    /// field (named in the detail). Warning: another mod
+    /// or the base game may provide what this mod lacks,
+    /// and upstream docs move.
+    SoundPackProblem,
+    /// Animation Framework patch problem: clipswaps /
+    /// controllerdefs / patch `.adb` shape, suffix or
+    /// Mode (named in the detail).
+    AnimationPatchProblem,
+    /// Split Data-pak set (`<stem>-part<N>.pak`) is
+    /// incomplete or inconsistent: missing part0, a gap,
+    /// mixed index widths, or the unsplit `<stem>.pak`
+    /// shipping beside its parts (detail names it).
+    IncompletePakSplit,
+    /// Native `.asi`/DLL binary shipped in a data mod:
+    /// inert inside a pak or mod folder (ASI plugins load
+    /// only beside the loader in `Bin/<build>/`, KCSE DLLs
+    /// only under `KCSE/Plugins/`), and game-version
+    /// fragile wherever it does load.
+    NativeBinary,
+    /// `.gfx` / `.bk2` whose header cannot describe a movie
+    /// (wrong signature, truncated, declared length mismatch,
+    /// zero dimensions/frame rate, unknown revision, audio
+    /// descriptors/frame index past EOF). Warning: header
+    /// metadata only was read, nothing decoded.
+    InvalidMovieHeader,
+    /// `CrCh` model/animation file (`.cgf`/`.skin`/`.caf`/
+    /// `.dba`/…) whose chunk table cannot describe the
+    /// file: wrong magic, truncated header/table, chunk
+    /// payloads past EOF or overlapping the table/each
+    /// other, duplicate chunk ids. Warning: only the
+    /// chunk table was read, no geometry decoded, and an
+    /// unknown version word alone is not flagged.
+    InvalidChunkTable,
+    /// `.jpg`/`.jpeg` whose DQT (quantization table)
+    /// segment is invalid: table id/precision out of
+    /// range or a component referencing one. Warning,
+    /// never error: the base game itself ships such a
+    /// file, and the preview repairs the header in
+    /// memory; strict decoders refuse it.
+    InvalidImageHeader,
+    /// Table XML row violates the `.xsd` schema the mod
+    /// ships (or the document declares): missing required
+    /// attribute, bad typed value, undeclared child.
+    /// Detail names schema, row and attribute.
+    SchemaViolation,
+    /// Attribute not declared in the shipped schema.
+    /// Warning: schemas lag the game (vanilla rows carry
+    /// attributes item.xsd omits), so this is a prompt to
+    /// check, not proof of a broken row.
+    SchemaUnknownAttribute,
+    /// `zzz_<modid>_loose.pak` pak-priority naming
+    /// (loose overrides load last): the zzz-wins claim is
+    /// a lexicographic pak-order inference, unproven in
+    /// game. Detail names the interactions present:
+    /// patch tables inside it, split parts, and the
+    /// multiple-Data-paks/Workshop shape.
+    LooseOverridesPak,
 }
 
 impl FindingKind {
@@ -415,10 +420,12 @@ impl FindingKind {
     pub const fn severity(self) -> Severity {
         match self {
             Self::EmptyVanillaTbl
+            | Self::InvalidBinaryTbl
             | Self::MalformedTableXml
             | Self::ForeignTableRow
             | Self::MissingManifest
             | Self::MalformedManifest
+            | Self::SchemaViolation
             | Self::UnreadablePak => Severity::Error,
             Self::BinaryTbl
             | Self::VanillaTableOverride
@@ -436,7 +443,16 @@ impl FindingKind {
             | Self::LocalizationPatchMismatch
             | Self::ShadowedPakEntry
             | Self::MissingLuaEntryPoint
-            | Self::InvalidCfgComment => Severity::Warning,
+            | Self::InvalidCfgComment
+            | Self::NativeBinary
+            | Self::IncompletePakSplit
+            | Self::SoundPackProblem
+            | Self::AnimationPatchProblem
+            | Self::SchemaUnknownAttribute
+            | Self::LooseOverridesPak
+            | Self::InvalidMovieHeader
+            | Self::InvalidChunkTable
+            | Self::InvalidImageHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -449,6 +465,9 @@ impl FindingKind {
             Self::EmptyPatchTbl => "0-byte patch-table .tbl shadow (harmless; export generates it)",
             Self::BinaryTbl => {
                 "non-empty .tbl: export does not pack loose binary tables, so it may never reach the game"
+            }
+            Self::InvalidBinaryTbl => {
+                "binary .tbl is structurally broken (detail names the inconsistency); the game database loader would reject this table — regenerate it or drop it in favour of the XML"
             }
             Self::VanillaTableOverride => {
                 "vanilla-named table XML overrides the whole vanilla table (not a __<mod> patch)"
@@ -526,6 +545,46 @@ impl FindingKind {
             Self::InvalidCfgComment => {
                 "invalid cfg comment marker(s): the game logs an error and ignores \
                  those lines; ModForge rewrites them as ';' on save"
+            }
+            Self::SoundPackProblem => {
+                "Sound Framework pack problem (detail names the section/key); \
+                 the framework logs the same class of problem in KCD2_SoundFramework.log"
+            }
+            Self::AnimationPatchProblem => {
+                "Animation Framework patch problem (detail names the element); \
+                 the framework logs what it merged in KCD2_AnimationFramework.log"
+            }
+            Self::IncompletePakSplit => {
+                "split pak set incomplete/inconsistent; re-export with pak splitting \
+                 or ship the unsplit pak alone — a missing part silently loses its entries"
+            }
+            Self::NativeBinary => {
+                "native .asi/DLL binary in a data mod: nothing loads it from a pak or mod folder \
+                 (ASI plugins belong beside the loader in Bin/<build>/, KCSE DLLs under \
+                 KCSE/Plugins/); native mods hook game internals, so expect breakage after \
+                 game patches and suspect them first on crashes"
+            }
+            Self::InvalidMovieHeader => {
+                "movie header is invalid; the game may not play this .gfx/.bk2 \
+                 (header metadata only was read, nothing decoded)"
+            }
+            Self::InvalidChunkTable => {
+                "CrCh chunk table is invalid; the game may not load this model/animation \
+                 (chunk table only was read, no geometry decoded)"
+            }
+            Self::InvalidImageHeader => {
+                "JPEG DQT (quantization table) segment is invalid; strict decoders refuse \
+                 this file (the base game ships one like it; ModForge preview repairs the \
+                 header in memory, the file itself is unchanged)"
+            }
+            Self::SchemaViolation => {
+                "table XML violates the shipped .xsd schema; the game database loader may reject the row or table"
+            }
+            Self::SchemaUnknownAttribute => {
+                "attribute is not declared in the shipped .xsd schema (schemas can lag the game; check the spelling)"
+            }
+            Self::LooseOverridesPak => {
+                "zzz_ loose-overrides pak: that it loads last is a lexicographic pak-order inference, unproven in game (within a mod, against other mods/mod_order.txt, patch tables applying) — detail names the interactions in this mod"
             }
         }
     }
@@ -853,17 +912,22 @@ pub fn parse_validate_args(args: &[String]) -> Option<(PathBuf, bool)> {
 
 struct Collector {
     findings: Vec<Finding>,
-    seen: BTreeSet<(FindingKind, String, String)>,
+    seen: BTreeSet<(FindingKind, String, String, String)>,
 }
 
 impl Collector {
     fn push(&mut self, kind: FindingKind, path: String, origin: Origin, detail: String) {
         // A pak may carry the same entry twice (or in two
         // casings); one finding per class + location.
+        // Detail is part of the identity: one authored
+        // file can carry several distinct named problems,
+        // while an exact duplicate (same entry twice in a
+        // pak) still collapses to one finding.
         let key = (
             kind,
             origin.as_str().to_ascii_lowercase(),
             path.to_ascii_lowercase(),
+            detail.clone(),
         );
         if self.seen.insert(key) {
             self.findings.push(Finding {
@@ -909,7 +973,7 @@ impl LangKeys {
     /// key defined only in English still resolves, via the
     /// game's fallback, for other languages); unused is
     /// reported per source so the dead strings can be found.
-    fn finish(self, collector: &mut Collector, report: &mut ValidationReport) {
+    fn finish(self, collector: &mut Collector, report: &mut ValidationReport) -> BTreeSet<String> {
         let defined_union: BTreeSet<&str> = self
             .defined
             .values()
@@ -952,6 +1016,7 @@ impl LangKeys {
                 );
             }
         }
+        defined_union.into_iter().map(str::to_owned).collect()
     }
 }
 
@@ -1077,11 +1142,13 @@ fn check_table_xml(
     collector: &mut Collector,
     report: &mut ValidationReport,
     lang: &mut LangKeys,
-    path: String,
-    origin: Origin,
+    scan: &mut ScanState,
+    (path, origin, source): (String, Origin, &Path),
     bytes: &[u8],
 ) {
     report.table_xml_checked += 1;
+    scan.xml_locations
+        .push((path.clone(), origin.clone(), source.to_path_buf()));
     match crate::xml::parse(bytes) {
         None => collector.push(FindingKind::MalformedTableXml, path, origin, String::new()),
         Some(root) => {
@@ -1124,6 +1191,7 @@ fn check_table_xml(
 fn check_localization_file(
     collector: &mut Collector,
     lang: &mut LangKeys,
+    scan: &mut ScanState,
     file: &Path,
     rel: &str,
     mod_id: Option<&str>,
@@ -1136,6 +1204,26 @@ fn check_localization_file(
         return;
     }
     let rest: Vec<&str> = parts.collect();
+    // Voice pak (`<Language>.pak`): index recordings for
+    // Sound pack Voice= resolution; not text localisation.
+    if rest.is_empty()
+        && ends_with_ignore_case(second, ".pak")
+        && !ends_with_ignore_case(second, "_xml.pak")
+    {
+        if let Ok(entries) = crate::pak::entry_index(file) {
+            let lang_name = second
+                .rsplit_once('.')
+                .map_or(second, |(stem, _)| stem)
+                .to_ascii_lowercase();
+            for (name, _) in entries {
+                let lower = name.replace('\\', "/").to_ascii_lowercase();
+                scan.voice_recordings.insert(lower.clone());
+                scan.voice_recordings.insert(format!("{lang_name}/{lower}"));
+                scan.shipped.insert(format!("localization/{lower}"));
+            }
+        }
+        return;
+    }
     if rest.is_empty() && ends_with_ignore_case(second, "_xml.pak") {
         match crate::pak::read_entries_filtered_partial(
             file,
@@ -1216,10 +1304,26 @@ fn check_localization_file(
 #[derive(Default)]
 struct ScanState {
     frameworks: BTreeMap<Framework, BTreeSet<String>>,
+    /// Framework-authored files with content, for the
+    /// authoring checks (Sound packs, Animation patches).
+    authored: Vec<crate::framework_authoring::AuthoredFile>,
+    /// Every shipped path, lowercased (loose rel + pak
+    /// inner + localisation pak entries).
+    shipped: BTreeSet<String>,
+    /// Voice recordings, lowercased `<lang>/...ogg` or
+    /// bare inner path from a language voice pak.
+    voice_recordings: BTreeSet<String>,
     pak_inner_paths: BTreeMap<String, (String, BTreeSet<String>)>,
     /// Shipped `Scripts/Mods/*.lua` inner paths (loose +
     /// pak), for the missing-entry-point finding.
     lua_scripts: BTreeSet<String>,
+    /// Shipped `.xsd` schemas (inner path, origin, bytes)
+    /// for the schema-validation pass.
+    schemas: Vec<(String, Origin, Vec<u8>)>,
+    /// Table XML locations (path, origin, source file:
+    /// the loose file or the pak carrying it), re-read
+    /// only when the mod ships a schema to check against.
+    xml_locations: Vec<(String, Origin, PathBuf)>,
 }
 
 impl ScanState {
@@ -1331,11 +1435,43 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 .or_default()
                 .insert(rel.clone());
         }
+        scan.shipped.insert(rel.to_ascii_lowercase());
+        if let Some(inner) = strip_data_prefix(&rel) {
+            scan.shipped.insert(inner.to_ascii_lowercase());
+        }
+        if rel.to_ascii_lowercase().starts_with("localization/")
+            && ends_with_ignore_case(&rel, ".ogg")
+        {
+            scan.voice_recordings
+                .insert(rel["localization/".len()..].to_ascii_lowercase());
+        }
+        if crate::framework_authoring::is_authored_path(&rel)
+            && let Ok(bytes) = std::fs::read(file)
+            && bytes.len() <= 4 * 1024 * 1024
+        {
+            scan.authored
+                .push(crate::framework_authoring::AuthoredFile {
+                    path: rel.clone(),
+                    origin: "loose".to_owned(),
+                    bytes,
+                });
+        }
+        if let Some(kind) = crate::native_mod::classify_native_path(&rel)
+            && kind != crate::native_mod::NativeKind::KcsePlugin
+        {
+            collector.push(
+                FindingKind::NativeBinary,
+                rel.clone(),
+                Origin::Loose,
+                format!("{} ({})", kind.label(), kind.name()),
+            );
+        }
         let Some(inner) = strip_data_prefix(&rel) else {
             // Not table data; may still define localisation keys.
             check_localization_file(
                 &mut collector,
                 &mut lang,
+                &mut scan,
                 file,
                 &rel,
                 report.mod_id.as_deref(),
@@ -1389,6 +1525,13 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }) {
             collector.push(kind, rel.clone(), Origin::Loose, String::new());
         }
+        if in_tables(inner)
+            && ends_with_ignore_case(inner, ".tbl")
+            && size.is_some_and(|size| size > 0 && size <= MAX_TBL_CHECK_BYTES)
+            && let Ok(bytes) = std::fs::read(file)
+        {
+            check_tbl_bytes(&mut collector, &bytes, rel.clone(), Origin::Loose);
+        }
         check_patch_table_suffix(
             &mut collector,
             inner,
@@ -1420,14 +1563,43 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 &Origin::Loose,
             );
         }
+        if crate::movie::is_movie_file(inner) {
+            check_movie_header(
+                &mut collector,
+                file,
+                inner,
+                size,
+                rel.clone(),
+                Origin::Loose,
+            );
+        }
+        if crate::crch::is_crch_file(inner) {
+            check_crch_table(
+                &mut collector,
+                file,
+                inner,
+                size,
+                rel.clone(),
+                Origin::Loose,
+            );
+        }
+        if is_jpeg_file(inner) {
+            check_jpeg_header(&mut collector, file, rel.clone(), Origin::Loose);
+        }
+        if ends_with_ignore_case(inner, ".xsd")
+            && let Ok(bytes) = std::fs::read(file)
+            && bytes.len() <= 4 * 1024 * 1024
+        {
+            scan.schemas.push((rel.clone(), Origin::Loose, bytes));
+        }
         if is_table_xml(inner) {
             match std::fs::read(file) {
                 Ok(bytes) => check_table_xml(
                     &mut collector,
                     &mut report,
                     &mut lang,
-                    rel.clone(),
-                    Origin::Loose,
+                    &mut scan,
+                    (rel.clone(), Origin::Loose, file),
                     &bytes,
                 ),
                 Err(e) => collector.push(
@@ -1440,6 +1612,8 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         }
     }
 
+    check_pak_split_sets(&mut collector, &data_pak_names);
+    check_loose_overrides_paks(&mut collector, &data_pak_names, &scan);
     if data_pak_names.len() > 1 {
         collector.push(
             FindingKind::MultipleDataPaks,
@@ -1506,6 +1680,7 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
             ),
         );
     }
+    check_schemas(&mut collector, &scan);
     report.frameworks = scan
         .frameworks
         .into_iter()
@@ -1515,7 +1690,32 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
         })
         .collect();
     dds.finish(&mut collector);
-    lang.finish(&mut collector, &mut report);
+    let defined_keys = lang.finish(&mut collector, &mut report);
+    if !scan.authored.is_empty() {
+        let ctx = crate::framework_authoring::AuthoringContext {
+            shipped: scan.shipped.clone(),
+            defined_keys,
+            voice_recordings: scan.voice_recordings.clone(),
+            mod_id: report.mod_id.clone(),
+        };
+        for authored_problem in crate::framework_authoring::check_authored(&scan.authored, &ctx) {
+            let origin = if authored_problem.origin == "loose" {
+                Origin::Loose
+            } else {
+                Origin::Pak(authored_problem.origin.clone())
+            };
+            collector.push(
+                if authored_problem.animation {
+                    FindingKind::AnimationPatchProblem
+                } else {
+                    FindingKind::SoundPackProblem
+                },
+                authored_problem.path,
+                origin,
+                authored_problem.detail,
+            );
+        }
+    }
     report.findings = collector.findings;
     // Cached key: the comparator form allocated two
     // location strings + lowercase copies per comparison.
@@ -1530,6 +1730,175 @@ fn strip_data_prefix(rel: &str) -> Option<&str> {
     rel.get(..5)
         .filter(|p| p.eq_ignore_ascii_case("data/"))
         .map(|_| &rel[5..])
+}
+
+/// Header-check one loose `.gfx` / `.bk2`: first
+/// [`crate::movie::MOVIE_HEADER_BYTES`] only, never the
+/// whole movie. An unreadable header is the same warning
+/// class (the movie cannot be vetted), with the read
+/// error as detail.
+/// Largest `.tbl` validation decompresses/reads whole
+/// for the structural check (vanilla tables top out near
+/// 3 MiB; past this the name+size `BinaryTbl` warning
+/// stands alone rather than slurping a stray huge file).
+const MAX_TBL_CHECK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Structural check of one non-empty `.tbl`'s bytes.
+/// Sound tables and unknown format versions add nothing
+/// (the `BinaryTbl` warning already fired from name+size;
+/// unknown is not proven broken).
+fn check_tbl_bytes(collector: &mut Collector, bytes: &[u8], path: String, origin: Origin) {
+    match crate::tbl::inspect_tbl(bytes) {
+        Ok(_) | Err(crate::tbl::TblError::UnsupportedVersion(_)) => {}
+        Err(e) => collector.push(FindingKind::InvalidBinaryTbl, path, origin, e.to_string()),
+    }
+}
+
+fn check_movie_header(
+    collector: &mut Collector,
+    file: &Path,
+    inner: &str,
+    size: Option<u64>,
+    path: String,
+    origin: Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(crate::movie::MOVIE_HEADER_BYTES as usize);
+    let read = std::fs::File::open(file).and_then(|f| {
+        f.take(crate::movie::MOVIE_HEADER_BYTES)
+            .read_to_end(&mut bytes)
+    });
+    match read {
+        Ok(_) => {
+            // A short read is the whole file (EOF); a full
+            // prefix needs the metadata size for the
+            // declared-length check.
+            let total = if (bytes.len() as u64) < crate::movie::MOVIE_HEADER_BYTES {
+                bytes.len() as u64
+            } else {
+                size.unwrap_or(bytes.len() as u64)
+            };
+            check_movie_header_bytes(collector, inner, &bytes, total, path, origin);
+        }
+        Err(e) => collector.push(
+            FindingKind::InvalidMovieHeader,
+            path,
+            origin,
+            format!("header unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak movie verdict: named problems joined
+/// into one finding per file.
+fn check_movie_header_bytes(
+    collector: &mut Collector,
+    inner: &str,
+    bytes: &[u8],
+    total_size: u64,
+    path: String,
+    origin: Origin,
+) {
+    if let Some(meta) = crate::movie::movie_metadata(inner, bytes, total_size)
+        && !meta.problems.is_empty()
+    {
+        collector.push(
+            FindingKind::InvalidMovieHeader,
+            path,
+            origin,
+            meta.problems.join("; "),
+        );
+    }
+}
+
+/// Chunk-table check one loose `CrCh` file: table-sized
+/// prefix only, never the whole geometry.
+fn check_crch_table(
+    collector: &mut Collector,
+    file: &Path,
+    inner: &str,
+    size: Option<u64>,
+    path: String,
+    origin: Origin,
+) {
+    use std::io::Read as _;
+    let mut bytes = Vec::with_capacity(crate::crch::CRCH_TABLE_BYTES as usize);
+    let read = std::fs::File::open(file).and_then(|f| {
+        f.take(crate::crch::CRCH_TABLE_BYTES)
+            .read_to_end(&mut bytes)
+    });
+    match read {
+        Ok(_) => {
+            let total = if (bytes.len() as u64) < crate::crch::CRCH_TABLE_BYTES {
+                bytes.len() as u64
+            } else {
+                size.unwrap_or(bytes.len() as u64)
+            };
+            check_crch_table_bytes(collector, inner, &bytes, total, path, origin);
+        }
+        Err(e) => collector.push(
+            FindingKind::InvalidChunkTable,
+            path,
+            origin,
+            format!("chunk table unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak CrCh verdict: named problems joined
+/// into one finding per file.
+fn check_crch_table_bytes(
+    collector: &mut Collector,
+    inner: &str,
+    bytes: &[u8],
+    total_size: u64,
+    path: String,
+    origin: Origin,
+) {
+    if let Some(meta) = crate::crch::crch_metadata(inner, bytes, total_size)
+        && !meta.problems.is_empty()
+    {
+        collector.push(
+            FindingKind::InvalidChunkTable,
+            path,
+            origin,
+            meta.problems.join("; "),
+        );
+    }
+}
+
+/// JPEG names the DQT check applies to.
+fn is_jpeg_file(inner: &str) -> bool {
+    ends_with_ignore_case(inner, ".jpg") || ends_with_ignore_case(inner, ".jpeg")
+}
+
+/// Header prefix the JPEG DQT check reads: DQT/SOF live
+/// in the header segments, before SOS; 256 KiB covers
+/// large APP segments without slurping the image.
+const JPEG_HEADER_BYTES: u64 = 256 * 1024;
+
+/// DQT-check one loose JPEG from a header prefix.
+fn check_jpeg_header(collector: &mut Collector, file: &Path, path: String, origin: Origin) {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(file).and_then(|f| f.take(JPEG_HEADER_BYTES).read_to_end(&mut bytes));
+    match read {
+        Ok(_) => check_jpeg_header_bytes(collector, &bytes, path, origin),
+        Err(e) => collector.push(
+            FindingKind::InvalidImageHeader,
+            path,
+            origin,
+            format!("header unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak JPEG DQT verdict (warning only).
+fn check_jpeg_header_bytes(collector: &mut Collector, bytes: &[u8], path: String, origin: Origin) {
+    if let Some(problem) = crate::tex::codec::jpeg_dqt_problem(bytes) {
+        collector.push(FindingKind::InvalidImageHeader, path, origin, problem);
+    }
 }
 
 /// Header-check one loose main `.dds`: first 148 bytes only,
@@ -1647,6 +2016,102 @@ fn check_patch_table_suffix(
     }
 }
 
+/// Schema pass: validate shipped table XML against the
+/// `.xsd` schemas the mod itself ships. A document is
+/// checked against the schema it declares
+/// (`xsi:noNamespaceSchemaLocation`) or, failing that, a
+/// shipped schema whose stem matches the table stem
+/// (`item.xsd` ↔ `item.xml` / `item__<mod>.xml`). No
+/// shipped schema = no pass: validate has no game dir,
+/// and inventing a schema would flag valid rows. The
+/// game-dir schemas are `--xsd-list`/`--xsd-check`.
+fn check_schemas(collector: &mut Collector, scan: &ScanState) {
+    if scan.schemas.is_empty() {
+        return;
+    }
+    let mut parsed: Vec<(String, crate::xsd::XsdSchema)> = Vec::new();
+    for (path, origin, bytes) in &scan.schemas {
+        match crate::xsd::parse_xsd(bytes, path) {
+            Ok(schema) if !schema.elements.is_empty() => {
+                let base = path.rsplit('/').next().unwrap_or(path).to_owned();
+                parsed.push((base, schema));
+            }
+            Ok(_) => collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                "schema declares no elements; nothing can be validated against it".to_owned(),
+            ),
+            Err(e) => collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                e.to_string(),
+            ),
+        }
+    }
+    if parsed.is_empty() {
+        return;
+    }
+    for (path, origin, source) in &scan.xml_locations {
+        let bytes = match origin {
+            Origin::Loose => std::fs::read(source).ok(),
+            Origin::Pak(_) => crate::pak::read_entries_filtered(source, |name| {
+                name.replace('\\', "/").eq_ignore_ascii_case(path)
+            })
+            .ok()
+            .and_then(|entries| entries.into_iter().next().map(|e| e.data)),
+        };
+        let Some(bytes) = bytes else { continue };
+        let Some(root) = crate::xml::parse(&bytes) else {
+            continue; // malformed already reported
+        };
+        let declared = crate::xsd::declared_schema_name(&root);
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches(".xml")
+            .trim_end_matches(".XML");
+        let table_stem = stem.split("__").next().unwrap_or(stem);
+        let Some((schema_name, schema)) = parsed.iter().find(|(base, _)| {
+            declared
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(base))
+                || base
+                    .trim_end_matches(".xsd")
+                    .trim_end_matches(".XSD")
+                    .eq_ignore_ascii_case(table_stem)
+        }) else {
+            continue;
+        };
+        let issues = crate::xsd::validate_xml(schema, &root);
+        for issue in issues.iter().take(50) {
+            collector.push(
+                if issue.kind == crate::xsd::XsdIssueKind::UnknownAttr {
+                    FindingKind::SchemaUnknownAttribute
+                } else {
+                    FindingKind::SchemaViolation
+                },
+                path.clone(),
+                origin.clone(),
+                format!("{schema_name}: {issue}"),
+            );
+        }
+        if issues.len() > 50 {
+            collector.push(
+                FindingKind::SchemaViolation,
+                path.clone(),
+                origin.clone(),
+                format!(
+                    "{schema_name}: and {} more schema issue(s) in this file",
+                    issues.len() - 50
+                ),
+            );
+        }
+    }
+}
+
 fn check_pak(
     collector: &mut Collector,
     report: &mut ValidationReport,
@@ -1696,7 +2161,21 @@ fn check_pak(
             Origin::Pak(pak_rel.to_owned()),
             report.mod_id.as_deref(),
         );
+        if let Some(kind) = crate::native_mod::classify_native_path(inner) {
+            collector.push(
+                FindingKind::NativeBinary,
+                inner.clone(),
+                Origin::Pak(pak_rel.to_owned()),
+                format!(
+                    "{} ({}) inside a pak; native code never loads from a pak",
+                    kind.label(),
+                    kind.name()
+                ),
+            );
+        }
         scan.observe_lua(inner);
+        scan.shipped
+            .insert(inner.replace('\\', "/").to_ascii_lowercase());
         scan.pak_inner_paths
             .entry(inner.replace('\\', "/").to_lowercase())
             .or_insert_with(|| (inner.clone(), BTreeSet::new()))
@@ -1704,20 +2183,58 @@ fn check_pak(
             .insert(pak_rel.to_owned());
         dds.observe(inner, *size, &Origin::Pak(pak_rel.to_owned()), inner);
     }
-    // Decompress table XML whole and main-.dds headers as a
-    // 148-byte prefix, in one pak pass; everything else stayed
+    // Decompress table XML and non-empty .tbl whole
+    // (capped), main-.dds headers as a
+    // 148-byte prefix and movie headers as a 4 KiB prefix,
+    // in one pak pass; everything else stayed
     // central-directory data. A truncated .dds (<128 B) was
     // already flagged from the index and its prefix is the
     // whole entry, which dds_header_problems stays silent on.
+    // Movie declared-length checks need the entry's real
+    // size from the index, not the prefix length.
+    let movie_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, _)| crate::movie::is_movie_file(inner))
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
+    let crch_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, _)| crate::crch::is_crch_file(inner))
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
+    let tbl_sizes: std::collections::HashMap<&str, u64> = entries
+        .iter()
+        .filter(|(inner, size)| {
+            in_tables(inner)
+                && ends_with_ignore_case(inner, ".tbl")
+                && *size > 0
+                && *size <= MAX_TBL_CHECK_BYTES
+        })
+        .map(|(inner, size)| (inner.as_str(), *size))
+        .collect();
     let keep = |name: &str| {
         !is_stage_inner(name)
-            && (is_table_xml(name) || is_main_dds(name) || dds_sets::is_alpha_dds(name))
+            && (tbl_sizes.contains_key(name)
+                || is_table_xml(name)
+                || ends_with_ignore_case(name, ".xsd")
+                || is_main_dds(name)
+                || dds_sets::is_alpha_dds(name)
+                || crate::movie::is_movie_file(name)
+                || crate::crch::is_crch_file(name)
+                || is_jpeg_file(name)
+                || crate::framework_authoring::is_authored_path(name))
     };
     let limit = |name: &str| {
         if is_main_dds(name) {
             Some(DDS_DX10_HEADER_BYTES)
         } else if dds_sets::is_alpha_dds(name) {
             Some(dds_sets::ALPHA_PREFIX_BYTES)
+        } else if crate::movie::is_movie_file(name) {
+            Some(crate::movie::MOVIE_HEADER_BYTES)
+        } else if crate::crch::is_crch_file(name) {
+            Some(crate::crch::CRCH_TABLE_BYTES)
+        } else if is_jpeg_file(name) {
+            Some(JPEG_HEADER_BYTES)
         } else {
             None
         }
@@ -1735,7 +2252,58 @@ fn check_pak(
                 );
             }
             for entry in entries {
-                if dds_sets::is_alpha_dds(&entry.name) {
+                if ends_with_ignore_case(&entry.name, ".xsd") && entry.data.len() <= 4 * 1024 * 1024
+                {
+                    scan.schemas.push((
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                        entry.data.clone(),
+                    ));
+                }
+                if crate::framework_authoring::is_authored_path(&entry.name)
+                    && entry.data.len() <= 4 * 1024 * 1024
+                {
+                    scan.authored
+                        .push(crate::framework_authoring::AuthoredFile {
+                            path: entry.name.clone(),
+                            origin: pak_rel.to_owned(),
+                            bytes: entry.data.clone(),
+                        });
+                }
+                if crate::crch::is_crch_file(&entry.name) {
+                    let total = crch_sizes
+                        .get(entry.name.as_str())
+                        .copied()
+                        .unwrap_or(entry.data.len() as u64);
+                    check_crch_table_bytes(
+                        collector,
+                        &entry.name.clone(),
+                        &entry.data,
+                        total,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if is_jpeg_file(&entry.name) {
+                    check_jpeg_header_bytes(
+                        collector,
+                        &entry.data,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if crate::movie::is_movie_file(&entry.name) {
+                    let total = movie_sizes
+                        .get(entry.name.as_str())
+                        .copied()
+                        .unwrap_or(entry.data.len() as u64);
+                    check_movie_header_bytes(
+                        collector,
+                        &entry.name.clone(),
+                        &entry.data,
+                        total,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if dds_sets::is_alpha_dds(&entry.name) {
                     dds.observe_header(
                         &entry.name.clone(),
                         &entry.data,
@@ -1765,13 +2333,22 @@ fn check_pak(
                         &Origin::Pak(pak_rel.to_owned()),
                         &entry.name.clone(),
                     );
+                } else if in_tables(&entry.name) && ends_with_ignore_case(&entry.name, ".tbl") {
+                    check_tbl_bytes(
+                        collector,
+                        &entry.data,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if ends_with_ignore_case(&entry.name, ".xsd") {
+                    // Collected above for the schema pass.
                 } else {
                     check_table_xml(
                         collector,
                         report,
                         lang,
-                        entry.name,
-                        Origin::Pak(pak_rel.to_owned()),
+                        scan,
+                        (entry.name, Origin::Pak(pak_rel.to_owned()), pak_path),
                         &entry.data,
                     );
                 }
@@ -1788,3 +2365,127 @@ fn check_pak(
 
 #[cfg(test)]
 mod tests;
+
+/// `<stem>-part<N>.pak` sets among Data paks: indices
+/// must start at 0, be contiguous, share one width, and
+/// the unsplit `<stem>.pak` must not ship beside parts.
+/// `zzz_<modid>_loose.pak` (optionally split `-part<N>`):
+/// the loose-overrides-last naming. One warning per such
+/// pak, detail naming what interacts in this mod: patch
+/// tables inside it (their `__<modid>` application under
+/// zzz ordering is part of the unproven claim), split
+/// parts (order stays lexicographic across parts), and
+/// sibling Data paks (Workshop allows one; single-pak
+/// export refuses the combination).
+fn check_loose_overrides_paks(
+    collector: &mut Collector,
+    data_pak_names: &[String],
+    scan: &ScanState,
+) {
+    for name in data_pak_names {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        let stem = file
+            .rsplit_once('.')
+            .map_or(file, |(stem, _)| stem)
+            .to_ascii_lowercase();
+        let base = stem
+            .rsplit_once("-part")
+            .filter(|(_, part)| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+            .map_or(stem.as_str(), |(base, _)| base);
+        if !(base.starts_with("zzz_") && base.ends_with("_loose")) {
+            continue;
+        }
+        let mut notes: Vec<String> = Vec::new();
+        let patch_tables = scan
+            .pak_inner_paths
+            .values()
+            .filter(|(inner, paks)| paks.contains(name) && is_patch_table_name(inner))
+            .count();
+        if patch_tables > 0 {
+            notes.push(format!(
+                "{patch_tables} patch table(s) inside it (patch application under zzz ordering unproven)"
+            ));
+        }
+        if base != stem {
+            notes.push("split part (zzz_ prefix kept, part order lexicographic)".into());
+        }
+        if data_pak_names.len() > 1 {
+            notes.push(format!(
+                "{} Data paks total (Steam Workshop allows one; single-Data-pak export refuses loose-overrides-last)",
+                data_pak_names.len()
+            ));
+        }
+        collector.push(
+            FindingKind::LooseOverridesPak,
+            name.clone(),
+            Origin::Pak(name.clone()),
+            if notes.is_empty() {
+                "no patch tables, split parts or sibling Data paks interact here".into()
+            } else {
+                notes.join("; ")
+            },
+        );
+    }
+}
+
+fn check_pak_split_sets(collector: &mut Collector, data_pak_names: &[String]) {
+    let mut sets: BTreeMap<String, Vec<(u64, usize, String)>> = BTreeMap::new();
+    let mut unsplit: BTreeSet<String> = BTreeSet::new();
+    for rel in data_pak_names {
+        let file = rel.rsplit('/').next().unwrap_or(rel);
+        let Some(stem) = file
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .filter(|_| ends_with_ignore_case(file, ".pak"))
+        else {
+            continue;
+        };
+        match stem.rsplit_once("-part") {
+            Some((base, index))
+                if !base.is_empty()
+                    && !index.is_empty()
+                    && index.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                if let Ok(n) = index.parse::<u64>() {
+                    sets.entry(base.to_ascii_lowercase()).or_default().push((
+                        n,
+                        index.len(),
+                        rel.clone(),
+                    ));
+                }
+            }
+            _ => {
+                unsplit.insert(stem.to_ascii_lowercase());
+            }
+        }
+    }
+    for (base, mut parts) in sets {
+        parts.sort();
+        let indices: Vec<u64> = parts.iter().map(|(n, _, _)| *n).collect();
+        let expected: Vec<u64> = (0..parts.len() as u64).collect();
+        let widths: BTreeSet<usize> = parts.iter().map(|(_, w, _)| *w).collect();
+        let mut problems = Vec::new();
+        if indices != expected {
+            problems.push(format!(
+                "part indices {indices:?}, expected 0..{} contiguous",
+                parts.len()
+            ));
+        }
+        if widths.len() > 1 {
+            problems.push("mixed part index widths break lexicographic load order".to_owned());
+        }
+        if unsplit.contains(&base) {
+            problems.push(format!(
+                "unsplit {base}.pak ships beside its parts (duplicate/shadowed entries)"
+            ));
+        }
+        if !problems.is_empty() {
+            collector.push(
+                FindingKind::IncompletePakSplit,
+                format!("Data/{base}-part*.pak"),
+                Origin::Loose,
+                problems.join("; "),
+            );
+        }
+    }
+}

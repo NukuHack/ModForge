@@ -32,7 +32,9 @@ out/
 *.tmp-*
 *~
 
-# cargo-fuzz working dirs (corpus cached in CI, not in git)
+# cargo-fuzz working dirs (grown corpus cached in CI, not in
+# git); the committed seed-* inputs are the exception.
 fuzz/target/
-fuzz/corpus/
+fuzz/corpus/*/*
+!fuzz/corpus/*/seed-*
 fuzz/artifacts/

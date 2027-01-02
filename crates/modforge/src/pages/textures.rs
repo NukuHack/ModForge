@@ -44,6 +44,11 @@ impl App {
                     modforge_core::image::KcdRasterFormat::Png,
                     "PNG",
                 );
+                ui.selectable_value(
+                    &mut self.kcd.format,
+                    modforge_core::image::KcdRasterFormat::Tga,
+                    "TGA",
+                );
             });
             ui.add_space(8.0);
             let (file_label, folder_label) = (self.t("ui_kcd_file"), self.t("ui_kcd_folder"));
@@ -55,7 +60,10 @@ impl App {
                 },
             ));
             let input_pick = if self.kcd.direction == modforge_core::image::KcdDirection::Importer {
-                PathPick::File("TIFF/PNG", &["tif", "tiff", "png"])
+                PathPick::File(
+                    "PNG/TGA/TIFF/JPEG",
+                    &["png", "tga", "tif", "tiff", "jpg", "jpeg"],
+                )
             } else {
                 PathPick::File("DDS", &["dds"])
             };
@@ -79,6 +87,8 @@ impl App {
                 PathPick::Save("DDS", &["dds"])
             } else if self.kcd.format == modforge_core::image::KcdRasterFormat::Png {
                 PathPick::Save("PNG", &["png"])
+            } else if self.kcd.format == modforge_core::image::KcdRasterFormat::Tga {
+                PathPick::Save("TGA", &["tga"])
             } else {
                 PathPick::Save("TIFF", &["tif", "tiff"])
             };
@@ -173,6 +183,9 @@ impl App {
                 format: match prefs.format {
                     modforge_core::image::KcdRasterFormat::Png => {
                         modforge_core::tex::convert::ImageFormat::Png
+                    }
+                    modforge_core::image::KcdRasterFormat::Tga => {
+                        modforge_core::tex::convert::ImageFormat::Tga
                     }
                     modforge_core::image::KcdRasterFormat::Tiff => {
                         modforge_core::tex::convert::ImageFormat::Tiff

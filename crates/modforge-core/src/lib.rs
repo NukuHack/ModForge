@@ -24,19 +24,29 @@
 //! Linux/Windows/macOS, x64 and ARM64.
 
 pub mod audio;
+pub mod blacksmith_recipe;
 pub mod cli;
 pub mod conflicts;
+pub mod eula;
 pub mod export_presets;
+pub mod framework_authoring;
 pub mod game_process;
+pub mod held_kinds;
+pub mod hotpak;
 pub mod mod_merge;
 pub mod model;
+pub mod model_compile;
+pub mod model_export;
 pub mod mods;
+pub mod native_mod;
 pub mod paths;
+pub mod ptf_convert;
 pub mod ptf_fix;
 pub mod recovery;
 pub mod relations;
 pub mod row_anchor;
 pub mod services;
+pub mod single_raw;
 pub mod steam;
 pub mod texture_refs;
 pub mod update;
@@ -46,11 +56,14 @@ pub mod validate;
 // Format layer facade: every modforge-parse module under its
 // historical core path.
 pub use modforge_parse::{
-    adb, archive, catalog, cfg, data_tables, entities, error, files, formats, image, inventory,
-    language, localization, log, lua, lua_api, material, pak, props, skin, storm, tex, util, xml,
+    adb, archive, catalog, cfg, crch, data_tables, entities, error, files, formats, image,
+    inventory, json_trivia, language, localization, log, lua, lua_api, material, movie, pak, props,
+    skin, storm, tbl, tex, util, xml, xsd,
 };
 
 pub use error::{Error, Result};
 pub use language::Language;
-pub use model::{Attribute, CarriedEntry, ItemEntry, ModData, ModItem, ModLoadLevel};
+pub use model::{
+    Attribute, CarriedEntry, HeldLooseFile, ItemEntry, ModData, ModItem, ModLoadLevel,
+};
 pub use services::Forge;

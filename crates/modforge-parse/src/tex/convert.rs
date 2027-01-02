@@ -6,7 +6,7 @@
 //!  * `*_id` textures: stay bit-exact (no float round trip).
 //!  * Everything else: 8-bit RGBA TIFF.
 //!  * Alpha companion (`.a`): merged into the alpha channel, or written to `<stem>_alpha.tif`.
-use crate::tex::kcd::{self, header_len, suffixed, KcdTexture};
+use crate::tex::kcd::{self, suffixed, KcdTexture};
 use crate::tex::{Result, TexError};
 use crate::util::same_path;
 use rusty_dds::{Dds, DecodeContent, SubresourceId};
@@ -29,6 +29,7 @@ pub enum ImageFormat {
     #[default]
     Tiff,
     Png,
+    Tga,
 }
 
 impl ImageFormat {
@@ -37,6 +38,7 @@ impl ImageFormat {
         match self {
             ImageFormat::Tiff => "tif",
             ImageFormat::Png => "png",
+            ImageFormat::Tga => "tga",
         }
     }
 }
@@ -48,6 +50,9 @@ pub struct Options {
     pub delete_sources: bool,
     pub output: Output,
     pub format: ImageFormat,
+    /// Manual import profile; `None` detects from the
+    /// destination texture name's suffix.
+    pub profile: Option<crate::image::FormatProfile>,
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -59,6 +64,13 @@ fn stem(p: &Path) -> String {
         .map_or_else(|| "texture".into(), |s| s.to_string_lossy().into_owned())
 }
 
+/// Direct `tiff` encoder, deliberately not `image`'s bundled
+/// one: measured 2026-12-31 on synthetic Gray8/RGBA8/
+/// RGBA32Float exports (1×1…255×17), `image`'s encoder writes
+/// 12 extra bytes — an added Predictor tag (317) in the IFD,
+/// shifting every strip — so output is not byte/tag-identical
+/// for any colour type ModForge writes. Keep the direct
+/// dependency until that tag can be suppressed upstream.
 fn encode_tiff<F: FnOnce(&mut TiffEncoder<&mut Cursor<Vec<u8>>>) -> Result<()>>(
     f: F,
 ) -> Result<Vec<u8>> {
@@ -94,6 +106,33 @@ fn encode_png_rgba_f32(w: u32, h: u32, pixels: &[f32]) -> Result<Vec<u8>> {
         .map(|v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
         .collect();
     encode_png::<image::Rgba<u16>>(w, h, &px16)
+}
+
+fn encode_tga(w: u32, h: u32, pixels: &[u8], color: image::ExtendedColorType) -> Result<Vec<u8>> {
+    use image::ImageEncoder as _;
+    let mut buf = Vec::new();
+    image::codecs::tga::TgaEncoder::new(&mut buf)
+        .write_image(pixels, w, h, color)
+        .map_err(|e| TexError::msg(e.to_string()))?;
+    Ok(buf)
+}
+
+/// Encode plain RGBA8 as PNG/TGA/TIFF (raster-texture
+/// export; DDS sets go through [`encode_export`] so normal
+/// float packing and gloss merging survive).
+pub fn encode_raster(rgba: &crate::tex::codec::Rgba, format: ImageFormat) -> Result<Vec<u8>> {
+    match format {
+        ImageFormat::Tiff => encode_tiff(|e| {
+            Ok(e.write_image::<colortype::RGBA8>(rgba.width, rgba.height, &rgba.pixels)?)
+        }),
+        ImageFormat::Png => encode_png::<image::Rgba<u8>>(rgba.width, rgba.height, &rgba.pixels),
+        ImageFormat::Tga => encode_tga(
+            rgba.width,
+            rgba.height,
+            &rgba.pixels,
+            image::ExtendedColorType::Rgba8,
+        ),
+    }
 }
 
 /// Folder outputs land in: the explicit dir, a single file's parent,
@@ -138,6 +177,89 @@ fn normal_to_float_rgba(rgba_f32: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Encode an assembled DDS set as editable image(s):
+/// `("", bytes)` plus `("_alpha", bytes)` when the gloss
+/// companion is separated instead of merged into alpha.
+/// BC5 normals keep the reference float packing (TIFF
+/// float, PNG 16-bit; TGA is 8-bit, so normals exported as
+/// TGA lose precision — TIFF/PNG are the round-trip forms).
+/// Shared by the file converter and Browser Textures
+/// Save-as, so a pak texture exports exactly like a loose
+/// one.
+pub fn encode_export(
+    color: &Dds,
+    alpha: Option<&Dds>,
+    is_id: bool,
+    format: ImageFormat,
+    separate_gloss: bool,
+) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    // some formats (R8, float, BC6H…) have no DecodeContent but still
+    // decode through the 8-bit path; only normals need the distinction
+    let is_normal = matches!(
+        color.decode_content(),
+        Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
+    );
+    // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
+    let id0 = SubresourceId::new(0, 0, 0);
+    let (w, h) = {
+        let (w, h, _) = color.mip_dimensions(0)?;
+        (w, h)
+    };
+    let alpha8 = match alpha {
+        Some(a) => Some(alpha_plane(a, w, h)?),
+        None => None,
+    };
+    let mut outputs: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    if let (Some(a8), true) = (&alpha8, separate_gloss) {
+        let bytes = match format {
+            ImageFormat::Tiff => encode_tiff(|e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?,
+            ImageFormat::Png => encode_png::<image::Luma<u8>>(w, h, a8)?,
+            ImageFormat::Tga => encode_tga(w, h, a8, image::ExtendedColorType::L8)?,
+        };
+        outputs.push(("_alpha", bytes));
+    }
+    let merge_alpha = if separate_gloss {
+        None
+    } else {
+        alpha8.as_deref()
+    };
+    let bytes = if is_normal && !is_id {
+        let f = color.decode_rgba_f32(id0)?;
+        let mut px = normal_to_float_rgba(&f.pixels);
+        if let Some(a) = merge_alpha {
+            for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+                px[3] = f32::from(*v) / 255.0;
+            }
+        }
+        match format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?
+            }
+            ImageFormat::Png => encode_png_rgba_f32(w, h, &px)?,
+            ImageFormat::Tga => {
+                let px8: Vec<u8> = px.iter().map(|v| float_to_u8(*v)).collect();
+                encode_tga(w, h, &px8, image::ExtendedColorType::Rgba8)?
+            }
+        }
+    } else {
+        let mut img = crate::tex::codec::decode_dds_obj(color)?;
+        if let Some(a) = merge_alpha {
+            for (px, v) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+                px[3] = *v;
+            }
+        }
+        match format {
+            ImageFormat::Tiff => {
+                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?
+            }
+            ImageFormat::Png => encode_png::<image::Rgba<u8>>(w, h, &img.pixels)?,
+            ImageFormat::Tga => encode_tga(w, h, &img.pixels, image::ExtendedColorType::Rgba8)?,
+        }
+    };
+    outputs.push(("", bytes));
+    Ok(outputs)
+}
+
 pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     let tex: KcdTexture = kcd::load(input)?;
     let name = stem(input);
@@ -175,40 +297,6 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         outputs.push((target, bytes));
     }
 
-    // decode colour
-    // some formats (R8, float, BC6H…) have no DecodeContent but still
-    // decode through the 8-bit path; only normals need the distinction
-    let is_normal = matches!(
-        tex.color.decode_content(),
-        Ok(DecodeContent::Bc5UNorm | DecodeContent::Bc5SNorm)
-    );
-    // 8-bit decode keeps the stored (sRGB-encoded) bytes untouched, which is what we want
-    let id0 = SubresourceId::new(0, 0, 0);
-    let (w, h) = {
-        let (w, h, _) = tex.color.mip_dimensions(0)?;
-        (w, h)
-    };
-
-    let alpha8 = match &tex.alpha {
-        Some(a) => Some(alpha_plane(a, w, h)?),
-        None => None,
-    };
-
-    // separate gloss
-    if let (Some(a8), true) = (&alpha8, opts.separate_gloss) {
-        let p = dir.join(format!("{name}_alpha.{}", opts.format.extension()));
-        let bytes = match opts.format {
-            ImageFormat::Tiff => encode_tiff(|e| Ok(e.write_image::<colortype::Gray8>(w, h, a8)?))?,
-            ImageFormat::Png => encode_png::<image::Luma<u8>>(w, h, a8)?,
-        };
-        outputs.push((p, bytes));
-    }
-    let merge_alpha = if opts.separate_gloss {
-        None
-    } else {
-        alpha8.as_deref()
-    };
-
     let out_path = single_file.map_or_else(
         || dir.join(format!("{name}.{}", opts.format.extension())),
         Path::to_path_buf,
@@ -218,35 +306,19 @@ pub fn convert(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             "output file is the input texture; refusing to overwrite it",
         ));
     }
-    if is_normal && !is_id {
-        let f = tex.color.decode_rgba_f32(id0)?;
-        let mut px = normal_to_float_rgba(&f.pixels);
-        if let Some(a) = merge_alpha {
-            for (px, v) in px.as_chunks_mut::<4>().0.iter_mut().zip(a) {
-                px[3] = f32::from(*v) / 255.0;
-            }
-        }
-        let bytes = match opts.format {
-            ImageFormat::Tiff => {
-                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA32Float>(w, h, &px)?))?
-            }
-            ImageFormat::Png => encode_png_rgba_f32(w, h, &px)?,
+    for (suffix, bytes) in encode_export(
+        &tex.color,
+        tex.alpha.as_ref(),
+        is_id,
+        opts.format,
+        opts.separate_gloss,
+    )? {
+        let path = if suffix.is_empty() {
+            out_path.clone()
+        } else {
+            dir.join(format!("{name}{suffix}.{}", opts.format.extension()))
         };
-        outputs.push((out_path, bytes));
-    } else {
-        let mut img = crate::tex::codec::decode_dds_obj(&tex.color)?;
-        if let Some(a) = merge_alpha {
-            for (px, v) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a) {
-                px[3] = *v;
-            }
-        }
-        let bytes = match opts.format {
-            ImageFormat::Tiff => {
-                encode_tiff(|e| Ok(e.write_image::<colortype::RGBA8>(w, h, &img.pixels)?))?
-            }
-            ImageFormat::Png => encode_png::<image::Rgba<u8>>(w, h, &img.pixels)?,
-        };
-        outputs.push((out_path, bytes));
+        outputs.push((path, bytes));
     }
 
     // All encodes succeeded: write (each atomic, so a crash
@@ -398,7 +470,7 @@ pub fn batch(
 
 // ── Importer: the exporter in reverse ────────────────────────────────────
 //
-// TIFF/PNG -> KCD split DDS set (`x.dds` + `x.dds.1..N` + `x.dds.a`):
+// PNG/TGA/TIFF/JPEG -> KCD split DDS set (`x.dds` + `x.dds.1..N` + `x.dds.a`):
 //  * format profile from the file name suffix (`_dif` BC7 sRGB, `_ddna`
 //    BC5, `_id` RGBA8 bit-exact, …), full mip chain;
 //  * normal maps: the exporter's packed float layout is unpacked back
@@ -424,67 +496,21 @@ fn remove_stale_parts(base: &Path, start: usize, suffix: &str) {
     }
 }
 
-/// Write a complete DDS as a KCD split set at `base` (`x.dds`): header +
-/// smallest mips (max dimension ≤ 64) in the main file, larger mips in
-/// `.1`, `.2`, … (`.1` = next larger than main). With `alpha`, files get
-/// the `a` suffix and the main header loses its magic, as in the game.
-fn write_split_dds(bytes: &[u8], base: &Path, alpha: bool) -> Result<Vec<PathBuf>> {
-    let dds = rusty_dds::DdsView::parse(bytes)?; // zero-copy: only sizes/dims needed
-    let hl = header_len(bytes)?;
-    let mips = dds.header.mip_map_count.unwrap_or(1).max(1) as usize;
-    let mut sizes = Vec::with_capacity(mips);
-    for m in 0..mips {
-        sizes.push(dds.surface(SubresourceId::new(m as u32, 0, 0))?.data.len());
-    }
-    let data = &bytes[hl..];
-    if sizes.iter().sum::<usize>() != data.len() {
-        return Err(TexError::msg("encoded DDS payload size mismatch"));
-    }
-    // first mip that goes into the main file
-    let mut first_small = mips - 1;
-    for m in 0..mips {
-        let (w, h, _) = dds.mip_dimensions(m as u32)?;
-        if w.max(h) <= 64 {
-            first_small = m;
-            break;
-        }
-    }
-    let suffix = if alpha { "a" } else { "" };
-    let main_path = suffixed(base, if alpha { ".a" } else { "" });
-    if let Some(parent) = main_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut written = Vec::new();
-    let offset_of = |m: usize| sizes[..m].iter().sum::<usize>();
-    let tail = &data[offset_of(first_small)..];
-    let mut main = Vec::with_capacity(hl + tail.len());
-    // companion header has no DDS magic
-    main.extend_from_slice(&bytes[if alpha { 4 } else { 0 }..hl]);
-    main.extend_from_slice(tail);
-    write_atomic(&main_path, &main)?;
-    written.push(main_path);
-    let mut part = 0usize;
-    for m in (0..first_small).rev() {
-        part += 1;
-        let p = suffixed(base, &format!(".{part}{suffix}"));
-        write_atomic(&p, &data[offset_of(m)..offset_of(m + 1)])?;
-        written.push(p);
-    }
-    remove_stale_parts(base, part + 1, suffix);
-    Ok(written)
-}
-
 struct DecodedImage {
     width: u32,
     height: u32,
-    /// Source image, kept unconverted until RGBA8 is actually needed
-    /// (float normals never need it). `None` for float sources, whose
-    /// pixels live in `floats`.
-    img: Option<image::DynamicImage>,
-    /// Present when the source was a float image (exported normals).
-    floats: Option<Vec<f32>>,
+    pixels: Pixels,
+}
+
+/// Decoded source pixels, kept unconverted until RGBA8 is
+/// actually needed (float normals never need it). One enum
+/// instead of the old `img`/`floats` option pair, whose
+/// both/neither states were representable but meaningless.
+enum Pixels {
+    /// 8/16-bit source, as decoded.
+    Dynamic(image::DynamicImage),
+    /// Float source (exported normals), RGBA f32.
+    FloatRgba(Vec<f32>),
 }
 
 /// `image` crate float -> u8 conversion (NaN maps to 255).
@@ -493,23 +519,20 @@ fn float_to_u8(v: f32) -> u8 {
     (clamped * 255.0).round() as u8
 }
 
-impl DecodedImage {
-    fn into_rgba8(mut self) -> Vec<u8> {
-        let floats = self.floats.take();
-        self.materialize(floats.as_deref())
-    }
-    /// Convert to RGBA8 now (the lazy step). `floats` is the taken
-    /// float buffer for float sources, whose `img` is `None`.
-    fn materialize(&mut self, floats: Option<&[f32]>) -> Vec<u8> {
-        match self.img.take() {
-            Some(image::DynamicImage::ImageRgba8(buf)) => buf.into_raw(),
-            Some(img) => img.to_rgba8().into_raw(),
-            None => floats
-                .unwrap_or_default()
-                .iter()
-                .map(|v| float_to_u8(*v))
-                .collect(),
+impl Pixels {
+    /// Convert to RGBA8 now (the lazy step).
+    fn into_rgba8(self) -> Vec<u8> {
+        match self {
+            Pixels::Dynamic(image::DynamicImage::ImageRgba8(buf)) => buf.into_raw(),
+            Pixels::Dynamic(img) => img.to_rgba8().into_raw(),
+            Pixels::FloatRgba(floats) => floats.iter().map(|v| float_to_u8(*v)).collect(),
         }
+    }
+}
+
+impl DecodedImage {
+    fn into_rgba8(self) -> Vec<u8> {
+        self.pixels.into_rgba8()
     }
 }
 
@@ -517,29 +540,30 @@ impl DecodedImage {
 fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     use image::GenericImageView as _;
     let bytes = std::fs::read(path)?;
-    let img = image::load_from_memory(&bytes)
-        .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
+    // TGA has no magic bytes to guess from; the extension decides.
+    let img = if has_ext(path, &["tga"]) {
+        image::load_from_memory_with_format(&bytes, image::ImageFormat::Tga)
+    } else {
+        image::load_from_memory(&bytes)
+    }
+    .map_err(|e| TexError::msg(format!("cannot read {}: {e}", path.display())))?;
     let (width, height) = img.dimensions();
-    let (img, floats) = match img {
-        image::DynamicImage::ImageRgba32F(buf) => (None, Some(buf.into_raw())),
-        image::DynamicImage::ImageRgb32F(buf) => (
-            None,
-            Some(
-                buf.into_raw()
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
-                    .collect(),
-            ),
+    let pixels = match img {
+        image::DynamicImage::ImageRgba32F(buf) => Pixels::FloatRgba(buf.into_raw()),
+        image::DynamicImage::ImageRgb32F(buf) => Pixels::FloatRgba(
+            buf.into_raw()
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
         ),
-        img => (Some(img), None),
+        img => Pixels::Dynamic(img),
     };
     Ok(DecodedImage {
         width,
         height,
-        img,
-        floats,
+        pixels,
     })
 }
 
@@ -574,30 +598,74 @@ fn unpack_normal(w: u32, h: u32, rgba8: &[u8], floats: Option<&[f32]>) -> Vec<u8
     out
 }
 
-/// Import one TIFF/PNG as a KCD texture. Options mirror the exporter:
-/// `separate_gloss` reads `<stem>_alpha.*` as the companion,
-/// `save_raw_dds` writes one combined `.dds` instead of the split set,
-/// `delete_sources` removes the input image(s) after success.
-pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
+/// One image encoded as a KCD texture set, not yet written:
+/// `(suffix, bytes)` parts (`""` main, `.1…N`, `.a`, `.1a…`)
+/// plus the facts a confirm/report needs. Splitting encode
+/// from write lets replace-in-place name every file before
+/// anything on disk changes.
+pub struct EncodedImport {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub width: u32,
+    pub height: u32,
+    pub profile: crate::image::FormatProfile,
+    /// Profile came from `Options::profile`, not suffix detection.
+    pub profile_manual: bool,
+    /// Encode target actually used (`BC7`, `RGBA8` for tiny…).
+    pub target_label: &'static str,
+    pub warnings: Vec<String>,
+    /// `<stem>_alpha.*` consumed as the gloss companion.
+    pub alpha_source: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for EncodedImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncodedImport")
+            .field("files", &self.files.len())
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Encode one PNG/TGA/TIFF/JPEG image as a KCD texture set.
+/// `profile_name` is the destination texture file name whose
+/// suffix selects the profile when `opts.profile` is `None`
+/// (replace-in-place: the existing texture's name, not the
+/// picked image's). `save_raw_dds` = one combined `.dds`
+/// (+ trimmed `.a`) instead of the split set; either way a
+/// full mip chain is generated.
+pub fn encode_import(input: &Path, opts: &Options, profile_name: &str) -> Result<EncodedImport> {
     use crate::image::FormatProfile;
     use crate::tex::codec::{encode_dds, encode_dds_srgb, Target};
 
     let name = stem(input);
-    let profile = FormatProfile::detect(&format!("{name}.png"));
-    let mut decoded = decode_image_file(input)?;
+    let profile = opts
+        .profile
+        .unwrap_or_else(|| FormatProfile::detect(profile_name));
+    let decoded = decode_image_file(input)?;
     let (w, h) = (decoded.width, decoded.height);
-    let floats = decoded.floats.take();
-    // RGBA8 materialized on first need; float normals skip it entirely.
-    let mut pixels: Option<Vec<u8>> = None;
     if w == 0 || h == 0 {
         return Err(TexError::msg("image has zero size"));
+    }
+    let mut warnings = Vec::new();
+    if !w.is_power_of_two() || !h.is_power_of_two() {
+        warnings.push(format!(
+            "Dimensions {w}×{h} are not power-of-two; the game may reject this texture."
+        ));
+    }
+    if w < 4 || h < 4 {
+        warnings.push("Texture is smaller than 4×4; written uncompressed (RGBA8).".into());
+    }
+    if w > 8192 || h > 8192 {
+        warnings.push(format!("Texture is very large ({w}×{h})."));
     }
 
     // alpha/gloss companion source
     let mut alpha_plane: Option<Vec<u8>> = None;
     let mut alpha_source: Option<PathBuf> = None;
     if opts.separate_gloss {
-        for ext in ["tif", "tiff", "png"] {
+        for ext in ["tif", "tiff", "png", "tga"] {
             let candidate = input.with_file_name(format!("{name}_alpha.{ext}"));
             if candidate.is_file() {
                 let alpha_img = decode_image_file(&candidate)?;
@@ -615,41 +683,50 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         }
     }
     let is_id = profile == FormatProfile::Id;
-    if alpha_plane.is_none() && !is_id {
-        // merged gloss in the alpha channel splits back out
-        if profile == FormatProfile::Normal
-            && let Some(f) = &floats
-            && f.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| float_to_u8(p[3]) != 255)
-        {
-            alpha_plane = Some(
-                f.as_chunks::<4>()
+    // Merged gloss in the alpha channel splits back out.
+    // Float normals read alpha (and unpack) from the floats
+    // directly — RGBA8 is never materialized for them; every
+    // other shape materializes once and derives both the
+    // alpha plane and the encode pixels from it.
+    let pixels = match decoded.pixels {
+        Pixels::FloatRgba(floats) if profile == FormatProfile::Normal => {
+            if alpha_plane.is_none()
+                && !is_id
+                && floats
+                    .as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|p| float_to_u8(p[3]))
-                    .collect(),
-            );
+                    .any(|p| float_to_u8(p[3]) != 255)
+            {
+                alpha_plane = Some(
+                    floats
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| float_to_u8(p[3]))
+                        .collect(),
+                );
+            }
+            unpack_normal(w, h, &[], Some(&floats))
         }
-        if alpha_plane.is_none() && floats.is_none() || profile != FormatProfile::Normal {
-            let px = pixels.get_or_insert_with(|| decoded.materialize(floats.as_deref()));
-            if px.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+        pixels => {
+            let mut px = pixels.into_rgba8();
+            if alpha_plane.is_none() && !is_id && px.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
+            {
                 alpha_plane = Some(px.as_chunks::<4>().0.iter().map(|p| p[3]).collect());
             }
+            if profile == FormatProfile::Normal {
+                unpack_normal(w, h, &px, None)
+            } else {
+                if alpha_plane.is_some() {
+                    for p in px.as_chunks_mut::<4>().0 {
+                        p[3] = 255;
+                    }
+                }
+                px
+            }
         }
-    }
-
-    let mut pixels = if profile == FormatProfile::Normal {
-        unpack_normal(w, h, pixels.as_deref().unwrap_or(&[]), floats.as_deref())
-    } else {
-        pixels.unwrap_or_else(|| decoded.materialize(floats.as_deref()))
     };
-    if profile != FormatProfile::Normal && alpha_plane.is_some() {
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-    }
 
     let target = if w < 4 || h < 4 {
         Target::Rgba8
@@ -661,20 +738,8 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
     } else {
         encode_dds(&pixels, w, h, target, true)?
     };
-
-    let dir = output_dir(opts, input);
-    let base = match &opts.output {
-        Output::File(f) => f.clone(),
-        _ => dir.join(format!("{name}.dds")),
-    };
-    if same_path(&base, input) {
-        return Err(TexError::msg(
-            "output file is the input image; refusing to overwrite it",
-        ));
-    }
-    // Encode the alpha companion before writing anything:
-    // its failure used to leave the main texture (and stale
-    // parts already removed) as a partial import.
+    // Encode the alpha companion before producing any part:
+    // its failure must not leave a partial set anywhere.
     let alpha_dds = alpha_plane
         .map(|plane| {
             let rgba: Vec<u8> = plane.iter().flat_map(|v| [*v, *v, *v, 255]).collect();
@@ -687,29 +752,77 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
         })
         .transpose()?;
 
-    std::fs::create_dir_all(&dir)?;
-
-    let mut written = Vec::new();
-    if opts.save_raw_dds {
-        // one combined, unsplit .dds
-        write_atomic(&base, &encoded)?;
-        written.push(base.clone());
-        // stale split parts would shadow the combined file in the game
-        remove_stale_parts(&base, 1, "");
+    let mut files = if opts.save_raw_dds {
+        vec![(String::new(), encoded)]
     } else {
-        written.extend(write_split_dds(&encoded, &base, false)?);
-    }
-
+        crate::tex::set::split_parts(&encoded, false)?
+    };
     if let Some(alpha_dds) = alpha_dds {
         if opts.save_raw_dds {
-            let p = suffixed(&base, ".a");
-            write_atomic(&p, &alpha_dds[4.min(alpha_dds.len())..])?;
-            written.push(p);
+            files.push((
+                ".a".to_owned(),
+                alpha_dds[4.min(alpha_dds.len())..].to_vec(),
+            ));
         } else {
-            written.extend(write_split_dds(&alpha_dds, &base, true)?);
+            files.extend(crate::tex::set::split_parts(&alpha_dds, true)?);
         }
+    }
+    Ok(EncodedImport {
+        files,
+        width: w,
+        height: h,
+        profile,
+        profile_manual: opts.profile.is_some(),
+        target_label: FormatProfile::target_label(target),
+        warnings,
+        alpha_source,
+    })
+}
+
+/// Import one image as a KCD texture. Options mirror the exporter:
+/// `separate_gloss` reads `<stem>_alpha.*` as the companion,
+/// `save_raw_dds` writes one combined `.dds` instead of the split set,
+/// `delete_sources` removes the input image(s) after success.
+/// Stale split parts from a previous, larger texture are removed
+/// so they cannot corrupt the new chain.
+pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
+    let name = stem(input);
+    let dir = output_dir(opts, input);
+    let base = match &opts.output {
+        Output::File(f) => f.clone(),
+        _ => dir.join(format!("{name}.dds")),
+    };
+    if same_path(&base, input) {
+        return Err(TexError::msg(
+            "output file is the input image; refusing to overwrite it",
+        ));
+    }
+    // Profile by the destination name when an output file was
+    // named explicitly, else the input stem (same stem).
+    let profile_name = base
+        .file_name()
+        .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+    let encoded = encode_import(input, opts, &profile_name)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut written = Vec::with_capacity(encoded.files.len());
+    let mut colour_parts = 0usize;
+    let mut alpha_parts = 0usize;
+    for (suffix, bytes) in &encoded.files {
+        if suffix.ends_with('a') {
+            alpha_parts += 1;
+        } else {
+            colour_parts += 1;
+        }
+        let path = suffixed(&base, suffix);
+        write_atomic(&path, bytes)?;
+        written.push(path);
+    }
+    // Stale parts past the new chain (or a whole stale alpha
+    // companion) would shadow the new texture in the game.
+    remove_stale_parts(&base, colour_parts.max(1), "");
+    if alpha_parts > 0 {
+        remove_stale_parts(&base, alpha_parts, "a");
     } else {
-        // no companion anymore: remove a stale one
         let stale = suffixed(&base, ".a");
         if stale.exists() {
             // Stale split part cleanup; failure only leaves a
@@ -718,21 +831,22 @@ pub fn import(input: &Path, opts: &Options) -> Result<Vec<PathBuf>> {
             remove_stale_parts(&base, 1, "a");
         }
     }
-
     if opts.delete_sources {
         delete_unkept(
             &written,
-            std::iter::once(input).chain(alpha_source.as_deref()),
+            std::iter::once(input).chain(encoded.alpha_source.as_deref()),
         );
     }
     Ok(written)
 }
 
-/// All importable images of a folder (`.tif`/`.tiff`/`.png`, minus
-/// `<stem>_alpha.*` companions, which are consumed by their colour map).
+/// All importable images of a folder (`.tif`/`.tiff`/`.png`/
+/// `.tga`/`.jpg`/`.jpeg`, minus `<stem>_alpha.*` companions,
+/// which are consumed by their colour map).
 pub fn collect_import_inputs(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     collect_matching(dir, recursive, |p| {
-        has_ext(p, &["tif", "tiff", "png"]) && !stem(p).to_ascii_lowercase().ends_with("_alpha")
+        has_ext(p, &["tif", "tiff", "png", "tga", "jpg", "jpeg"])
+            && !stem(p).to_ascii_lowercase().ends_with("_alpha")
     })
 }
 
@@ -750,7 +864,10 @@ pub fn import_batch(
         output_dir,
         opts,
         recursive,
-        "No .tif/.png files found",
+        "No .tif/.png/.tga/.jpg files found",
         import,
     )
 }
+
+#[cfg(test)]
+mod tests;

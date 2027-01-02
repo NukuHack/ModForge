@@ -872,6 +872,7 @@ fn const_enum_names_are_byte_identical() {
             "empty-vanilla-tbl",
             "empty-patch-tbl",
             "binary-tbl",
+            "invalid-binary-tbl",
             "vanilla-table-override",
             "dummy-empty-id-row",
             "missing-lua-entry-point",
@@ -894,6 +895,16 @@ fn const_enum_names_are_byte_identical() {
             "localization-patch-mismatch",
             "shadowed-pak-entry",
             "invalid-cfg-comment",
+            "sound-pack-problem",
+            "animation-patch-problem",
+            "incomplete-pak-split",
+            "native-binary",
+            "invalid-movie-header",
+            "invalid-chunk-table",
+            "invalid-image-header",
+            "schema-violation",
+            "schema-unknown-attribute",
+            "loose-overrides-pak",
         ]
     );
     assert_eq!(Framework::NAMES, ["sound-framework", "animation-framework"]);
@@ -1419,4 +1430,427 @@ fn template_rows_and_missing_lua_entry_point() {
         "{:?}",
         report.findings
     );
+}
+
+#[test]
+fn validate_flags_invalid_movie_headers_loose_and_pak() {
+    let dir = temp("validate-movies").join("mymod");
+    manifest(&dir, "mymod");
+    // Corrupt loose .gfx (wrong signature) and a valid
+    // loose .bk2 header (44-byte header + frame index).
+    write(&dir.join("Data/Libs/UI/hud.gfx"), b"NOPE not a movie");
+    let mut bk2 = Vec::new();
+    bk2.extend_from_slice(b"KB2j");
+    for value in [0u32, 1, 10, 1, 320, 240, 30, 1, 0, 0] {
+        bk2.extend_from_slice(&value.to_le_bytes());
+    }
+    bk2.resize(44 + 8 + 10, 0);
+    let total = bk2.len() as u32;
+    bk2[4..8].copy_from_slice(&(total - 8).to_le_bytes());
+    write(&dir.join("Data/Video/intro.bk2"), &bk2);
+    // Corrupt packed .bk2 (truncated) and valid packed
+    // .gfx: declared length must be checked against the
+    // pak index size, not the read prefix.
+    let mut gfx = b"GFX\x0a".to_vec();
+    gfx.extend_from_slice(&0u32.to_le_bytes());
+    // RECT 2000x1000 twips at 12 field bits + rate/count.
+    let mut bits: Vec<bool> = Vec::new();
+    let mut push = |value: u32, count: usize| {
+        for i in (0..count).rev() {
+            bits.push((value >> i) & 1 == 1);
+        }
+    };
+    push(12, 5);
+    push(0, 12);
+    push(2000, 12);
+    push(0, 12);
+    push(1000, 12);
+    while !bits.len().is_multiple_of(8) {
+        bits.push(false);
+    }
+    gfx.extend(
+        bits.chunks(8)
+            .map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | u8::from(*b))),
+    );
+    gfx.extend_from_slice(&(30u16 << 8).to_le_bytes());
+    gfx.extend_from_slice(&1u16.to_le_bytes());
+    let gfx_len = gfx.len() as u32;
+    gfx[4..8].copy_from_slice(&gfx_len.to_le_bytes());
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[
+            ("Video/broken.bk2".to_owned(), b"KB2j".to_vec()),
+            ("Libs/UI/ok.gfx".to_owned(), gfx),
+        ],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let movies: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidMovieHeader)
+        .collect();
+    assert_eq!(movies.len(), 2, "{:?}", report.findings);
+    assert!(
+        movies
+            .iter()
+            .any(|f| f.path.contains("hud.gfx") && f.detail.contains("not GFX/CFX")),
+        "{movies:?}"
+    );
+    assert!(
+        movies
+            .iter()
+            .any(|f| f.path.contains("broken.bk2") && f.detail.contains("truncated header")),
+        "{movies:?}"
+    );
+    assert_eq!(
+        FindingKind::InvalidMovieHeader.severity(),
+        Severity::Warning
+    );
+    assert_eq!(
+        FindingKind::InvalidMovieHeader.name(),
+        "invalid-movie-header"
+    );
+}
+
+#[test]
+fn validate_flags_invalid_chunk_tables_loose_and_pak() {
+    let dir = temp("validate-crch").join("mymod");
+    manifest(&dir, "mymod");
+    // Valid loose .cgf: CrCh + 0x746 + one mesh chunk.
+    let mut cgf = Vec::new();
+    cgf.extend_from_slice(b"CrCh");
+    cgf.extend_from_slice(&0x746i32.to_le_bytes());
+    cgf.extend_from_slice(&1i32.to_le_bytes());
+    cgf.extend_from_slice(&16i32.to_le_bytes());
+    cgf.extend_from_slice(&0x1000i16.to_le_bytes());
+    cgf.extend_from_slice(&0x800i16.to_le_bytes());
+    cgf.extend_from_slice(&1i32.to_le_bytes());
+    cgf.extend_from_slice(&4i32.to_le_bytes());
+    cgf.extend_from_slice(&32i32.to_le_bytes());
+    cgf.extend_from_slice(b"mesh");
+    write(&dir.join("Data/Objects/ok.cgf"), &cgf);
+    // Corrupt loose .dba (not CrCh) and a packed .caf whose
+    // chunk payload runs past the entry size.
+    write(
+        &dir.join("Data/Animations/bad.dba"),
+        b"NOPE not a chunk file",
+    );
+    // .cax is a CAXCACHE geometry cache, never a chunk
+    // table; .anm/.img are CrCh and do get checked.
+    write(
+        &dir.join("Data/Objects/flag.cax"),
+        b"CAXCACHE\x01\xf5\x0aD\xfe\xdeA\x16cache-bytes",
+    );
+    write(&dir.join("Data/Animations/bad.anm"), b"NOPE anm");
+    // CryTek-magic .anm is a recognized variant, never a
+    // broken chunk table (real chest-a_open.anm shape).
+    write(
+        &dir.join("Data/Animations/chest-a_open.anm"),
+        b"CryTek\0\0\0\0\xff\xffE\x07\0\0\xe8\x02\0\0W:\\WH\\chest_01.max\0Tue Mar 17 11:24:17 2015\0",
+    );
+    write(&dir.join("Data/Animations/bad.img"), b"NOPE img");
+    let mut caf = cgf.clone();
+    caf[16 + 8..16 + 12].copy_from_slice(&i32::MAX.to_le_bytes());
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[("Animations/broken.caf".to_owned(), caf)],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let tables: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidChunkTable)
+        .collect();
+    assert_eq!(tables.len(), 4, "{:?}", report.findings);
+    assert!(
+        !tables.iter().any(|f| f.path.contains("flag.cax")),
+        "{tables:?}"
+    );
+    assert!(
+        !tables.iter().any(|f| f.path.contains("chest-a_open")),
+        "{tables:?}"
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|f| f.path.contains("bad.dba") && f.detail.contains("not CrCh magic")),
+        "{tables:?}"
+    );
+    assert!(
+        tables
+            .iter()
+            .any(|f| f.path.contains("broken.caf") && f.detail.contains("runs past")),
+        "{tables:?}"
+    );
+    assert_eq!(FindingKind::InvalidChunkTable.severity(), Severity::Warning);
+    assert_eq!(FindingKind::InvalidChunkTable.name(), "invalid-chunk-table");
+}
+
+#[test]
+fn validate_warns_bogus_dqt_jpeg_loose_and_pak() {
+    let dir = temp("validate-jpeg").join("mymod");
+    manifest(&dir, "mymod");
+    // Minimal JPEG header: SOI + DQT (bogus 0x1f header
+    // over 64 values) + EOI. Header check only.
+    let mut bogus = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x1f];
+    bogus.extend_from_slice(&[16u8; 64]);
+    bogus.extend_from_slice(&[0xff, 0xd9]);
+    let mut clean = bogus.clone();
+    clean[6] = 0x00;
+    write(&dir.join("Data/Quests/bogus.jpg"), &bogus);
+    write(&dir.join("Data/Quests/clean.jpg"), &clean);
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[("Quests/packed.jpeg".to_owned(), bogus)],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let images: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidImageHeader)
+        .collect();
+    assert_eq!(images.len(), 2, "{:?}", report.findings);
+    assert!(
+        images.iter().all(|f| f.detail.contains("id 15")),
+        "{images:?}"
+    );
+    assert!(
+        !images.iter().any(|f| f.path.contains("clean")),
+        "{images:?}"
+    );
+    assert_eq!(
+        FindingKind::InvalidImageHeader.severity(),
+        Severity::Warning
+    );
+    assert_eq!(
+        FindingKind::InvalidImageHeader.name(),
+        "invalid-image-header"
+    );
+}
+
+#[test]
+fn validate_flags_native_binaries() {
+    let dir = temp("validate-native").join("natmod");
+    manifest(&dir, "natmod");
+    write(&dir.join("Stray.asi"), b"asi");
+    write(&dir.join("KCSE/Plugins/ok.dll"), b"dll");
+    write_pak(
+        &dir.join("Data/natmod.pak"),
+        &[("Libs/Hidden.dll".to_owned(), b"dll".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let native: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::NativeBinary)
+        .collect();
+    assert_eq!(native.len(), 2, "{:?}", report.findings);
+    assert!(native.iter().any(|f| f.path == "Stray.asi"));
+    assert!(native.iter().any(|f| f.path == "Libs/Hidden.dll"));
+}
+
+#[test]
+fn validate_checks_framework_authoring() {
+    let dir = temp("validate-fw-authoring").join("fwmod");
+    manifest(&dir, "fwmod");
+    write(
+        &dir.join("SoundFramework/pack.ini"),
+        b"[fwmod_bell]\nFiles = gone.ogg\nVolume = 9\n",
+    );
+    write(
+        &dir.join("Data/Animations/Mannequin/ADB/clipswaps__fwmod.xml"),
+        b"<ClipSwaps><Swap from=\"a\" to=\"a\"/></ClipSwaps>",
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let sound = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::SoundPackProblem)
+        .count();
+    assert_eq!(sound, 2, "{:?}", report.findings);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AnimationPatchProblem),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn validate_warns_incomplete_pak_split() {
+    let dir = temp("validate-split").join("splitmod");
+    manifest(&dir, "splitmod");
+    // Gap (no part1) + unsplit beside parts.
+    for name in ["splitmod-part0.pak", "splitmod-part2.pak", "splitmod.pak"] {
+        write_pak(
+            &dir.join("Data").join(name),
+            &[("Libs/a.txt".to_owned(), b"x".to_vec())],
+        )
+        .unwrap();
+    }
+    let report = validate_mod_folder(&dir).unwrap();
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::IncompletePakSplit)
+        .expect("split finding");
+    assert!(finding.detail.contains("contiguous"), "{}", finding.detail);
+    assert!(finding.detail.contains("unsplit"), "{}", finding.detail);
+    // Complete set alone: no split finding.
+    std::fs::remove_file(dir.join("Data/splitmod.pak")).unwrap();
+    std::fs::rename(
+        dir.join("Data/splitmod-part2.pak"),
+        dir.join("Data/splitmod-part1.pak"),
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::IncompletePakSplit),
+        "{:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn validate_schema_pass_names_violations() {
+    let dir = temp("validate-xsd").join("mymod");
+    manifest(&dir, "mymod");
+    let tables = dir.join("Data/Libs/Tables/widget");
+    write(
+        &tables.join("widget.xsd"),
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Widget"><xs:complexType>
+            <xs:attribute name="Id" type="xs:NCName" use="required"/>
+            <xs:attribute name="Count" type="xs:int"/>
+          </xs:complexType></xs:element>
+        </xs:schema>"#,
+    );
+    // Stem match (widget.xsd <-> widget__mymod.xml), one
+    // bad value, one missing required, one unknown attr.
+    write(
+        &tables.join("widget__mymod.xml"),
+        br#"<database><Widgets><Widget Count="many" Extra="1"/></Widgets></database>"#,
+    );
+    // A table with no matching schema is untouched.
+    write(
+        &tables.join("other__mymod.xml"),
+        br#"<database><Others><Other Whatever="x"/></Others></database>"#,
+    );
+    let report = validate_mod_folder(&dir).unwrap();
+    let schema_findings: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FindingKind::SchemaViolation | FindingKind::SchemaUnknownAttribute
+            )
+        })
+        .collect();
+    assert_eq!(schema_findings.len(), 3, "{:?}", report.findings);
+    assert!(schema_findings
+        .iter()
+        .all(|f| f.detail.contains("widget.xsd")));
+    assert!(report.has_errors(), "schema violations are errors");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn loose_overrides_pak_warns_with_interactions() {
+    let dir = temp("validate-zzz").join("my_mod");
+    manifest(&dir, "my_mod");
+    write_pak(
+        &dir.join("Data/my_mod.pak"),
+        &[("Scripts/Mods/my_mod.lua".into(), b"-- x".to_vec())],
+    )
+    .unwrap();
+    write_pak(
+        &dir.join("Data/zzz_my_mod_loose.pak"),
+        &[
+            (
+                "Libs/Tables/rpg/perk__my_mod.xml".into(),
+                b"<perks/>".to_vec(),
+            ),
+            ("Scripts/loose.lua".into(), b"-- y".to_vec()),
+        ],
+    )
+    .unwrap();
+    write_pak(
+        &dir.join("Data/zzz_my_mod_loose-part0.pak"),
+        &[("Scripts/part.lua".into(), b"-- z".to_vec())],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let zzz: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::LooseOverridesPak)
+        .collect();
+    assert_eq!(zzz.len(), 2, "{:?}", report.findings);
+    let main = zzz
+        .iter()
+        .find(|f| f.path.ends_with("zzz_my_mod_loose.pak"))
+        .expect("main zzz pak finding");
+    assert!(main.detail.contains("patch table"), "{}", main.detail);
+    assert!(main.detail.contains("Workshop"), "{}", main.detail);
+    assert!(main.message().contains("unproven"), "{}", main.message());
+    let part = zzz
+        .iter()
+        .find(|f| f.path.contains("-part0"))
+        .expect("split part finding");
+    assert!(part.detail.contains("split part"), "{}", part.detail);
+}
+
+#[test]
+fn validate_binary_tbl_structure() {
+    // Sound version-3 table: BinaryTbl warning only.
+    // Broken structure: InvalidBinaryTbl error on top,
+    // loose and in-pak. Unknown version: warning only
+    // (unknown is not proven broken).
+    fn tbl(version: u32, rows: u32, row_bytes: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&version.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&rows.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&vec![0u8; row_bytes]);
+        data
+    }
+    let dir = temp("validate-tbl").join("tblmod");
+    manifest(&dir, "tblmod");
+    let tables = dir.join("Data/Libs/Tables/rpg");
+    write(&tables.join("sound.tbl"), &tbl(3, 2, 16));
+    write(&tables.join("broken.tbl"), &tbl(3, 3, 16)); // 16 % 3 != 0
+    write(&tables.join("future.tbl"), &tbl(9, 2, 16));
+    write_pak(
+        &dir.join("Data/tblmod.pak"),
+        &[("Libs/Tables/rpg/packed_broken.tbl".to_owned(), tbl(3, 0, 8))],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let invalid: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidBinaryTbl)
+        .map(Finding::location)
+        .collect();
+    assert_eq!(invalid.len(), 2, "{invalid:?}");
+    assert!(invalid.iter().any(|l| l.ends_with("broken.tbl")));
+    assert!(invalid.iter().any(|l| l.contains("packed_broken.tbl")));
+    assert!(report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidBinaryTbl)
+        .all(|f| f.severity() == Severity::Error));
 }

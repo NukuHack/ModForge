@@ -51,7 +51,7 @@ pub enum JobMsg {
     /// text): the checker reads pak central directories and
     /// decompresses table XML, which froze the frame when it
     /// ran on the click.
-    ModCheckDone(String, String, Option<(PathBuf, Vec<String>)>),
+    ModCheckDone(String, String, Option<crate::app::ModCheckOffer>),
     /// Converter log either way; Err marks failure for the toast.
     KcdDone(Result<Vec<String>, Vec<String>>),
     /// Items page Load / game-data Load now: base-game data
@@ -157,7 +157,7 @@ pub enum JobMsg {
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
         choices_rev: u64,
-        strategy: modforge_core::mod_merge::LooseStrategy,
+        options: modforge_core::mod_merge::MergeOptions,
         plan: Option<Box<modforge_core::mod_merge::ModMergePlan>>,
     },
     /// Merge page: merged mod built on a worker (nothing
@@ -173,7 +173,7 @@ pub enum JobMsg {
         ids: Vec<String>,
         kind: crate::pages::MergePlanKind,
         choices_rev: u64,
-        strategy: modforge_core::mod_merge::LooseStrategy,
+        options: modforge_core::mod_merge::MergeOptions,
         meta: modforge_core::mod_merge::MergeMeta,
         output_root: String,
         game_dir: String,
@@ -210,6 +210,13 @@ pub enum JobMsg {
     /// plain worker thread, not a busy job: it must not block
     /// loads or show the busy spinner.
     AudioWaveform(String, Vec<f32>, Option<std::time::Duration>),
+    /// Audio page: one batch of probed durations for the
+    /// length filter (probe generation, `(row, duration)`
+    /// pairs; `None` duration = unprobeable). Plain worker
+    /// threads, not a busy job: probing 300k voiceover rows
+    /// must not block loads or show the busy spinner, and
+    /// stale generations are dropped on landing.
+    AudioDurations(u64, Vec<(usize, Option<std::time::Duration>)>),
     /// Files detail preview parsed on a plain worker thread
     /// (location + detail; stale locations dropped). Not a
     /// busy job: clicking through files must not block loads.
@@ -223,11 +230,57 @@ pub enum JobMsg {
         crate::app::RowRawKey,
         modforge_core::row_anchor::ContainingFile,
     ),
+    /// Single-row raw editor: containing file resolved,
+    /// read and scoped-extracted on a plain worker thread
+    /// (generation, ready state or named failure); stale
+    /// generations are dropped.
+    SingleRawLoaded(u64, Result<Box<crate::editors::SingleRawReady>, String>),
     /// DDS preview decoded on a plain worker thread
-    /// (location + image/note or failure note).
+    /// (location + mip images/note or failure note).
     TexturePreviewLoaded(
         String,
-        Result<(modforge_core::tex::codec::Rgba, String), String>,
+        Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
+    ),
+    /// List thumbnail decoded on a worker (location +
+    /// smallest-mip image, `None` = decode failed, cached
+    /// as a placeholder).
+    TextureThumbLoaded(String, Option<modforge_core::tex::codec::Rgba>),
+    /// XSD schema discovered+read on a worker for the
+    /// Files-detail form (location, schema display name +
+    /// schema or named failure).
+    XsdSchemaLoaded(
+        String,
+        Result<(String, modforge_core::xsd::XsdSchema), String>,
+    ),
+    /// Texture replace encoded on a worker, awaiting the
+    /// confirm modal (plan names every write/removal);
+    /// bool = reload the Textures index after applying.
+    TextureReplacePlanned(
+        Result<Box<modforge_core::tex::replace::ReplacePlan>, String>,
+        bool,
+    ),
+    /// Confirmed texture replace applied (Ok = success
+    /// toast); bool = reload the Textures index.
+    TextureReplaced(Result<String, String>, bool),
+    /// Texture worker progress (done, total) for the
+    /// detail pane; cleared on JobDone.
+    TextureJobProgress(usize, usize),
+    /// Compare decode done: (location, other label,
+    /// current set bytes, other set bytes + decode result,
+    /// other source index to cache when it was collected).
+    /// Bulk texture export finished: summary body for the
+    /// report modal (counts + per-file failures/skips).
+    TextureBulkDone(String),
+    TextureCompareLoaded(
+        String,
+        String,
+        u64,
+        u64,
+        Result<(Vec<modforge_core::tex::codec::Rgba>, String), String>,
+        Option<(
+            crate::pages::PageSource,
+            std::sync::Arc<Vec<modforge_core::files::IndexedFile>>,
+        )>,
     ),
     /// Materials page: collect .mtl from a folder/pak/game
     /// Data. Last field: fingerprint of the dirty state the
@@ -257,6 +310,13 @@ pub enum JobMsg {
         Vec<crate::pages::AdbEntryState>,
         usize,
         Option<String>,
+    ),
+    /// Browser Files model export done: report or error,
+    /// plus the Blender executable to launch on success
+    /// (`Some` = Open in Blender, `None` = Export GLB…).
+    ModelExportDone(
+        Result<Box<modforge_core::model_export::ExportReport>, String>,
+        Option<PathBuf>,
     ),
     /// Skin page: batch patch done (Ok = summary, Err = failures).
     SkinPatchDone(Result<String, Error>),

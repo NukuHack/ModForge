@@ -2,10 +2,11 @@
 
 use super::{
     card, cfg_badge, cumulative_offsets, filled_frame, flattened_rows, generate_mod_id,
-    muted_label, muted_small, page_header, pick_folder, primary_button, small_hover_button,
-    special_hover_button, vscroll, App, GameRunningGate, JobMsg, MergeDiffCache, MergeJobKind,
-    MergeJobState, MergePlanCache, MergePlanKind, ModData, Modal, Page, PathBuf,
-    PendingMergeExport, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT, TITLEBAR, WARNING,
+    icon_small_button, muted_label, muted_small, page_header, pick_folder, primary_button,
+    small_hover_button, special_hover_button, vscroll, App, GameRunningGate, JobMsg,
+    MergeDiffCache, MergeJobKind, MergeJobState, MergePlanCache, MergePlanKind, ModData, Modal,
+    Page, PathBuf, PendingMergeExport, ACCENT, CFG_RED, DANGER, MUTED, SUCCESS, TEXT, TITLEBAR,
+    WARNING,
 };
 use modforge_core::mod_merge::{
     self as mm, AdbChange, AdbEntryStatus, Choice, ConflictKind, LooseStrategy, MergeMeta,
@@ -617,9 +618,19 @@ fn merge_selection_positions<'a>(
         .collect()
 }
 
-/// "1 · Pick mods" header row (All / None / A–Z
-/// presets, selected count) plus the merge-order hint.
-fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut Vec<String>) {
+/// "1 · Pick mods" header row (All / None / A–Z /
+/// mod_order.txt presets, selected count) plus the
+/// merge-order hint. Returns true when the mod_order
+/// preset was clicked (installed mode only: folder
+/// sources have no game load order); the caller reads
+/// the file and applies it, rows borrow the pool here.
+fn merge_pick_mods_header(
+    ui: &mut egui::Ui,
+    rows: &[ModRow<'_>],
+    mod_sel: &mut Vec<String>,
+    mod_order_label: Option<(&str, &str)>,
+) -> bool {
+    let mut preset_clicked = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("1 · Pick mods").strong().color(ACCENT));
         if small_hover_button(ui, "All", "Select every loaded mod") {
@@ -635,6 +646,11 @@ fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut 
         ) {
             sort_merge_selection(mod_sel, rows);
         }
+        if let Some((label, hover)) = mod_order_label
+            && small_hover_button(ui, label, hover)
+        {
+            preset_clicked = true;
+        }
         cfg_badge(ui, &format!("{} selected", mod_sel.len()), MUTED);
     });
     muted_small(
@@ -643,6 +659,57 @@ fn merge_pick_mods_header(ui: &mut egui::Ui, rows: &[ModRow<'_>], mod_sel: &mut 
          whatever and in conflict defaults. Use ↑/↓ to reorder; reordering \
          invalidates the analysis.",
     );
+    preset_clicked
+}
+
+/// Read the game's `mod_order.txt` and reorder the ticked
+/// selection to it (see core `mod_order_preset` for the
+/// semantics). Pure given the inputs: messages come back
+/// as (is_warning, text) for the caller to toast once the
+/// pool borrow ends. Errors name the exact path; a
+/// missing file is not an error in the game (alphabetical
+/// order, everything enabled), just nothing to preset.
+fn apply_mod_order_preset(
+    game_dir: &str,
+    rows: &[(String, String)],
+    mod_sel: &mut Vec<String>,
+) -> Vec<(bool, String)> {
+    if game_dir.trim().is_empty() {
+        return vec![(
+            true,
+            "No game directory set — cannot find mod_order.txt.".to_owned(),
+        )];
+    }
+    let path = super::mods_dir(game_dir).join("mod_order.txt");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec![(
+                true,
+                format!(
+                    "No mod_order.txt at {} — the game loads alphabetically, \
+                     nothing to preset.",
+                    path.display()
+                ),
+            )];
+        }
+        Err(e) => {
+            return vec![(true, format!("Cannot read {}: {e}", path.display()))];
+        }
+    };
+    let parsed = modforge_core::mods::parse_mod_order(&text);
+    let preset = modforge_core::mods::mod_order_preset(mod_sel, rows, &parsed);
+    *mod_sel = preset.order;
+    let mut messages = vec![(
+        false,
+        format!(
+            "{} ticked mod(s) ordered by mod_order.txt ({} selected).",
+            preset.listed,
+            mod_sel.len()
+        ),
+    )];
+    messages.extend(preset.warnings.into_iter().map(|w| (true, w)));
+    messages
 }
 
 /// Scrollable tick list of mergeable mods: order badge,
@@ -978,6 +1045,17 @@ impl App {
     /// through. The caller clears `merge.job` when the
     /// spawn is refused, and the landing clears it via
     /// [`Self::finish_merge_job`].
+    pub(crate) fn begin_labelled_job(
+        &mut self,
+        kind: MergeJobKind,
+        total: usize,
+    ) -> std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync> {
+        let job = MergeJobState::new(kind, total);
+        let sink = job.labelled_sink();
+        self.merge.job = Some(job);
+        sink
+    }
+
     fn begin_merge_job(&mut self, kind: MergeJobKind, total: usize) -> mm::MergeProgressSink {
         let job = MergeJobState::new(kind, total);
         let sink = job.sink();
@@ -990,7 +1068,7 @@ impl App {
     /// result that raced past the last checkpoint is
     /// discarded on landing, so Cancel always means
     /// nothing was applied).
-    fn finish_merge_job(&mut self, kind: MergeJobKind) -> bool {
+    pub(crate) fn finish_merge_job(&mut self, kind: MergeJobKind) -> bool {
         match self.merge.job.take() {
             Some(job) if job.kind == kind => job.cancelling,
             other => {
@@ -1034,11 +1112,15 @@ impl App {
                 );
             }
             let can_cancel = cancellable && !cancelling;
+            let cancel_hover = if kind == MergeJobKind::Export {
+                self.t("ui_cancel_export_hover")
+            } else {
+                "Stops at the next checkpoint. Nothing is written and your selection and picks stay as they are."
+                    .to_owned()
+            };
             if ui
                 .add_enabled(can_cancel, egui::Button::new("Cancel"))
-                .on_hover_text(
-                    "Stops at the next checkpoint. Nothing is written and your selection and picks stay as they are.",
-                )
+                .on_hover_text(cancel_hover)
                 .clicked()
                 && let Some(job) = &mut self.merge.job
             {
@@ -1105,8 +1187,9 @@ impl App {
                 out,
             } => {
                 let single_data_pak = kind == MergePlanKind::Pak;
+                let sink = self.begin_labelled_job(MergeJobKind::Export, 9);
                 let spawned = self.spawn_job("ui_loading", move |tx| {
-                    let result = modforge_core::services::export_merged_to_folder(
+                    let result = modforge_core::services::export_merged_to_folder_progress(
                         &out.data,
                         &game_dir,
                         &config_dir,
@@ -1118,7 +1201,10 @@ impl App {
                         modforge_core::services::ExportOptions {
                             allow_incomplete_load: false,
                             single_data_pak,
+                            pak_split_limit: None,
+                            loose_overrides_last: out.loose_overrides_last,
                         },
+                        Some(&sink),
                     )
                     .map(|exported| exported.outcome);
                     let _ = tx.send(JobMsg::MergeFolderExported {
@@ -1131,6 +1217,7 @@ impl App {
                     });
                 });
                 if !spawned {
+                    self.merge.job = None;
                     self.warn(
                         "Merged mod built but its export could not start (another job is running); merge again to export it."
                             .to_owned(),
@@ -1167,11 +1254,16 @@ impl App {
             return;
         };
         for m in &mut sel {
-            if self.large_load_confirmed.get(&m.id) == Some(&m.pak_bytes) {
+            if self.large_load_confirmed.get(&m.id) == Some(&m.load_bytes()) {
                 m.allow_large_load = true;
             }
         }
-        let strategy = self.merge.loose_strategy;
+        if self.loose_overrides_refused(ids.len() == 1) {
+            return;
+        }
+        let Some(options) = self.merge_options() else {
+            return;
+        };
         let choices_rev = self.merge.choices_rev;
         // Merge always loads every icon raw, whatever the
         // preview setting says: fallback-only left the icon
@@ -1221,14 +1313,22 @@ impl App {
             } else {
                 let refs: Vec<&ModData> = sel.iter().collect();
                 let plan = match kind {
-                    MergePlanKind::Pak => {
-                        mm::plan_pak_merge_with_progress(&sel[0], &game_dir, strategy, Some(&sink))
-                    }
+                    MergePlanKind::Pak => mm::plan_pak_merge_with_options_progress(
+                        &sel[0],
+                        &game_dir,
+                        &options,
+                        Some(&sink),
+                    ),
                     MergePlanKind::Mods if folder_mode => {
-                        mm::plan_folder_mods_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                        mm::plan_folder_mods_with_options_progress(
+                            &refs,
+                            &game_dir,
+                            &options,
+                            Some(&sink),
+                        )
                     }
                     MergePlanKind::Mods => {
-                        mm::plan_with_progress(&refs, &game_dir, strategy, Some(&sink))
+                        mm::plan_with_options_progress(&refs, &game_dir, &options, Some(&sink))
                     }
                 };
                 (sel, plan.ok().map(Box::new))
@@ -1239,7 +1339,7 @@ impl App {
                 ids,
                 kind,
                 choices_rev,
-                strategy,
+                options,
                 plan,
             });
         });
@@ -1253,6 +1353,7 @@ impl App {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_mod_merge_plan(
@@ -1262,7 +1363,7 @@ impl App {
         ids: Vec<String>,
         kind: MergePlanKind,
         choices_rev: u64,
-        strategy: LooseStrategy,
+        options: mm::MergeOptions,
         plan: Option<mm::ModMergePlan>,
     ) {
         let cancelling = self.finish_merge_job(MergeJobKind::Analyze);
@@ -1319,10 +1420,10 @@ impl App {
         // just made are newer work, never overwritten.
         if self.selected_mod_ids() != ids
             || self.merge.choices_rev != choices_rev
-            || self.merge.loose_strategy != strategy
+            || self.merge_options_quiet().as_ref() != Some(&options)
         {
             self.warn(
-                "Merge analyze discarded: the selection, picks or strategy changed while it ran. Find conflicts again."
+                "Merge analyze discarded: the selection, picks or merge options changed while it ran. Find conflicts again."
                     .to_owned(),
             );
             return;
@@ -1492,7 +1593,12 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let folder_mode = self.merge.folder_mode;
         let choices_rev = self.merge.choices_rev;
-        let strategy = self.merge.loose_strategy;
+        if self.loose_overrides_refused(kind == MergePlanKind::Pak) {
+            return false;
+        }
+        let Some(options) = self.merge_options() else {
+            return false;
+        };
         let output_root = self.merge.mod_output_root.trim().to_owned();
         let choices = self.merge.mod_choices.clone();
         let Some(sel) = self.merge_pool_clones(&ids) else {
@@ -1507,27 +1613,27 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             let refs: Vec<&ModData> = sel.iter().collect();
             let result = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
                     &sel[0],
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods => mm::build_with_progress(
+                MergePlanKind::Mods => mm::build_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
@@ -1538,7 +1644,7 @@ impl App {
                 ids,
                 kind,
                 choices_rev,
-                strategy,
+                options,
                 meta,
                 output_root,
                 game_dir,
@@ -1559,6 +1665,7 @@ impl App {
     /// [`PendingMergeExport`]).
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_merge_built(
@@ -1567,7 +1674,7 @@ impl App {
         ids: Vec<String>,
         kind: MergePlanKind,
         choices_rev: u64,
-        strategy: LooseStrategy,
+        options: mm::MergeOptions,
         meta: MergeMeta,
         output_root: String,
         game_dir: String,
@@ -1588,7 +1695,7 @@ impl App {
             || self.merge.mod_plan_ids != ids
             || self.selected_mod_ids() != ids
             || self.merge.choices_rev != choices_rev
-            || self.merge.loose_strategy != strategy
+            || self.merge_options_quiet().as_ref() != Some(&options)
             || self.merge.mod_output_root.trim() != output_root
             || !self.merge_meta_matches_form(&meta);
         if stale {
@@ -1657,6 +1764,7 @@ impl App {
             copies: out.copies,
             provenance: out.provenance,
             single_data_pak: kind == MergePlanKind::Pak,
+            loose_overrides_last: out.loose_overrides_last,
         });
         // pending_copies stays: the export needs it.
         self.clear_finished_merge(folder_mode);
@@ -1682,6 +1790,7 @@ impl App {
         choices_rev: u64,
         result: Result<modforge_core::services::FullExportOutcome, modforge_core::error::Error>,
     ) {
+        self.finish_merge_job(MergeJobKind::Export);
         match result {
             Ok(full) => {
                 // Only clear the form the merge ran from:
@@ -1715,6 +1824,9 @@ impl App {
                     self.warn(format!("…and {} more merge warnings", total - 10));
                 }
             }
+            // A user-cancelled export is not a failure:
+            // same text, warning toast instead of error.
+            Err(error) if error.is_cancelled() => self.warn(error.to_string()),
             Err(error) => self.error(error.to_string()),
         }
     }
@@ -1741,7 +1853,12 @@ impl App {
         let kind = self.merge.mod_plan_kind;
         let choices_rev = self.merge.choices_rev;
         let choices = self.merge.mod_choices.clone();
-        let strategy = self.merge.loose_strategy;
+        if self.loose_overrides_refused(kind == MergePlanKind::Pak) {
+            return;
+        }
+        let Some(options) = self.merge_options() else {
+            return;
+        };
         let config_dir = self.forge().config_dir.clone();
         let folder_mode = self.merge.folder_mode;
         let Some(sel) = self.merge_pool_clones(&ids) else {
@@ -1758,27 +1875,27 @@ impl App {
         let spawned = self.spawn_job("ui_loading", move |tx| {
             let refs: Vec<&ModData> = sel.iter().collect();
             let built = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_progress(
+                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
                     &sel[0],
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_progress(
+                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
-                MergePlanKind::Mods => mm::build_with_progress(
+                MergePlanKind::Mods => mm::build_with_options_progress(
                     &refs,
                     &game_dir,
                     &choices,
-                    strategy,
+                    &options,
                     &meta,
                     Some(&sink),
                 ),
@@ -1814,6 +1931,8 @@ impl App {
                         modforge_core::services::ExportOptions {
                             allow_incomplete_load: false,
                             single_data_pak: kind == MergePlanKind::Pak,
+                            pak_split_limit: None,
+                            loose_overrides_last: options.loose_overrides_last,
                         },
                     )
                     .map(Box::new);
@@ -1837,6 +1956,7 @@ impl App {
 
     #[allow(
         clippy::too_many_arguments,
+        clippy::needless_pass_by_value,
         reason = "one landing message, fields named at the send site"
     )]
     pub(crate) fn on_merge_validated(
@@ -2046,10 +2166,38 @@ impl App {
             return;
         }
         prune_merge_selection(&mut mod_sel, &rows);
-        let sel_pos = merge_selection_positions(&rows, &mod_sel);
-
         // ── 1. pick mods ────────────────────────────────────────────
-        merge_pick_mods_header(ui, &rows, &mut mod_sel);
+        let mod_order_label = (!folder_mode).then(|| {
+            (
+                self.t("ui_merge_mod_order"),
+                self.t("ui_merge_mod_order_hover"),
+            )
+        });
+        let preset_clicked = merge_pick_mods_header(
+            ui,
+            &rows,
+            &mut mod_sel,
+            mod_order_label
+                .as_ref()
+                .map(|(label, hover)| (label.as_str(), hover.as_str())),
+        );
+        // Preset messages toast after the pool borrow ends
+        // (rows borrow the mods; toasts mutate self).
+        let preset_messages: Vec<(bool, String)> = if preset_clicked {
+            let pairs: Vec<(String, String)> = rows
+                .iter()
+                .map(|r| (r.id.to_owned(), r.folder.to_owned()))
+                .collect();
+            let game_dir = self
+                .forge
+                .as_ref()
+                .map(|f| f.user_config.game_dir.clone())
+                .unwrap_or_default();
+            apply_mod_order_preset(&game_dir, &pairs, &mut mod_sel)
+        } else {
+            Vec::new()
+        };
+        let sel_pos = merge_selection_positions(&rows, &mod_sel);
         let (open_mod, reorder) =
             merge_mod_row_list(ui, &rows, &sel_pos, &mut mod_sel, !folder_mode);
         if let Some((id, delta)) = reorder {
@@ -2068,6 +2216,13 @@ impl App {
             &mod_sel,
         );
         drop(rows);
+        for (is_warning, message) in preset_messages {
+            if is_warning {
+                self.warn(message);
+            } else {
+                self.info(message);
+            }
+        }
         if folder_mode {
             self.merge.folder_sel = mod_sel;
         } else {
@@ -2084,7 +2239,10 @@ impl App {
 
         // ── 2. analyze ──────────────────────────────────────────────
         ui.add_space(8.0);
+        self.seed_merge_options();
         self.merge_loose_strategy_row(ui);
+        self.merge_loc_fallback_row(ui);
+        self.merge_loose_overrides_row(ui);
         self.merge_bundle_default_row(ui);
         if ids.len() == 1 {
             self.merge_pak_panel(ui, &ids[0]);
@@ -2094,7 +2252,12 @@ impl App {
                 self.merge_overlap_note(ui, &overlap_inputs);
             }
         }
-        self.merge_job_progress_ui(ui);
+        if !matches!(
+            self.merge.job.as_ref().map(|job| job.kind),
+            Some(MergeJobKind::PakAnalyze | MergeJobKind::PakMerge)
+        ) {
+            self.merge_job_progress_ui(ui);
+        }
         self.merge_mods_plan_section(ui);
     }
 
@@ -2113,8 +2276,9 @@ impl App {
         ui.add_space(6.0);
         if !self.merge.folder_mode && !self.forge.as_ref().is_some_and(|f| f.mods_loaded) {
             muted_label(ui, "Mods aren't loaded yet.");
-            if ui.button("Load mods").clicked() && self.game_dir_or_warn().is_some() {
-                self.rescan_mods_announcing(true);
+            let label = self.queued_load_label(&crate::app::QueuedLoad::Mods, "Load mods");
+            if ui.button(label.as_ref()).clicked() && self.game_dir_or_warn().is_some() {
+                self.enqueue_load(crate::app::QueuedLoad::Mods);
             }
             // Folder source needs no installed mods: the
             // toggle stays reachable from here.
@@ -2122,6 +2286,84 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// Merge options from the page state; a bad fallback
+    /// chain warns by name and refuses (never a silently
+    /// shortened chain).
+    fn merge_options(&mut self) -> Option<mm::MergeOptions> {
+        if let Some(options) = self.merge_options_quiet() {
+            Some(options)
+        } else {
+            let chain = self.merge.loc_fallback_chain.clone();
+            let error = mm::parse_fallback_chain(&chain)
+                .err()
+                .unwrap_or_else(|| "invalid fallback chain".into());
+            self.warn(error);
+            None
+        }
+    }
+
+    fn merge_options_quiet(&self) -> Option<mm::MergeOptions> {
+        let loc_fallback = if self.merge.loc_fallback {
+            mm::parse_fallback_chain(&self.merge.loc_fallback_chain).ok()?
+        } else {
+            Vec::new()
+        };
+        Some(mm::MergeOptions {
+            loose: self.merge.loose_strategy,
+            loc_fallback,
+            loose_overrides_last: self.merge.loose_overrides_last,
+        })
+    }
+
+    /// Seed the per-merge option toggles from Settings
+    /// once; afterwards the page owns them.
+    fn seed_merge_options(&mut self) {
+        if self.merge.merge_options_seeded {
+            return;
+        }
+        self.merge.merge_options_seeded = true;
+        if let Some(forge) = &self.forge {
+            self.merge.loc_fallback = forge.user_config.merge_loc_fallback;
+            self.merge.loc_fallback_chain = forge.user_config.merge_loc_fallback_chain.clone();
+            self.merge.loose_overrides_last = forge.user_config.loose_overrides_last;
+        }
+    }
+
+    /// Localization fallback fill toggle + chain. Off by
+    /// default; wording stays honest that the game's own
+    /// fallback is unproven.
+    fn merge_loc_fallback_row(&mut self, ui: &mut egui::Ui) {
+        let (label, note, chain_label) = (
+            self.t("ui_merge_loc_fallback"),
+            self.t("ui_merge_loc_fallback_note"),
+            self.t("ui_merge_loc_fallback_chain"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut self.merge.loc_fallback,
+                    egui::RichText::new(label).color(TEXT),
+                )
+                .on_hover_text(note)
+                .changed()
+            {
+                self.merge_mods_reset_plan();
+            }
+            ui.add_enabled_ui(self.merge.loc_fallback, |ui| {
+                ui.label(chain_label);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.merge.loc_fallback_chain)
+                            .desired_width(160.0),
+                    )
+                    .changed()
+                {
+                    self.merge_mods_reset_plan();
+                }
+            });
+        });
     }
 
     /// Loose-file collision strategy radios; changing the
@@ -2150,6 +2392,44 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Loose-overrides-last toggle: zzz pak naming,
+    /// honest inference wording, refused for pak merge
+    /// (single Data pak) at Analyze/Build.
+    fn merge_loose_overrides_row(&mut self, ui: &mut egui::Ui) {
+        let (label, note) = (
+            self.t("ui_loose_overrides_last"),
+            self.t("ui_loose_overrides_last_note"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut self.merge.loose_overrides_last,
+                    egui::RichText::new(label).color(TEXT),
+                )
+                .on_hover_text(note)
+                .changed()
+            {
+                self.merge_mods_reset_plan();
+            }
+        });
+    }
+
+    /// Pak merge (one mod) exports as a single Data pak,
+    /// which has no load order for loose overrides to
+    /// win: refuse the combination by name instead of
+    /// silently dropping the toggle.
+    fn loose_overrides_refused(&mut self, single: bool) -> bool {
+        if single && self.merge.loose_overrides_last {
+            self.warn(
+                "Loose overrides load last contradicts pak merge's single Data pak (one pak has no load order to win) — turn it off or select at least two mods."
+                    .to_owned(),
+            );
+            true
+        } else {
+            false
+        }
     }
 
     /// Merge-wide bundle default: whole-row picks take
@@ -2416,6 +2696,9 @@ impl App {
             cfg_badge(ui, &format!("{} items", st.items), MUTED);
             cfg_badge(ui, &format!("{} config", st.config), MUTED);
             cfg_badge(ui, &format!("{} text", st.localization), MUTED);
+            if st.loc_filled > 0 {
+                cfg_badge(ui, &format!("{} fallback-filled", st.loc_filled), WARNING);
+            }
             cfg_badge(ui, &format!("{} icons", st.icons), MUTED);
             cfg_badge(ui, &format!("{} loose files", st.files), MUTED);
             for (n, label) in [
@@ -2487,6 +2770,38 @@ impl App {
                 );
             }
         });
+        if !plan.loc_fallback.is_empty() {
+            ui.add_space(4.0);
+            let total: usize = plan.loc_fallback.iter().map(|f| f.filled.len()).sum();
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!(
+                    "Localization fallback fill: {total} key(s) filled (copied text, not translations)"
+                ))
+                .color(WARNING),
+            )
+            .id_salt("merge_loc_fallback_filled")
+            .show(ui, |ui| {
+                for fill in &plan.loc_fallback {
+                    muted_small(
+                        ui,
+                        format!(
+                            "{}: {} filled",
+                            fill.language.name(),
+                            fill.filled.len()
+                        ),
+                    );
+                    for (key, from) in fill.filled.iter().take(50) {
+                        muted_small(ui, format!("• {key} ← {}", from.name()));
+                    }
+                    if fill.filled.len() > 50 {
+                        muted_small(
+                            ui,
+                            format!("…and {} more (all in merge-provenance.txt)", fill.filled.len() - 50),
+                        );
+                    }
+                }
+            });
+        }
         if !plan.warnings.is_empty() {
             ui.add_space(4.0);
             egui::CollapsingHeader::new(
@@ -4158,7 +4473,7 @@ impl App {
         for (i, source) in self.merge.sources.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("{}. {}", i + 1, source.display()));
-                if ui.small_button("✕").clicked() {
+                if icon_small_button(ui, "✕", "Remove source folder") {
                     remove = Some(i);
                 }
             });
@@ -4180,10 +4495,21 @@ impl App {
             // plan_merge reads every entry of every source pak:
             // worker thread, result via JobMsg::MergePlanDone.
             let sources = self.merge.sources.clone();
-            self.spawn_job("ui_loading", move |tx| {
-                let result = modforge_core::pak::plan_merge(&sources).map(Box::new);
+            let sink = self.begin_labelled_job(MergeJobKind::PakAnalyze, sources.len());
+            let spawned = self.spawn_job("ui_loading", move |tx| {
+                let result =
+                    modforge_core::pak::plan_merge_progress(&sources, Some(&sink)).map(Box::new);
                 let _ = tx.send(JobMsg::MergePlanDone(result));
             });
+            if !spawned {
+                self.merge.job = None;
+            }
+        }
+        if matches!(
+            self.merge.job.as_ref().map(|job| job.kind),
+            Some(MergeJobKind::PakAnalyze | MergeJobKind::PakMerge)
+        ) {
+            self.merge_job_progress_ui(ui);
         }
         // Take the plan so rendering needs no clones; restored at
         // the end of the page. Conflict keys borrow from it.
@@ -4332,10 +4658,16 @@ impl App {
             let dest = PathBuf::from(self.merge.output.trim());
             let choices = self.merge.choices.clone();
             let custom = self.merge.pak_custom.clone();
+            let sink = self.begin_labelled_job(MergeJobKind::PakMerge, plan.sources.len());
             // busy was checked above, so spawn cannot refuse.
             self.spawn_job("ui_loading", move |tx| {
-                let result =
-                    modforge_core::pak::execute_merge_custom(&plan, &choices, &custom, &dest);
+                let result = modforge_core::pak::execute_merge_custom_progress(
+                    &plan,
+                    &choices,
+                    &custom,
+                    &dest,
+                    Some(&sink),
+                );
                 let _ = tx.send(JobMsg::MergeDone(dest, result));
             });
             return;

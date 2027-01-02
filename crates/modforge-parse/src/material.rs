@@ -19,19 +19,41 @@
 //! verbatim and in file order (the editor edits them in place),
 //! preserves unknown elements, and round-trips semantically:
 //! `MaterialFile::parse_str(&file.serialize()) == Some(file)`.
+//! Round-trip stage 3: a parsed file also carries its trivia
+//! tree when the typed projection accounts for the document
+//! (see `xml::trivia::TypedTrivia`), so an edited save patches
+//! only the edits into the original bytes — comments, mixed
+//! text, interleaved unknowns, declaration encoding, BOM,
+//! CRLF and UTF-16 survive; unedited serialize is byte-
+//! identical. Shapes only the forgiving loader accepts fall
+//! back to the canonical serializer with stage-1 warnings.
 //! [`MaterialFile::novel_shapes`] reports anything outside the
 //! shapes seen in the vanilla `Materials/` examples this parser
 //! was built from, for the accepted-but-unused audit.
 
-use crate::xml::{attr_in, clean_node, has_declaration, XmlNode};
+use crate::xml::trivia::TypedTrivia;
+use crate::xml::{attr_in, clean_node_owned, has_declaration, XmlNode};
 
 /// One parsed `.mtl` document.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct MaterialFile {
     /// Whether the file carried an `<?xml …?>` declaration
     /// (most vanilla files do, a few do not).
     pub has_declaration: bool,
     pub root: Material,
+    /// Original document as a trivia tree; `None` on
+    /// canonical fallback (forgiving-loader-only shapes,
+    /// or a model built from a root without source text).
+    trivia: Option<TypedTrivia>,
+}
+
+/// Semantic equality: same declaration presence and same
+/// typed model. Original layout/trivia is not identity —
+/// an edited file equals its reparse.
+impl PartialEq for MaterialFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_declaration == other.has_declaration && self.root == other.root
+    }
 }
 
 /// One `<Material>` (root or sub-material).
@@ -134,13 +156,18 @@ impl MaterialFile {
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let text = crate::xml::decode_bytes(bytes)?;
-        Self::parse_str(&text)
+        let mut file =
+            Self::from_root_owned(crate::xml::parse_str(&text)?, has_declaration(&text))?;
+        file.trivia = TypedTrivia::parse_bytes(bytes, file.to_node());
+        Some(file)
     }
 
     /// Parse `.mtl` text; see [`Self::parse`].
     #[must_use]
     pub fn parse_str(text: &str) -> Option<Self> {
-        Self::from_root(&crate::xml::parse_str(text)?, has_declaration(text))
+        let mut file = Self::from_root_owned(crate::xml::parse_str(text)?, has_declaration(text))?;
+        file.trivia = TypedTrivia::parse_str(text, file.to_node());
+        Some(file)
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -148,20 +175,39 @@ impl MaterialFile {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed(text, "Material", |root| {
-            Self::from_root(root, has_declaration(text))
-        })
+        let (mut file, mut warnings) =
+            crate::xml::parse_typed_detailed_owned(text, "Material", |root| {
+                Self::from_root_owned(root, has_declaration(text))
+            })?;
+        file.trivia = TypedTrivia::parse_str(text, file.to_node());
+        if file.preserves_trivia() {
+            // The trivia tree carries comments/mixed text/
+            // layout through an edited save; nothing drops.
+            warnings.clear();
+        }
+        Ok((file, warnings))
     }
 
-    /// Build from an already-parsed XML root.
+    /// Build from an already-parsed XML root (clones it;
+    /// prefer [`Self::from_root_owned`] when the root is
+    /// freshly parsed and disposable).
     #[must_use]
     pub fn from_root(root: &XmlNode, has_declaration: bool) -> Option<Self> {
+        Self::from_root_owned(root.clone(), has_declaration)
+    }
+
+    /// Build consuming an already-parsed XML root:
+    /// attributes and unknown subtrees move into the
+    /// model instead of cloning.
+    #[must_use]
+    pub fn from_root_owned(root: XmlNode, has_declaration: bool) -> Option<Self> {
         if root.tag != "Material" {
             return None;
         }
         Some(MaterialFile {
             has_declaration,
             root: material_from_node(root),
+            trivia: None,
         })
     }
 
@@ -199,6 +245,26 @@ impl MaterialFile {
         None
     }
 
+    /// [`Self::material_count`] from a borrowed root:
+    /// scan counting built the whole typed model just to
+    /// count. `None` for a wrong root, exactly like
+    /// [`Self::from_root`].
+    #[must_use]
+    pub fn material_count_in_root(root: &XmlNode) -> Option<usize> {
+        if root.tag != "Material" {
+            return None;
+        }
+        Some(
+            1 + root
+                .children
+                .iter()
+                .filter(|child| child.tag == "SubMaterials")
+                .flat_map(|child| child.children.iter())
+                .filter(|entry| entry.tag == "Material")
+                .count(),
+        )
+    }
+
     /// Material count including sub-materials.
     #[must_use]
     pub fn material_count(&self) -> usize {
@@ -214,10 +280,64 @@ impl MaterialFile {
             .filter_map(|texture| texture.file().filter(|file| !file.is_empty()))
     }
 
-    /// Serialize in the vanilla layout (tab indentation,
-    /// self-closing leaves, declaration iff the source had one).
+    /// Whether an edited save preserves the original
+    /// document's trivia instead of reserializing canonically.
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+
+    /// The typed projection as an [`XmlNode`] tree, in the
+    /// canonical serializer's order (typed children, then
+    /// extra children). This is the baseline/current pair
+    /// trivia diff sync patches between.
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        material_to_node(&self.root)
+    }
+
+    /// Serialize: through the trivia tree when it carries
+    /// the document (unedited = original bytes, edited =
+    /// edits patched into the original layout/encoding),
+    /// else the vanilla canonical layout (tab indentation,
+    /// self-closing leaves, declaration iff the source
+    /// had one).
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+
+    /// Bytes an edited save/clone writes: the trivia
+    /// render in the original encoding/BOM, or the
+    /// canonical serializer's UTF-8 on fallback.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        let trivia = self.trivia.as_ref()?;
+        if self.has_declaration != trivia.doc().has_declaration() {
+            return None;
+        }
+        trivia.render_lazy(
+            |node| material_eq_node(&self.root, node),
+            || self.to_node(),
+            |text| {
+                crate::xml::parse_str(text)
+                    .and_then(|root| Self::from_root_owned(root, has_declaration(text)))
+                    .is_some_and(|again| again == *self)
+            },
+        )
+    }
+
+    fn serialize_canonical(&self) -> String {
         let mut out = String::with_capacity(material_estimate(&self.root).saturating_add(64));
         if self.has_declaration {
             out.push_str("<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n");
@@ -282,96 +402,256 @@ impl Texture {
     }
 }
 
-fn material_from_node(node: &XmlNode) -> Material {
+fn material_from_node(node: XmlNode) -> Material {
     Material {
-        attrs: node.attrs.clone(),
-        children: node.children.iter().map(child_from_node).collect(),
+        attrs: node.attrs,
+        children: node.children.into_iter().map(child_from_node).collect(),
     }
 }
 
-fn child_from_node(node: &XmlNode) -> MaterialChild {
+fn child_from_node(node: XmlNode) -> MaterialChild {
     match node.tag.as_str() {
         "Textures" => {
             let mut textures = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "Texture" {
                     textures.push(texture_from_node(child));
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             MaterialChild::Textures(Textures {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 textures,
                 extra_children,
             })
         }
         "SubMaterials" => MaterialChild::SubMaterials(SubMaterials {
-            extra_attrs: node.attrs.clone(),
+            extra_attrs: node.attrs,
             entries: node
                 .children
-                .iter()
+                .into_iter()
                 .map(|child| match child.tag.as_str() {
                     "Material" => SubEntry::Material(material_from_node(child)),
-                    "MaterialRef" if child.children.is_empty() => {
-                        SubEntry::Ref(child.attrs.clone())
-                    }
-                    _ => SubEntry::Unknown(clean_node(child)),
+                    "MaterialRef" if child.children.is_empty() => SubEntry::Ref(child.attrs),
+                    _ => SubEntry::Unknown(clean_node_owned(child)),
                 })
                 .collect(),
         }),
-        "FeatureSlots" if node.children.is_empty() => {
-            MaterialChild::FeatureSlots(node.attrs.clone())
-        }
+        "FeatureSlots" if node.children.is_empty() => MaterialChild::FeatureSlots(node.attrs),
         "MaterialPropagationFlags" if node.children.is_empty() => {
-            MaterialChild::MaterialPropagationFlags(node.attrs.clone())
+            MaterialChild::MaterialPropagationFlags(node.attrs)
         }
         "Decals" => {
             let mut decals = Vec::new();
             let mut extra_children = Vec::new();
-            for child in &node.children {
+            for child in node.children {
                 if child.tag == "Decal" && child.children.is_empty() {
-                    decals.push(child.attrs.clone());
+                    decals.push(child.attrs);
                 } else {
-                    extra_children.push(clean_node(child));
+                    extra_children.push(clean_node_owned(child));
                 }
             }
             MaterialChild::Decals(Decals {
-                extra_attrs: node.attrs.clone(),
+                extra_attrs: node.attrs,
                 decals,
                 extra_children,
             })
         }
-        "PublicParams" if node.children.is_empty() => {
-            MaterialChild::PublicParams(node.attrs.clone())
-        }
+        "PublicParams" if node.children.is_empty() => MaterialChild::PublicParams(node.attrs),
         "VertexDeform" => MaterialChild::VertexDeform {
-            attrs: node.attrs.clone(),
-            children: node.children.iter().map(clean_node).collect(),
+            attrs: node.attrs,
+            children: node.children.into_iter().map(clean_node_owned).collect(),
         },
-        _ => MaterialChild::Unknown(clean_node(node)),
+        _ => MaterialChild::Unknown(clean_node_owned(node)),
     }
 }
 
-fn texture_from_node(node: &XmlNode) -> Texture {
+fn texture_from_node(node: XmlNode) -> Texture {
     let mut tex_mod = None;
     let mut extra_children = Vec::new();
-    for child in &node.children {
+    for child in node.children {
         if child.tag == "TexMod" && tex_mod.is_none() {
             tex_mod = Some(TexMod {
-                attrs: child.attrs.clone(),
-                children: child.children.iter().map(clean_node).collect(),
+                attrs: child.attrs,
+                children: child.children.into_iter().map(clean_node_owned).collect(),
             });
         } else {
-            extra_children.push(clean_node(child));
+            extra_children.push(clean_node_owned(child));
         }
     }
     Texture {
-        attrs: node.attrs.clone(),
+        attrs: node.attrs,
         tex_mod,
         extra_children,
     }
+}
+
+fn node(tag: &str, attrs: &[(String, String)], children: Vec<XmlNode>) -> XmlNode {
+    XmlNode {
+        tag: tag.to_owned(),
+        attrs: attrs.to_vec(),
+        children,
+        text: String::new(),
+    }
+}
+
+/// Typed projection of a material, in canonical render
+/// order (see [`MaterialFile::to_node`]).
+fn material_to_node(material: &Material) -> XmlNode {
+    node(
+        "Material",
+        &material.attrs,
+        material.children.iter().map(child_to_node).collect(),
+    )
+}
+
+fn child_to_node(child: &MaterialChild) -> XmlNode {
+    match child {
+        MaterialChild::Textures(textures) => {
+            let mut children: Vec<XmlNode> =
+                textures.textures.iter().map(texture_to_node).collect();
+            children.extend(textures.extra_children.iter().cloned());
+            node("Textures", &textures.extra_attrs, children)
+        }
+        MaterialChild::SubMaterials(sub) => node(
+            "SubMaterials",
+            &sub.extra_attrs,
+            sub.entries
+                .iter()
+                .map(|entry| match entry {
+                    SubEntry::Material(material) => material_to_node(material),
+                    SubEntry::Ref(attrs) => node("MaterialRef", attrs, Vec::new()),
+                    SubEntry::Unknown(node) => node.clone(),
+                })
+                .collect(),
+        ),
+        MaterialChild::PublicParams(attrs) => node("PublicParams", attrs, Vec::new()),
+        MaterialChild::VertexDeform { attrs, children } => {
+            node("VertexDeform", attrs, children.clone())
+        }
+        MaterialChild::FeatureSlots(attrs) => node("FeatureSlots", attrs, Vec::new()),
+        MaterialChild::Decals(decals) => {
+            let mut children: Vec<XmlNode> = decals
+                .decals
+                .iter()
+                .map(|attrs| node("Decal", attrs, Vec::new()))
+                .collect();
+            children.extend(decals.extra_children.iter().cloned());
+            node("Decals", &decals.extra_attrs, children)
+        }
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            node("MaterialPropagationFlags", attrs, Vec::new())
+        }
+        MaterialChild::Unknown(node) => node.clone(),
+    }
+}
+
+fn texture_to_node(texture: &Texture) -> XmlNode {
+    let mut children = Vec::new();
+    if let Some(tex_mod) = &texture.tex_mod {
+        children.push(node("TexMod", &tex_mod.attrs, tex_mod.children.clone()));
+    }
+    children.extend(texture.extra_children.iter().cloned());
+    node("Texture", &texture.attrs, children)
+}
+
+/// Allocation-free typed-model vs projection equality
+/// (the unedited/cache-hit serialize check; building the
+/// projection tree per dirty check measured ~12x the
+/// canonical serialize on a large `.adb`).
+fn material_eq_node(material: &Material, node: &XmlNode) -> bool {
+    node.tag == "Material"
+        && node.text.is_empty()
+        && node.attrs == material.attrs
+        && node.children.len() == material.children.len()
+        && material
+            .children
+            .iter()
+            .zip(&node.children)
+            .all(|(child, node)| child_eq_node(child, node))
+}
+
+fn leaf_eq_node(tag: &str, attrs: &[(String, String)], node: &XmlNode) -> bool {
+    node.tag == tag && node.text.is_empty() && node.attrs == attrs && node.children.is_empty()
+}
+
+fn child_eq_node(child: &MaterialChild, node: &XmlNode) -> bool {
+    match child {
+        MaterialChild::Textures(textures) => {
+            node.tag == "Textures"
+                && node.text.is_empty()
+                && node.attrs == textures.extra_attrs
+                && node.children.len() == textures.textures.len() + textures.extra_children.len()
+                && textures
+                    .textures
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(texture, node)| texture_eq_node(texture, node))
+                && node.children[textures.textures.len()..] == textures.extra_children[..]
+        }
+        MaterialChild::SubMaterials(sub) => {
+            node.tag == "SubMaterials"
+                && node.text.is_empty()
+                && node.attrs == sub.extra_attrs
+                && node.children.len() == sub.entries.len()
+                && sub
+                    .entries
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(entry, node)| match entry {
+                        SubEntry::Material(material) => material_eq_node(material, node),
+                        SubEntry::Ref(attrs) => leaf_eq_node("MaterialRef", attrs, node),
+                        SubEntry::Unknown(unknown) => unknown == node,
+                    })
+        }
+        MaterialChild::PublicParams(attrs) => leaf_eq_node("PublicParams", attrs, node),
+        MaterialChild::VertexDeform { attrs, children } => {
+            node.tag == "VertexDeform"
+                && node.text.is_empty()
+                && node.attrs == *attrs
+                && node.children == *children
+        }
+        MaterialChild::FeatureSlots(attrs) => leaf_eq_node("FeatureSlots", attrs, node),
+        MaterialChild::Decals(decals) => {
+            node.tag == "Decals"
+                && node.text.is_empty()
+                && node.attrs == decals.extra_attrs
+                && node.children.len() == decals.decals.len() + decals.extra_children.len()
+                && decals
+                    .decals
+                    .iter()
+                    .zip(&node.children)
+                    .all(|(attrs, node)| leaf_eq_node("Decal", attrs, node))
+                && node.children[decals.decals.len()..] == decals.extra_children[..]
+        }
+        MaterialChild::MaterialPropagationFlags(attrs) => {
+            leaf_eq_node("MaterialPropagationFlags", attrs, node)
+        }
+        MaterialChild::Unknown(unknown) => unknown == node,
+    }
+}
+
+fn texture_eq_node(texture: &Texture, node: &XmlNode) -> bool {
+    if node.tag != "Texture" || !node.text.is_empty() || node.attrs != texture.attrs {
+        return false;
+    }
+    let typed = usize::from(texture.tex_mod.is_some());
+    if node.children.len() != typed + texture.extra_children.len() {
+        return false;
+    }
+    if let Some(tex_mod) = &texture.tex_mod {
+        let node = &node.children[0];
+        if node.tag != "TexMod"
+            || !node.text.is_empty()
+            || node.attrs != tex_mod.attrs
+            || node.children != tex_mod.children
+        {
+            return false;
+        }
+    }
+    node.children[typed..] == texture.extra_children[..]
 }
 
 /// Direct typed rendering for `serialize` (no deep-cloned
@@ -1103,6 +1383,9 @@ pub struct CollectedMaterial {
     pub pak: Option<std::path::PathBuf>,
     /// File size in bytes (entry size in a pak, file size loose).
     pub size: u64,
+    /// Held bytes when the mod folder is gone after a
+    /// full load: raw-read fallback, disk wins.
+    pub held: Option<std::sync::Arc<[u8]>>,
     pub file: MaterialFile,
     /// What an edited save drops/moves vs the original bytes
     /// (comments, CRLF, …); empty when semantically exact.
@@ -1126,6 +1409,9 @@ impl crate::pak::Collected for CollectedMaterial {
     }
     fn size(&self) -> u64 {
         self.size
+    }
+    fn held(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.held.clone()
     }
 }
 
@@ -1153,8 +1439,13 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
                 loose: Some(path.to_path_buf()),
                 pak: None,
                 size: bytes.len() as u64,
+                held: None,
+                lossy: if file.preserves_trivia() {
+                    Vec::new()
+                } else {
+                    crate::xml::lossy_warnings(&bytes)
+                },
                 file,
-                lossy: crate::xml::lossy_warnings(&bytes),
             })
         },
         &collect_from_pak,
@@ -1167,14 +1458,20 @@ pub fn collect_materials(root: &std::path::Path) -> (Vec<CollectedMaterial>, usi
 /// decompress+parse it parallelized.
 fn collect_from_pak(pak: &std::path::Path, out: &mut Vec<CollectedMaterial>) -> usize {
     crate::pak::collect_parsed_from_pak(pak, is_mtl, out, |pak, source, inner, bytes| {
+        let file = MaterialFile::parse(bytes)?;
         Some(CollectedMaterial {
             inner,
             source: source.to_owned(),
             loose: None,
             pak: Some(pak.to_path_buf()),
             size: bytes.len() as u64,
-            file: MaterialFile::parse(bytes)?,
-            lossy: crate::xml::lossy_warnings(bytes),
+            held: None,
+            lossy: if file.preserves_trivia() {
+                Vec::new()
+            } else {
+                crate::xml::lossy_warnings(bytes)
+            },
+            file,
         })
     })
 }

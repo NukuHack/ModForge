@@ -24,14 +24,17 @@ second argument: entity class names from it are excluded as receivers,
 since calls on them are Lua-side, not engine binds.
 
 This only finds functions vanilla actually uses (~440), not the full
-documented API (~2,800). When the official script_bind docs are
-available, derive a TSV from them instead and feed the same generator;
-the two can be merged by concatenating TSVs (duplicates keep the
-confirmed / most-used / longest-signature row).
+documented API. The generator merges this TSV (committed snapshot:
+`scripts/lua-api-vanilla.tsv`) with the official script_bind docs and
+a lua_dump_state dump; documented signatures win, vanilla call sites
+confirm existence and rank completions.
 
 Usage:
-    python3 scripts/extract-lua-api.py Scripts.pak [Entities.zip] > api.tsv
-    python3 scripts/gen-lua-api.py api.tsv
+    python3 scripts/extract-lua-api.py Scripts.pak [Entities.zip] \
+        > scripts/lua-api-vanilla.tsv
+    python3 scripts/gen-lua-api.py scripts/lua-api-vanilla.tsv \
+        --script-bind ../kcd2-mod-docs/script_bind_2025_01_14 \
+        --lua-state ../kcd2-mod-docs/lua_dump_state/LuaState_Sorted.txt
 """
 
 import collections

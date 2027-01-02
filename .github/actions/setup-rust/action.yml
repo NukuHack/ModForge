@@ -1,0 +1,63 @@
+name: setup-rust
+description: >-
+  Rust toolchain + optional cargo cache + optional Linux GUI
+  build dependencies. One home for the setup every workflow
+  repeated (toolchain pin, cache paths, apt package list);
+  callers keep their own cache keys so caches never merge
+  across jobs that were separate before.
+
+inputs:
+  toolchain:
+    description: Rust toolchain (stable, nightly, or a version)
+    required: false
+    default: stable
+  components:
+    description: Extra rustup components (comma-separated)
+    required: false
+    default: ""
+  cache-key:
+    description: actions/cache key; empty disables the cache step
+    required: false
+    default: ""
+  cache-restore-keys:
+    description: actions/cache restore-keys prefix
+    required: false
+    default: ""
+  cache-paths:
+    description: actions/cache paths (one per line)
+    required: false
+    default: |
+      ~/.cargo/registry
+      ~/.cargo/git
+      target
+  apt-deps:
+    description: Install the Linux GUI build dependencies (Linux runners only)
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # Two spellings: the toolchain action does not accept an
+    # empty components list.
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      if: inputs.components == ''
+      with:
+        toolchain: ${{ inputs.toolchain }}
+    - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      if: inputs.components != ''
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      if: inputs.cache-key != ''
+      with:
+        path: ${{ inputs.cache-paths }}
+        key: ${{ inputs.cache-key }}
+        restore-keys: ${{ inputs.cache-restore-keys }}
+    - name: linux gui build dependencies
+      if: inputs.apt-deps == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev

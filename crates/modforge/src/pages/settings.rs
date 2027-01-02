@@ -3,7 +3,8 @@
 use super::{
     author_name_problem, card, game_dir_problems, grid_row, language_selector, muted_label,
     page_header, path_pick_button, pick_folder, primary_button, wide_text, App, BrowserKind,
-    ConfirmAction, FilesTarget, JobMsg, PageSource, PathPick, UnloadTarget, MUTED,
+    ConfirmAction, FilesTarget, JobMsg, LoadQueueState, PageSource, PathPick, QueuedLoad,
+    UnloadTarget, MUTED,
 };
 
 /// Browser-kind autoload toggles (JSON keys): settings save
@@ -84,18 +85,81 @@ impl App {
             self.t("ui_unload"),
             self.t("ui_load_textures_startup"),
         );
+        let (load_now_label, queued_label, loading_label, queued_hint) = (
+            self.t("ui_load_now"),
+            self.t("ui_load_queued"),
+            self.t("ui_load_loading"),
+            self.t("ui_load_queued_hint"),
+        );
+        let browser_kind = |kind: LoadNow| match kind {
+            LoadNow::Materials => Some(BrowserKind::Materials),
+            LoadNow::Lua => Some(BrowserKind::Scripts),
+            LoadNow::Audio => Some(BrowserKind::Audio),
+            LoadNow::Files => Some(BrowserKind::Files),
+            LoadNow::Adb => Some(BrowserKind::Adb),
+            LoadNow::Textures => Some(BrowserKind::Textures),
+            LoadNow::GameData | LoadNow::Mods => None,
+        };
+        let queued_loads: Vec<(LoadNow, QueuedLoad)> = loaded_flags
+            .iter()
+            .map(|(k, _)| {
+                let load = match browser_kind(*k) {
+                    Some(kind) => QueuedLoad::kind(kind, self.pointed_source(kind)),
+                    None if *k == LoadNow::GameData => QueuedLoad::GameData,
+                    None => QueuedLoad::Mods,
+                };
+                (*k, load)
+            })
+            .collect();
+        let queued_load = |kind: LoadNow| {
+            queued_loads
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map(|(_, load)| load.clone())
+                .expect("every Settings row has a queued load")
+        };
+        // Kind rows show queued/running from any source.
+        let queue_states: Vec<(LoadNow, LoadQueueState)> = loaded_flags
+            .iter()
+            .map(|(k, _)| {
+                let state = match browser_kind(*k) {
+                    Some(kind) => self.kind_queue_state(kind),
+                    None => self.load_queue.state(&queued_load(*k)),
+                };
+                (*k, state)
+            })
+            .collect();
         let load_buttons =
             |ui: &mut egui::Ui, is_loaded: bool, kind: LoadNow, action: &mut Option<LoadAction>| {
+                // Fixed size: Load now / Queued… / Loading…
+                // (and Reload) never resize the row. Queued
+                // is clickable = cancel; Loading dedupes.
+                let state = queue_states
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map_or(LoadQueueState::Idle, |(_, v)| *v);
+                let label = match state {
+                    LoadQueueState::Running => &loading_label,
+                    LoadQueueState::Queued(_) => &queued_label,
+                    LoadQueueState::Idle if is_loaded => &reload_label,
+                    LoadQueueState::Idle => &load_now_label,
+                };
                 ui.horizontal(|ui| {
-                    if is_loaded {
-                        if ui.button(&reload_label).clicked() {
-                            *action = Some(LoadAction::Load(kind));
-                        }
-                        if ui.button(&unload_label).clicked() {
-                            *action = Some(LoadAction::Unload(kind));
-                        }
-                    } else if ui.button("Load now").clicked() {
+                    let button = ui.add_sized([92.0, 24.0], egui::Button::new(label.as_str()));
+                    let button = if matches!(state, LoadQueueState::Queued(_)) {
+                        button.on_hover_text(queued_hint.as_str())
+                    } else {
+                        button
+                    };
+                    if button.clicked() {
                         *action = Some(LoadAction::Load(kind));
+                    }
+                    if is_loaded
+                        && ui
+                            .add_sized([92.0, 24.0], egui::Button::new(unload_label.as_str()))
+                            .clicked()
+                    {
+                        *action = Some(LoadAction::Unload(kind));
                     }
                 });
             };
@@ -223,58 +287,122 @@ impl App {
                         PathPick::Folder,
                     );
                     ui.end_row();
+                    // Model export tools: external programs,
+                    // never bundled. Empty = auto-discover
+                    // (tools folder, then PATH); a folder
+                    // containing the tool also works (KCD2
+                    // Blender Toolkit detect-only).
+                    let tool_hint = self.t("ui_tool_path_placeholder");
+                    let converter_label = self.t("ui_converter_path");
+                    let blender_label = self.t("ui_blender_path");
+                    let rc_label = self.t("ui_rc_path");
+                    for (label, field) in [
+                        (converter_label, &mut self.settings.converter_path),
+                        (blender_label, &mut self.settings.blender_path),
+                        (rc_label, &mut self.settings.rc_path),
+                    ] {
+                        ui.label(label);
+                        wide_text(ui, field, &tool_hint);
+                        if ui.button(&browse_label).clicked()
+                            && let Some(picked) = rfd::FileDialog::new().pick_file()
+                        {
+                            *field = picked.display().to_string();
+                        }
+                        ui.end_row();
+                    }
+                    // Stage 3: explicit add-on install +
+                    // rc.exe compile. Neither runs silently;
+                    // both are deliberate clicks with pickers.
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let install_label = self.t("ui_install_blender_addon");
+                        let install_hover = self.t("ui_install_blender_addon_hover");
+                        if ui.button(install_label).on_hover_text(install_hover).clicked() {
+                            self.install_blender_addon_clicked();
+                        }
+                        let compile_label = self.t("ui_compile_model");
+                        let compile_hover = self.t("ui_compile_model_hover");
+                        if ui.button(compile_label).on_hover_text(compile_hover).clicked() {
+                            self.compile_model_clicked();
+                        }
+                    });
+                    ui.label("");
+                    ui.end_row();
+                    ui.label(self.t("ui_pak_split_limit"));
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.pak_split_limit_mib)
+                            .range(0..=4096)
+                            .suffix(" MiB"),
+                    )
+                    .on_hover_text(self.t("ui_pak_split_limit_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
+                    let eula_label = self.t("ui_copy_modding_eula");
+                    ui.checkbox(&mut self.settings.copy_modding_eula, eula_label)
+                        .on_hover_text(self.t("ui_copy_modding_eula_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
+                    let preview_icons_label = self.t("ui_preview_icons");
+                    ui.checkbox(&mut self.settings.preview_icons, preview_icons_label)
+                        .on_hover_text(self.t("ui_preview_icons_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
+                    let hotpak_label = self.t("ui_hotpak_feeding");
+                    ui.checkbox(&mut self.settings.hotpak_feeding, hotpak_label)
+                        .on_hover_text(self.t("ui_hotpak_feeding_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
+                    let loc_fallback_label = self.t("ui_merge_loc_fallback");
+                    ui.checkbox(&mut self.settings.merge_loc_fallback, loc_fallback_label)
+                        .on_hover_text(self.t("ui_merge_loc_fallback_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
+                    let loose_label = self.t("ui_loose_overrides_last");
+                    ui.checkbox(&mut self.settings.loose_overrides_last, loose_label)
+                        .on_hover_text(self.t("ui_loose_overrides_last_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label(self.t("ui_merge_loc_fallback_chain"));
+                    wide_text(
+                        ui,
+                        &mut self.settings.merge_loc_fallback_chain,
+                        "es, fr, de, en",
+                    );
+                    ui.label("");
+                    ui.end_row();
                 });
         });
+        // Clicks enqueue FIFO: while one load runs the
+        // next clicks queue (Queued… on the button, click
+        // again to cancel) instead of being busy-refused.
         match load_action {
-            Some(LoadAction::Load(LoadNow::GameData)) => {
-                self.load_game_data_async();
-            }
-            Some(LoadAction::Load(LoadNow::Mods)) => {
-                self.rescan_mods_announcing(true);
-            }
-            Some(LoadAction::Load(LoadNow::Materials)) => {
-                let source = self.pointed_source(BrowserKind::Materials);
-                self.load_kind(BrowserKind::Materials, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Files)) => {
-                let source = self.pointed_source(BrowserKind::Files);
-                self.load_kind(BrowserKind::Files, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Adb)) => {
-                let source = self.pointed_source(BrowserKind::Adb);
-                self.load_kind(BrowserKind::Adb, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Lua)) => {
-                if self.scripts.dirty {
-                    self.confirm_discard(crate::app::PendingDiscard::ReloadScripts);
+            Some(LoadAction::Load(kind)) => self.enqueue_load(queued_load(kind)),
+            Some(LoadAction::Unload(kind)) => {
+                if let Some(bk) = browser_kind(kind) {
+                    self.load_queue.cancel_queued_matching(
+                        |load| matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == bk),
+                    );
                 } else {
-                    if !self.scripts_source_chosen() {
-                        self.set_scripts_pointed(PageSource::BaseGame);
-                    }
-                    self.scripts_reload();
+                    let load = queued_load(kind);
+                    self.load_queue
+                        .cancel_queued_matching(|queued| queued == &load);
                 }
+                self.unload_kind(match kind {
+                    LoadNow::GameData => UnloadTarget::Game,
+                    LoadNow::Mods => UnloadTarget::Mods,
+                    LoadNow::Materials => UnloadTarget::Kind(BrowserKind::Materials),
+                    LoadNow::Lua => UnloadTarget::Kind(BrowserKind::Scripts),
+                    LoadNow::Audio => UnloadTarget::Kind(BrowserKind::Audio),
+                    LoadNow::Files => UnloadTarget::Kind(BrowserKind::Files),
+                    LoadNow::Adb => UnloadTarget::Kind(BrowserKind::Adb),
+                    LoadNow::Textures => UnloadTarget::Kind(BrowserKind::Textures),
+                });
             }
-            Some(LoadAction::Load(LoadNow::Audio)) => {
-                let source = self.pointed_source(BrowserKind::Audio);
-                self.load_kind(BrowserKind::Audio, &source);
-            }
-            Some(LoadAction::Load(LoadNow::Textures)) => {
-                // Textures' own index/state, independent of
-                // Files; its type filter is its saved state,
-                // not something Settings rewrites.
-                let source = self.pointed_source(BrowserKind::Textures);
-                self.load_kind(BrowserKind::Textures, &source);
-            }
-            Some(LoadAction::Unload(kind)) => self.unload_kind(match kind {
-                LoadNow::GameData => UnloadTarget::Game,
-                LoadNow::Mods => UnloadTarget::Mods,
-                LoadNow::Materials => UnloadTarget::Kind(BrowserKind::Materials),
-                LoadNow::Lua => UnloadTarget::Kind(BrowserKind::Scripts),
-                LoadNow::Audio => UnloadTarget::Kind(BrowserKind::Audio),
-                LoadNow::Files => UnloadTarget::Kind(BrowserKind::Files),
-                LoadNow::Adb => UnloadTarget::Kind(BrowserKind::Adb),
-                LoadNow::Textures => UnloadTarget::Kind(BrowserKind::Textures),
-            }),
             None => {}
         }
         // Loads run on workers and swap into the live forge:
@@ -284,8 +412,16 @@ impl App {
             if primary_button(ui, &self.t("ui_settings_save")).clicked() {
                 self.save_settings();
             }
-            if ui.button(self.t("ui_refresh_all")).clicked() {
-                self.reload_all();
+            let refresh_label = match self.load_queue.state(&QueuedLoad::ReloadAll) {
+                LoadQueueState::Running => self.t("ui_load_loading"),
+                LoadQueueState::Queued(_) => self.t("ui_load_queued"),
+                LoadQueueState::Idle => self.t("ui_refresh_all"),
+            };
+            if ui
+                .add_sized([120.0, 24.0], egui::Button::new(refresh_label.as_str()))
+                .clicked()
+            {
+                self.enqueue_load(QueuedLoad::ReloadAll);
             }
         });
         ui.add_space(12.0);
@@ -303,8 +439,110 @@ impl App {
                 self.success("Log path copied".to_owned());
             }
         });
+        if self.settings.hotpak_feeding {
+            ui.add_space(12.0);
+            self.hotpak_section(ui);
+        }
         ui.add_space(12.0);
         self.settings_update_and_usage(ui);
+    }
+
+    /// HotPak feeding (dev only, opt-in): detect the
+    /// upstream tool on an explicit click, show its
+    /// `Paks=` value and log tail, and point `Paks=` at an
+    /// exported pak after a confirm naming the old value.
+    /// Runtime mounting stays HotPak's.
+    pub(super) fn hotpak_section(&mut self, ui: &mut egui::Ui) {
+        let title = self.t("ui_hotpak_title");
+        card(ui, &title, |ui| {
+            ui.label(self.t("ui_hotpak_note"));
+            ui.horizontal(|ui| {
+                if ui.button(self.t("ui_hotpak_detect")).clicked() {
+                    let game_dir = self.settings.game_dir.clone();
+                    self.hotpak_found = Some(modforge_core::hotpak::detect_hotpak(
+                        std::path::Path::new(&game_dir),
+                    ));
+                }
+                if ui.button(self.t("ui_hotpak_open")).clicked() {
+                    crate::app::open_in_browser(modforge_core::hotpak::HOTPAK_URL);
+                }
+            });
+            match &self.hotpak_found {
+                None => {
+                    muted_label(ui, self.t("ui_hotpak_unchecked"));
+                }
+                Some(found) if found.is_empty() => {
+                    ui.label(self.t("ui_hotpak_none"));
+                }
+                Some(found) => {
+                    for install in found {
+                        ui.label(format!(
+                            "{}{}",
+                            install.asi.display(),
+                            if install.disabled {
+                                " (.asi.disabled)"
+                            } else {
+                                ""
+                            }
+                        ));
+                        muted_label(
+                            ui,
+                            format!(
+                                "Paks={}",
+                                install.paks_value.as_deref().unwrap_or("(unset)")
+                            ),
+                        );
+                        if let Some(log) = &install.log
+                            && let Some(tail) = modforge_core::hotpak::log_tail(log, 5)
+                        {
+                            for line in tail {
+                                ui.label(egui::RichText::new(line).monospace().color(MUTED));
+                            }
+                        }
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label(self.t("ui_hotpak_pak"));
+                wide_text(ui, &mut self.hotpak_pak, "…/Mods/<modid>/Data/<modid>.pak");
+                if ui.button(self.t("ui_copy_path")).clicked() {
+                    ui.ctx().copy_text(self.hotpak_pak.clone());
+                    self.success_key("ui_hotpak_copied", &[]);
+                }
+            });
+            let install = self.hotpak_found.as_ref().and_then(|found| {
+                found
+                    .iter()
+                    .find(|f| !f.disabled)
+                    .or_else(|| found.first())
+                    .cloned()
+            });
+            let can_point = install.is_some() && !self.hotpak_pak.trim().is_empty();
+            if ui
+                .add_enabled(can_point, egui::Button::new(self.t("ui_hotpak_point")))
+                .clicked()
+                && let Some(install) = install
+            {
+                let pak = std::path::PathBuf::from(self.hotpak_pak.trim());
+                let body = self.tf(
+                    "ui_hotpak_point_confirm",
+                    &[
+                        &install.ini_path().display().to_string(),
+                        install.paks_value.as_deref().unwrap_or("(unset)"),
+                        &pak.display().to_string(),
+                    ],
+                );
+                let title = self.t("ui_hotpak_point");
+                self.confirm(
+                    title,
+                    body,
+                    ConfirmAction::HotPakPoint {
+                        ini: install.ini_path(),
+                        pak,
+                    },
+                );
+            }
+        });
     }
 
     /// Update-check opt-out + Trash/Backups disk usage. Both read
@@ -503,7 +741,9 @@ impl App {
                 self.audio.languages.clear();
                 self.audio.language = None;
                 self.audio.source_filter = modforge_core::audio::AudioSourceFilter::All;
+                self.audio.length_ui = super::AudioLengthUi::default();
                 self.audio.filter_cache = None;
+                self.audio.reset_probe();
                 self.audio.source_label.clear();
                 self.audio.waveform = None;
             }
@@ -526,6 +766,8 @@ impl App {
                 state.loaded_source = None;
                 state.filter_cache = None;
                 state.type_cache = None;
+                state.texture_rows_cache = None;
+                state.texture_total_cache = None;
                 state.source_label.clear();
                 self.clear_kind_selection(kind);
                 if kind == BrowserKind::Textures {
@@ -611,16 +853,16 @@ impl App {
             Err(e) => self.error_core(&e),
         }
         if mods_newly_enabled && !game_dir_changed {
-            self.rescan_mods();
+            self.enqueue_load(QueuedLoad::Mods);
         }
         if autoload_newly_enabled && !game_dir_changed {
             // Just switched on: load now instead of next restart.
-            self.autoload_startup_pages();
+            self.enqueue_load(QueuedLoad::StartupKinds);
         }
         if game_dir_changed || icons_changed {
             // loaded mods belong to the old install / icon set is
             // stale; reload everything (also clears the icon cache)
-            self.reload_all();
+            self.enqueue_load(QueuedLoad::ReloadAll);
         }
     }
 
@@ -685,6 +927,7 @@ impl App {
             adb: adb_token,
             audio: audio_token,
             audio_game_dir: Some(std::path::PathBuf::from(&game_dir)),
+            held: None,
             scripts: scripts_token.map(|token| {
                 (
                     token,
@@ -784,5 +1027,100 @@ impl App {
             "Imported {count} changed row(s) from {} modified",
             modified.len()
         ));
+    }
+
+    /// Explicit Blender add-on install (stage 3): folder
+    /// picker seeded at the detected addons dir; a
+    /// differing existing add-on errors by name instead
+    /// of being silently replaced (CLI --overwrite is
+    /// the deliberate replace path).
+    fn install_blender_addon_clicked(&mut self) {
+        let detected = modforge_core::model_compile::blender_addons_dirs()
+            .into_iter()
+            .next();
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &detected {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(dir) = dialog.pick_folder() else {
+            return;
+        };
+        match modforge_core::model_compile::install_blender_addon(&dir, false) {
+            Ok(install) if install.already_current => {
+                self.success(format!(
+                    "Blender add-on already current: {}",
+                    install.path.display()
+                ));
+            }
+            Ok(install) => {
+                self.success(format!(
+                    "Installed {} — enable it in Blender Preferences > Add-ons",
+                    install.path.display()
+                ));
+            }
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Stage 3 compile: pick FBX/DAE, then the mod
+    /// folder; rc runs bounded on a worker, loose files
+    /// land under `<mod>/Data/Objects/…` for the normal
+    /// export path. Existing loose outputs are refused
+    /// (named) rather than overwritten from here.
+    fn compile_model_clicked(&mut self) {
+        let Some(source) = rfd::FileDialog::new()
+            .add_filter("Blender model export", &["fbx", "dae"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(mod_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let rc_setting = self.settings.rc_path.clone();
+        let game_dir = (!self.settings.game_dir.trim().is_empty())
+            .then(|| std::path::PathBuf::from(self.settings.game_dir.trim()));
+        self.spawn_job("ui_model_compiling", move |tx| {
+            use modforge_core::model_compile::{
+                compile_model, discover_rc, CompileOptions, ModelManifest,
+            };
+            let result = (|| -> Result<String, String> {
+                let rc = discover_rc(
+                    &rc_setting,
+                    &modforge_core::paths::config_dir(),
+                    game_dir.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
+                let sidecar = source
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("modforge-model.json");
+                let manifest = if sidecar.is_file() {
+                    let bytes = std::fs::read(&sidecar)
+                        .map_err(|e| format!("could not read {}: {e}", sidecar.display()))?;
+                    Some(ModelManifest::parse(&bytes).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let report = compile_model(
+                    &source,
+                    manifest.as_ref(),
+                    &mod_dir,
+                    &CompileOptions::new(rc),
+                )
+                .map_err(|e| e.to_string())?;
+                let mut msg = format!(
+                    "Compiled {} loose file(s) into {}",
+                    report.written.len(),
+                    mod_dir.display()
+                );
+                for warning in &report.warnings {
+                    msg.push_str("\nwarning: ");
+                    msg.push_str(warning);
+                }
+                Ok(msg)
+            })();
+            let _ = tx.send(JobMsg::FileWritten(result));
+        });
     }
 }

@@ -17,6 +17,7 @@ use crate::files::IndexedFile;
 use crate::language::Language;
 use crate::model::ModItem;
 use crate::paths::{child_dirs_ci, existing_child_ci};
+use crate::xml::trivia::{TriviaElement, TriviaNode};
 use crate::xml::XmlNode;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +142,64 @@ impl RowAnchor {
             None
         }
         walk(self, root, &mut Vec::new())
+    }
+
+    /// Same identity check against a trivia element (the
+    /// scoped single-row view walks the trivia tree, whose
+    /// child indices include text/comment nodes).
+    pub(crate) fn matches_trivia(&self, node: &TriviaElement) -> bool {
+        match self {
+            RowAnchor::Item { tag, id_attrs } => {
+                node.tag() == tag
+                    && id_attrs
+                        .iter()
+                        .all(|(name, value)| node.attr(name).unwrap_or_default() == *value)
+            }
+            RowAnchor::WholeDocument => true,
+            RowAnchor::LangKey { key } => {
+                node.tag().eq_ignore_ascii_case("Row")
+                    && node
+                        .element_children()
+                        .find(|c| c.tag().eq_ignore_ascii_case("Cell"))
+                        .is_some_and(|cell| cell.text_content().trim() == key)
+            }
+        }
+    }
+
+    /// Node-index paths (children of every kind counted,
+    /// unlike [`Self::find_in`]'s element-only indices) of
+    /// every matching element in a trivia tree, in document
+    /// order. Duplicate-id rows each get a path, so the
+    /// scoped view can target the occurrence the user
+    /// actually selected instead of always the first.
+    /// Empty path = the root itself.
+    #[must_use]
+    pub fn find_all_trivia(&self, root: &TriviaElement) -> Vec<Vec<usize>> {
+        if matches!(self, RowAnchor::WholeDocument) || self.matches_trivia(root) {
+            return vec![Vec::new()];
+        }
+        fn walk(
+            anchor: &RowAnchor,
+            node: &TriviaElement,
+            path: &mut Vec<usize>,
+            out: &mut Vec<Vec<usize>>,
+        ) {
+            for (i, child) in node.children().iter().enumerate() {
+                let TriviaNode::Element(el) = child else {
+                    continue;
+                };
+                path.push(i);
+                if anchor.matches_trivia(el) {
+                    out.push(path.clone());
+                } else {
+                    walk(anchor, el, path, out);
+                }
+                path.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, root, &mut Vec::new(), &mut out);
+        out
     }
 
     /// Typed-parse check of a (possibly raw-edited) document:

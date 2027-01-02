@@ -8,7 +8,9 @@ use crate::util::{escape_xml, os_string, random_letters, timestamp, XML_HEADER};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-pub use modforge_parse::mods::{classify_mod_id, enable_in_mod_order, mod_id_valid, ModIdShape};
+pub use modforge_parse::mods::{
+    classify_mod_id, enable_in_mod_order, mod_id_valid, parse_mod_order, ModIdShape, ModOrder,
+};
 
 // ── ModIds ────────────────────────────────────────────────────────────────
 
@@ -511,54 +513,103 @@ impl Loadouts {
     }
 }
 
-/// Write `<modsDir>/mod_order.txt` atomically; empty list -> 0-byte file.
-/// Apply a loadout to `mod_order.txt` without destroying user state:
-/// existing comments and entries outside the loadout are preserved
-/// (loadout ids first, in order), and the previous file is kept as
-/// `mod_order.txt.bak`. An empty loadout deletes the file, which is how
-/// the game falls back to alphabetical order.
-pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<PathBuf> {
+/// Outcome of [`write_mod_order`]: where it wrote, which
+/// pre-existing entries it removed (named, so the caller
+/// can warn — removal is the point, never silent), and
+/// the backup of the previous file when one existed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModOrderWrite {
+    pub path: PathBuf,
+    pub removed: Vec<String>,
+    pub backup: Option<PathBuf>,
+}
+
+/// Apply a loadout to `<modsDir>/mod_order.txt` as the
+/// exact whitelist the game reads: the file afterwards
+/// lists precisely `ids`, in order, and nothing else —
+/// an unlisted mod is disabled in game, so preserving
+/// entries outside the loadout (the old behaviour) kept
+/// them enabled against the loadout the user applied.
+/// That preservation was generic "don't destroy user
+/// state", not a Workshop carve-out: nothing in the code,
+/// tests or GUIDE ever distinguished Workshop ids, and
+/// the whitelist has no second channel for them — a
+/// Workshop mod the user wants enabled belongs in the
+/// loadout like any other. What is preserved: whole-line
+/// comments (verbatim, first) and the inline comment of
+/// a kept entry. Removed entries are returned by name
+/// and the previous file is kept as `mod_order.txt.bak`.
+/// An empty loadout writes a comments-only file (an
+/// empty whitelist: nothing enabled) instead of deleting
+/// it — deletion meant alphabetical order, i.e. every
+/// mod enabled, the opposite of an empty loadout. (That
+/// the game reads an empty file as an empty whitelist
+/// rather than falling back is the whitelist reading;
+/// it is not separately proven in game.)
+pub fn write_mod_order(mods_dir: &Path, ids: &[String]) -> Result<ModOrderWrite> {
     std::fs::create_dir_all(mods_dir)?;
     let target = mods_dir.join("mod_order.txt");
-    if target.exists() {
-        // Best-effort backup; the atomic write below is the
-        // operation that must succeed.
-        let _ = std::fs::copy(&target, mods_dir.join("mod_order.txt.bak"));
-    }
-    if ids.is_empty() {
-        return match std::fs::remove_file(&target) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(target),
-        };
-    }
-    // Non-UTF8/unreadable existing file must not read as empty:
-    // rewriting would silently truncate the user's load order.
+    // Non-UTF8/unreadable existing file must not read as
+    // empty: rewriting would silently truncate the user's
+    // load order. Read before backing up or writing.
     let existing = match std::fs::read_to_string(&target) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    let backup = if existing.is_some() {
+        let bak = mods_dir.join("mod_order.txt.bak");
+        // Best-effort backup; the atomic write below is the
+        // operation that must succeed.
+        std::fs::copy(&target, &bak).ok().map(|_| bak)
+    } else {
+        None
+    };
+    let parsed = parse_mod_order(existing.as_deref().unwrap_or(""));
+    // Inline comment per kept entry, keyed lowercase.
+    let mut inline: Vec<(String, String)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    // comments first, then the loadout, then everything else that was there
-    for line in existing.lines() {
-        let t = line.trim();
-        if t.starts_with('#') && !lines.iter().any(|l| l == t) {
-            lines.push(t.to_owned());
-        }
-    }
-    for id in ids {
-        if !lines.contains(id) {
-            lines.push(id.clone());
-        }
-    }
-    for line in existing.lines() {
+    for line in existing.as_deref().unwrap_or("").lines() {
         let t = line.trim().trim_start_matches('\u{feff}').trim();
-        if !t.is_empty() && !t.starts_with('#') && !lines.iter().any(|l| l == t) {
+        if (t.starts_with('#') || t.starts_with(";;")) && !lines.iter().any(|l| l == t) {
             lines.push(t.to_owned());
+        } else if let Some((entry, comment)) = t.split_once('#') {
+            let entry = entry.trim();
+            if !entry.is_empty() {
+                inline.push((entry.to_ascii_lowercase(), format!("# {}", comment.trim())));
+            }
         }
     }
-    crate::util::write_atomic(&target, (lines.join("\n") + "\n").as_bytes())?;
-    Ok(target)
+    let mut written: Vec<String> = Vec::new();
+    for id in ids {
+        if written.iter().any(|w| w.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        written.push(id.clone());
+        match inline
+            .iter()
+            .find(|(entry, _)| entry.eq_ignore_ascii_case(id))
+        {
+            Some((_, comment)) => lines.push(format!("{id} {comment}")),
+            None => lines.push(id.clone()),
+        }
+    }
+    let removed: Vec<String> = parsed
+        .entries
+        .into_iter()
+        .filter(|e| !written.iter().any(|w| w.eq_ignore_ascii_case(e)))
+        .collect();
+    let body = if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    };
+    crate::util::write_atomic(&target, body.as_bytes())?;
+    Ok(ModOrderWrite {
+        path: target,
+        removed,
+        backup,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -919,3 +970,133 @@ pub fn starting_inventory_write_table(
 
 #[cfg(test)]
 mod tests;
+
+// ── Merge order preset + enabled-mod cap ──────────────────────────────────
+
+/// Result of applying a parsed `mod_order.txt` as a merge
+/// order preset: the new selection order plus named
+/// warnings (missing/duplicate entries, unlisted mods
+/// appended). The preset only reorders the ticked
+/// selection — it never ticks or unticks: `mod_order.txt`
+/// is a whitelist for the game, but the merge selection
+/// is the user's explicit pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModOrderPreset {
+    pub order: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Ticked mods the file listed (matched by id or
+    /// folder name, case-insensitive like the game FS).
+    pub listed: usize,
+}
+
+/// Apply `parsed` to the ticked `selected` ids. `rows`
+/// is every installed mod as (id, folder name), so an
+/// entry naming an unticked mod is recognized as
+/// disabled-by-whitelist rather than missing, and an
+/// entry naming nothing installed is warned by name.
+/// Ticked mods the file does not list are appended
+/// alphabetically by id, with a note naming them.
+#[must_use]
+pub fn mod_order_preset(
+    selected: &[String],
+    rows: &[(String, String)],
+    parsed: &ModOrder,
+) -> ModOrderPreset {
+    let mut warnings = parsed.warnings.clone();
+    let mut order: Vec<String> = Vec::new();
+    // Membership sets: at mod-limit scale (128+ ticked)
+    // the linear contains/any scans were quadratic in
+    // exactly the case this preset exists for.
+    let selected_set: std::collections::HashSet<&str> =
+        selected.iter().map(String::as_str).collect();
+    let mut ordered_set: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for entry in &parsed.entries {
+        // Id match wins over folder match; both are
+        // case-insensitive.
+        let matched = rows
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(entry))
+            .or_else(|| {
+                rows.iter()
+                    .find(|(_, folder)| folder.eq_ignore_ascii_case(entry))
+            });
+        match matched {
+            None => missing.push(entry),
+            Some((id, _)) => {
+                if selected_set.contains(id.as_str()) && ordered_set.insert(id.as_str()) {
+                    order.push(id.clone());
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let shown: Vec<String> = missing
+            .iter()
+            .take(12)
+            .map(|e| format!("\"{e}\""))
+            .collect();
+        let more = if missing.len() > shown.len() {
+            format!(" (+{} more)", missing.len() - shown.len())
+        } else {
+            String::new()
+        };
+        warnings.push(format!(
+            "mod_order.txt entries matching no installed mod: {}{more}",
+            shown.join(", ")
+        ));
+    }
+    let listed = order.len();
+    let mut unlisted: Vec<String> = selected
+        .iter()
+        .filter(|id| !ordered_set.contains(id.as_str()))
+        .cloned()
+        .collect();
+    if !unlisted.is_empty() {
+        unlisted.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
+        let shown: Vec<String> = unlisted
+            .iter()
+            .take(12)
+            .map(|e| format!("\"{e}\""))
+            .collect();
+        let more = if unlisted.len() > shown.len() {
+            format!(" (+{} more)", unlisted.len() - shown.len())
+        } else {
+            String::new()
+        };
+        warnings.push(format!(
+            "ticked mods not listed in mod_order.txt (disabled in game) appended \
+             alphabetically: {}{more}",
+            shown.join(", ")
+        ));
+        order.extend(unlisted);
+    }
+    ModOrderPreset {
+        order,
+        warnings,
+        listed,
+    }
+}
+
+/// Soft enabled-mod warning threshold. The evidence is
+/// weak and this number is deliberately conservative:
+/// the reference merger tool claims ~150 enabled mods
+/// (empirical, "other factors"), its posts report a
+/// crash at exactly 128 enabled (127 fine) from two
+/// users. Nothing is blocked at any count — the warning
+/// names the reports and offers merging as the way down.
+pub const ENABLED_MOD_WARN_THRESHOLD: usize = 120;
+
+/// Warning text for an enabled count at/over the
+/// threshold; `None` below it.
+#[must_use]
+pub fn enabled_mod_warning(count: usize) -> Option<String> {
+    (count >= ENABLED_MOD_WARN_THRESHOLD).then(|| {
+        format!(
+            "{count} enabled mods: users report the game crashing around 128 enabled \
+             mods (127 fine; another tool claims ~150, other factors unknown). \
+             Nothing is blocked — if the game stops starting, merge some mods into \
+             one bundle or disable a few."
+        )
+    })
+}

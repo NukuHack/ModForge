@@ -61,6 +61,34 @@ fn lossy_shapes_detects_what_reserialize_drops() {
 }
 
 #[test]
+fn fused_lossy_parse_matches_standalone_scan() {
+    // Corpus warning counts pinned: the fused pass must
+    // report exactly what the standalone scan reports,
+    // shape for shape, on every document both accept.
+    let docs = [
+        "<a/>",
+        "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\n<a x=\"1\">\n\t<b>hi</b>\n</a>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!DOCTYPE a>\r\n<!-- c --><?pi x?>\r\n<a x=\"1\tx\">lead<b/>tail &nbsp; &#65;</a>",
+        "<a x=\"<!--\"><![CDATA[<!-- not a comment -->]]></a>",
+        "<a> hi </a>",
+        "<a><b/>mid<c/>tail</a>",
+        "<a>&lt;&gt;&amp;&quot;&apos;&nbsp;&unknown;&#x41;</a>",
+        "<a x=\"a\nb\" y=\"&#65;\"/>",
+        "<!-- before --><a/><!-- after -->",
+        "<?pi?><a><?pi inner?></a>",
+        "<a><![CDATA[x]]><b/><![CDATA[y]]></a>",
+        "\u{feff}<a/>",
+        "<a>\r\n<b/>\r\n</a>",
+        "<a>one<b>two</b>three<c>four</c>five</a>",
+    ];
+    for doc in docs {
+        let (root, shapes) = parse_str_detailed_lossy(doc).unwrap();
+        assert_eq!(shapes, lossy_shapes(doc.as_bytes()), "{doc:?}");
+        assert_eq!(root, parse_str_detailed(doc).unwrap(), "{doc:?}");
+    }
+}
+
+#[test]
 fn bom_utf16() {
     let mut bytes = vec![0xFF, 0xFE];
     for u in "<a/>".encode_utf16() {

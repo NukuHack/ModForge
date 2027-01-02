@@ -15,6 +15,7 @@ fn unedited_read_write_is_byte_exact() {
         inner: "Scripts/x.lua".into(),
         loose: Some(dir.join("x.lua")),
         pak: None,
+        held: None,
     };
     let text = script.read().unwrap();
     assert_eq!(text, original);
@@ -30,6 +31,7 @@ fn unedited_read_write_is_byte_exact() {
         inner: "Scripts/bad.lua".into(),
         loose: Some(dir.join("bad.lua")),
         pak: None,
+        held: None,
     };
     bad.read().unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
@@ -52,12 +54,14 @@ fn pak_script_read_is_strict_utf8() {
         inner: "Scripts/good.lua".into(),
         loose: None,
         pak: Some(pak.clone()),
+        held: None,
     };
     assert_eq!(good.read().unwrap(), "print('hi')\r\n");
     let bad = LuaScript {
         inner: "Scripts/bad.lua".into(),
         loose: None,
         pak: Some(pak),
+        held: None,
     };
     let err = bad.read().unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -151,16 +155,26 @@ fn complete_table_and_keyword_and_local() {
 #[test]
 fn complete_api_table_members() {
     let c = complete_at("System.Log").unwrap();
-    // ranked by usage: LogAlways (90) before Log (80); the exact
-    // typed word "Log" does not complete to itself
-    assert_eq!(inserts(&c), ["LogAlways"]);
+    // the exact typed word "Log" does not complete to itself;
+    // LogToConsole comes from the script_bind docs
+    assert_eq!(inserts(&c), ["LogAlways", "LogToConsole"]);
     assert_eq!(c.replace_start, "System.".len());
-    assert_eq!(c.items[0].detail, "System.LogAlways(message)");
+    // documented parameter name; manual summary survives the merge
+    assert_eq!(c.items[0].detail, "System.LogAlways(sText)");
+    assert!(c.items[0].summary.contains("game log"));
     assert!(c.items[0].takes_args);
 
+    // a table vanilla never calls, from script_bind only
+    let c = complete_at("QuestSystem.ActivateQ").unwrap();
+    assert_eq!(inserts(&c), ["ActivateQuest"]);
+    assert!(c.items[0].detail.starts_with("QuestSystem.ActivateQuest("));
+
+    // 134 documented System functions: the empty prefix ranks
+    // confirmed-by-usage first and caps at MAX_COMPLETIONS, so
+    // LogAlways needs a typed prefix (above) to surface.
     let c = complete_at("System.").unwrap();
+    assert_eq!(c.items.len(), 50);
     assert!(inserts(&c).contains(&"AddCCommand"));
-    assert!(inserts(&c).contains(&"LogAlways"));
 
     // case-insensitive prefix still matches
     let c = complete_at("System.loga").unwrap();
@@ -183,10 +197,10 @@ fn complete_unknown_receiver_methods_and_members() {
     let c = complete_at("thing:Reg").unwrap();
     assert!(inserts(&c).contains(&"RegisterEventSystemListener"));
 
-    // object-type methods extracted from vanilla colon calls
+    // object-type methods: vanilla colon form, documented parameters
     let c = complete_at("soul:AddBu").unwrap();
     assert_eq!(inserts(&c), ["AddBuff"]);
-    assert_eq!(c.items[0].detail, "soul:AddBuff(arg1)");
+    assert_eq!(c.items[0].detail, "soul:AddBuff(buff_id[, perk_id])");
 }
 
 #[test]
@@ -206,7 +220,7 @@ fn completion_cursor_mid_word_and_unicode() {
     let src = "System.LogAlways";
     let c = completions(src, "System.Log".len()).unwrap();
     assert_eq!(c.prefix, "Log");
-    assert_eq!(inserts(&c), ["LogAlways"]);
+    assert_eq!(inserts(&c), ["LogAlways", "LogToConsole"]);
 
     let src = "-- árvíztűrő\nSys";
     let c = complete_at(src).unwrap();
@@ -302,4 +316,22 @@ fn missing_refs_bulk_reads_pak_and_loose() {
         ["Scripts/Mods/gone.lua", "Scripts/Mods/also_gone.lua"]
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn defined_completions_prefix_filtered_during_collection() {
+    // Exact typed word never completes to itself;
+    // case-insensitive prefix still matches; duplicates
+    // collapse.
+    let src = "local AlphaOne = 1\nlocal alphaTwo = 2\nlocal AlphaOne = 3\nlocal Beta = 4\nalp";
+    let c = complete_at(src).unwrap();
+    assert_eq!(inserts(&c), ["AlphaOne", "alphaTwo"]);
+    let src = "local AlphaOne = 1\nAlphaOne";
+    if let Some(c) = complete_at(src) {
+        assert!(!inserts(&c).contains(&"AlphaOne"));
+    }
+    // Members only from the typed receiver.
+    let src = "function hero.Zebra() end\nfunction villain.Zebu() end\nhero.Zeb";
+    let c = complete_at(src).unwrap();
+    assert_eq!(inserts(&c), ["Zebra"]);
 }

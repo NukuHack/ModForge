@@ -1667,7 +1667,7 @@ fn adb_deletions_and_absences_recorded_counted_only() {
         )
     };
     let vanilla = format!(
-        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><Door>{}{}</Door></FragmentList></AnimDB>",
+        "<AnimDB FragDef=\"f.xml\" TagDef=\"t.xml\"><FragmentList><!-- vanilla door --><Door>{}{}</Door></FragmentList></AnimDB>",
         frag("{1}", "one"),
         frag("{2}", "two")
     );
@@ -1728,7 +1728,15 @@ fn adb_deletions_and_absences_recorded_counted_only() {
     // view show real deletions, absences are older-base
     // noise at ~1k lines).
     assert!(
-        out.provenance.contains("deletion(s)/absence(s))"),
+        out.provenance.contains("deletion(s)/absence(s),"),
+        "{}",
+        out.provenance
+    );
+    // Stage 3: merged output inherits vanilla trivia and
+    // provenance names the layout written.
+    assert!(
+        out.provenance
+            .contains("comments/layout preserved from the base source"),
         "{}",
         out.provenance
     );
@@ -1744,6 +1752,8 @@ fn adb_deletions_and_absences_recorded_counted_only() {
     let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
     assert!(!text.contains("TagDef"), "{text}");
     assert!(text.contains("\"two\""), "{text}");
+    // Vanilla comment survives the merge (trivia backing).
+    assert!(text.contains("<!-- vanilla door -->"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2623,6 +2633,8 @@ fn pak_merge_exports_exactly_one_data_pak() {
         crate::services::ExportOptions {
             allow_incomplete_load: false,
             single_data_pak: true,
+            pak_split_limit: None,
+            loose_overrides_last: false,
         },
         Some(crate::services::MergePrefiles {
             copies: &out.copies,
@@ -3808,5 +3820,227 @@ fn folder_source_plan_and_build_cancel() {
     )
     .unwrap();
     assert_eq!(out.copies.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── localization fallback fill ──────────────────────────────
+
+fn lang(code: &str) -> Language {
+    Language::from_any(code).expect("known language")
+}
+
+fn loc_mod(id: &str, langs: &[(&str, &[(&str, &str)])]) -> ModData {
+    let mut m = ModData::new(id, id, "", "me", "1.0", "2026");
+    for (code, entries) in langs {
+        let mut map = indexmap::IndexMap::new();
+        for (k, v) in *entries {
+            map.insert((*k).to_owned(), (*v).to_owned());
+        }
+        m.localizations.insert(lang(code), map);
+    }
+    m
+}
+
+#[test]
+fn fallback_chain_parses_orders_and_ends_english() {
+    assert_eq!(
+        parse_fallback_chain("es, fr de").unwrap(),
+        vec![lang("es"), lang("fr"), lang("de"), Language::ENGLISH]
+    );
+    // Duplicates drop, English already present stays put,
+    // empty text is English alone, unknown names itself.
+    assert_eq!(
+        parse_fallback_chain("en, de, de").unwrap(),
+        vec![Language::ENGLISH, lang("de")]
+    );
+    assert_eq!(parse_fallback_chain("").unwrap(), vec![Language::ENGLISH]);
+    assert!(parse_fallback_chain("es, klingon")
+        .unwrap_err()
+        .contains("klingon"));
+}
+
+#[test]
+fn loc_fallback_fill_never_overwrites_and_reports() {
+    // a: en k1,k2 + de k1 (real) ; b: es k2, fr k3.
+    // Merged shipped languages: en, de, es, fr.
+    // Chain es -> fr -> de -> en.
+    let a = loc_mod(
+        "a",
+        &[
+            ("en", &[("k1", "one"), ("k2", "two")]),
+            ("de", &[("k1", "eins"), ("k_empty", "")]),
+        ],
+    );
+    let b = loc_mod("b", &[("es", &[("k2", "dos")]), ("fr", &[("k3", "trois")])]);
+    let mods = [&a, &b];
+    let options = MergeOptions {
+        loose: LooseStrategy::Manual,
+        loc_fallback: parse_fallback_chain("es, fr, de, en").unwrap(),
+        loose_overrides_last: false,
+    };
+    let filled_plan = plan_with_options_progress(&mods, "", &options, None).unwrap();
+    assert!(
+        filled_plan.conflicts.is_empty(),
+        "{:?}",
+        filled_plan.conflicts
+    );
+    // de: k2 from es, k3 from fr; k_empty present (empty
+    // is a real translation) so it is never filled over,
+    // but other languages fill it from de.
+    let de_fill = filled_plan
+        .loc_fallback
+        .iter()
+        .find(|f| f.language == lang("de"))
+        .expect("de fill reported");
+    assert_eq!(
+        de_fill.filled,
+        vec![("k2".to_owned(), lang("es")), ("k3".to_owned(), lang("fr"))]
+    );
+    assert_eq!(filled_plan.stats.loc_filled, {
+        filled_plan
+            .loc_fallback
+            .iter()
+            .map(|f| f.filled.len())
+            .sum::<usize>()
+    });
+    assert!(filled_plan.stats.loc_filled > 0);
+
+    let out =
+        build_with_options_progress(&mods, "", &HashMap::new(), &options, &meta(), None).unwrap();
+    let de = &out.data.localizations[&lang("de")];
+    assert_eq!(de["k1"], "eins", "real translation untouched");
+    assert_eq!(de["k_empty"], "", "empty translation untouched");
+    assert_eq!(de["k2"], "dos");
+    assert_eq!(de["k3"], "trois");
+    // English gains k3 from fr and k_empty from de.
+    let en = &out.data.localizations[&Language::ENGLISH];
+    assert_eq!(en["k3"], "trois");
+    assert_eq!(en["k_empty"], "");
+    // Provenance marks filled keys + honest wording.
+    assert!(out.provenance.contains("Localization fallback fill: ON"));
+    assert!(out.provenance.contains("unproven"));
+    assert!(out
+        .provenance
+        .contains("German: k2 filled from Spanish (fallback, not a translation)"));
+
+    // Off by default: no fill, no report, no section.
+    let plain = build(&mods, "", &HashMap::new(), &meta()).unwrap();
+    assert!(!plain.data.localizations[&lang("de")].contains_key("k2"));
+    assert_eq!(plain.stats.loc_filled, 0);
+    assert!(!plain.provenance.contains("fallback"));
+    let plain_plan = plan(&mods, "");
+    assert!(plain_plan.loc_fallback.is_empty());
+}
+
+#[test]
+fn loc_fallback_does_not_invent_languages() {
+    // Only English shipped: nothing to complete, chain
+    // languages are not created.
+    let a = loc_mod("a", &[("en", &[("k1", "one")])]);
+    let b = loc_mod("b", &[("en", &[("k2", "two")])]);
+    let options = MergeOptions {
+        loc_fallback: parse_fallback_chain("es, en").unwrap(),
+        ..MergeOptions::default()
+    };
+    let out = build_with_options_progress(&[&a, &b], "", &HashMap::new(), &options, &meta(), None)
+        .unwrap();
+    assert_eq!(out.data.localizations.len(), 1);
+    assert_eq!(out.stats.loc_filled, 0);
+}
+
+#[test]
+fn merge_inserted_fragments_carry_their_comments() {
+    // .adb: mod a inserts a fragment (with attached and
+    // inner comments) vanilla lacks; mod b keeps vanilla.
+    // The merged output keeps vanilla's comment AND a's
+    // inserted-fragment comments, provenance counts them.
+    let dir = crate::util::temp_dir("merge-comment-attachment");
+    let game = dir.to_string_lossy().into_owned();
+    let frag = |guid: &str, anim: &str| {
+        format!(
+            r#"<Fragment GUID="{guid}"><AnimLayer><Animation name="{anim}"/></AnimLayer></Fragment>"#
+        )
+    };
+    let vanilla = format!(
+        "<AnimDB FragDef=\"f.xml\"><FragmentList><!-- vanilla door --><Door>{}</Door></FragmentList></AnimDB>",
+        frag("{1}", "one")
+    );
+    std::fs::create_dir_all(dir.join("Data")).unwrap();
+    crate::pak::write_pak(
+        &dir.join("Data/Animations.pak"),
+        &[("Animations/db.adb".into(), vanilla.clone().into_bytes())],
+    )
+    .unwrap();
+    let a_db = format!(
+        "<AnimDB FragDef=\"f.xml\"><FragmentList><Door>{}\n<!-- a's new fragment -->\n<Fragment GUID=\"{{3}}\"><!-- inner note --><AnimLayer><Animation name=\"three\"/></AnimLayer></Fragment></Door></FragmentList></AnimDB>",
+        frag("{1}", "one")
+    );
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            ("a", "Data/Animations/db.adb", a_db.as_bytes()),
+            ("b", "Data/Animations/db.adb", vanilla.as_bytes()),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.adb_diffs[0].carried_comments, 2, "{:?}", p.adb_diffs[0]);
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    assert!(
+        out.provenance.contains("merge comment attachment")
+            && out.provenance.contains("2 comment(s) carried"),
+        "{}",
+        out.provenance
+    );
+    let folder = dir.join("Mods/merged");
+    std::fs::create_dir_all(&folder).unwrap();
+    apply_copies(&folder, &out.copies, &out.provenance).unwrap();
+    let text = std::fs::read_to_string(folder.join("Data/Animations/db.adb")).unwrap();
+    assert!(text.contains("<!-- vanilla door -->"), "{text}");
+    assert!(text.contains("<!-- a's new fragment -->"), "{text}");
+    assert!(text.contains("<!-- inner note -->"), "{text}");
+    assert!(text.contains("\"three\""), "{text}");
+
+    // Detailed XML: same shape — inserted preset carries
+    // its comment, vanilla layout/comment survive.
+    std::fs::create_dir_all(dir.join("Data/Libs/Tables")).unwrap();
+    std::fs::write(
+        dir.join("Data/Libs/Tables/InventoryPresets.xml"),
+        "<InventoryPresets><!-- vanilla presets --><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset></InventoryPresets>",
+    )
+    .unwrap();
+    let (a, b, _) = loose_mods(
+        &dir,
+        &[
+            (
+                "a",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"1\"/></Preset>\n<!-- bandit gear -->\n<Preset name=\"bandit\"><Item id=\"dagger\" count=\"2\"/></Preset></InventoryPresets>",
+            ),
+            (
+                "b",
+                "Data/Libs/Tables/InventoryPresets.xml",
+                b"<InventoryPresets><Preset name=\"guard\"><Item id=\"sword\" count=\"2\"/></Preset></InventoryPresets>",
+            ),
+        ],
+    );
+    let mods = [&a, &b];
+    let p = plan(&mods, &game);
+    assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+    assert_eq!(p.xml_diffs[0].carried_comments, 1, "{:?}", p.xml_diffs[0]);
+    let preview = p.xml_diffs[0].preview.as_deref().unwrap();
+    assert!(preview.contains("<!-- vanilla presets -->"), "{preview}");
+    assert!(preview.contains("<!-- bandit gear -->"), "{preview}");
+    assert!(
+        preview.contains("bandit") && preview.contains("count=\"2\""),
+        "{preview}"
+    );
+    let out = build(&mods, &game, &HashMap::new(), &meta()).unwrap();
+    assert!(
+        out.provenance.contains("1 comment(s) carried"),
+        "{}",
+        out.provenance
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

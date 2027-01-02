@@ -28,6 +28,14 @@ pub enum Error {
     LimitExceeded {
         detail: String,
     },
+    /// The user cancelled at a progress checkpoint
+    /// (export / pak merge). Callers match this to report
+    /// a cancellation as such, not as a failure; `detail`
+    /// is the exact English explanation, unchanged from
+    /// the old `Msg` text.
+    Cancelled {
+        detail: String,
+    },
     /// A file that exists but does not parse.
     Parse {
         file: String,
@@ -40,6 +48,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn msg(s: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Error::Msg(s.into())
+    }
+
+    /// Whether this is a user cancellation at a progress
+    /// checkpoint (see [`Error::Cancelled`]).
+    #[must_use]
+    pub const fn is_cancelled(&self) -> bool {
+        matches!(self, Error::Cancelled { .. })
     }
 }
 
@@ -66,7 +81,7 @@ impl fmt::Display for Error {
             Error::UnsafePath { name } => {
                 write!(f, "Blocked unsafe entry: {name}")
             }
-            Error::LimitExceeded { detail } => f.write_str(detail),
+            Error::LimitExceeded { detail } | Error::Cancelled { detail } => f.write_str(detail),
             Error::Parse { file, detail } => write!(f, "{file}: {detail}"),
         }
     }

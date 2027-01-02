@@ -1,4 +1,4 @@
-use super::items::{dedupe_items, read_items_from_root, GenericItems};
+use super::items::{count_items_in_root, dedupe_items, read_items_from_root, GenericItems};
 use crate::error::Result as CoreResult;
 use crate::model::ItemPath;
 use crate::xml::parse;
@@ -179,60 +179,63 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
     };
     match ext.as_ref() {
         "adb" => {
-            let db = crate::adb::AnimDb::parse(data).ok_or(ScanFailureReason::AdbParseFailed)?;
-            Ok((ScanKind::Adb, db.fragment_count()))
+            // Count from the borrowed DOM: building the
+            // typed model just to count deep-cloned it.
+            let root = parse(data).ok_or(ScanFailureReason::AdbParseFailed)?;
+            let count = crate::adb::AnimDb::fragment_count_in_root(&root)
+                .ok_or(ScanFailureReason::AdbParseFailed)?;
+            Ok((ScanKind::Adb, count))
         }
         // .mtl material files (5k+ of them in the game) parse
         // through the typed material parser, counting materials
         // including sub-materials.
         "mtl" => {
-            let file = crate::material::MaterialFile::parse(data)
+            let text = crate::xml::decode_bytes(data).ok_or(ScanFailureReason::MtlParseFailed)?;
+            let root = crate::xml::parse_str(&text).ok_or(ScanFailureReason::MtlParseFailed)?;
+            let count = crate::material::MaterialFile::material_count_in_root(&root)
                 .ok_or(ScanFailureReason::MtlParseFailed)?;
-            Ok((ScanKind::Mtl, file.material_count()))
+            Ok((ScanKind::Mtl, count))
         }
         "bspace" | "comb" => {
-            let file =
-                crate::formats::BlendSpace::parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
-            Ok((ScanKind::BlendSpace, file.animation_names().len()))
+            let text = crate::xml::decode_bytes(data).ok_or(ScanFailureReason::XmlParseFailed)?;
+            let root = crate::xml::parse_str(&text).ok_or(ScanFailureReason::XmlParseFailed)?;
+            let count = crate::formats::BlendSpace::animation_count_in_root(&root)
+                .ok_or(ScanFailureReason::XmlParseFailed)?;
+            Ok((ScanKind::BlendSpace, count))
         }
         "cdf" => {
-            let file = crate::formats::CharacterDefinition::parse(data)
+            let text = crate::xml::decode_bytes(data).ok_or(ScanFailureReason::XmlParseFailed)?;
+            let root = crate::xml::parse_str(&text).ok_or(ScanFailureReason::XmlParseFailed)?;
+            let count = crate::formats::CharacterDefinition::attachment_count_in_root(&root)
                 .ok_or(ScanFailureReason::XmlParseFailed)?;
-            Ok((ScanKind::CharacterDefinition, file.attachments().len()))
+            Ok((ScanKind::CharacterDefinition, count))
         }
         "xml" | "ent" | "manifest" | "ui" => {
             let root = parse(data).ok_or(ScanFailureReason::XmlParseFailed)?;
-            if let Some(prefab) = crate::formats::Prefab::from_root(&root, true) {
-                return Ok((ScanKind::Prefab, prefab.objects().len()));
+            if let Some(count) = crate::formats::Prefab::object_count_in_root(&root) {
+                return Ok((ScanKind::Prefab, count));
             }
-            if let Some(commands) = crate::formats::CommandList::from_root(&root, true) {
-                return Ok((ScanKind::Commands, commands.commands.len()));
+            if let Some(count) = crate::formats::CommandList::command_count_in_root(&root) {
+                return Ok((ScanKind::Commands, count));
             }
             if crate::formats::KNOWN_COMMANDS.contains(&root.tag.as_str())
                 && let Some(commands) = crate::formats::CommandList::parse(data)
             {
                 return Ok((ScanKind::Commands, commands.commands.len()));
             }
-            if let Some(skald) = crate::formats::SkaldDatabase::from_root(&root, true) {
-                return Ok((ScanKind::Skald, skald.entries.len()));
+            if let Some(count) = crate::formats::SkaldDatabase::entry_count_in_root(&root) {
+                return Ok((ScanKind::Skald, count));
             }
             if root.tag != "database"
-                && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
+                && let Some(count) = crate::formats::GameXml::entry_count_in_root(&root)
             {
-                return Ok((ScanKind::GameXml, doc.entry_count()));
+                return Ok((ScanKind::GameXml, count));
             }
-            let mut items = Vec::new();
-            read_items_from_root(
-                &root,
-                &ItemPath::new(None, name),
-                &mut items,
-                GenericItems::Include,
-            );
-            let items = dedupe_items(items);
-            if items.is_empty()
-                && let Some(doc) = crate::formats::GameXml::from_root(&root, true)
+            let count = count_items_in_root(&root, &ItemPath::new(None, name));
+            if count == 0
+                && let Some(count) = crate::formats::GameXml::entry_count_in_root(&root)
             {
-                return Ok((ScanKind::GameXml, doc.entry_count()));
+                return Ok((ScanKind::GameXml, count));
             }
             Ok((
                 if ext == "ent" {
@@ -240,13 +243,12 @@ fn classify_entry(name: &str, data: &[u8]) -> Result<(ScanKind, usize), ScanFail
                 } else {
                     ScanKind::Xml
                 },
-                items.len(),
+                count,
             ))
         }
         "json" => crate::formats::parse_json_lenient(data)
             .map(|value| {
-                let entries = crate::formats::AnimJson::from_value(&value)
-                    .map_or(0, |json| json.entries.len());
+                let entries = crate::formats::AnimJson::entry_count_in_value(&value).unwrap_or(0);
                 (ScanKind::Json, entries)
             })
             .map_err(|e| ScanFailureReason::Message(format!("JSON parse failed: {e}"))),

@@ -33,15 +33,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: stable }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-fuzz-nightly-${{ hashFiles('Cargo.lock') }}
+          cache-key: cargo-fuzz-nightly-${{ hashFiles('Cargo.lock') }}
       - name: deep-seed fuzz tests
         shell: bash
         env:
@@ -71,19 +65,18 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with: { toolchain: nightly }
-      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-fuzz
-        with: { tool: cargo-fuzz }
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
+          toolchain: nightly
+          cache-key: cargo-fuzz-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          cache-restore-keys: cargo-fuzz-
+          cache-paths: |
             ~/.cargo/registry
             ~/.cargo/git
             fuzz/target
             fuzz/corpus
-          key: cargo-fuzz-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
-          restore-keys: cargo-fuzz-
+      - uses: taiki-e/install-action@edc66f659937b25053eb3c2c7df64ad723da45a4 # cargo-fuzz
+        with: { tool: cargo-fuzz }
       - name: fuzz targets (2 min each)
         shell: bash
         run: |
@@ -95,7 +88,7 @@ jobs:
           # dies instantly ("sanitizer is incompatible with
           # statically linked libc").
           HOST="$(rustc +nightly -vV | sed -n 's/^host: //p')"
-          for target in pak_reader archive_install xml_table cfg_parse; do
+          for target in pak_reader archive_install xml_table cfg_parse xml_trivia; do
             echo "== $target =="
             cargo +nightly fuzz run --target "$HOST" "$target" -- -max_total_time=120 -timeout=10
           done

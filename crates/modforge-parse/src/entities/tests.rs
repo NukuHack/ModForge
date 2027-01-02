@@ -35,27 +35,65 @@ fn parse_and_render_roundtrip() {
 }
 
 #[test]
-fn unedited_render_is_byte_exact_edited_render_warns() {
+fn unedited_render_is_byte_exact_edited_render_patches_in_place() {
     // CRLF, no trailing newline, comment, child element,
-    // Invisible="true": all survive an unedited render;
-    // an edited render is canonical and lossy names the
-    // drops instead of losing them silently.
+    // Invisible="true": all survive unedited AND edited
+    // renders — only the changed attribute is patched.
     let text = "<!-- helper -->\r\n<Entity Name=\"Area\" Invisible=\"true\">\r\n\t<Child X=\"1\"/>\r\n</Entity>";
     let mut def = EntityDef::parse(text, "Entities/Area.ent".into(), None, None).unwrap();
     assert!(def.is_unedited());
+    assert!(def.preserves_trivia());
+    assert!(
+        def.lossy_warnings().is_empty(),
+        "{:?}",
+        def.lossy_warnings()
+    );
     assert_eq!(def.render(), text);
-    let lossy = def.lossy_warnings().join("; ");
-    assert!(lossy.contains("comment"), "{lossy}");
-    assert!(lossy.contains("CRLF"), "{lossy}");
-    assert!(lossy.contains("child elements"), "{lossy}");
     def.invisible = false;
     assert!(!def.is_unedited());
+    assert_eq!(
+        def.render(),
+        "<!-- helper -->\r\n<Entity Name=\"Area\">\r\n\t<Child X=\"1\"/>\r\n</Entity>"
+    );
+    // Renaming touches only the Name value spelling.
+    def.invisible = true;
+    def.name = "Area2".to_owned();
+    assert_eq!(
+        def.render(),
+        text.replace("Name=\"Area\"", "Name=\"Area2\"")
+    );
+    // Adding a script appends the attribute; children and
+    // the Invisible="true" spelling survive.
+    def.name = "Area".to_owned();
+    def.script = Some("Scripts/Entities/Area.lua".to_owned());
+    let rendered = def.render();
+    assert!(
+        rendered.contains("Script=\"Scripts/Entities/Area.lua\""),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Invisible=\"true\""), "{rendered}");
+    assert!(rendered.contains("<Child"), "{rendered}");
+    // Reverting every edit restores byte-exactness.
+    def.script = None;
+    assert_eq!(def.render(), text);
+}
+
+#[test]
+fn edited_render_falls_back_canonical_with_warnings() {
+    // Invalid `--` inside a comment: the forgiving loader
+    // parses it, the trivia tree refuses — edited render
+    // is canonical and lossy names the drops.
+    let text = "<!-- a -- b -->\n<Entity Name=\"Area\" Invisible=\"1\">\n<Child/>\n</Entity>\n";
+    let mut def = EntityDef::parse(text, "Entities/Area.ent".into(), None, None).unwrap();
+    assert!(!def.preserves_trivia());
+    assert_eq!(def.render(), text, "unedited stays byte-exact");
+    let lossy = def.lossy_warnings().join("; ");
+    assert!(lossy.contains("comment"), "{lossy}");
+    assert!(lossy.contains("child elements"), "{lossy}");
+    def.invisible = false;
     let rendered = def.render();
     assert!(rendered.starts_with("<Entity\n"), "{rendered}");
     assert!(!rendered.contains("Child"), "{rendered}");
-    // Reverting the edit restores byte-exactness.
-    def.invisible = true;
-    assert_eq!(def.render(), text);
 }
 
 #[test]

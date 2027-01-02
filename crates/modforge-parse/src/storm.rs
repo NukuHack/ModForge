@@ -1,5 +1,16 @@
 //! STORM script model, parser and serializer.
+//!
+//! Round-trip stage 4: a storm parsed from source bytes
+//! carries a [`TypedTrivia`] backing when its typed
+//! projection accounts for the document, so an edited
+//! serialize patches into the original bytes (comments,
+//! layout, declaration/doctype, encoding preserved,
+//! unedited byte-identical) and forgiving-loader-only
+//! shapes (empty sections the model drops, section-tag
+//! casing variants, mixed `<conditions>`+`<selectors>`)
+//! fall back to the canonical serializer.
 
+use crate::xml::trivia::TypedTrivia;
 use crate::xml::{parse, XmlNode};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -32,7 +43,7 @@ impl StormRule {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Storm {
     pub category: Option<String>,
     pub common_sources: Vec<String>,
@@ -44,6 +55,25 @@ pub struct Storm {
     /// cannot silently drop it. Boxed: most documents have none of it, and
     /// `ItemBody::Storm` should not carry five empty Vecs per item.
     pub extra: Box<StormExtras>,
+    /// Rules used `<conditions>` (not `<selectors>`) in
+    /// the source: the typed projection keeps that tag
+    /// so trivia sync does not rename the section.
+    conditions_tag: bool,
+    /// Boxed: `ItemBody::Storm` rides in every item.
+    trivia: Option<Box<TypedTrivia>>,
+}
+
+impl PartialEq for Storm {
+    fn eq(&self, other: &Self) -> bool {
+        self.category == other.category
+            && self.common_sources == other.common_sources
+            && self.custom_selectors == other.custom_selectors
+            && self.custom_operations == other.custom_operations
+            && self.tasks == other.tasks
+            && self.rules == other.rules
+            && self.extra == other.extra
+            && self.conditions_tag == other.conditions_tag
+    }
 }
 
 /// Unmodelled STORM content preserved across a load/edit/export round trip.
@@ -63,7 +93,155 @@ impl Storm {
     /// Malformed input -> empty Storm (never an error, like Java).
     #[must_use]
     pub fn parse_bytes(bytes: &[u8]) -> Storm {
-        parse(bytes).map_or_else(Storm::default, |root| Self::from_root(&root))
+        let mut storm = parse(bytes).map_or_else(Storm::default, Self::from_root_owned);
+        storm.attach_trivia_bytes(bytes);
+        storm
+    }
+
+    /// Attach the trivia backing for source `bytes` this
+    /// model was parsed from (load paths that parsed the
+    /// root themselves). No-op when the projection does
+    /// not account for the document: canonical fallback.
+    pub fn attach_trivia_bytes(&mut self, bytes: &[u8]) {
+        if self.trivia.is_none() {
+            self.trivia = TypedTrivia::parse_bytes(bytes, self.to_node()).map(Box::new);
+        }
+    }
+    /// [`Self::attach_trivia_bytes`] for text-editor
+    /// source text.
+    pub fn attach_trivia_str(&mut self, text: &str) {
+        if self.trivia.is_none() {
+            self.trivia = TypedTrivia::parse_str(text, self.to_node()).map(Box::new);
+        }
+    }
+    #[must_use]
+    pub const fn preserves_trivia(&self) -> bool {
+        self.trivia.is_some()
+    }
+
+    /// Typed projection in document shape (sections,
+    /// `<source path>` children, conditions/selectors
+    /// tag as authored): the baseline diff sync patches.
+    #[must_use]
+    pub fn to_node(&self) -> XmlNode {
+        fn section(tag: &str, children: Vec<XmlNode>) -> XmlNode {
+            XmlNode {
+                tag: tag.to_owned(),
+                attrs: Vec::new(),
+                children,
+                text: String::new(),
+            }
+        }
+        fn source(path: &str) -> XmlNode {
+            let mut node = XmlNode::new("source");
+            node.set_attr("path", path);
+            node
+        }
+        let mut root = XmlNode::new("storm");
+        if let Some(category) = &self.category {
+            root.set_attr("category", category);
+        }
+        for (name, value) in &self.extra.attrs {
+            if name != "category" && root.attr(name).is_none() {
+                root.attrs.push((name.clone(), value.clone()));
+            }
+        }
+        if !self.common_sources.is_empty() || !self.extra.common.is_empty() {
+            let mut children: Vec<XmlNode> =
+                self.common_sources.iter().map(|p| source(p)).collect();
+            children.extend(self.extra.common.iter().cloned());
+            root.children.push(section("common", children));
+        }
+        if !self.tasks.is_empty() || !self.extra.tasks.is_empty() {
+            let mut children = Vec::new();
+            for task in &self.tasks {
+                let mut node = XmlNode {
+                    tag: if task.tag.is_empty() {
+                        "task".to_owned()
+                    } else {
+                        task.tag.clone()
+                    },
+                    attrs: task
+                        .attrs
+                        .iter()
+                        .filter(|(name, _)| name != "sources")
+                        .cloned()
+                        .collect(),
+                    children: Vec::new(),
+                    text: String::new(),
+                };
+                if let Some(sources) = task.attr("sources") {
+                    node.children.extend(
+                        sources
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .map(source),
+                    );
+                }
+                node.children.extend(task.children.iter().cloned());
+                children.push(node);
+            }
+            children.extend(self.extra.tasks.iter().cloned());
+            root.children.push(section("tasks", children));
+        }
+        if !self.custom_selectors.is_empty() {
+            root.children
+                .push(section("customSelectors", self.custom_selectors.clone()));
+        }
+        if !self.custom_operations.is_empty() {
+            root.children
+                .push(section("customOperations", self.custom_operations.clone()));
+        }
+        if !self.rules.is_empty() || !self.extra.rules.is_empty() {
+            let mut children = Vec::new();
+            for rule in &self.rules {
+                let mut node = XmlNode {
+                    tag: "rule".to_owned(),
+                    attrs: rule.attrs.clone(),
+                    children: Vec::new(),
+                    text: String::new(),
+                };
+                if !rule.selectors.is_empty() {
+                    node.children.push(section(
+                        if self.conditions_tag {
+                            "conditions"
+                        } else {
+                            "selectors"
+                        },
+                        rule.selectors.clone(),
+                    ));
+                }
+                if !rule.operations.is_empty() {
+                    node.children
+                        .push(section("operations", rule.operations.clone()));
+                }
+                node.children.extend(rule.extra.iter().cloned());
+                children.push(node);
+            }
+            children.extend(self.extra.rules.iter().cloned());
+            root.children.push(section("rules", children));
+        }
+        root.children.extend(self.extra.sections.iter().cloned());
+        root
+    }
+
+    /// The trivia-patched document bytes, when a backing
+    /// carries and verifies; `None` = canonical body
+    /// (export adds its header). Distinct from
+    /// [`Self::preserves_trivia`]: a merged storm can
+    /// carry a backing whose render no longer verifies.
+    #[must_use]
+    pub fn trivia_document_bytes(&self) -> Option<Vec<u8>> {
+        self.trivia_render().map(|(_, bytes)| bytes)
+    }
+
+    fn trivia_render(&self) -> Option<(String, Vec<u8>)> {
+        self.trivia.as_deref()?.render(&self.to_node(), |text| {
+            crate::xml::parse_str(text)
+                .map(Self::from_root_owned)
+                .is_some_and(|again| again == *self)
+        })
     }
 
     /// Text-editor parse: detailed errors (line/column),
@@ -73,62 +251,98 @@ impl Storm {
     pub fn parse_str_detailed(
         text: &str,
     ) -> Result<(Self, Vec<String>), crate::xml::XmlParseError> {
-        crate::xml::parse_typed_detailed(text, "storm", |root| {
-            root.tag
-                .eq_ignore_ascii_case("storm")
-                .then(|| Self::from_root(root))
-        })
+        let (mut storm, mut warnings) =
+            crate::xml::parse_typed_detailed_owned(text, "storm", |root| {
+                root.tag
+                    .eq_ignore_ascii_case("storm")
+                    .then(|| Self::from_root_owned(root))
+            })?;
+        storm.attach_trivia_str(text);
+        if storm.preserves_trivia() {
+            // Comments/layout/encoding patch back into the
+            // original text; only the root-text blind spot
+            // is preserved too (diff sync never touches
+            // it), so no shape warning remains.
+            warnings.clear();
+        }
+        Ok((storm, warnings))
     }
 
+    /// Build from an already-parsed XML root (clones it;
+    /// prefer [`Self::from_root_owned`] when the root is
+    /// freshly parsed and disposable).
+    #[must_use]
     pub fn from_root(root: &XmlNode) -> Storm {
+        Self::from_root_owned(root.clone())
+    }
+
+    /// Build consuming an already-parsed XML root:
+    /// sections, rules and unknown subtrees move into
+    /// the model instead of cloning. Moved subtrees are
+    /// cleaned (layout whitespace trimmed): the trivia
+    /// projection is the cleaned tree, and canonical
+    /// reparse must equal the model.
+    #[must_use]
+    pub fn from_root_owned(root: XmlNode) -> Storm {
+        let mut category = None;
+        let mut seen_category = false;
+        let mut extra_attrs = Vec::new();
+        for (name, value) in root.attrs {
+            if name == "category" {
+                if !seen_category {
+                    seen_category = true;
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        category = Some(trimmed.to_owned());
+                    }
+                }
+            } else {
+                extra_attrs.push((name, value));
+            }
+        }
         let mut storm = Storm {
-            category: root
-                .attr("category")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
+            category,
             extra: Box::new(StormExtras {
-                attrs: root
-                    .attrs
-                    .iter()
-                    .filter(|(n, _)| n != "category")
-                    .cloned()
-                    .collect(),
+                attrs: extra_attrs,
                 ..Default::default()
             }),
             ..Default::default()
         };
-        for section in &root.children {
+        for section in root.children {
             if section.tag.eq_ignore_ascii_case("common") {
-                for src in &section.children {
+                for src in section.children {
                     if src.tag.eq_ignore_ascii_case("source") {
                         let path = src
-                            .attr("path")
-                            .map_or_else(|| src.text.trim().to_owned(), str::to_owned);
+                            .attrs
+                            .into_iter()
+                            .find(|(n, _)| n == "path")
+                            .map(|(_, v)| v)
+                            .unwrap_or_else(|| src.text.trim().to_owned());
                         if !path.is_empty() {
                             storm.common_sources.push(path);
                         }
                     } else {
-                        storm.extra.common.push(src.clone());
+                        storm.extra.common.push(crate::xml::clean_node_owned(src));
                     }
                 }
             } else if section.tag.eq_ignore_ascii_case("tasks") {
-                for task in &section.children {
+                for task in section.children {
                     if !task.tag.eq_ignore_ascii_case("task") {
-                        storm.extra.tasks.push(task.clone());
+                        storm.extra.tasks.push(crate::xml::clean_node_owned(task));
                         continue;
                     }
+                    let XmlNode {
+                        tag,
+                        attrs,
+                        children,
+                        text: _,
+                    } = task;
                     let mut node = XmlNode {
-                        tag: task.tag.clone(),
-                        attrs: task.attrs.clone(),
+                        tag,
+                        attrs,
                         // Non-source children ride along verbatim;
                         // render_task re-emits them after the sources.
-                        children: task
-                            .children
-                            .iter()
-                            .filter(|c| !c.tag.eq_ignore_ascii_case("source"))
-                            .cloned()
-                            .collect(),
+                        children: Vec::new(),
                         text: String::new(),
                     };
                     // Single-pass join: no Vec<String>
@@ -139,21 +353,21 @@ impl Storm {
                     // rather than an is_empty check.
                     let mut sources = String::new();
                     let mut first = true;
-                    for c in task
-                        .children
-                        .iter()
-                        .filter(|c| c.tag.eq_ignore_ascii_case("source"))
-                    {
-                        let path = c.attr("path").or_else(|| {
+                    for c in children {
+                        if !c.tag.eq_ignore_ascii_case("source") {
+                            node.children.push(crate::xml::clean_node_owned(c));
+                            continue;
+                        }
+                        let path = c.attr("path").map(str::to_owned).or_else(|| {
                             let t = c.text.trim();
-                            (!t.is_empty()).then_some(t)
+                            (!t.is_empty()).then(|| t.to_owned())
                         });
                         if let Some(path) = path {
                             if !first {
                                 sources.push(',');
                             }
                             first = false;
-                            sources.push_str(path);
+                            sources.push_str(&path);
                         }
                     }
                     if !first {
@@ -162,40 +376,56 @@ impl Storm {
                     storm.tasks.push(node);
                 }
             } else if section.tag.eq_ignore_ascii_case("customselectors") {
-                // Full clones, not shallow: nested children/text of a custom
+                // Full subtrees, not shallow: nested children/text of a custom
                 // selector/operation definition must survive export.
-                storm
-                    .custom_selectors
-                    .extend(section.children.iter().cloned());
+                storm.custom_selectors.extend(
+                    section
+                        .children
+                        .into_iter()
+                        .map(crate::xml::clean_node_owned),
+                );
             } else if section.tag.eq_ignore_ascii_case("customoperations") {
-                storm
-                    .custom_operations
-                    .extend(section.children.iter().cloned());
+                storm.custom_operations.extend(
+                    section
+                        .children
+                        .into_iter()
+                        .map(crate::xml::clean_node_owned),
+                );
             } else if section.tag.eq_ignore_ascii_case("rules") {
-                for rule in &section.children {
+                for rule in section.children {
                     if !rule.tag.eq_ignore_ascii_case("rule") {
-                        storm.extra.rules.push(rule.clone());
+                        storm.extra.rules.push(crate::xml::clean_node_owned(rule));
                         continue;
                     }
                     let mut r = StormRule {
-                        attrs: rule.attrs.clone(),
+                        attrs: rule.attrs,
                         ..Default::default()
                     };
-                    for part in &rule.children {
+                    for part in rule.children {
                         if part.tag.eq_ignore_ascii_case("selectors")
                             || part.tag.eq_ignore_ascii_case("conditions")
                         {
-                            r.selectors.extend(part.children.iter().cloned());
+                            if part.tag.eq_ignore_ascii_case("conditions") {
+                                storm.conditions_tag = true;
+                            }
+                            r.selectors.extend(
+                                part.children.into_iter().map(crate::xml::clean_node_owned),
+                            );
                         } else if part.tag.eq_ignore_ascii_case("operations") {
-                            r.operations.extend(part.children.iter().cloned());
+                            r.operations.extend(
+                                part.children.into_iter().map(crate::xml::clean_node_owned),
+                            );
                         } else {
-                            r.extra.push(part.clone());
+                            r.extra.push(crate::xml::clean_node_owned(part));
                         }
                     }
                     storm.rules.push(r);
                 }
             } else {
-                storm.extra.sections.push(section.clone());
+                storm
+                    .extra
+                    .sections
+                    .push(crate::xml::clean_node_owned(section));
             }
         }
         storm
@@ -233,9 +463,29 @@ impl Storm {
         size
     }
 
-    /// Document body without XML header/DOCTYPE (export adds those).
+    /// Document body without XML header/DOCTYPE (export
+    /// adds those) — or, with a trivia backing, the
+    /// original document patched in place, header and
+    /// all exactly as authored.
     #[must_use]
     pub fn serialize(&self) -> String {
+        if let Some((text, _)) = self.trivia_render() {
+            return text;
+        }
+        self.serialize_canonical()
+    }
+
+    /// [`Self::serialize`] as bytes in the original
+    /// encoding when trivia carries.
+    #[must_use]
+    pub fn serialize_bytes(&self) -> Vec<u8> {
+        if let Some((_, bytes)) = self.trivia_render() {
+            return bytes;
+        }
+        self.serialize_canonical().into_bytes()
+    }
+
+    fn serialize_canonical(&self) -> String {
         // Render directly, no intermediate XML tree deep-cloning
         // every rule; sections emit only when they have modelled
         // or preserved children, extras after the modelled ones.

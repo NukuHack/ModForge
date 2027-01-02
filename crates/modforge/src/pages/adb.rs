@@ -433,8 +433,23 @@ impl super::entry_page::EntryKind for AdbKind {
     fn badge(entry: &super::EntryState<Self::Doc>) -> Option<String> {
         Some(format!("{} frag", entry.collected.db.fragment_count()))
     }
-    fn collect(path: &std::path::Path) -> (Vec<super::EntryState<Self::Doc>>, usize) {
-        let (entries, skipped) = modforge_core::adb::collect_adbs(path);
+    fn collect(
+        path: &std::path::Path,
+        held: Option<&modforge_core::held_kinds::HeldSnapshot>,
+    ) -> (Vec<super::EntryState<Self::Doc>>, usize) {
+        let (entries, mut skipped) = modforge_core::adb::collect_adbs(path);
+        let entries = match held {
+            Some(snap) => {
+                if !path.exists() {
+                    skipped = 0;
+                }
+                let (entries, held_skipped) =
+                    modforge_core::held_kinds::merge_held_adbs(entries, snap);
+                skipped += held_skipped;
+                entries
+            }
+            None => entries,
+        };
         (
             entries.into_iter().map(super::AdbEntryState::new).collect(),
             skipped,
@@ -464,9 +479,6 @@ impl App {
 
     pub fn load_adb_source(&mut self, source: &super::PageSource) {
         <AdbKind as super::entry_page::EntryKind>::load_source(self, source);
-    }
-    pub fn load_adb_from(&mut self, path: PathBuf, label: String) {
-        <AdbKind as super::entry_page::EntryKind>::load_from(self, path, label);
     }
     /// Ctrl+S / Save button: write the selected loose .adb.
     pub fn save_adb(&mut self) {
@@ -752,7 +764,7 @@ impl App {
             .to_owned();
         // Unedited: clone the raw bytes, not a reserialize.
         let bytes = if entry.cached_dirty {
-            entry.collected.db.serialize().into_bytes()
+            entry.collected.db.serialize_bytes()
         } else {
             match modforge_core::pak::Collected::read_raw(&entry.collected) {
                 Ok(bytes) => bytes,

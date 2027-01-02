@@ -233,6 +233,7 @@ mod smoke_tests {
     fn merge_output_fixture() -> Box<modforge_core::mod_merge::MergeOutput> {
         Box::new(modforge_core::mod_merge::MergeOutput {
             data: ModData::new("merged", "Merged", "", "me", "1.0", "2026"),
+            loose_overrides_last: false,
             copies: Vec::new(),
             stats: modforge_core::mod_merge::MergeStats::default(),
             provenance: String::new(),
@@ -241,7 +242,7 @@ mod smoke_tests {
 
     #[test]
     fn merge_build_cancel_and_stale_landings_write_nothing() {
-        use modforge_core::mod_merge::{LooseStrategy, MergeBuildError};
+        use modforge_core::mod_merge::MergeBuildError;
         // Cancelled: plan, picks, selection, form intact;
         // no mod pushed, no export queued.
         let mut app = merge_landing_app();
@@ -254,7 +255,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -275,7 +276,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             6, // landing ran from an older pick revision
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -300,7 +301,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -313,7 +314,6 @@ mod smoke_tests {
 
     #[test]
     fn merge_build_success_queues_export_until_busy_frees() {
-        use modforge_core::mod_merge::LooseStrategy;
         // Installed: mod pushed, form cleared, export
         // queued — and it must not start while the build
         // job still owns the busy slot.
@@ -324,7 +324,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             String::new(),
             String::new(),
@@ -358,7 +358,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             merge_meta_fixture(),
             "/tmp/out".into(),
             String::new(),
@@ -375,7 +375,7 @@ mod smoke_tests {
 
     #[test]
     fn merge_analyze_cancel_and_stale_landings_preserve_picks() {
-        use modforge_core::mod_merge::{LooseStrategy, ModMergePlan};
+        use modforge_core::mod_merge::ModMergePlan;
         // Cancelled re-analyze: previous plan/picks stay.
         let mut app = merge_landing_app();
         app.on_mod_merge_plan(
@@ -384,7 +384,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             None,
         );
         assert!(app.merge.mod_plan.is_some(), "previous plan preserved");
@@ -399,7 +399,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             6,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             Some(ModMergePlan::default()),
         );
         assert!(app.merge.mod_plan.is_none(), "stale plan discarded");
@@ -415,7 +415,7 @@ mod smoke_tests {
             vec!["a".into(), "b".into()],
             crate::pages::MergePlanKind::Mods,
             7,
-            LooseStrategy::Manual,
+            modforge_core::mod_merge::MergeOptions::default(),
             Some(ModMergePlan::default()),
         );
         assert!(app.merge.mod_plan.is_some(), "fresh plan applied");
@@ -640,6 +640,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         });
         let (_, bytes_a) = app
             .entry_bytes(FilesTarget::Shared, &entry_a)
@@ -673,6 +676,7 @@ mod smoke_tests {
                 inner: "Scripts/a.lua".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
             }],
             entry_index: None,
             missing_refs: Vec::new(),
@@ -976,6 +980,7 @@ mod smoke_tests {
             inner: "Scripts/a.lua".to_owned(),
             loose: Some(script),
             pak: None,
+            held: None,
         }];
         app.select_kind_entry(BrowserKind::Scripts, 0);
         app.scripts.text = "edited".to_owned();
@@ -1012,6 +1017,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         };
         app.files.detail = Some(dirty_detail());
         let fingerprint = app.files.dirty_fingerprint();
@@ -1059,10 +1067,11 @@ mod smoke_tests {
         use modforge_core::cfg::CfgDocument;
         let mut app = test_app();
         let original = "a=1\nb=2\na=3\n; c=4\nd=5\nd=6\n";
-        app.config_doc = Some(CfgDocument::parse(original));
-        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        app.config.doc = Some(CfgDocument::parse(original));
+        app.config.history = crate::editors::History::new(app.config.doc.clone().expect("doc set"));
         let render = |app: &App| {
-            app.config_doc
+            app.config
+                .doc
                 .as_ref()
                 .expect("doc set")
                 .lines
@@ -1082,26 +1091,26 @@ mod smoke_tests {
         app.config_push_line(modforge_core::cfg::CfgLine::Raw("; added".to_owned()));
         app.config_set_line_value(1, "9");
         app.config_clear_duplicates();
-        assert!(app.config_history.can_undo());
+        assert!(app.config.history.can_undo());
         assert_ne!(render(&app), before);
         // Undo every step back to the original document.
         let mut steps = 0;
-        while let Some(doc) = app.config_history.undo() {
-            app.config_doc = Some(doc);
+        while let Some(doc) = app.config.history.undo() {
+            app.config.doc = Some(doc);
             steps += 1;
             assert!(steps <= 10, "undo loop runaway");
         }
         assert_eq!(steps, 5, "expected one step per button edit, got {steps}");
         assert_eq!(render(&app), before);
         // Redo reapplies.
-        assert!(app.config_history.can_redo());
+        assert!(app.config.history.can_redo());
         // A no-op edit adds no step.
         let mut app = test_app();
-        app.config_doc = Some(CfgDocument::parse(original));
-        app.config_history = crate::editors::History::new(app.config_doc.clone().expect("doc set"));
+        app.config.doc = Some(CfgDocument::parse(original));
+        app.config.history = crate::editors::History::new(app.config.doc.clone().expect("doc set"));
         assert!(!app.config_edit(|doc| doc.comment_out(3)));
         app.config_set_line_value(0, "1");
-        assert!(!app.config_history.can_undo());
+        assert!(!app.config.history.can_undo());
     }
 
     #[test]
@@ -1119,6 +1128,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         };
         type MakeDirty = Box<dyn Fn(&mut App)>;
         let cases: Vec<(DirtySource, &str, &str, MakeDirty)> = vec![
@@ -1169,6 +1181,27 @@ mod smoke_tests {
                 }),
             ),
             (
+                DirtySource::SingleRawEditor,
+                "Single-row raw",
+                "Perk 'p1'",
+                Box::new(|app| {
+                    let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+                    app.single_raw_editor = Some(crate::editors::SingleRawEditor {
+                        generation: 1,
+                        target: crate::editors::SingleRawTarget::Item {
+                            item: ModItem::new(entry, "p1", "Tables.pak:Libs/Tables/perk.xml"),
+                            source: None,
+                            occurrence: 0,
+                        },
+                        state: crate::editors::SingleRawState::Loading,
+                        text_mode: true,
+                        dirty: true,
+                        clone_mod: None,
+                        history: crate::editors::History::default(),
+                    });
+                }),
+            ),
+            (
                 DirtySource::Scripts,
                 "Browser / Scripts (Lua)",
                 "'Scripts/Mods/my_mod.lua' (mod 'my_mod')",
@@ -1178,6 +1211,7 @@ mod smoke_tests {
                         inner: "Scripts/Mods/my_mod.lua".to_owned(),
                         loose: None,
                         pak: None,
+                        held: None,
                     }];
                     app.browser.kinds[BrowserKind::Scripts].list.selected_index = Some(0);
                     app.scripts.dirty = true;
@@ -1230,9 +1264,9 @@ mod smoke_tests {
                 "Config (.cfg)",
                 "'/tmp/user.cfg'",
                 Box::new(|app| {
-                    app.config_doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
-                    app.config_path = Some(PathBuf::from("/tmp/user.cfg"));
-                    app.config_dirty = true;
+                    app.config.doc = Some(modforge_core::cfg::CfgDocument::parse("a=1\n"));
+                    app.config.path = Some(PathBuf::from("/tmp/user.cfg"));
+                    app.config.dirty = true;
                 }),
             ),
             (
@@ -1518,6 +1552,7 @@ mod smoke_tests {
                 source: "Animations.pak".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
                 size: 128,
                 db,
                 lossy: Vec::new(),
@@ -1533,6 +1568,7 @@ mod smoke_tests {
             loose: None,
             size: 2048,
             localization: true,
+            held: None,
         });
         app.select_kind_entry(BrowserKind::Audio, 0);
         app.audio.loaded_source = Some(PageSource::BaseGame);
@@ -1692,6 +1728,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         });
         if let Some(state) = &mut app.browser.row_raw {
             state.check = Some(modforge_core::row_anchor::RowCheck::Present);
@@ -1764,6 +1803,9 @@ mod smoke_tests {
                 show_raw: false,
                 text: None,
                 hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
             });
             app.save_file_xml(FilesTarget::Shared);
             assert!(!app.files.dirty(), "raw section clean after save");
@@ -1842,6 +1884,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         });
         app.save_file_xml(FilesTarget::Shared);
         assert!(!app.files.dirty());
@@ -1856,6 +1901,329 @@ mod smoke_tests {
             "selected value refreshed"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Build a ready single-row raw editor over a loose
+    /// containing file, the way the worker landing does.
+    fn single_raw_ready_editor(
+        target: crate::editors::SingleRawTarget,
+        entry: IndexedFile,
+        bytes: &[u8],
+    ) -> crate::editors::SingleRawEditor {
+        use modforge_core::row_anchor::RowAnchor;
+        use modforge_core::single_raw::Occurrence;
+        let (anchor, occurrence) = match &target {
+            crate::editors::SingleRawTarget::Item {
+                item, occurrence, ..
+            } => (RowAnchor::for_item(item), Occurrence::Nth(*occurrence)),
+            crate::editors::SingleRawTarget::Lang { key, .. } => {
+                (RowAnchor::for_lang_key(key), Occurrence::Last)
+            }
+        };
+        let scoped = modforge_core::single_raw::extract_scoped(bytes, &anchor, occurrence).unwrap();
+        let text = scoped.text();
+        let (form, baseline_row) = match &target {
+            crate::editors::SingleRawTarget::Item { item, .. } => {
+                let validated =
+                    modforge_core::single_raw::validate_item_text(&text, item, &scoped).unwrap();
+                (
+                    crate::editors::SingleRawForm::Item(validated.item),
+                    validated.row,
+                )
+            }
+            crate::editors::SingleRawTarget::Lang { .. } => {
+                let validated =
+                    modforge_core::single_raw::validate_lang_text(&text, &scoped).unwrap();
+                (
+                    crate::editors::SingleRawForm::Lang {
+                        key: validated.key,
+                        value: validated.value,
+                    },
+                    validated.row,
+                )
+            }
+        };
+        crate::editors::SingleRawEditor {
+            generation: 1,
+            target,
+            state: crate::editors::SingleRawState::Ready(Box::new(
+                crate::editors::SingleRawReady {
+                    entry,
+                    scoped,
+                    original_text: text.clone(),
+                    buffer: crate::pages::TextBuffer::new(text.clone()),
+                    form,
+                    baseline_row,
+                    anchor,
+                    occurrence,
+                    stale_note: None,
+                },
+            )),
+            text_mode: true,
+            dirty: false,
+            clone_mod: None,
+            history: crate::editors::History::new(text),
+        }
+    }
+
+    #[test]
+    fn single_raw_save_in_place_splices_and_refreshes_pool() {
+        let mut app = populated_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-single-raw-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let loose = dir.join("perk.xml");
+        let table = "<database>\n  <perks>\n    \
+            <perk perk_id=\"base_perk\" perk_name=\"Old\"/>\n    \
+            <perk perk_id=\"sibling\" perk_name=\"Keep\"/>\n  \
+            </perks>\n</database>\n";
+        std::fs::write(&loose, table).expect("loose");
+        let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Items);
+        app.set_selected_item(Some(item.clone()));
+        let entry = IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "Libs/Tables/perk.xml".to_owned(),
+            table.len() as u64,
+            Some(loose.clone()),
+        );
+        app.single_raw_editor = Some(single_raw_ready_editor(
+            crate::editors::SingleRawTarget::Item {
+                item,
+                source: None,
+                occurrence: 0,
+            },
+            entry,
+            table.as_bytes(),
+        ));
+        // Scoped text: wrapper shown, sibling absent.
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        assert!(ready.buffer.text.contains("<database>"));
+        assert!(ready.buffer.text.contains("<perks>"));
+        assert!(!ready.buffer.text.contains("sibling"));
+        ready.buffer.text = ready.buffer.text.replace("Old", "Edited");
+        editor.sync_from_text();
+        assert!(editor.dirty);
+        // Undo restores the loaded text (clean), redo the edit.
+        editor.history_step(true);
+        assert!(!editor.dirty, "undo to loaded text is clean");
+        editor.history_step(false);
+        assert!(editor.dirty, "redo restores the edit");
+        app.save_single_raw();
+        assert!(
+            !app.single_raw_editor.as_ref().unwrap().dirty,
+            "clean after save"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("Old", "Edited"),
+            "siblings/headers byte-identical"
+        );
+        let pool = &app.forge.as_ref().expect("forge").game.items;
+        assert!(
+            pool.iter()
+                .any(|i| i.id == "base_perk"
+                    && i.attr_string("perk_name").as_deref() == Some("Edited")),
+            "typed pool reflects scoped save"
+        );
+        assert_eq!(
+            app.selected_item().map(|i| i.id.as_str()),
+            Some("base_perk"),
+            "selection re-selected from refreshed pool"
+        );
+        // Invalid text blocks save, text and file intact.
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        ready.buffer.text =
+            "<database><perks><perk perk_id=\"base_perk\"></perks></database>".to_owned();
+        editor.sync_from_text();
+        assert!(editor.dirty, "invalid text is unsaved work");
+        app.save_single_raw();
+        assert!(app.single_raw_editor.as_ref().unwrap().dirty);
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("Old", "Edited"),
+            "invalid save wrote nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_raw_lang_save_in_place_refreshes_pool() {
+        let mut app = populated_app();
+        let dir =
+            std::env::temp_dir().join(format!("modforge-single-raw-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let loose = dir.join("text.xml");
+        let table = "<Table>\n  \
+            <Row><Cell>k1</Cell><Cell>k1</Cell><Cell>old</Cell></Row>\n  \
+            <Row><Cell>k2</Cell><Cell>k2</Cell><Cell>keep</Cell></Row>\n\
+            </Table>\n";
+        std::fs::write(&loose, table).expect("loose");
+        if let Some(forge) = &mut app.forge {
+            forge
+                .game
+                .localizations
+                .entry(Language::ENGLISH)
+                .or_default()
+                .insert("k1".to_owned(), "old".to_owned());
+        }
+        app.page = Page::Browser;
+        app.set_browser(BrowserKind::Localization);
+        app.set_lang_selected(Some(("k1".to_owned(), "old".to_owned(), Vec::new())));
+        let entry = IndexedFile::from_parts(
+            None,
+            "loose".to_owned(),
+            "text__test.xml".to_owned(),
+            table.len() as u64,
+            Some(loose.clone()),
+        );
+        app.single_raw_editor = Some(single_raw_ready_editor(
+            crate::editors::SingleRawTarget::Lang {
+                key: "k1".to_owned(),
+                value: "old".to_owned(),
+                language: Language::ENGLISH,
+                source: None,
+            },
+            entry,
+            table.as_bytes(),
+        ));
+        let editor = app.single_raw_editor.as_mut().unwrap();
+        let crate::editors::SingleRawState::Ready(ready) = &mut editor.state else {
+            panic!("ready");
+        };
+        assert!(ready.buffer.text.contains("<Table>"));
+        assert!(!ready.buffer.text.contains("keep"), "no siblings");
+        ready.buffer.text = ready.buffer.text.replace("old", "new");
+        editor.sync_from_text();
+        app.save_single_raw();
+        assert_eq!(
+            std::fs::read_to_string(&loose).unwrap(),
+            table.replace("old", "new")
+        );
+        assert_eq!(
+            app.forge.as_ref().expect("forge").game.localizations[&Language::ENGLISH]["k1"],
+            "new"
+        );
+        assert_eq!(
+            app.lang_selected().map(|(_, value, _)| value.as_str()),
+            Some("new")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_raw_landing_stale_generation_drops() {
+        let mut app = test_app();
+        let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        app.single_raw_editor = Some(crate::editors::SingleRawEditor {
+            generation: 2,
+            target: crate::editors::SingleRawTarget::Item {
+                item: ModItem::new(entry, "p1", "Tables.pak:Libs/Tables/perk.xml"),
+                source: None,
+                occurrence: 0,
+            },
+            state: crate::editors::SingleRawState::Loading,
+            text_mode: false,
+            dirty: false,
+            clone_mod: None,
+            history: crate::editors::History::default(),
+        });
+        app.on_single_raw_loaded(1, Err("stale".to_owned()));
+        assert!(
+            matches!(
+                app.single_raw_editor.as_ref().unwrap().state,
+                crate::editors::SingleRawState::Loading
+            ),
+            "stale landing dropped"
+        );
+        app.on_single_raw_loaded(2, Err("not on disk".to_owned()));
+        assert!(
+            matches!(
+                &app.single_raw_editor.as_ref().unwrap().state,
+                crate::editors::SingleRawState::Failed(message) if message == "not on disk"
+            ),
+            "current landing applied"
+        );
+    }
+
+    #[test]
+    fn single_raw_page_renders_form_and_text() {
+        for text_mode in [false, true] {
+            let mut app = populated_app();
+            let item = app.forge.as_ref().expect("forge").game.items[0].clone();
+            let table = "<database><perks>\
+                <perk perk_id=\"base_perk\" perk_name=\"Old\"/>\
+                </perks></database>";
+            let entry = IndexedFile::from_parts(
+                Some(PathBuf::from("Tables.pak")),
+                "Tables.pak".to_owned(),
+                "Libs/Tables/perk.xml".to_owned(),
+                table.len() as u64,
+                None,
+            );
+            let mut editor = single_raw_ready_editor(
+                crate::editors::SingleRawTarget::Item {
+                    item,
+                    source: None,
+                    occurrence: 0,
+                },
+                entry,
+                table.as_bytes(),
+            );
+            editor.text_mode = text_mode;
+            app.single_raw_editor = Some(editor);
+            app.page = Page::SingleRaw;
+            render(app);
+            // Same for a localisation entry (key/value form).
+            let mut app = populated_app();
+            let table = "<Table>\
+                <Row><Cell>k1</Cell><Cell>k1</Cell><Cell>old</Cell></Row>\
+                </Table>";
+            let entry = IndexedFile::from_parts(
+                None,
+                "loose".to_owned(),
+                "text__test.xml".to_owned(),
+                table.len() as u64,
+                None,
+            );
+            let mut editor = single_raw_ready_editor(
+                crate::editors::SingleRawTarget::Lang {
+                    key: "k1".to_owned(),
+                    value: "old".to_owned(),
+                    language: Language::ENGLISH,
+                    source: None,
+                },
+                entry,
+                table.as_bytes(),
+            );
+            editor.text_mode = text_mode;
+            app.single_raw_editor = Some(editor);
+            app.page = Page::SingleRaw;
+            render(app);
+        }
+    }
+
+    #[test]
+    fn single_raw_occurrence_tells_duplicates_apart() {
+        let entry = modforge_core::data_tables::ItemEntry::by_class("Perk").unwrap();
+        let row = |name: &str| {
+            let mut item = ModItem::new(entry, "dup", "Tables.pak:Libs/Tables/perk.xml");
+            if let Some(attrs) = item.attributes_mut() {
+                attrs.push(modforge_core::model::Attribute::string("perk_name", name));
+            }
+            item
+        };
+        let pool = vec![row("first"), row("second")];
+        assert_eq!(crate::editors::single_raw_occurrence(&pool, &pool[0]), 0);
+        assert_eq!(crate::editors::single_raw_occurrence(&pool, &pool[1]), 1);
     }
 
     #[test]
@@ -1880,7 +2248,7 @@ mod smoke_tests {
         // Textures has its own state/index, independent of Files.
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*,tif,tiff"
+            modforge_core::files::TEXTURES_TYPE_FILTER
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "");
         app.browser.kinds[BrowserKind::Textures].list.search = "icon".to_owned();
@@ -1888,7 +2256,7 @@ mod smoke_tests {
         app.set_browser(BrowserKind::Textures);
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*,tif,tiff"
+            modforge_core::files::TEXTURES_TYPE_FILTER
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "icon");
         app.set_browser(BrowserKind::Files);
@@ -1941,6 +2309,7 @@ mod smoke_tests {
             loose: None,
             size: 1,
             localization: false,
+            held: None,
         }
     }
 
@@ -2197,6 +2566,9 @@ mod smoke_tests {
             show_raw: false,
             text: None,
             hex_only: false,
+            movie: None,
+            crch: None,
+            binary_note: None,
         };
         app.files.detail = Some(dirty_detail());
         app.files.loaded_source = Some(PageSource::BaseGame);
@@ -2371,6 +2743,7 @@ mod smoke_tests {
                 source: "Materials.pak".to_owned(),
                 loose: None,
                 pak: None,
+                held: None,
                 size: 64,
                 file,
                 lossy: Vec::new(),
@@ -2800,5 +3173,99 @@ mod smoke_tests {
             action: ConfirmAction::EmptyTrash,
         });
         render(app);
+    }
+}
+
+#[cfg(test)]
+mod load_queue_tests {
+    use super::super::*;
+
+    fn kind(kind: BrowserKind) -> QueuedLoad {
+        QueuedLoad::kind(kind, PageSource::BaseGame)
+    }
+
+    #[test]
+    fn fifo_order_and_states() {
+        let mut q = LoadQueue::default();
+        assert_eq!(q.enqueue(QueuedLoad::GameData), EnqueueOutcome::Queued);
+        assert_eq!(
+            q.enqueue(kind(BrowserKind::Textures)),
+            EnqueueOutcome::Queued
+        );
+        assert_eq!(q.enqueue(QueuedLoad::Mods), EnqueueOutcome::Queued);
+        assert_eq!(q.state(&QueuedLoad::GameData), LoadQueueState::Queued(1));
+        assert_eq!(q.state(&QueuedLoad::Mods), LoadQueueState::Queued(3));
+        // One at a time, click order.
+        assert_eq!(q.take_next(), Some(QueuedLoad::GameData));
+        assert_eq!(q.state(&QueuedLoad::GameData), LoadQueueState::Running);
+        assert_eq!(q.take_next(), None);
+        q.finish_running();
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Textures)));
+        q.finish_running();
+        assert_eq!(q.take_next(), Some(QueuedLoad::Mods));
+        q.finish_running();
+        assert!(q.is_empty());
+        assert_eq!(q.take_next(), None);
+    }
+
+    #[test]
+    fn dedupe_is_per_kind_and_source() {
+        let mut q = LoadQueue::default();
+        q.enqueue(kind(BrowserKind::Files));
+        // Same kind, another source: a different load.
+        assert_eq!(
+            q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(2))),
+            EnqueueOutcome::Queued
+        );
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Files)));
+        // Running click dedupes: no second load queued.
+        assert_eq!(
+            q.enqueue(kind(BrowserKind::Files)),
+            EnqueueOutcome::AlreadyRunning
+        );
+        // Queued click cancels only that source's load.
+        assert_eq!(
+            q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(2))),
+            EnqueueOutcome::Cancelled
+        );
+        q.finish_running();
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn failed_start_continues_queue() {
+        // Pump loop shape: a load that cannot start is
+        // finished and the next is taken, never dropped.
+        let mut q = LoadQueue::default();
+        q.enqueue(QueuedLoad::GameData);
+        q.enqueue(kind(BrowserKind::Audio));
+        q.enqueue(QueuedLoad::ReloadAll);
+        let mut started = Vec::new();
+        while let Some(load) = q.take_next() {
+            if load != kind(BrowserKind::Audio) {
+                started.push(load);
+            }
+            q.finish_running();
+        }
+        assert_eq!(started, [QueuedLoad::GameData, QueuedLoad::ReloadAll]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn unload_cancels_only_queued() {
+        let mut q = LoadQueue::default();
+        q.enqueue(kind(BrowserKind::Files));
+        q.enqueue(QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(1)));
+        assert_eq!(q.take_next(), Some(kind(BrowserKind::Files)));
+        // Unload cancels the kind's queued loads, any
+        // source; the running one is untouched.
+        q.cancel_queued_matching(
+            |load| matches!(load, QueuedLoad::Kind { kind: k, .. } if *k == BrowserKind::Files),
+        );
+        assert_eq!(q.state(&kind(BrowserKind::Files)), LoadQueueState::Running);
+        assert_eq!(
+            q.state(&QueuedLoad::kind(BrowserKind::Files, PageSource::Mod(1))),
+            LoadQueueState::Idle
+        );
     }
 }

@@ -227,6 +227,40 @@ fn canonical_path_cross_platform_edges() {
 }
 
 #[test]
+fn canonical_path_single_pass_edges() {
+    // Empty segments and trailing separators keep their
+    // shape; only directory segments canonicalize.
+    assert_eq!(canonical_inner_path(""), "");
+    assert_eq!(canonical_inner_path("libs/tables/"), "Libs/Tables/");
+    assert_eq!(
+        canonical_inner_path("libs//tables/x.xml"),
+        "Libs//tables/x.xml"
+    );
+    assert_eq!(
+        canonical_inner_path("/libs/tables/x.xml"),
+        "/Libs/Tables/x.xml"
+    );
+    // Language identity under Localization, any spelling
+    // (Dialog only canonicalizes under the pak-stem
+    // spelling, so `en/dialog` keeps its lowercase dialog).
+    assert_eq!(
+        canonical_inner_path("localization/en/dialog/line.ogg"),
+        "Localization/English/dialog/line.ogg"
+    );
+    assert_eq!(
+        canonical_inner_path("Localization/ENGLISH_XML/DIALOG/line.ogg"),
+        "Localization/English_xml/Dialog/line.ogg"
+    );
+    // Non-ASCII parent identity is full Unicode lowercasing,
+    // not ASCII folding: KELVIN SIGN lowercases to `k`, so
+    // this is the Turkish folder and Dialog canonicalizes.
+    assert_eq!(
+        canonical_inner_path("localization/tur\u{212a}ish/dialog/line.ogg"),
+        "Localization/Turkish/Dialog/line.ogg"
+    );
+}
+
+#[test]
 fn existing_child_ci_finds_lowercase_dirs() {
     let dir = crate::util::temp_dir("child-ci");
     std::fs::create_dir_all(dir.join("Mods/my_mod/data")).unwrap();

@@ -16,9 +16,11 @@ pub use modforge_parse::formats::parse_json_lenient;
 
 pub use checks::{check_mod_items, diff_table_rows, load_modified_tables, Finding};
 pub use export::{
-    export_as_plan, export_as_plan_with_options, export_merged_to_folder, export_mod,
-    export_mod_as, export_mod_full, export_mod_with_options, export_plan, export_plan_with_options,
-    merge_output_dest, validate_merged_output, ExportOptions, ExportOutcome, ExportPlan,
+    export_as_plan, export_as_plan_with_options, export_merged_to_folder,
+    export_merged_to_folder_progress, export_mod, export_mod_as, export_mod_full,
+    export_mod_full_progress, export_mod_with_options, export_mod_with_options_progress,
+    export_plan, export_plan_with_options, loose_pak_stem, merge_output_dest,
+    validate_merged_output, ExportOptions, ExportOutcome, ExportPlan, ExportProgressSink,
     FullExportOutcome, MergePrefiles, MergedFolderExport,
 };
 pub use forge::{mod_name_sort_key, sort_mods_by_name, Forge, GameData};
@@ -33,10 +35,11 @@ pub use items::{
 pub(crate) use items::{storm_patch_suffix, template_rows_warning};
 pub(crate) use manifest::collect_carried_from_paks;
 pub use manifest::{
-    format_bytes, large_pak_warning, load_mod, load_mod_checked, load_mod_manifest,
-    load_mod_metadata, load_mod_with_icon_loading, manifest_from_xml_text, manifest_lossy_warnings,
-    manifest_unknowns_equal, parse_manifest, render_manifest, write_manifest, LargeModLoad,
-    ManifestTextParse, TooLargeMod, HUGE_MOD_BYTES, LARGE_PAK_BYTES,
+    collect_held_loose, format_bytes, large_loose_warning, large_pak_warning, load_mod,
+    load_mod_checked, load_mod_manifest, load_mod_metadata, load_mod_with_icon_loading,
+    manifest_from_xml_text, manifest_lossy_warnings, manifest_unknowns_equal, parse_manifest,
+    render_manifest, write_manifest, LargeModLoad, ManifestTextParse, TooLargeMod, HUGE_MOD_BYTES,
+    LARGE_PAK_BYTES,
 };
 pub use scan::{
     audit_all_paks, audit_report_json, audit_report_text, scan_all_paks, scan_snapshot_json,

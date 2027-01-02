@@ -1,6 +1,6 @@
 //! Tests for `mod` (split out of `mod.rs` for readability).
 
-use super::export::prune_stale_exported_paks;
+use super::export::{prune_stale_exported_paks, split_oversize_data_paks};
 use super::items::output_file_in;
 use super::*;
 use crate::language::Language;
@@ -318,18 +318,15 @@ fn manifest_patch_preserves_unknown_fields() {
     // Edited save: known fields patched, unknown kept.
     m.name = "New".into();
     m.supports_game_versions = vec!["1.1".into(), "1.2".into()];
-    // Preview and save agree; the UTF-8 declaration the
-    // serializer also writes is not a lossy shape.
+    // Stage 4: the edited save patches the original
+    // document — comment and formatting survive, so
+    // preview and save warn about nothing.
     let preview = manifest_lossy_warnings(game.to_str().unwrap(), &m);
-    assert_eq!(preview.len(), 1, "{preview:?}");
-    assert!(
-        preview[0].contains("1 XML comment(s) dropped"),
-        "{preview:?}"
-    );
-    assert!(!preview[0].contains("encoding"), "{preview:?}");
+    assert!(preview.is_empty(), "{preview:?}");
     assert_eq!(write_manifest(game.to_str().unwrap(), &m).unwrap(), preview);
     let text = std::fs::read_to_string(mod_dir.join("Mod.manifest")).unwrap();
     for kept in [
+        "<!-- hand written -->",
         "custom=\"kept\"",
         "<future_field answer=\"42\">keep me</future_field>",
         "<future_support>x</future_support>",
@@ -459,7 +456,14 @@ fn manifest_from_xml_text_errors_and_warnings() {
     assert_eq!(parsed.mod_data.name, "A");
     assert!(!parsed.mod_data.modifies_level);
     assert_eq!(parsed.mod_data.supports_game_versions, ["1.0", "1.1"]);
-    for warned in ["comment", "2 <name>", "modifies_level"] {
+    // The comment rides the trivia backing now; the
+    // semantic drops still warn.
+    assert!(
+        !parsed.warnings.iter().any(|w| w.contains("comment")),
+        "comment preserved by trivia: {:?}",
+        parsed.warnings
+    );
+    for warned in ["2 <name>", "modifies_level"] {
         assert!(
             parsed.warnings.iter().any(|w| w.contains(warned)),
             "{warned} in {:?}",
@@ -471,21 +475,23 @@ fn manifest_from_xml_text_errors_and_warnings() {
         "unknowns are carried, not warned: {:?}",
         parsed.warnings
     );
-    // Attrs on supported-version elements are rebuilt
-    // away on save, so they warn.
+    // Attrs on a supported-version element survive
+    // while that version stays (the element is reused);
+    // they warn only when patching would drop them.
     let parsed = manifest_from_xml_text(
         "<kcd_mod><info><modid>m</modid></info>\
          <supports><version channel=\"beta\">1.0</version></supports></kcd_mod>",
     )
     .unwrap();
     assert!(
-        parsed
+        !parsed
             .warnings
             .iter()
             .any(|w| w.contains("<version>/<kcd_version>")),
-        "{:?}",
+        "reused version element keeps attrs: {:?}",
         parsed.warnings
     );
+    assert!(render_manifest(&parsed.mod_data).contains("channel=\"beta\""));
     // Unknowns equality ignores known-field copies and
     // treats no-tree as the canonical manifest.
     let canonical = manifest_from_xml_text(&render_manifest(&my_mod()))
@@ -515,6 +521,97 @@ fn manifest_from_xml_text_errors_and_warnings() {
         ),
         "known-field text is not unknown content"
     );
+}
+
+#[test]
+fn manifest_unknowns_equal_matches_strip_clone_oracle() {
+    // The borrowed compare must reproduce the old
+    // clone-and-normalize reduction exactly, over every
+    // pairing of these shapes (known/info/supports/plain,
+    // attrs, whitespace and real text, nesting, None).
+    fn oracle(a: Option<&crate::xml::XmlNode>, b: Option<&crate::xml::XmlNode>) -> bool {
+        const KNOWN: [&str; 8] = [
+            "name",
+            "description",
+            "author",
+            "version",
+            "created_on",
+            "modid",
+            "modifies_level",
+            "kcd_version",
+        ];
+        fn normalize(node: &mut crate::xml::XmlNode) {
+            for child in &mut node.children {
+                normalize(child);
+            }
+            if KNOWN.contains(&node.tag.as_str()) || node.text.trim().is_empty() {
+                node.text.clear();
+            }
+            node.children.retain(|c| {
+                !((KNOWN.contains(&c.tag.as_str()) || c.tag == "info" || c.tag == "supports")
+                    && c.attrs.is_empty()
+                    && c.children.is_empty()
+                    && c.text.is_empty())
+            });
+        }
+        fn reduced(tree: Option<&crate::xml::XmlNode>) -> crate::xml::XmlNode {
+            let mut root = tree.cloned().unwrap_or_else(|| {
+                let mut root = crate::xml::XmlNode::new("kcd_mod");
+                root.attrs.push((
+                    "xmlns:xsd".into(),
+                    "http://www.w3.org/2001/XMLSchema".into(),
+                ));
+                root.attrs.push((
+                    "xmlns:xsi".into(),
+                    "http://www.w3.org/2001/XMLSchema-instance".into(),
+                ));
+                root
+            });
+            normalize(&mut root);
+            root
+        }
+        a == b || reduced(a) == reduced(b)
+    }
+    let shapes = [
+        "<kcd_mod/>",
+        "<kcd_mod><info><name>A</name></info></kcd_mod>",
+        "<kcd_mod><info><name>B</name><modid>m</modid></info></kcd_mod>",
+        "<kcd_mod><info><name lang=\"en\">A</name></info></kcd_mod>",
+        "<kcd_mod><info><name lang=\"de\">A</name></info></kcd_mod>",
+        "<kcd_mod><info>text</info></kcd_mod>",
+        "<kcd_mod><info> </info></kcd_mod>",
+        "<kcd_mod><supports><version>1.0</version></supports></kcd_mod>",
+        "<kcd_mod><supports><version>2.0</version><extra/></supports></kcd_mod>",
+        "<kcd_mod><extra/></kcd_mod>",
+        "<kcd_mod><extra a=\"1\">x</extra></kcd_mod>",
+        "<kcd_mod><extra a=\"1\">y</extra></kcd_mod>",
+        "<kcd_mod><extra> </extra></kcd_mod>",
+        "<kcd_mod><extra><name>A</name></extra></kcd_mod>",
+        "<kcd_mod><extra><name a=\"1\">A</name></extra></kcd_mod>",
+        "<kcd_mod><info><info><name>A</name></info></info></kcd_mod>",
+        "<kcd_mod><info><extra/></info><name>A</name></kcd_mod>",
+        "<kcd_mod custom=\"1\"><info/></kcd_mod>",
+        "<kcd_mod xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"/>",
+        "<kcd_mod>hello<extra/></kcd_mod>",
+        "<kcd_mod> <extra/></kcd_mod>",
+        "<other><info/></other>",
+    ];
+    let trees: Vec<Option<crate::xml::XmlNode>> = std::iter::once(None)
+        .chain(
+            shapes
+                .iter()
+                .map(|shape| Some(crate::xml::parse_str(shape).unwrap())),
+        )
+        .collect();
+    for a in &trees {
+        for b in &trees {
+            assert_eq!(
+                manifest_unknowns_equal(a.as_ref(), b.as_ref()),
+                oracle(a.as_ref(), b.as_ref()),
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1157,6 +1254,8 @@ fn export_refuses_incomplete_load_unless_confirmed() {
         ExportOptions {
             allow_incomplete_load: true,
             single_data_pak: false,
+            pak_split_limit: None,
+            loose_overrides_last: false,
         },
     )
     .unwrap();
@@ -2741,6 +2840,8 @@ fn export_single_data_pak_consolidates_and_prunes() {
     let options = ExportOptions {
         allow_incomplete_load: false,
         single_data_pak: true,
+        pak_split_limit: None,
+        loose_overrides_last: false,
     };
     let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, options);
     let write_names: Vec<String> = plan
@@ -2973,6 +3074,8 @@ fn export_as_after_source_deleted_matches_pre_delete() {
     let single = ExportOptions {
         allow_incomplete_load: false,
         single_data_pak: true,
+        pak_split_limit: None,
+        loose_overrides_last: false,
     };
     let single_dest = dir.join("single/rich_mod");
     export_mod_as(&m, game.to_str().unwrap(), &config, &single_dest, single).unwrap();
@@ -2995,6 +3098,207 @@ fn export_as_after_source_deleted_matches_pre_delete() {
             entries.keys().collect::<Vec<_>>()
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Loose-rich mod: every loose shape export handles
+/// (packable Data, generated collision, excluded binary,
+/// language-folder tables represented + not, Dialog
+/// voice, notes, root files, starting-items sidecar).
+fn loose_rich_mod(folder: &Path) {
+    rich_mod(folder);
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = folder.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    write("Data/Scripts/Mods/loose.lua", b"-- loose lua");
+    write("Data/Textures/loose.dds", b"DDS-loose");
+    write("Data/Textures/loose.dds.1", b"DDS-loose-part");
+    write(
+        "Data/Objects/loose.mtl",
+        b"<Material Name=\"loose\" Shader=\"Illum\"/>",
+    );
+    write("Data/Animations/loose.adb", b"<AnimDB/>");
+    write("Data/Sounds/loose.ogg", b"OggS-loose");
+    write("Data/Entities/Loose.ent", b"<Entity Name=\"Loose\"/>");
+    write(
+        "Data/Libs/Tables/perk__rich_mod.xml",
+        br#"<database><perks><perk perk_id="stale"/></perks></database>"#,
+    );
+    write("Data/Libs/Tables/binary__rich_mod.tbl", b"TBLBINARY");
+    write(
+        "Localization/English_xml/extra.xml",
+        b"<Table><Row><Cell>ui_extra</Cell><Cell>Extra</Cell><Cell>Extra</Cell></Row></Table>",
+    );
+    write(
+        "Localization/English_xml/represented.xml",
+        b"<Table><Row><Cell>ui_rich</Cell><Cell>Rich</Cell><Cell>Rich</Cell></Row></Table>",
+    );
+    write("Localization/English/Dialog/line.ogg", b"OggS-line");
+    write("Localization/notes.txt", b"translator notes");
+    write("README.txt", b"readme");
+    write("mod.xml", b"<mod/>");
+    write("modforge-starting-items.txt", b"apple\n");
+}
+
+fn tree_snapshot(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = Vec::new();
+    crate::pak::collect_files(root, &mut files);
+    files.sort();
+    files
+        .iter()
+        .map(|file| {
+            (
+                file.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                std::fs::read(file).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn loose_hold_delete_export_as_byte_identical_and_kinds_list() {
+    let (dir, game) = game_fixture("loose-hold-delete");
+    let config = dir.join("config");
+    let folder = game.join("Mods/rich_mod");
+    loose_rich_mod(&folder);
+    let meta = load_mod_metadata(&folder);
+    assert!(meta.held_loose.is_empty(), "metadata holds no loose bytes");
+    assert!(meta.loose_bytes > 0 && meta.largest_loose.is_some());
+    let m = load_mod(&folder);
+    let held: Vec<&str> = m.held_loose.iter().map(|h| h.dest.as_str()).collect();
+    for want in [
+        "Data/Scripts/Mods/loose.lua",
+        "Data/Textures/loose.dds.1",
+        "Localization/English/Dialog/line.ogg",
+        "README.txt",
+    ] {
+        assert!(held.contains(&want), "missing held {want}: {held:?}");
+    }
+    assert!(
+        !held
+            .iter()
+            .any(|d| crate::util::ends_with_ignore_case(d, ".pak") || *d == "mod.manifest"),
+        "paks/manifest are not held loose: {held:?}"
+    );
+
+    let before_dest = dir.join("before/rich_mod");
+    export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &before_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    let before = tree_snapshot(&before_dest);
+    assert!(
+        before.contains_key("Data/data.pak"),
+        "{:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(before.contains_key("README.txt"));
+
+    // Delete the folder: export-as from held bytes must
+    // reproduce the pre-delete destination byte for byte
+    // (pak files included — write_pak sorts entries).
+    std::fs::remove_dir_all(&folder).unwrap();
+    let after_dest = dir.join("after/rich_mod");
+    let outcome = export_mod_as(
+        &m,
+        game.to_str().unwrap(),
+        &config,
+        &after_dest,
+        ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.contains("loose files held")),
+        "{:?}",
+        outcome.warnings
+    );
+    let after = tree_snapshot(&after_dest);
+    let only_after: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    let only_before: Vec<_> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    let differing: Vec<_> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        only_after.is_empty() && only_before.is_empty() && differing.is_empty(),
+        "only_after={only_after:?} only_before={only_before:?} differing={differing:?}"
+    );
+
+    // Browser kinds list from held bytes with disk gone.
+    let snap = crate::held_kinds::HeldSnapshot::of(&m);
+    let (files, skipped) = crate::files::collect_file_index(&folder);
+    assert_eq!(skipped, 1, "disk collector sees the missing folder");
+    let files = crate::held_kinds::merge_held_files(files, &snap);
+    let inners: Vec<&str> = files.iter().map(|f| f.inner.as_str()).collect();
+    for want in [
+        "Scripts/Mods/loose.lua",
+        "Textures/loose.dds",
+        "Localization/English/Dialog/line.ogg",
+        "README.txt",
+    ] {
+        assert!(inners.contains(&want), "files missing {want}: {inners:?}");
+    }
+    let loose_dds = files
+        .iter()
+        .find(|f| f.inner == "Textures/loose.dds")
+        .unwrap();
+    assert_eq!(crate::files::read_indexed(loose_dds).unwrap(), b"DDS-loose");
+    let (materials, _) = crate::held_kinds::merge_held_materials(Vec::new(), &snap);
+    assert!(
+        materials.iter().any(|e| e.inner == "Objects/loose.mtl"),
+        "{:?}",
+        materials.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    let (adbs, _) = crate::held_kinds::merge_held_adbs(Vec::new(), &snap);
+    assert!(
+        adbs.iter().any(|e| e.inner == "Animations/loose.adb"),
+        "{:?}",
+        adbs.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    let audio = crate::held_kinds::merge_held_audio(Vec::new(), &snap);
+    assert!(
+        audio
+            .iter()
+            .any(|e| e.inner == "Localization/English/Dialog/line.ogg"),
+        "{:?}",
+        audio.iter().map(|e| &e.inner).collect::<Vec<_>>()
+    );
+    assert!(audio.iter().any(|e| e.inner == "Data/Sounds/loose.ogg"));
+    let scripts = crate::held_kinds::merge_held_scripts(Vec::new(), &snap);
+    let loose_lua = scripts
+        .iter()
+        .find(|s| s.inner == "Scripts/Mods/loose.lua")
+        .expect("held loose script lists");
+    assert_eq!(loose_lua.read().unwrap(), "-- loose lua");
+    let entities = crate::held_kinds::merge_held_entities(Vec::new(), &snap);
+    assert!(entities.iter().any(|e| e.name == "Loose"), "{entities:?}");
+
+    // Disk present again: held rows never duplicate disk.
+    loose_rich_mod(&folder);
+    let (files, _) = crate::files::collect_file_index(&folder);
+    let merged = crate::held_kinds::merge_held_files(files.clone(), &snap);
+    let extras: Vec<_> = merged[files.len()..]
+        .iter()
+        .map(|f| (f.inner.clone(), f.source.clone()))
+        .collect();
+    assert_eq!(
+        merged.len(),
+        files.len(),
+        "disk wins, no held duplicates: {extras:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3055,6 +3359,17 @@ fn size_guards_thresholds_and_checked_load() {
     assert_eq!(err.pak_bytes, HUGE_MOD_BYTES + 1);
     assert!(m.is_metadata() && m.carried.is_empty());
     assert!(err.to_string().contains("rich_mod.pak"), "{err}");
+    // Loose bytes count toward the same guard.
+    let mut loose_huge = load_mod_metadata(&folder);
+    loose_huge.pak_bytes = 0;
+    loose_huge.loose_bytes = HUGE_MOD_BYTES + 1;
+    loose_huge.largest_loose = Some(("Data/big.bin".into(), HUGE_MOD_BYTES + 1));
+    let err = loose_huge
+        .ensure_content_loaded_checked(IconLoading::All)
+        .unwrap_err();
+    assert_eq!(err.load_bytes(), HUGE_MOD_BYTES + 1);
+    assert!(err.to_string().contains("Data/big.bin"), "{err}");
+    assert!(large_loose_warning(&loose_huge.largest_loose).is_some());
     // Confirmed: loads.
     m.allow_large_load = true;
     m.ensure_content_loaded_checked(IconLoading::All).unwrap();
@@ -3456,5 +3771,394 @@ fn template_rows_and_entry_lua_on_rename_export() {
         "{:?}",
         report.findings
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn count_items_in_root_matches_read_and_dedupe() {
+    use super::items::{count_items_in_root, dedupe_items, read_items_from_root, GenericItems};
+    let shapes: &[(&str, &str)] = &[
+        (
+            "Libs/Tables/perk.xml",
+            r#"<database><perks><perk perk_id="p1"/><perk perk_id="p1"/><perk perk_id="p2"/><perk perk_id=""/><perk/></perks></database>"#,
+        ),
+        (
+            "Libs/Tables/custom.xml",
+            r#"<database><things><thing guid="g1"/><thing guid="g1"/><thing thing_id="t1"/><thing name="n1"/><thing/></things></database>"#,
+        ),
+        (
+            "Libs/Config/profile.xml",
+            r#"<profile><bindings><bind key="a"/></bindings></profile>"#,
+        ),
+        (
+            "Libs/Tables/profile.xml",
+            r#"<profile><bindings><bind key="a"/><bind key="a"/><bind key="b"/></bindings></profile>"#,
+        ),
+        ("Libs/Tables/perk.xml", r#"<perk perk_id="solo"/>"#),
+        ("Libs/Tables/perk.xml", r"<perk/>"),
+        ("x.xml", r"<database/>"),
+    ];
+    for (name, xml) in shapes {
+        let root = crate::xml::parse_str(xml).unwrap();
+        let path = ItemPath::new(None, name);
+        let mut items = Vec::new();
+        read_items_from_root(&root, &path, &mut items, GenericItems::Include);
+        let expected = dedupe_items(items).len();
+        assert_eq!(count_items_in_root(&root, &path), expected, "{name} {xml}");
+    }
+}
+
+#[test]
+fn pak_split_parts_deterministic_and_oversize_named() {
+    let (dir, game) = game_fixture("export-pak-split");
+    let config = dir.join("config");
+    let folder = game.join("Mods/my_mod");
+    let data = folder.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    // Stored (incompressible-ish) entries: 3 x 4000 bytes
+    // + one 9000-byte entry over a 6000 limit.
+    let blob = |seed: u8, n: usize| -> Vec<u8> {
+        (0..n).map(|i| seed.wrapping_add((i % 251) as u8)).collect()
+    };
+    let pak = data.join("my_mod.pak");
+    crate::pak::write_pak(
+        &pak,
+        &[
+            ("Libs/b.ogg".to_owned(), blob(2, 4000)),
+            ("Libs/a.ogg".to_owned(), blob(1, 4000)),
+            ("Libs/big.ogg".to_owned(), blob(3, 9000)),
+            ("Libs/c.ogg".to_owned(), blob(4, 4000)),
+        ],
+    )
+    .unwrap();
+    let m = my_mod();
+    let mut exported = vec![pak.clone()];
+    let mut warnings = Vec::new();
+    split_oversize_data_paks(&m, &folder, &config, 6000, &mut exported, &mut warnings).unwrap();
+    assert!(!pak.exists(), "unsplit pak replaced");
+    let names: Vec<String> = exported
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "my_mod-part0.pak",
+            "my_mod-part1.pak",
+            "my_mod-part2.pak",
+            "my_mod-part3.pak"
+        ],
+        "{warnings:?}"
+    );
+    // Deterministic entry order a, b, big, c.
+    let first = read_entries(&exported[0]).unwrap();
+    assert_eq!(first[0].name, "Libs/a.ogg");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("Libs/big.ogg") && w.contains("over")),
+        "{warnings:?}"
+    );
+    // A foreign part file is never clobbered.
+    let pak2 = data.join("other.pak");
+    crate::pak::write_pak(
+        &pak2,
+        &[
+            ("Libs/a.ogg".to_owned(), blob(1, 4000)),
+            ("Libs/b.ogg".to_owned(), blob(2, 4000)),
+        ],
+    )
+    .unwrap();
+    std::fs::write(data.join("other-part0.pak"), b"foreign").unwrap();
+    let mut exported = vec![pak2.clone()];
+    let mut warnings = Vec::new();
+    split_oversize_data_paks(&m, &folder, &config, 6000, &mut exported, &mut warnings).unwrap();
+    assert!(pak2.exists(), "unsplit kept when part would clobber");
+    assert_eq!(
+        std::fs::read(data.join("other-part0.pak")).unwrap(),
+        b"foreign"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("refusing")),
+        "{warnings:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn table_trivia_single_file_export_patches_source() {
+    // Stage 4: rows loaded from one table file export by
+    // patching that document — root/group attrs, non-row
+    // children, comments, row order and verbatim numbers
+    // survive; only the edited attribute changes, and no
+    // lossy warning claims otherwise.
+    let (dir, game) = game_fixture("table-trivia");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    let data = mod_dir.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<?xml version=\"1.0\" encoding=\"us-ascii\"?>\r\n<!-- hand tuned -->\r\n<database name=\"custom\" xmlns:xsi=\"urn:x\">\r\n\t<perks version=\"7\" custom=\"kept\">\r\n\t\t<!-- zeta first -->\r\n\t\t<perk perk_id=\"zeta\" perk_name=\"Z\" weight=\"1.50\"/>\r\n\t\t<perk perk_id=\"alpha\" perk_name=\"A\" weight=\"2.500\"/>\r\n\t</perks>\r\n\t<note>non-row</note>\r\n</database>\r\n";
+    crate::pak::write_pak(
+        &data.join("my_mod.pak"),
+        &[(
+            "Libs/Tables/rpg/perk__my_mod.xml".to_owned(),
+            source.as_bytes().to_vec(),
+        )],
+    )
+    .unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert_eq!(m.items.len(), 2, "{:?}", m.load_warnings);
+    assert_eq!(m.table_trivia.len(), 1);
+    // Unedited export is byte-identical.
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&data.join("my_mod.pak")).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.name.ends_with("perk__my_mod.xml"))
+        .unwrap();
+    assert_eq!(entry.data, source.as_bytes());
+    // Edit one attribute; everything else stays authored.
+    let zeta = m.items.iter_mut().find(|i| i.id == "zeta").unwrap();
+    for attr in zeta.attributes_mut().unwrap() {
+        if attr.name == "perk_name" {
+            attr.value = crate::model::AttrValue::Str("Z2".to_owned());
+        }
+    }
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&data.join("my_mod.pak")).unwrap();
+    let text = String::from_utf8(
+        entries
+            .iter()
+            .find(|e| e.name.ends_with("perk__my_mod.xml"))
+            .unwrap()
+            .data
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(text, source.replace("perk_name=\"Z\"", "perk_name=\"Z2\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn table_trivia_duplicate_rows_split_documented() {
+    // Duplicate-id rows in one source file: the first
+    // occurrence patches the source document (extra slot
+    // removed, comment kept), the extra stages canonical
+    // into the `_dup` pak — trivia is per file, the split
+    // file has no source document of its own.
+    let (dir, game) = game_fixture("table-trivia-dup");
+    let mod_dir = game.join("Mods/my_mod");
+    let data = mod_dir.join("Data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<database><perks version=\"1\">\n<!-- first --><perk perk_id=\"p1\" perk_name=\"one\"/>\n<!-- extra --><perk perk_id=\"p1\" perk_name=\"two\"/>\n</perks></database>\n";
+    crate::pak::write_pak(
+        &data.join("my_mod.pak"),
+        &[(
+            "Libs/Tables/rpg/perk__my_mod.xml".to_owned(),
+            source.as_bytes().to_vec(),
+        )],
+    )
+    .unwrap();
+    let m = load_mod(&mod_dir);
+    assert_eq!(m.items.len(), 2);
+    write_mod_items(&m, game.to_str().unwrap()).unwrap();
+    let stage = data.join("_stage");
+    let main =
+        std::fs::read_to_string(stage.join("my_mod/Libs/Tables/rpg/perk__my_mod.xml")).unwrap();
+    assert!(main.contains("<!-- first -->"), "{main}");
+    assert!(main.contains("<!-- extra -->"), "comment kept: {main}");
+    assert!(main.contains("perk_name=\"one\""), "{main}");
+    assert!(!main.contains("perk_name=\"two\""), "{main}");
+    let dup = std::fs::read_to_string(stage.join("my_mod_dup2/Libs/Tables/rpg/perk__my_mod.xml"))
+        .unwrap();
+    assert!(dup.contains("perk_name=\"two\""), "{dup}");
+    assert!(!dup.contains("<!--"), "dup file canonical: {dup}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn localization_trivia_edited_export_patches_source() {
+    // Stage 4: a single-source localization table exports
+    // by patching the source document into the generated
+    // text__<mod>.xml — comment, row order and unused
+    // cells survive, no lossy warning.
+    let (dir, game) = game_fixture("loc-trivia");
+    let config = dir.join("config");
+    let mod_dir = game.join("Mods/my_mod");
+    let loc = mod_dir.join("Localization");
+    std::fs::create_dir_all(&loc).unwrap();
+    std::fs::create_dir_all(mod_dir.join("Data")).unwrap();
+    std::fs::write(
+        mod_dir.join("mod.manifest"),
+        "<kcd_mod><info><name>My Mod</name><modid>my_mod</modid><version>1.0</version></info><supports><version>1.*</version></supports></kcd_mod>",
+    )
+    .unwrap();
+    let source = "<Table>\n<!-- hand strings -->\n<Row><Cell>zeta</Cell><Cell>unused</Cell><Cell>Z</Cell></Row>\n<Row><Cell>alpha</Cell><Cell>unused</Cell><Cell>A</Cell></Row>\n</Table>\n";
+    crate::pak::write_pak(
+        &loc.join("English_xml.pak"),
+        &[("text_hand.xml".to_owned(), source.as_bytes().to_vec())],
+    )
+    .unwrap();
+    let mut m = load_mod(&mod_dir);
+    assert!(m.localization_trivia.contains_key(&Language::ENGLISH));
+    m.localizations
+        .get_mut(&Language::ENGLISH)
+        .unwrap()
+        .insert("zeta".to_owned(), "Z2".to_owned());
+    let outcome = export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(
+        outcome.lossy_warnings.is_empty(),
+        "{:?}",
+        outcome.lossy_warnings
+    );
+    let entries = read_entries(&loc.join("English_xml.pak")).unwrap();
+    let generated = entries
+        .iter()
+        .find(|e| e.name.ends_with("text__my_mod.xml"))
+        .unwrap();
+    assert_eq!(
+        generated.data,
+        source
+            .replace("<Cell>Z</Cell>", "<Cell>Z2</Cell>")
+            .as_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loose_overrides_last_packs_zzz_and_toggles_back() {
+    let (dir, game) = game_fixture("zzz-loose");
+    let config = dir.join("config");
+    let loose = game.join("Mods/my_mod/Data/Scripts/loose.lua");
+    std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    std::fs::write(&loose, b"print(1)").unwrap();
+    let m = my_mod();
+    let zzz = ExportOptions {
+        loose_overrides_last: true,
+        ..ExportOptions::default()
+    };
+    // Plan names the zzz pak + honest inference warning.
+    let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, zzz);
+    assert!(
+        plan.writes
+            .contains(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")),
+        "{:?}",
+        plan.writes
+    );
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("unproven")),
+        "{:?}",
+        plan.warnings
+    );
+    export_mod_with_options(&m, game.to_str().unwrap(), &config, zzz).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/data.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")).unwrap();
+    assert!(entries.iter().any(|e| e.name == "Scripts/loose.lua"));
+    // Re-export with the option off and a new loose file:
+    // zzz entries carry into data.pak, zzz prunes — the
+    // toggle never ships both copies racing.
+    std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    std::fs::write(&loose, b"print(2)").unwrap();
+    export_mod(&m, game.to_str().unwrap(), &config).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/data.pak")).unwrap();
+    let script = entries
+        .iter()
+        .find(|e| e.name == "Scripts/loose.lua")
+        .expect("loose script carried");
+    assert_eq!(script.data, b"print(2)");
+    // On again with no loose files: existing data.pak is
+    // the loose pak and renames to the zzz form.
+    export_mod_with_options(&m, game.to_str().unwrap(), &config, zzz).unwrap();
+    assert!(!game.join("Mods/my_mod/Data/data.pak").exists());
+    let entries = read_entries(&game.join("Mods/my_mod/Data/zzz_my_mod_loose.pak")).unwrap();
+    assert!(entries.iter().any(|e| e.name == "Scripts/loose.lua"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loose_overrides_last_refuses_single_data_pak() {
+    let (dir, game) = game_fixture("zzz-single");
+    let config = dir.join("config");
+    let m = my_mod();
+    let both = ExportOptions {
+        single_data_pak: true,
+        loose_overrides_last: true,
+        ..ExportOptions::default()
+    };
+    let plan = export_plan_with_options(&m, game.to_str().unwrap(), &config, both);
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("contradict")),
+        "{:?}",
+        plan.warnings
+    );
+    let error = export_mod_with_options(&m, game.to_str().unwrap(), &config, both)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("contradict"), "{error}");
+    assert_eq!(loose_pak_stem("my_mod", false), "data");
+    assert_eq!(loose_pak_stem("my_mod", true), "zzz_my_mod_loose");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_progress_and_cancel() {
+    let (dir, game, config, mut m) = full_export_fixture("export-progress");
+    let game_dir = game.to_str().unwrap();
+    // Cancel at the first checkpoint: named error, no
+    // version bump, retry without cancel succeeds.
+    let cancel: ExportProgressSink = std::sync::Arc::new(|_, _, _| false);
+    let err = export_mod_full_progress(
+        &mut m,
+        game_dir,
+        &config,
+        ExportOptions::default(),
+        None,
+        Some(&cancel),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("export cancelled"), "{err}");
+    assert_eq!(m.mod_version, "1.0");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = std::sync::Arc::clone(&seen);
+    let sink: ExportProgressSink = std::sync::Arc::new(move |phase, done, total| {
+        seen2.lock().unwrap().push((phase, done, total));
+        true
+    });
+    export_mod_full_progress(
+        &mut m,
+        game_dir,
+        &config,
+        ExportOptions::default(),
+        None,
+        Some(&sink),
+    )
+    .unwrap();
+    let phases = seen.lock().unwrap().clone();
+    assert!(
+        phases.iter().any(|(p, _, _)| *p == "Packing Data paks"),
+        "{phases:?}"
+    );
+    assert!(phases.iter().all(|(_, done, total)| done <= total));
     let _ = std::fs::remove_dir_all(&dir);
 }

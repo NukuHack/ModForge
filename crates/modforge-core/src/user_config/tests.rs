@@ -34,6 +34,7 @@ fn round_trip_and_legacy() {
     assert!(cfg.auto_load_game_data);
     assert!(cfg.load_all_icons);
     assert!(cfg.load_mods, "load mods defaults on");
+    assert!(cfg.preview_icons, "preview icons default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -128,4 +129,30 @@ fn set_one_setting_at_a_time() {
     // untouched settings keep their values
     assert_eq!(cfg.game_dir, "/games/kcd2");
     assert!(cfg.auto_load_game_data);
+}
+
+#[test]
+fn merge_loc_fallback_defaults_off_and_chain_validates() {
+    let mut cfg = UserConfig::default();
+    assert!(!cfg.merge_loc_fallback);
+    assert_eq!(cfg.merge_loc_fallback_chain, "es, fr, de, en");
+    assert_eq!(
+        cfg.set_setting("merge-loc-fallback", "true").unwrap(),
+        "mergeLocFallback=true"
+    );
+    assert_eq!(
+        cfg.set_setting("mergeLocFallbackChain", "de, en").unwrap(),
+        "mergeLocFallbackChain=de, en"
+    );
+    // A chain with an unknown language is refused, old kept.
+    cfg.set_setting("mergeLocFallbackChain", "de, klingon")
+        .unwrap_err();
+    assert_eq!(cfg.merge_loc_fallback_chain, "de, en");
+    let dir = crate::util::temp_dir("uc-loc-fallback");
+    let path = dir.join("userconfig.json");
+    cfg.save(&path).unwrap();
+    let loaded = UserConfig::load(&path);
+    assert!(loaded.merge_loc_fallback);
+    assert_eq!(loaded.merge_loc_fallback_chain, "de, en");
+    let _ = std::fs::remove_dir_all(&dir);
 }

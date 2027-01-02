@@ -2,9 +2,9 @@
 
 use super::{
     combo_value, detail_column_ui, kind_controls, kind_count, kind_status_line, language_selector,
-    list_column_ui, list_selectable_font, list_width, load_prompt, loading_prompt, muted_label,
-    related_row, related_section, search_field, vscroll_rows, App, BrowserKind, LangTypeFilter,
-    ListKey, RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
+    list_column_ui, list_selectable_font, list_width, load_prompt, muted_label, related_row,
+    related_section, search_field, vscroll_rows, App, BrowserKind, LangTypeFilter, ListKey,
+    RowRawRequest, RowResolve, LANG_ATTR_HINTS, MUTED, WARNING,
 };
 
 impl App {
@@ -64,14 +64,11 @@ impl App {
                             "ui_no_localization_data",
                             &[self.lang_choice().display_name()],
                         );
-                        if self.busy.is_some() {
-                            loading_prompt(ui, &self.t("ui_loading"), &note);
-                        } else if load_prompt(
-                            ui,
-                            &format!("Load {}", self.lang_choice().display_name()),
-                            &note,
-                        ) {
-                            self.load_language_async();
+                        let load = crate::app::QueuedLoad::Language(self.lang_choice());
+                        let idle = format!("Load {}", self.lang_choice().display_name());
+                        let label = self.queued_load_label(&load, &idle);
+                        if load_prompt(ui, &label, &note) {
+                            self.enqueue_load(load);
                         }
                     } else if self
                         .lang_source()
@@ -84,15 +81,14 @@ impl App {
                             "ui_no_localization_data",
                             &[self.lang_choice().display_name()],
                         );
-                        if self.busy.is_some() {
-                            loading_prompt(ui, &self.t("ui_loading"), &note);
-                        } else if load_prompt(
-                            ui,
-                            &format!("Load {}", self.lang_choice().display_name()),
-                            &note,
-                        ) && let Some(index) = self.lang_source()
+                        if let Some(load) =
+                            self.lang_source().and_then(|i| self.mod_content_load(i))
                         {
-                            self.ensure_mod_loaded_async(index, None);
+                            let idle = format!("Load {}", self.lang_choice().display_name());
+                            let label = self.queued_load_label(&load, &idle);
+                            if load_prompt(ui, &label, &note) {
+                                self.enqueue_load(load);
+                            }
                         }
                     } else {
                         muted_label(
@@ -221,6 +217,17 @@ impl App {
                         if ui.button(self.t("ui_edit_lang")).clicked() {
                             self.open_lang_editor_standalone(key.clone(), value.clone());
                         }
+                        // Scoped raw: this one entry with
+                        // its <Table> wrapper, no siblings
+                        // (whole-file Raw section below stays).
+                        if ui.button(self.t("ui_open_entry_raw")).clicked() {
+                            self.open_single_raw_lang(
+                                key.clone(),
+                                value.clone(),
+                                self.lang_choice(),
+                                self.lang_source(),
+                            );
+                        }
                     });
                     if !related.is_empty() {
                         ui.add_space(8.0);
@@ -313,7 +320,7 @@ impl App {
     /// Load the chosen game language on a worker (was a
     /// main-thread pak read freezing the UI); result inserts
     /// via `JobMsg::LanguageLoaded`.
-    pub(super) fn load_language_async(&mut self) {
+    pub(crate) fn load_language_async_for(&mut self, lang: modforge_core::language::Language) {
         let Some(game_dir) = self.forge.as_ref().map(|f| f.user_config.game_dir.clone()) else {
             return;
         };
@@ -321,7 +328,6 @@ impl App {
             self.warn_key("ui_loadout_no_gamedir", &[]);
             return;
         }
-        let lang = self.lang_choice();
         crate::jobs::spawn_gated!(self, self.lang_gate, lang, |token, tx| {
             let map = modforge_core::localization::load_one_language(&game_dir, lang);
             let _ = tx.send(super::JobMsg::LanguageLoaded(token, map));

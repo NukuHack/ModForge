@@ -514,7 +514,19 @@ pub(super) fn merge_xml<S: std::hash::BuildHasher>(
     };
     let mods: Vec<(usize, &XmlNode)> = parsed.iter().map(|(mi, node)| (*mi, node)).collect();
     let merged = merge.merge_node(root_tag, vanilla_node.as_ref(), &mods);
-    let text = crate::util::normalize_xml(&crate::util::to_us_ascii(&merged.render(0)));
+    // Render through the base document's trivia (vanilla,
+    // else the first variant) so its comments/layout
+    // survive and fragments inserted from non-base
+    // sources carry their attached comments (grafts).
+    // Verified by reparse; any failure falls back to the
+    // canonical rendering, never a silently wrong file.
+    let (text, carried_comments) =
+        render_merged_xml(&merged, variants, vanilla).unwrap_or_else(|| {
+            (
+                crate::util::normalize_xml(&crate::util::to_us_ascii(&merged.render(0))),
+                0,
+            )
+        });
     let identical = vanilla_node.as_ref() == Some(&merged);
     Some(DetailMerge {
         diff: AdbFileDiff {
@@ -525,9 +537,84 @@ pub(super) fn merge_xml<S: std::hash::BuildHasher>(
             agreed: merge.picker.agreed,
             identical_to_vanilla: identical,
             preview: Some(text.clone()),
+            carried_comments,
         },
         merged: text.into_bytes(),
     })
+}
+
+/// Trivia render of a detailed XML merge (see
+/// `merge_xml`): base document + insertion grafts from
+/// the non-base variants, verified by reparse against
+/// the merged projection. `None` = canonical fallback.
+fn render_merged_xml(
+    merged: &XmlNode,
+    variants: &[(usize, Vec<u8>)],
+    vanilla: Option<&[u8]>,
+) -> Option<(String, usize)> {
+    use crate::xml::trivia::{collect_insertion_grafts, TriviaDoc};
+    let (base_bytes, source_bytes): (&[u8], Vec<&[u8]>) = if let Some(bytes) = vanilla {
+        (bytes, variants.iter().map(|(_, b)| b.as_slice()).collect())
+    } else {
+        let (first, rest) = variants.split_first()?;
+        (
+            first.1.as_slice(),
+            rest.iter().map(|(_, b)| b.as_slice()).collect(),
+        )
+    };
+    let mut doc = TriviaDoc::parse_bytes(base_bytes).ok()?;
+    let baseline = doc.root()?.to_xml_node();
+    if baseline.tag != merged.tag {
+        return None;
+    }
+    let source_docs: Vec<(TriviaDoc, XmlNode)> = source_bytes
+        .iter()
+        .filter_map(|bytes| {
+            let doc = TriviaDoc::parse_bytes(bytes).ok()?;
+            let projection = doc.root()?.to_xml_node();
+            Some((doc, projection))
+        })
+        .collect();
+    let sources: Vec<(&TriviaDoc, &XmlNode)> = source_docs
+        .iter()
+        .map(|(doc, projection)| (doc, projection))
+        .collect();
+    let grafts = collect_insertion_grafts(&baseline, merged, &sources);
+    let carried = grafts.iter().map(|graft| graft.comments).sum();
+    if !doc.sync_from_typed_projection_with_grafts(&baseline, merged, grafts) {
+        return None;
+    }
+    let rendered = doc.render();
+    // Declaration/encoding: keep the base document's;
+    // a missing or us-ascii declaration gets the
+    // canonical header + entity escaping, as before.
+    let text = if rendered.trim_start().starts_with("<?xml")
+        && !rendered
+            .trim_start()
+            .starts_with("<?xml version=\"1.0\" encoding=\"us-ascii\"?>")
+    {
+        rendered
+    } else if rendered.trim_start().starts_with("<?xml") {
+        crate::util::to_us_ascii(&rendered).into_owned()
+    } else {
+        format!(
+            "{}\n{}",
+            crate::util::XML_HEADER,
+            crate::util::to_us_ascii(&rendered)
+        )
+    };
+    let reparsed = crate::xml::parse(text.as_bytes())?;
+    // Whitespace-only text is layout, not content: the
+    // graft/sync indentation may add or drop it. Any
+    // non-whitespace text must match exactly.
+    fn same(a: &XmlNode, b: &XmlNode) -> bool {
+        a.tag == b.tag
+            && a.attrs == b.attrs
+            && (a.text == b.text || (a.text.trim().is_empty() && b.text.trim().is_empty()))
+            && a.children.len() == b.children.len()
+            && a.children.iter().zip(&b.children).all(|(x, y)| same(x, y))
+    }
+    same(&reparsed, merged).then_some((text, carried))
 }
 
 // ── Lua ──────────────────────────────────────────────────────
@@ -732,6 +819,7 @@ pub(super) fn merge_lua<S: std::hash::BuildHasher>(
                 text == normalized
             },
             preview: Some(text.clone()),
+            carried_comments: 0,
         },
         merged: text.into_bytes(),
     })

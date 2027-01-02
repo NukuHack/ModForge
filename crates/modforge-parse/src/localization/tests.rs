@@ -189,3 +189,78 @@ fn legacy_two_cell_rows_parse() {
     let (entries, _) = parse_table_entries_detailed(two).unwrap();
     assert_eq!(entries, vec![("k".to_owned(), "v".to_owned())]);
 }
+
+#[test]
+fn trivia_render_patches_only_edited_rows() {
+    // Stage 4: comments, row order, unused/extra cells,
+    // attrs, non-row children and CRLF survive; only the
+    // edited value cell changes.
+    let source = "<Table version=\"2\">\r\n<!-- strings -->\r\n<Row note=\"z\"><Cell>zeta</Cell><Cell>unused-z</Cell><Cell>Z</Cell><Cell>extra</Cell></Row>\r\n<Row><Cell>alpha</Cell><Cell>unused-a</Cell><Cell>A</Cell></Row>\r\n<Row><Cell>legacy</Cell><Cell>L</Cell></Row>\r\n<note>keep</note>\r\n</Table>\r\n";
+    let entries = parse_table(source.as_bytes());
+    assert_eq!(entries.len(), 3);
+    let trivia = TypedTrivia::parse_bytes_exact(source.as_bytes()).unwrap();
+    // Unedited: byte-identical.
+    assert_eq!(
+        render_table_trivia(&trivia, &entries).unwrap(),
+        source.as_bytes()
+    );
+    let mut edited = entries;
+    edited.insert("zeta".to_owned(), "Z2".to_owned());
+    edited.shift_remove("alpha");
+    edited.insert("new_key".to_owned(), "N".to_owned());
+    let out = String::from_utf8(render_table_trivia(&trivia, &edited).unwrap()).unwrap();
+    assert!(out.contains("<!-- strings -->"), "{out}");
+    assert!(out.contains("unused-z"), "{out}");
+    assert!(out.contains("<Cell>extra</Cell>"), "{out}");
+    assert!(out.contains("note=\"z\""), "{out}");
+    assert!(out.contains("<note>keep</note>"), "{out}");
+    assert!(out.contains("<Cell>Z2</Cell>"), "{out}");
+    assert!(!out.contains("unused-a"), "deleted row gone: {out}");
+    assert!(out.contains("<Cell>legacy</Cell><Cell>L</Cell>"), "{out}");
+    // Row order: zeta, legacy, then appended new_key.
+    let pos = |needle: &str| out.find(needle).unwrap();
+    assert!(
+        pos("zeta") < pos("legacy") && pos("legacy") < pos("new_key"),
+        "{out}"
+    );
+    assert_eq!(parse_table(out.as_bytes()), edited);
+    // Blank keys refuse: canonical fallback filters them.
+    let mut blank = edited.clone();
+    blank.insert(" ".to_owned(), "x".to_owned());
+    assert!(render_table_trivia(&trivia, &blank).is_none());
+}
+
+#[test]
+fn trivia_backing_only_for_single_source() {
+    let dir = crate::util::temp_dir("loc-trivia");
+    let loc = dir.join("Localization");
+    std::fs::create_dir_all(&loc).unwrap();
+    let table =
+        "<Table>\n<!-- c -->\n<Row><Cell>k</Cell><Cell>k</Cell><Cell>v</Cell></Row>\n</Table>\n";
+    crate::pak::write_pak(
+        &loc.join("English_xml.pak"),
+        &[("text__m.xml".to_owned(), table.as_bytes().to_vec())],
+    )
+    .unwrap();
+    let (map, trivia) =
+        load_one_language_with_trivia(dir.to_str().unwrap(), Language::ENGLISH).unwrap();
+    assert_eq!(map["k"], "v");
+    assert!(trivia.is_some(), "single source backs");
+    // A second contributing file: merged keys, no backing.
+    crate::pak::write_pak(
+        &loc.join("English_xml.pak"),
+        &[
+            ("text__m.xml".to_owned(), table.as_bytes().to_vec()),
+            (
+                "other.xml".to_owned(),
+                b"<Table><Row><Cell>k2</Cell><Cell>k2</Cell><Cell>v2</Cell></Row></Table>".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    let (map, trivia) =
+        load_one_language_with_trivia(dir.to_str().unwrap(), Language::ENGLISH).unwrap();
+    assert_eq!(map.len(), 2);
+    assert!(trivia.is_none(), "multi-file has no single source");
+    let _ = std::fs::remove_dir_all(&dir);
+}

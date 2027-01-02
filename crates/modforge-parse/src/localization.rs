@@ -5,6 +5,8 @@ use crate::language::Language;
 use crate::paths::child_dirs_ci;
 use crate::util::{escape_xml_into, write_xml, FastSet};
 use crate::xml::parse;
+use crate::xml::trivia::TypedTrivia;
+use crate::xml::XmlNode;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -219,7 +221,7 @@ pub type TableEntriesParse =
     Result<(Vec<(String, String)>, Vec<String>), crate::xml::XmlParseError>;
 
 pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
-    let root = crate::xml::parse_str_detailed(text)?;
+    let (root, shapes) = crate::xml::parse_str_detailed_lossy(text)?;
     if !root.tag.eq_ignore_ascii_case("Table") {
         return Err(crate::xml::XmlParseError::at_root(
             text,
@@ -228,9 +230,17 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
     }
     // Layout whitespace between Row/Cell elements is not
     // a loss here: cell values keep their exact text.
-    let warnings: Vec<String> = crate::xml::text_edit_warnings(text)
-        .into_iter()
-        .filter(|w| !w.contains("text whitespace"))
+    let warnings: Vec<String> = shapes
+        .iter()
+        .filter(|shape| {
+            !matches!(
+                shape,
+                crate::xml::LossyShape::Bom
+                    | crate::xml::LossyShape::Crlf
+                    | crate::xml::LossyShape::TextWhitespace(_)
+            )
+        })
+        .map(crate::xml::LossyShape::describe)
         .collect();
     let mut entries: Vec<(String, String)> = Vec::with_capacity(root.children.len());
     // O(n) duplicate check; the error still names the
@@ -286,6 +296,125 @@ pub fn parse_table_entries_detailed(text: &str) -> TableEntriesParse {
 
 pub fn write_table(entries: &IndexMap<String, String>, path: &Path) -> crate::error::Result<()> {
     write_xml(&render_table(entries), path)
+}
+
+/// Stage-4 edited save through a single-source backing:
+/// only edited rows are rewritten in the source document
+/// — comments, row order, the unused second cell, extra
+/// cells, row/table attributes, non-row children and
+/// encoding survive; added keys append, deleted rows are
+/// removed (their comments stay, per the trivia tree's
+/// attachment rules), duplicate rows for one key all take
+/// the edited value. `None` = the backing does not
+/// account for `entries` (blank/whitespace-padded keys,
+/// non-`<Table>` root, sync/verify failure): the caller
+/// writes the canonical sorted table and the stage-1
+/// lossy warnings apply — never a silent drop.
+#[must_use]
+pub fn render_table_trivia(
+    trivia: &TypedTrivia,
+    entries: &IndexMap<String, String>,
+) -> Option<Vec<u8>> {
+    if entries
+        .keys()
+        .any(|key| key.trim() != key || key.is_empty())
+    {
+        return None;
+    }
+    let baseline = trivia.projection()?;
+    if !baseline.tag.eq_ignore_ascii_case("Table") {
+        return None;
+    }
+    // Last authored value per key (the one the merged
+    // map carries unedited): when the model value still
+    // equals it, every row for the key stays verbatim,
+    // duplicate rows included — rewriting them all to
+    // the last value would change an unedited document.
+    let mut last_authored: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for row in &baseline.children {
+        if !row.tag.eq_ignore_ascii_case("Row") {
+            continue;
+        }
+        let cells: Vec<&XmlNode> = row
+            .children
+            .iter()
+            .filter(|c| c.tag.eq_ignore_ascii_case("Cell"))
+            .collect();
+        if cells.len() < 2 {
+            continue;
+        }
+        let key = cells[0].text.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = if cells.len() >= 3 { cells[2] } else { cells[1] };
+        last_authored.insert(key.to_owned(), value.text.trim().to_owned());
+    }
+    let mut current = baseline;
+    // Tag casing for appended rows follows the first
+    // authored row; canonical otherwise.
+    let mut row_tag = "Row".to_owned();
+    let mut cell_tag = "Cell".to_owned();
+    let mut seen: FastSet<&str> = FastSet::default();
+    current.children.retain_mut(|row| {
+        if !row.tag.eq_ignore_ascii_case("Row") {
+            return true; // non-row content, verbatim
+        }
+        row_tag.clone_from(&row.tag);
+        // Cell ordinal -> child index (non-Cell children
+        // of a row are carried verbatim).
+        let cells: Vec<usize> = row
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.tag.eq_ignore_ascii_case("Cell"))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(&first) = cells.first() {
+            cell_tag.clone_from(&row.children[first].tag);
+        }
+        if cells.len() < 2 {
+            return true; // unused shape, verbatim
+        }
+        let key = row.children[cells[0]].text.trim().to_owned();
+        if key.is_empty() {
+            return true; // unused shape, verbatim
+        }
+        let Some((model_key, value)) = entries.get_key_value(&key) else {
+            return false; // deleted key: row goes, comment stays
+        };
+        seen.insert(model_key.as_str());
+        if last_authored.get(&key).map(String::as_str) != Some(value.trim()) {
+            let value_idx = if cells.len() >= 3 { cells[2] } else { cells[1] };
+            row.children[value_idx].text.clone_from(value);
+        }
+        true
+    });
+    for (key, value) in entries {
+        if !seen.contains(key.as_str()) {
+            let mut row = XmlNode::new(&row_tag);
+            for text in [key, key, value] {
+                let mut cell = XmlNode::new(&cell_tag);
+                cell.text.clone_from(text);
+                row.children.push(cell);
+            }
+            current.children.push(row);
+        }
+    }
+    let want: BTreeMap<&str, &str> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    trivia
+        .render_exact(&current, |text| {
+            parse_table(text.as_bytes())
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect::<BTreeMap<_, _>>()
+                == want
+        })
+        .map(|(_, bytes)| bytes)
 }
 
 /// Load every `<game>/Localization/<Language>_xml.pak` that exists.
@@ -391,6 +520,51 @@ fn loc_entries(dir: &Path, lang: Language, pak: bool) -> Vec<std::path::PathBuf>
 /// defines a key.
 #[must_use]
 pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<String, String>> {
+    load_one_language_impl(game_dir, lang, false).map(|(map, _)| map)
+}
+
+/// [`load_one_language`] plus the stage-4 trivia backing
+/// when exactly one source table contributes every key
+/// (the mod-load path; game languages load without a
+/// backing — tens of thousands of rows each, and the
+/// game table is never rewritten). Keys merged from
+/// several files have no single source document to
+/// patch: no backing, canonical generated table, and
+/// the stage-1 lossy warnings say so.
+#[must_use]
+pub fn load_one_language_with_trivia(
+    game_dir: &str,
+    lang: Language,
+) -> Option<(IndexMap<String, String>, Option<TypedTrivia>)> {
+    load_one_language_impl(game_dir, lang, true)
+}
+
+/// Every language of a mod folder, with single-source
+/// trivia backings where they exist (see
+/// [`load_one_language_with_trivia`]).
+#[must_use]
+pub fn load_localizations_with_trivia(dir: &str) -> (LangMap, BTreeMap<Language, TypedTrivia>) {
+    let mut maps = LangMap::new();
+    let mut backings = BTreeMap::new();
+    if dir.trim().is_empty() {
+        return (maps, backings);
+    }
+    for lang in Language::valid() {
+        if let Some((map, trivia)) = load_one_language_with_trivia(dir, lang) {
+            maps.insert(lang, map);
+            if let Some(trivia) = trivia {
+                backings.insert(lang, trivia);
+            }
+        }
+    }
+    (maps, backings)
+}
+
+fn load_one_language_impl(
+    game_dir: &str,
+    lang: Language,
+    with_trivia: bool,
+) -> Option<(IndexMap<String, String>, Option<TypedTrivia>)> {
     let dir = Path::new(game_dir);
     let mut owned: Vec<(String, Vec<u8>)> = Vec::new();
     for folder in loc_loose_folders(dir, lang) {
@@ -411,12 +585,40 @@ pub fn load_one_language(game_dir: &str, lang: Language) -> Option<IndexMap<Stri
             owned.extend(entries.into_iter().map(|e| (e.name, e.data)));
         }
     }
-    let map = merge_table_entries(
-        owned
-            .iter()
-            .map(|(name, data)| (name.as_str(), data.as_slice())),
-    );
-    (!map.is_empty()).then_some(map)
+    // Parse each source once (the merge and the
+    // single-source backing check share the maps), in
+    // merge_table_entries' priority order.
+    let mut parsed: Vec<(&str, &[u8], IndexMap<String, String>)> = owned
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice(), parse_table(data)))
+        .collect();
+    parsed.sort_by_cached_key(|(name, _, _)| (table_file_rank(name), *name));
+    let mut map = IndexMap::new();
+    for (_, _, table) in &parsed {
+        map.reserve(table.len());
+        for (key, value) in table {
+            map.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    if map.is_empty() {
+        return None;
+    }
+    let trivia = with_trivia
+        .then(|| {
+            let mut contributors = parsed.iter().filter(|(_, _, table)| !table.is_empty());
+            let (_, data, table) = contributors.next()?;
+            if contributors.next().is_some() || *table != map {
+                return None;
+            }
+            let trivia = TypedTrivia::parse_bytes_exact(data)?;
+            // The projection must account for the model: a
+            // <Table> root whose rows re-render to the same
+            // map (forgiving-loader-only shapes refuse here
+            // and fall back canonical with warnings).
+            render_table_trivia(&trivia, &map).map(|_| trivia)
+        })
+        .flatten();
+    Some((map, trivia))
 }
 
 // ── Bundled UI translations ───────────────────────────────────────────────

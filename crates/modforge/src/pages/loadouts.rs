@@ -319,6 +319,42 @@ impl App {
             ui,
             "Keys: ↑/↓ select · → add · ← remove · Shift+↑/↓ move in loadout (left list: select) · Ctrl+S save",
         );
+        // Enabled count + soft cap warning: the active
+        // list is the enabled set Apply writes. Evidence
+        // for a cap is weak (core enabled_mod_warning
+        // names it); nothing blocks at any count, and
+        // select-for-merge is the way down.
+        let enabled = self.loadouts.get(self.loadout_slot).len();
+        let mut select_for_merge = false;
+        ui.horizontal(|ui| {
+            muted_label(
+                ui,
+                self.tf("ui_loadout_enabled_count", &[&enabled.to_string()]),
+            );
+            if ui
+                .add_enabled(
+                    enabled > 0,
+                    egui::Button::new(self.t("ui_loadout_select_merge")),
+                )
+                .clicked()
+            {
+                select_for_merge = true;
+            }
+        });
+        if let Some(warning) = modforge_core::mods::enabled_mod_warning(enabled) {
+            ui.label(
+                egui::RichText::new(format!("⚠ {warning}"))
+                    .color(super::WARNING)
+                    .size(12.0),
+            );
+        }
+        if select_for_merge {
+            let ids = self.loadouts.get(self.loadout_slot).to_vec();
+            self.merge.folder_mode = false;
+            self.merge.mod_sel = ids;
+            self.navigate(super::Page::Merge);
+            return;
+        }
         ui.add_space(10.0);
         let slot = self.loadout_slot;
         let mut active: Vec<String> = self.loadouts.get(slot).to_vec();
@@ -545,7 +581,9 @@ impl App {
         };
         let slot = self.loadout_slot;
         let ids: Vec<String> = self.loadouts.get(slot).to_vec();
-        // empty loadout applies as "delete mod_order.txt" (alphabetical)
+        // Apply writes exactly this list: mod_order.txt is a
+        // whitelist, so anything not in the loadout is removed
+        // (named in a warning) and an empty loadout enables none.
         let invalid = invalid_mod_ids(ids.iter().map(String::as_str));
         if !invalid.is_empty() {
             self.error_key("ui_loadout_invalid_ids", &[&invalid.join(", ")]);
@@ -562,7 +600,10 @@ impl App {
             }
         }
         match write_mod_order(&mods_dir(&game_dir), &ids) {
-            Ok(_) => {
+            Ok(write) => {
+                if !write.removed.is_empty() {
+                    self.warn_key("ui_loadout_removed_entries", &[&write.removed.join(", ")]);
+                }
                 // Written to the game: this slot's order is
                 // no longer an unapplied change. Unsaved
                 // slot edits (vs loadouts.properties) stay

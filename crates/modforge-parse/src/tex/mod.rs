@@ -3,12 +3,23 @@
 //! * [`kcd`]     – Kingdom Come split-DDS loader (`x.dds`, `x.dds.1..N`, `x.dds.a`, `x.dds.1a..`)
 //! * [`convert`] – KCD texture -> TIFF / raw DDS pipeline (port of `KCDTextureExporter`)
 //! * [`codec`]   – plain DDS decode / encode helpers (icons, imports)
+//! * [`replace`] – replace-in-place plan/apply (encode, confirm, backup)
+//! * [`set`]     – typed split-set unit: part kinds,
+//!   header/format detection, diagnosis, disassembly
+//! * [`thumbnail`] – list thumbnails: smallest-mip
+//!   decode (split main part alone) + bounded LRU cache
 //!
 //! All `BCn` work is delegated to `rusty_dds`; nothing in here implements a codec.
 
 pub mod codec;
 pub mod convert;
 pub mod kcd;
+pub mod replace;
+pub mod set;
+pub mod thumbnail;
+
+/// Assembled DDS type (GUI export/compare hold one).
+pub use rusty_dds::Dds;
 
 use std::fmt;
 
@@ -74,7 +85,7 @@ pub enum TexOutcome {
 /// (`output` is the output folder, `None` = beside the input;
 /// `recursive` descends), a file converts singly (`output`
 /// with a direction-appropriate extension — `.dds` importing,
-/// `.tif`/`.tiff`/`.png` exporting — is the output file, any
+/// `.tif`/`.tiff`/`.png`/`.tga` exporting — is the output file, any
 /// other `output` is its folder, `None` = beside the input).
 /// `opts.output` is overwritten for single files; batch
 /// ignores it. A missing input is an error, never empty success.
@@ -109,6 +120,7 @@ pub fn run(
                     e.eq_ignore_ascii_case("tif")
                         || e.eq_ignore_ascii_case("tiff")
                         || e.eq_ignore_ascii_case("png")
+                        || e.eq_ignore_ascii_case("tga")
                 }
             }) =>
         {

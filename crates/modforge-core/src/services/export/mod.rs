@@ -1,8 +1,10 @@
 use super::items::sorted_dir_entries;
 use crate::error::{Error, Result};
 use crate::language::Language;
-use crate::localization::{has_duplicate_keys, merge_table_entries, parse_table, write_table};
-use crate::model::{CarriedEntry, ModData};
+use crate::localization::{
+    has_duplicate_keys, merge_table_entries, parse_table, render_table_trivia, write_table,
+};
+use crate::model::{CarriedEntry, HeldLooseFile, ModData};
 use crate::mods::{
     bump_version, export_backup, pak_fingerprint, starting_inventory_read,
     starting_inventory_write_table,
@@ -16,10 +18,37 @@ use crate::validate::{is_patch_table_name, patch_tbl_renamed};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// Export progress callback: `(phase, done, total)`
+/// at phase boundaries inside the export sequence.
+/// Returning `false` cancels at that checkpoint: the
+/// export stops before the next phase, paks already
+/// written are recorded (never orphaned), and the error
+/// names the cancellation plus the rollback backup —
+/// a cancelled export is a partial export, said plainly,
+/// never a silent half-state.
+pub type ExportProgressSink =
+    std::sync::Arc<dyn Fn(&'static str, usize, usize) -> bool + Send + Sync>;
+
+fn export_checkpoint(
+    sink: Option<&ExportProgressSink>,
+    phase: &'static str,
+    done: usize,
+    total: usize,
+) -> Result<()> {
+    match sink {
+        Some(sink) if !sink(phase, done, total) => Err(Error::Cancelled {
+            detail: format!(
+                "export cancelled during {phase} ({done}/{total} phases done);              paks already written were recorded and the pre-export              rollback backup is in the config Backups folder"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 use super::icons::write_mod_icons;
 use super::items::{
     dup_pak_stem, dup_stem_remap, export_stem, read_items_from_xml, remapped_stem, sanitize_stem,
-    storm_rename_olds, table_output_file, write_mod_items,
+    storm_rename_olds, table_output_file, trivia_preserved_inners, write_mod_items,
 };
 
 /// Pak stems that are this mod's old identity, renamed away
@@ -194,6 +223,26 @@ pub(super) fn single_data_dest(mod_data: &ModData, game_dir: &str) -> PathBuf {
     mod_data
         .data_dir_in(game_dir)
         .join(format!("{}.pak", sanitize_stem(&mod_data.id)))
+}
+
+/// Stem of the pak loose `Data/` files pack into:
+/// `data` by default, `zzz_<modid>_loose` with the opt-in
+/// loose-overrides-last naming. The `zzz_` form is a
+/// lexicographic inference — Data paks open in filename
+/// order with the last copy of an inner path winning
+/// (game log), so a `zzz_` pak should apply after the
+/// mod's other paks — but that this naming wins in game
+/// (within a mod, against other mods/`mod_order.txt`,
+/// patch tables still applying) is unproven, which is
+/// why it is off by default and existing naming is
+/// unchanged without it.
+#[must_use]
+pub fn loose_pak_stem(mod_id: &str, loose_overrides_last: bool) -> String {
+    if loose_overrides_last {
+        format!("zzz_{}_loose", sanitize_stem(mod_id))
+    } else {
+        "data".to_owned()
+    }
 }
 
 /// Every Data pak in destination + source folders,
@@ -719,11 +768,11 @@ fn check_export_collisions(
         if let LooseData::Pack { files, .. } = &sources.loose {
             for loose_file in files {
                 let rel = loose_file.rel();
-                if loose_data_included(&loose_file.root, &rel) {
+                if loose_file.included(&rel) {
                     loose.push((
                         renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems),
                         "loose Data file".to_owned(),
-                        hash_file(&loose_file.file)?,
+                        loose_file.fingerprint()?,
                     ));
                 }
             }
@@ -738,10 +787,14 @@ fn check_export_collisions(
                 claims.extend(loose);
                 check_entry_claims(&single_data_dest(mod_data, game_dir), claims)?;
             } else {
-                claim_dest("data/data.pak".to_owned(), "loose Data files")?;
+                let stem = loose_pak_stem(&mod_data.id, sources.loose_overrides_last);
+                claim_dest(
+                    format!("data/{}.pak", stem.to_lowercase()),
+                    "loose Data files",
+                )?;
                 let mut claims = staged_data;
                 claims.extend(loose);
-                check_entry_claims(&data.join("data.pak"), claims)?;
+                check_entry_claims(&data.join(format!("{stem}.pak")), claims)?;
             }
         }
     }
@@ -770,6 +823,13 @@ fn check_export_collisions(
     // with different content errors.
     for voice in &sources.voiceovers {
         let mut claims = Vec::new();
+        for (inner, bytes) in &voice.held {
+            claims.push((
+                canonical_inner_path(&format!("Dialog/{inner}")),
+                "voiceover folder".to_owned(),
+                Fingerprint::of_bytes(bytes),
+            ));
+        }
         for dialog in &voice.dialogs {
             claims.extend(folder_claims(
                 dialog,
@@ -950,6 +1010,10 @@ fn regeneration_lossy_warnings(
     sources: &ExportSources,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    // Entries export patches into their source document
+    // (stage 4 single-file table/STORM) drop nothing:
+    // warning about them would be a false claim.
+    let preserved = trivia_preserved_inners(mod_data, game_dir);
     let mut scan = |pak: &Path, represented: &dyn Fn(&str, &[u8]) -> bool| {
         let Some(existing) = existing_pak(pak) else {
             return;
@@ -963,6 +1027,7 @@ fn regeneration_lossy_warnings(
         for entry in &entries {
             let name = canonical_inner_path(&entry.name);
             if !crate::util::ends_with_ignore_case(&name, ".xml")
+                || preserved.contains(&name.to_lowercase())
                 || !represented(&name, &entry.data)
             {
                 continue;
@@ -996,9 +1061,21 @@ fn regeneration_lossy_warnings(
         .iter()
         .filter(|l| l.preserved.is_none())
     {
-        scan(&loc.dest, &|name, bytes| {
-            represented_loc_entry(mod_data, Some(loc.lang), name, bytes)
-        });
+        // Single-source backing that renders the current
+        // entries patches edited rows into the source
+        // table: nothing is dropped, so no warning. A
+        // backing that refuses the edited entries falls
+        // back canonical and warns as before.
+        let patched = mod_data
+            .localization_trivia
+            .get(&loc.lang)
+            .zip(mod_data.localizations.get(&loc.lang))
+            .is_some_and(|(trivia, entries)| render_table_trivia(trivia, entries).is_some());
+        if !patched {
+            scan(&loc.dest, &|name, bytes| {
+                represented_loc_entry(mod_data, Some(loc.lang), name, bytes)
+            });
+        }
     }
     warnings.sort();
     warnings.dedup();
@@ -1027,6 +1104,10 @@ pub(super) struct LocSource {
     /// Existing pak whose content already matches the model:
     /// preserved byte-for-byte, not regenerated.
     pub preserved: Option<PathBuf>,
+    /// Held loose `<Language>_xml/` entries (inner, bytes)
+    /// whose disk file is gone: pack like the loose folder
+    /// would have, destination staging still wins.
+    pub held: Vec<(String, std::sync::Arc<[u8]>)>,
 }
 
 /// Voiceover folders for one language, packed together into
@@ -1036,6 +1117,9 @@ pub(super) struct VoiceSource {
     pub lang: Language,
     pub dest: PathBuf,
     pub dialogs: Vec<PathBuf>,
+    /// Held loose Dialog `.ogg` entries (inner below
+    /// `Dialog/`, bytes) whose disk file is gone.
+    pub held: Vec<(String, std::sync::Arc<[u8]>)>,
 }
 
 /// One loose `Data/` file taking part in the pack, with
@@ -1047,16 +1131,49 @@ pub(super) struct LooseFile {
     pub file: PathBuf,
     pub root: PathBuf,
     pub remove_after: bool,
+    /// Held bytes when the disk file is gone (full-load
+    /// loose hold): packs exactly like the disk file,
+    /// never removed after (there is no file), and the
+    /// claim hash is the held bytes' fingerprint — the
+    /// same hash the disk file would have claimed.
+    pub held: Option<std::sync::Arc<[u8]>>,
+    /// Inner path for a held file (`file`/`root` are then
+    /// only nominal).
+    pub held_rel: Option<String>,
 }
 
 impl LooseFile {
     fn rel(&self) -> String {
+        if let Some(rel) = &self.held_rel {
+            return rel.clone();
+        }
         self.file
             .strip_prefix(&self.root)
             .unwrap_or(&self.file)
             .to_string_lossy()
             .replace('\\', "/")
     }
+    fn fingerprint(&self) -> Result<Fingerprint> {
+        match &self.held {
+            Some(bytes) => Ok(Fingerprint::of_bytes(bytes)),
+            None => hash_file(&self.file),
+        }
+    }
+    fn included(&self, rel: &str) -> bool {
+        match &self.held {
+            Some(bytes) => loose_data_included_size(rel, Some(bytes.len() as u64)),
+            None => loose_data_included(&self.root, rel),
+        }
+    }
+}
+
+/// One loose file parsed content overrides, preserved in
+/// `modforge-loose-backups/`: a disk file to copy, or held
+/// bytes whose disk file is gone.
+pub(super) struct LooseConflict {
+    pub file: Option<PathBuf>,
+    pub held: Option<std::sync::Arc<[u8]>>,
+    pub rel: PathBuf,
 }
 
 /// Loose `Data/` outcome: pack the listed files into
@@ -1119,7 +1236,7 @@ pub(super) struct ExportSources {
     /// loose patch beside the parsed rows): excluded from
     /// packing, preserved in `modforge-loose-backups/` in
     /// the destination with a warning. `(file, dest rel)`.
-    pub loose_conflicts: Vec<(PathBuf, PathBuf)>,
+    pub loose_conflicts: Vec<LooseConflict>,
     /// Discovery warnings (unreadable in-place pak left
     /// untouched), surfaced in plan and outcome.
     pub warnings: Vec<String>,
@@ -1130,6 +1247,9 @@ pub(super) struct ExportSources {
     /// staged/loose/carried Data entry lands in
     /// `Data/<modid>.pak`, other Data paks prune.
     pub single_data_pak: bool,
+    /// Loose Data files pack into `zzz_<modid>_loose.pak`
+    /// instead of `data.pak` (see [`loose_pak_stem`]).
+    pub loose_overrides_last: bool,
     /// Old-identity pak stems renamed into `<modid>.pak`
     /// (see [`renamed_stems`]).
     pub renamed_stems: Vec<String>,
@@ -1272,6 +1392,7 @@ pub(super) fn export_sources(
     mod_data: &ModData,
     game_dir: &str,
     single_data_pak: bool,
+    loose_overrides_last: bool,
 ) -> ExportSources {
     let folder = mod_data.folder_in(game_dir);
     // Staged stems, mirroring write_mod_items: duplicate
@@ -1356,13 +1477,30 @@ pub(super) fn export_sources(
         }
         staged_stems = remapped;
     }
-    let starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
+    let mut starting_inventory = starting_inventory_read(&source_folder(mod_data, game_dir));
+    if starting_inventory.is_empty() {
+        // Held sidecar fallback: the loose root file is
+        // gone with the source folder, its bytes are not.
+        if let Some(held) = mod_data.held_loose.iter().find(|held| {
+            held.dest
+                .eq_ignore_ascii_case("modforge-starting-items.txt")
+        }) && let Ok(text) = std::str::from_utf8(&held.data)
+        {
+            starting_inventory = crate::util::sorted_unique(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
+    }
     if !starting_inventory.is_empty() {
         add_stem(mod_data.id.clone(), &mut staged_stems);
     }
     let local = mod_data.local_dir_in(game_dir);
     let preserved = preserved_localization(mod_data, game_dir);
-    let localization: Vec<LocSource> = mod_data
+    let mut localization: Vec<LocSource> = mod_data
         .localizations
         .iter()
         .filter(|(_, e)| !e.is_empty())
@@ -1378,11 +1516,20 @@ pub(super) fn export_sources(
                 lang: *lang,
                 dest,
                 preserved: kept,
+                held: Vec::new(),
             }
         })
         .collect();
     let source = source_folder(mod_data, game_dir);
-    let dest_is_source = same_path(&source, &folder);
+    // Identity, not existence: after the source folder is
+    // deleted (full-load hold), source_folder() falls back
+    // to the destination and would flip export-as loose
+    // handling (backups) into in-place handling (pack/
+    // restore). The recorded source path decides.
+    let dest_is_source = match &mod_data.source_folder {
+        Some(recorded) => recorded == &folder || same_path(recorded, &folder),
+        None => same_path(&source, &folder),
+    };
     // Voiceovers from destination and source folders alike
     // (Export-as/import: the loose Dialog/ tree lives in
     // the source, the pak is generated in the destination).
@@ -1410,6 +1557,7 @@ pub(super) fn export_sources(
                     lang,
                     dest: local.join(format!("{}.pak", lang.pak_stem())),
                     dialogs: vec![dialog],
+                    held: Vec::new(),
                 }),
             }
         }
@@ -1419,7 +1567,7 @@ pub(super) fn export_sources(
     let data = mod_data.data_dir_in(game_dir);
     let generated = generated_inners(mod_data, game_dir);
     let mut loose_files: Vec<LooseFile> = Vec::new();
-    let mut loose_conflicts: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut loose_conflicts: Vec<LooseConflict> = Vec::new();
     let mut data_roots: Vec<(PathBuf, bool)> = child_dirs_ci(&folder, "Data")
         .into_iter()
         .map(|d| (d, true))
@@ -1452,6 +1600,8 @@ pub(super) fn export_sources(
                 file,
                 root: root.clone(),
                 remove_after: *is_dest,
+                held: None,
+                held_rel: None,
             };
             let rel = loose.rel();
             if !loose_data_included(root, &rel) {
@@ -1462,7 +1612,11 @@ pub(super) fn export_sources(
             // beside the parsed version: parsed wins, the
             // loose copy is preserved as a backup + warning.
             if !is_dest && generated.contains(&canonical_inner_path(&rel).to_lowercase()) {
-                loose_conflicts.push((loose.file, PathBuf::from("Data").join(&rel)));
+                loose_conflicts.push(LooseConflict {
+                    file: Some(loose.file),
+                    held: None,
+                    rel: PathBuf::from("Data").join(&rel),
+                });
                 continue;
             }
             loose_seen.insert(loose.file.clone());
@@ -1496,11 +1650,174 @@ pub(super) fn export_sources(
                         .is_ok_and(|bytes| represented_loc_entry(mod_data, None, &rel_str, &bytes))
                 {
                     let dest_rel = PathBuf::from("Localization").join(rel);
-                    loose_conflicts.push((file, dest_rel));
+                    loose_conflicts.push(LooseConflict {
+                        file: Some(file),
+                        held: None,
+                        rel: dest_rel,
+                    });
                 }
             }
         }
     }
+
+    // Held loose fallback (full-load loose hold): a held
+    // file takes part only when its disk file is gone —
+    // from the source folder, and for packing phases from
+    // the destination too (a destination loose file
+    // already packs; adding the held copy would double-
+    // pack or collide). Disk present = precedence exactly
+    // as before the hold existed. Classification mirrors
+    // the disk paths above: Data packable packs, generated
+    // collisions back up (export-as) or pack (in place),
+    // language-folder tables pack into the loc pak,
+    // Dialog oggs into the voice pak, everything else
+    // restores/carries as a loose file.
+    let mut held_memory_loose: Vec<CarriedEntry> = Vec::new();
+    if !mod_data.held_loose.is_empty() {
+        let disk_dests = |root: &Path| -> HashSet<String> {
+            let mut files = Vec::new();
+            crate::pak::collect_files(root, &mut files);
+            files
+                .iter()
+                .filter_map(|file| file.strip_prefix(root).ok())
+                .map(|rel| crate::util::slash_path(rel).to_lowercase())
+                .collect()
+        };
+        let source_dests = disk_dests(&source);
+        let dest_dests = if dest_is_source {
+            HashSet::new()
+        } else {
+            disk_dests(&folder)
+        };
+        for held in &mod_data.held_loose {
+            let key = held.dest.to_lowercase();
+            if source_dests.contains(&key) {
+                continue;
+            }
+            let on_dest = dest_dests.contains(&key);
+            let restore_loose = |held: &HeldLooseFile| CarriedEntry {
+                dest: held.dest.clone(),
+                origin: None,
+                data: std::sync::Arc::clone(&held.data),
+            };
+            match held.top() {
+                "Data" => {
+                    let rel = held.inner().to_owned();
+                    if loose_data_included_size(&rel, Some(held.data.len() as u64)) {
+                        if on_dest {
+                            continue;
+                        }
+                        if !dest_is_source
+                            && generated.contains(&canonical_inner_path(&rel).to_lowercase())
+                        {
+                            loose_conflicts.push(LooseConflict {
+                                file: None,
+                                held: Some(std::sync::Arc::clone(&held.data)),
+                                rel: PathBuf::from("Data").join(&rel),
+                            });
+                        } else {
+                            loose_files.push(LooseFile {
+                                file: source.join(&held.dest),
+                                root: source.join("Data"),
+                                remove_after: false,
+                                held: Some(std::sync::Arc::clone(&held.data)),
+                                held_rel: Some(rel),
+                            });
+                        }
+                    } else if rel.contains('/') {
+                        // Excluded binary (non-empty .tbl,
+                        // nested shape): carries/restores
+                        // loose, like carry_nonloadable_loose.
+                        held_memory_loose.push(restore_loose(held));
+                    }
+                    // Top-level excluded Data files are
+                    // dropped by export-as and left in
+                    // place on disk; held mirrors that.
+                }
+                "Localization" => {
+                    let inner = held.inner().to_owned();
+                    let first = inner.split('/').next().unwrap_or_default().to_owned();
+                    let lang_folder = first
+                        .to_lowercase()
+                        .strip_suffix("_xml")
+                        .and_then(Language::from_any);
+                    let dialog_lang = if first.eq_ignore_ascii_case("Dialog") {
+                        Some(Language::ENGLISH)
+                    } else {
+                        Language::from_any(&first).filter(|_| {
+                            inner
+                                .split('/')
+                                .nth(1)
+                                .is_some_and(|seg| seg.eq_ignore_ascii_case("Dialog"))
+                        })
+                    };
+                    if let Some(lang) = lang_folder {
+                        let rel = inner[first.len() + 1..].to_owned();
+                        let represented = crate::util::ends_with_ignore_case(&rel, ".xml")
+                            && represented_loc_entry(mod_data, None, &inner, &held.data);
+                        if represented {
+                            if on_dest {
+                                continue;
+                            }
+                            if dest_is_source {
+                                held_memory_loose.push(restore_loose(held));
+                            } else {
+                                loose_conflicts.push(LooseConflict {
+                                    file: None,
+                                    held: Some(std::sync::Arc::clone(&held.data)),
+                                    rel: PathBuf::from(&held.dest),
+                                });
+                            }
+                        } else if !on_dest
+                            && let Some(loc) = localization.iter_mut().find(|loc| loc.lang == lang)
+                        {
+                            loc.held.push((rel, std::sync::Arc::clone(&held.data)));
+                        } else if dest_is_source {
+                            held_memory_loose.push(restore_loose(held));
+                        }
+                        // No pool language: export-as drops
+                        // the folder on disk too; mirror it.
+                    } else if let Some(lang) = dialog_lang
+                        && crate::util::ends_with_ignore_case(&inner, ".ogg")
+                    {
+                        if on_dest {
+                            continue;
+                        }
+                        let lower = inner.to_lowercase();
+                        let rel = lower
+                            .find("/dialog/")
+                            .map(|at| inner[at + "/dialog/".len()..].to_owned())
+                            .or_else(|| {
+                                lower
+                                    .starts_with("dialog/")
+                                    .then(|| inner["dialog/".len()..].to_owned())
+                            })
+                            .unwrap_or_else(|| inner.clone());
+                        match voiceovers.iter_mut().find(|v| v.lang == lang) {
+                            Some(voice) => {
+                                voice.held.push((rel, std::sync::Arc::clone(&held.data)));
+                            }
+                            None => voiceovers.push(VoiceSource {
+                                lang,
+                                dest: local.join(format!("{}.pak", lang.pak_stem())),
+                                dialogs: Vec::new(),
+                                held: vec![(rel, std::sync::Arc::clone(&held.data))],
+                            }),
+                        }
+                    } else {
+                        held_memory_loose.push(restore_loose(held));
+                    }
+                }
+                _ => held_memory_loose.push(restore_loose(held)),
+            }
+        }
+    }
+    let loose_stem = loose_pak_stem(&mod_data.id, loose_overrides_last);
+    // The other loose-pak name: entries packed under it by
+    // an earlier export (option toggled since) carry into
+    // the current name, and the old destination pak
+    // prunes — toggling never ships both copies racing.
+    let loose_alt_stem = loose_pak_stem(&mod_data.id, !loose_overrides_last);
     let loose = if loose_files.is_empty() {
         LooseData::None
     } else {
@@ -1508,7 +1825,7 @@ pub(super) fn export_sources(
             dest: if single_data_pak {
                 single_data_dest(mod_data, game_dir)
             } else {
-                data.join("data.pak")
+                data.join(format!("{loose_stem}.pak"))
             },
             files: loose_files,
         }
@@ -1528,7 +1845,8 @@ pub(super) fn export_sources(
             claimed.insert(format!("data/{}.pak", sanitize_stem(stem).to_lowercase()));
         }
         if let LooseData::Pack { .. } = &loose {
-            claimed.insert("data/data.pak".to_owned());
+            claimed.insert(format!("data/{}.pak", loose_stem.to_lowercase()));
+            claimed.insert(format!("data/{}.pak", loose_alt_stem.to_lowercase()));
         }
     }
     for dest in localization
@@ -1571,6 +1889,16 @@ pub(super) fn export_sources(
                     let stem_remapped = kind == CarriedKind::Data && remap.contains_key(&stem);
                     let effective_stem = if renamed_away {
                         sanitize_stem(&mod_data.id)
+                    } else if kind == CarriedKind::Data
+                        && loose_overrides_last
+                        && stem.eq_ignore_ascii_case("data")
+                        && matches!(loose, LooseData::None)
+                    {
+                        // No loose files to pack: the existing
+                        // data.pak *is* the loose pak, so it
+                        // renames to the zzz form (entries
+                        // carried, old name prunes below).
+                        loose_stem.clone()
                     } else if kind == CarriedKind::Data {
                         remapped_stem(stem.clone(), &remap)
                     } else {
@@ -1586,7 +1914,10 @@ pub(super) fn export_sources(
                         // and carries this pak's entries
                         // (create_mod_paks); the destination
                         // copy then prunes.
-                        if (renamed_away || stem_remapped)
+                        let loose_alt = kind == CarriedKind::Data
+                            && matches!(loose, LooseData::Pack { .. })
+                            && stem.eq_ignore_ascii_case(&loose_alt_stem);
+                        if (renamed_away || stem_remapped || loose_alt)
                             && !is_source
                             && crate::pak::entry_index(&pak).is_ok()
                             && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
@@ -1606,7 +1937,11 @@ pub(super) fn export_sources(
                         warnings.push(format!("unreadable pak left untouched: {}", pak.display()));
                         continue;
                     }
-                    if (renamed_away || stem_remapped)
+                    let loose_renamed = kind == CarriedKind::Data
+                        && loose_overrides_last
+                        && stem.eq_ignore_ascii_case("data")
+                        && matches!(loose, LooseData::None);
+                    if (renamed_away || stem_remapped || loose_renamed)
                         && !is_source
                         && !renamed_away_paks.iter().any(|p| same_path(p, &pak))
                     {
@@ -1625,7 +1960,8 @@ pub(super) fn export_sources(
                             });
                             if is_source
                                 && !renamed_away
-                                && !(single_data_pak && kind == CarriedKind::Data)
+                                && (kind != CarriedKind::Data || !single_data_pak)
+                                && !existing.stem.eq_ignore_ascii_case(&loose_stem)
                             {
                                 // Source spelling wins for
                                 // the generated pak name
@@ -1644,6 +1980,12 @@ pub(super) fn export_sources(
                         let dest_stem =
                             if (single_data_pak && kind == CarriedKind::Data) || renamed_away {
                                 sanitize_stem(&mod_data.id)
+                            } else if kind == CarriedKind::Data
+                                && loose_overrides_last
+                                && stem.eq_ignore_ascii_case("data")
+                                && matches!(loose, LooseData::None)
+                            {
+                                loose_stem.clone()
                             } else {
                                 remapped_stem(
                                     crate::paths::canonical_pak_stem(&stem)
@@ -1672,13 +2014,18 @@ pub(super) fn export_sources(
     // origin-less Localization entries land as loose
     // files. Represented-only groups create nothing:
     // their content regenerates from the pools.
-    let mut memory_loose: Vec<CarriedEntry> = Vec::new();
+    let mut memory_loose: Vec<CarriedEntry> = held_memory_loose;
     for entry in &mod_data.carried {
         let (kind, rel_dir, dest_stem) = match entry.top() {
             "Data" => {
                 let origin_stem = entry.origin_stem().unwrap_or("data");
                 let dest_stem = if single_data_pak || is_renamed(origin_stem) {
                     sanitize_stem(&mod_data.id)
+                } else if loose_overrides_last
+                    && origin_stem.eq_ignore_ascii_case("data")
+                    && matches!(loose, LooseData::None)
+                {
+                    loose_stem.clone()
                 } else {
                     remapped_stem(
                         crate::paths::canonical_pak_stem(origin_stem)
@@ -1776,6 +2123,11 @@ pub(super) fn export_sources(
                 note(entry.inner());
             }
         }
+        for held in &mod_data.held_loose {
+            if held.top() == "Data" {
+                note(held.inner());
+            }
+        }
         if !renames.is_empty() {
             renames.sort();
             let shown: Vec<String> = renames
@@ -1803,6 +2155,7 @@ pub(super) fn export_sources(
         source_folder: source,
         starting_inventory,
         single_data_pak,
+        loose_overrides_last,
         renamed_stems: renamed,
         renamed_away_paks,
     }
@@ -1840,7 +2193,12 @@ pub fn export_plan_with_options(
     let folder = mod_data.folder_in(game_dir);
     // Same discovery the real export consumes: the plan cannot
     // drift from export's stems/languages/folders/files.
-    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
+    let sources = export_sources(
+        mod_data,
+        game_dir,
+        options.single_data_pak,
+        options.loose_overrides_last,
+    );
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
     let mut writes = sources.writes(mod_data, game_dir);
     writes.sort();
@@ -1853,6 +2211,17 @@ pub fn export_plan_with_options(
         let Some(target) = stale_export_target(&folder, rel) else {
             continue;
         };
+        if sources
+            .renamed_away_paks
+            .iter()
+            .any(|pak| same_path(pak, &target))
+        {
+            // Entries land under the new name this export
+            // (renamed stem / loose-pak toggle): pruned
+            // whole, never rescued back beside it.
+            prunes.push(target);
+            continue;
+        }
         if options.single_data_pak && rel.replace('\\', "/").to_lowercase().starts_with("data/") {
             // Recorded Data pak the single pak replaces:
             // pruned whole (entries carried or deleted from
@@ -1896,6 +2265,32 @@ pub fn export_plan_with_options(
     writes.sort();
     writes.dedup();
     let mut warnings = sources.warnings;
+    if let Some(limit) = options.pak_split_limit.filter(|n| *n > 0) {
+        warnings.push(format!(
+            "Data paks over {} MiB will export as <name>-part0.pak, -part1, ... (exact parts depend on compressed sizes)",
+            limit / (1024 * 1024)
+        ));
+    }
+    if options.single_data_pak && options.pak_split_limit.is_some() {
+        warnings.push("pak splitting + single-Data-pak contradict; export will refuse".to_owned());
+    }
+    if options.loose_overrides_last {
+        warnings.push(format!(
+            "loose overrides load last: loose Data files pack into Data/{}.pak instead of data.pak (lexicographic pak order inference, unproven in game)",
+            loose_pak_stem(&mod_data.id, true)
+        ));
+        if options.single_data_pak {
+            warnings.push(
+                "loose-overrides-last + single-Data-pak contradict; export will refuse".to_owned(),
+            );
+        }
+        if options.pak_split_limit.is_some() {
+            warnings.push(
+                "pak splitting keeps the zzz_ prefix on every part; part order stays lexicographic"
+                    .to_owned(),
+            );
+        }
+    }
     if mod_data.is_metadata() {
         warnings.push(format!(
             "mod '{}' is not loaded into memory; export will refuse{}",
@@ -1931,6 +2326,24 @@ pub struct ExportOptions {
     /// pak is kept with a warning, never silently dropped).
     /// Pak merge exports this way automatically.
     pub single_data_pak: bool,
+    /// Opt-in Data-pak size limit in bytes: a Data pak
+    /// larger than this exports as `<stem>-part0.pak`,
+    /// `-part1`, ... (index zero-padded when 10+ parts,
+    /// so lexicographic pak order stays part order).
+    /// `None` (default) never splits. Localisation paks
+    /// are not split (language naming semantics), and
+    /// combining with `single_data_pak` is refused.
+    pub pak_split_limit: Option<u64>,
+    /// Opt-in pak priority naming: loose `Data/` files
+    /// pack into `zzz_<modid>_loose.pak` instead of
+    /// `data.pak`, so under lexicographic pak order they
+    /// apply after the mod's other Data paks (see
+    /// [`loose_pak_stem`] — inference, unproven in game).
+    /// Default off, existing naming unchanged. Combining
+    /// with `single_data_pak` is refused (one pak has no
+    /// order to win); pak splitting still applies and
+    /// keeps the `zzz_` prefix on every part.
+    pub loose_overrides_last: bool,
 }
 
 pub fn export_mod(mod_data: &ModData, game_dir: &str, config_dir: &Path) -> Result<ExportOutcome> {
@@ -1942,6 +2355,18 @@ pub fn export_mod_with_options(
     game_dir: &str,
     config_dir: &Path,
     options: ExportOptions,
+) -> Result<ExportOutcome> {
+    export_mod_with_options_progress(mod_data, game_dir, config_dir, options, None)
+}
+
+/// [`export_mod_with_options`] with progress/cancel
+/// checkpoints between export phases.
+pub fn export_mod_with_options_progress(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+    progress: Option<&ExportProgressSink>,
 ) -> Result<ExportOutcome> {
     let ensured = ensured_clone(mod_data);
     let mod_data = &*ensured;
@@ -1966,11 +2391,26 @@ pub fn export_mod_with_options(
             if mod_data.skipped_pak_entries == 1 { "y" } else { "ies" }
         )));
     }
+    if options.single_data_pak && options.pak_split_limit.is_some() {
+        return Err(Error::msg(
+            "pak splitting and single-Data-pak export contradict each other (one pak vs many); disable one",
+        ));
+    }
+    if options.single_data_pak && options.loose_overrides_last {
+        return Err(Error::msg(
+            "loose-overrides-last and single-Data-pak export contradict each other (one pak has no load order to win); disable one",
+        ));
+    }
     if !crate::mods::mod_id_valid(&mod_data.id) {
         return Err(Error::msg(format!("invalid mod id: {}", mod_data.id)));
     }
     let folder = mod_data.folder_in(game_dir);
-    let sources = export_sources(mod_data, game_dir, options.single_data_pak);
+    let sources = export_sources(
+        mod_data,
+        game_dir,
+        options.single_data_pak,
+        options.loose_overrides_last,
+    );
     // Before anything is overwritten: shapes in existing
     // regenerated entries that this export will not preserve.
     let lossy_warnings = regeneration_lossy_warnings(mod_data, game_dir, &sources);
@@ -1998,12 +2438,14 @@ pub fn export_mod_with_options(
     let mut exported: Vec<PathBuf> = Vec::new();
     let mut warnings: Vec<String> = sources.warnings.clone();
     let sequence = |exported: &mut Vec<PathBuf>, warnings: &mut Vec<String>| -> Result<()> {
+        export_checkpoint(progress, "Writing items", 0, 9)?;
         write_mod_items(mod_data, game_dir)?;
         starting_inventory_write_table(
             &mod_data.staging_in(game_dir).join(&mod_data.id),
             &mod_data.id,
             &sources.starting_inventory,
         )?;
+        export_checkpoint(progress, "Writing icons", 1, 9)?;
         write_mod_icons(mod_data, game_dir)?;
         // Localization paks whose content already matches the
         // model are preserved byte-for-byte, not regenerated
@@ -2011,15 +2453,21 @@ pub fn export_mod_with_options(
         // front: they are exported paks even if a later step
         // fails.
         exported.extend(sources.preserved_loc().into_iter().map(|(_, pak)| pak));
+        export_checkpoint(progress, "Writing localization", 2, 9)?;
         write_mod_localization(mod_data, game_dir, &sources.localization)?;
         // Destination/entry collisions abort before any pak is
         // written (existing paks and loose sources stay untouched).
         check_export_collisions(mod_data, game_dir, &sources)?;
+        export_checkpoint(progress, "Packing Data paks", 3, 9)?;
         create_mod_paks(mod_data, game_dir, &sources, exported)?;
+        export_checkpoint(progress, "Packing localization", 4, 9)?;
         pack_localization(mod_data, game_dir, &sources.localization, exported)?;
+        export_checkpoint(progress, "Packing voiceovers", 5, 9)?;
         pack_voiceovers(mod_data, game_dir, &sources.voiceovers, exported)?;
+        export_checkpoint(progress, "Packing loose files", 6, 9)?;
         pack_loose_data(mod_data, game_dir, &sources, exported)?;
         rename_loose_patch_tbls(mod_data, &folder, warnings);
+        export_checkpoint(progress, "Packing carried paks", 7, 9)?;
         pack_carried_paks(mod_data, &sources, exported)?;
         // Renamed-away destination paks: entries landed in
         // `<modid>.pak` above; the old pak must not stay
@@ -2034,17 +2482,34 @@ pub fn export_mod_with_options(
         }
         // Loose files parsed content overrode: preserved in
         // the destination backups folder, named in warnings.
-        for (file, rel) in &sources.loose_conflicts {
+        for conflict in &sources.loose_conflicts {
+            let rel = &conflict.rel;
             let target = folder.join("modforge-loose-backups").join(rel);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let target = if target.exists() && hash_file(&target).ok() != hash_file(file).ok() {
+            let held_fingerprint = conflict
+                .held
+                .as_ref()
+                .map(|bytes| Fingerprint::of_bytes(bytes));
+            let differs = target.exists()
+                && match (&conflict.file, &held_fingerprint) {
+                    (Some(file), _) => hash_file(&target).ok() != hash_file(file).ok(),
+                    (None, Some(fingerprint)) => hash_file(&target).ok() != Some(*fingerprint),
+                    (None, None) => false,
+                };
+            let target = if differs {
                 unique_sibling(&target)
             } else {
                 target
             };
-            std::fs::copy(file, &target)?;
+            match (&conflict.file, &conflict.held) {
+                (Some(file), _) => {
+                    std::fs::copy(file, &target)?;
+                }
+                (None, Some(bytes)) => std::fs::write(&target, bytes)?,
+                (None, None) => {}
+            }
             warnings.push(format!(
                 "loose file {} collides with parsed content; parsed version wins, loose copy preserved in {}",
                 rel.display(),
@@ -2103,6 +2568,10 @@ pub fn export_mod_with_options(
                 std::fs::write(&target, &entry.data)?;
             }
         }
+        if let Some(limit) = options.pak_split_limit.filter(|n| *n > 0) {
+            split_oversize_data_paks(mod_data, &folder, config_dir, limit, exported, warnings)?;
+        }
+        export_checkpoint(progress, "Pruning stale paks", 8, 9)?;
         prune_stale_exported_paks(
             mod_data,
             game_dir,
@@ -2190,6 +2659,18 @@ pub fn export_mod_full(
     options: ExportOptions,
     prefiles: Option<MergePrefiles<'_>>,
 ) -> Result<FullExportOutcome> {
+    export_mod_full_progress(mod_data, game_dir, config_dir, options, prefiles, None)
+}
+
+/// [`export_mod_full`] with export-phase progress/cancel.
+pub fn export_mod_full_progress(
+    mod_data: &mut ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    options: ExportOptions,
+    prefiles: Option<MergePrefiles<'_>>,
+    progress: Option<&ExportProgressSink>,
+) -> Result<FullExportOutcome> {
     // In place: the caller's mod becomes the full one, so
     // its pools/badges are truthful after the export too.
     mod_data.ensure_content_loaded(super::icons::IconLoading::All);
@@ -2217,7 +2698,9 @@ pub fn export_mod_full(
     }
     let before = pak_fingerprint(&folder);
     let had_paks = before != pak_fingerprint(&folder.join("does-not-exist"));
-    let mut outcome = export_mod_with_options(mod_data, game_dir, config_dir, options)?;
+    export_checkpoint(progress, "Manifest and config", 0, 1)?;
+    let mut outcome =
+        export_mod_with_options_progress(mod_data, game_dir, config_dir, options, progress)?;
     let after = pak_fingerprint(&folder);
     let mut bumped_version = None;
     if had_paks && after != before {
@@ -2342,13 +2825,44 @@ pub fn export_merged_to_folder(
     prefiles: MergePrefiles<'_>,
     options: ExportOptions,
 ) -> Result<MergedFolderExport> {
+    export_merged_to_folder_progress(
+        mod_data,
+        game_dir,
+        config_dir,
+        output_root,
+        prefiles,
+        options,
+        None,
+    )
+}
+
+/// [`export_merged_to_folder`] with export-phase
+/// progress/cancel (cancel leaves the partial folder,
+/// named in the error like any mid-export failure).
+#[allow(clippy::too_many_arguments, reason = "one argument per export input")]
+pub fn export_merged_to_folder_progress(
+    mod_data: &ModData,
+    game_dir: &str,
+    config_dir: &Path,
+    output_root: &Path,
+    prefiles: MergePrefiles<'_>,
+    options: ExportOptions,
+    progress: Option<&ExportProgressSink>,
+) -> Result<MergedFolderExport> {
     let dest = merge_output_dest(game_dir, output_root, &mod_data.id)?;
     std::fs::create_dir_all(&dest)?;
     let mut target = mod_data.clone();
     target.source_folder = None;
     target.target_folder = Some(dest.clone());
     let scoped_config = export_as::scoped_export_config(config_dir, &dest);
-    match export_mod_full(&mut target, game_dir, &scoped_config, options, Some(prefiles)) {
+    match export_mod_full_progress(
+        &mut target,
+        game_dir,
+        &scoped_config,
+        options,
+        Some(prefiles),
+        progress,
+    ) {
         Ok(outcome) => Ok(MergedFolderExport { dest, outcome }),
         Err(e)
             if std::fs::read_dir(&dest).is_ok_and(|mut entries| entries.next().is_some()) =>
@@ -2420,6 +2934,132 @@ fn record_lines(paks: &[PathBuf], folder: &Path) -> Vec<String> {
     paks.iter()
         .filter_map(|p| crate::util::rel_slash(p, folder))
         .collect()
+}
+
+/// Split exported Data paks over `limit` bytes into
+/// `<stem>-part<N>.pak` parts. Entries keep a
+/// deterministic order (inner name, case-insensitive then
+/// exact) and greedy-pack by uncompressed size plus a
+/// per-entry overhead estimate, so parts stay at or under
+/// the limit conservatively; a single entry larger than
+/// the limit ships alone in its part with a named warning
+/// (it cannot be split further), as does a part that
+/// still compresses over the limit. The manifest is
+/// untouched (it never listed paks); the game opens Data
+/// paks lexicographically, which is part order because
+/// the index is zero-padded when there are 10+ parts.
+/// Localisation paks never split. A part destination that
+/// exists but was not exported by ModForge last time is
+/// never clobbered: that pak stays unsplit, warned.
+pub(super) fn split_oversize_data_paks(
+    mod_data: &ModData,
+    folder: &Path,
+    config_dir: &Path,
+    limit: u64,
+    exported: &mut Vec<PathBuf>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let previous = read_exported_paks_record(&exported_paks_record(config_dir, &mod_data.id));
+    let previous_lower: Vec<String> = previous.iter().map(|r| r.to_ascii_lowercase()).collect();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for pak in exported.drain(..) {
+        let is_data = pak
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case("Data"));
+        let size = std::fs::metadata(&pak).map_or(0, |m| m.len());
+        if !is_data || size <= limit {
+            out.push(pak);
+            continue;
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = read_entries(&pak)?
+            .into_iter()
+            .map(|e| (e.name, e.data))
+            .collect();
+        entries.sort_by(|a, b| {
+            a.0.to_ascii_lowercase()
+                .cmp(&b.0.to_ascii_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        // Greedy parts by estimated stored size.
+        let mut parts: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
+        let mut current: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut current_size: u64 = 0;
+        for (name, data) in entries {
+            let entry_size = data.len() as u64 + 128;
+            if entry_size > limit {
+                warnings.push(format!(
+                    "entry {name} is {} bytes, over the {limit}-byte pak split limit; it ships alone in its part",
+                    data.len()
+                ));
+            }
+            if !current.is_empty() && current_size + entry_size > limit {
+                parts.push(std::mem::take(&mut current));
+                current_size = 0;
+            }
+            current_size += entry_size;
+            current.push((name, data));
+        }
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        if parts.len() < 2 {
+            // Compressed over, estimated under (stored
+            // media): splitting would not shrink it.
+            warnings.push(format!(
+                "{} is {size} bytes, over the {limit}-byte split limit, but its entries pack into one part; left unsplit",
+                pak.display()
+            ));
+            out.push(pak);
+            continue;
+        }
+        let stem = pak
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let width = if parts.len() >= 10 { 2 } else { 1 };
+        let dests: Vec<PathBuf> = (0..parts.len())
+            .map(|i| pak.with_file_name(format!("{stem}-part{i:0width$}.pak")))
+            .collect();
+        let clobber = dests.iter().find(|dest| {
+            dest.exists()
+                && !previous_lower.contains(
+                    &crate::util::rel_slash(dest, folder)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                )
+                && !same_path(dest, &pak)
+        });
+        if let Some(dest) = clobber {
+            warnings.push(format!(
+                "{} not split: {} already exists and was not exported by ModForge last time; refusing to overwrite it",
+                pak.display(),
+                dest.display()
+            ));
+            out.push(pak);
+            continue;
+        }
+        for (dest, part) in dests.iter().zip(&parts) {
+            write_pak(dest, part)?;
+            let part_size = std::fs::metadata(dest).map_or(0, |m| m.len());
+            if part_size > limit {
+                warnings.push(format!(
+                    "split part {} is {part_size} bytes, still over the {limit}-byte limit (incompressible entries)",
+                    dest.display()
+                ));
+            }
+        }
+        std::fs::remove_file(&pak)?;
+        warnings.push(format!(
+            "{} split into {} parts ({}-part0.pak ...)",
+            pak.display(),
+            dests.len(),
+            stem
+        ));
+        out.extend(dests);
+    }
+    *exported = out;
+    Ok(())
 }
 
 /// Paks `ModForge` itself exported last time but not this time are stale
@@ -2696,7 +3336,19 @@ fn write_mod_localization(
         // One file, items-style name: writing the
         // `<language>_xml__<modid>.xml` twin as well
         // duplicated every key in the pak.
-        write_table(entries, &dir.join(format!("text__{}.xml", mod_data.id)))?;
+        let out = dir.join(format!("text__{}.xml", mod_data.id));
+        // Stage 4: a single-source backing patches only
+        // edited rows into the source table (comments,
+        // row order, unused cells survive); anything else
+        // regenerates the canonical sorted table.
+        match mod_data
+            .localization_trivia
+            .get(lang)
+            .and_then(|trivia| render_table_trivia(trivia, entries))
+        {
+            Some(bytes) => crate::util::write_atomic(&out, &bytes)?,
+            None => write_table(entries, &out)?,
+        }
     }
     Ok(())
 }
@@ -2855,13 +3507,32 @@ fn pack_localization(
             }
         }
         folders.extend(dest_folders.iter().cloned());
-        if !folders.is_empty() {
+        if !folders.is_empty() || !loc.held.is_empty() {
             // Loose duplicates of the model (hand-named table
             // beside the generated one) stay loose, not packed
             // as a second copy of every key. Destination
             // staging folder last: the generated table wins.
             let generated = format!("text__{}.xml", mod_data.id);
             let mut lists = Vec::new();
+            if !loc.held.is_empty() {
+                // Held loose tables first: destination
+                // staging (generated) still wins, exactly
+                // like a source loose folder.
+                let generated = format!("text__{}.xml", mod_data.id);
+                lists.push(
+                    loc.held
+                        .iter()
+                        .filter(|(name, data)| {
+                            name.rsplit('/')
+                                .next()
+                                .unwrap_or(name)
+                                .eq_ignore_ascii_case(&generated)
+                                || !represented_loc_entry(mod_data, Some(lang), name, data)
+                        })
+                        .map(|(name, data)| (canonical_inner_path(name), data.to_vec()))
+                        .collect::<PakEntries>(),
+                );
+            }
             for folder in &folders {
                 lists.push(
                     folder_entries(folder, |_| true)?
@@ -2990,7 +3661,16 @@ fn pack_voiceovers(
         // Dialog/ + <Language>/Dialog/): identical duplicates
         // dedupe, differing ones already failed the collision
         // check before any pak was written.
-        let mut entries = Vec::new();
+        let mut entries: PakEntries = voice
+            .held
+            .iter()
+            .map(|(inner, bytes)| {
+                (
+                    canonical_inner_path(&format!("Dialog/{inner}")),
+                    bytes.to_vec(),
+                )
+            })
+            .collect();
         for dialog in &voice.dialogs {
             entries.extend(folder_entries(dialog, |rel| {
                 crate::util::ends_with_ignore_case(rel, ".ogg")
@@ -2999,7 +3679,9 @@ fn pack_voiceovers(
         if entries.is_empty() {
             continue;
         }
-        for (name, _) in &mut entries {
+        // Held entries already carry the Dialog/ prefix;
+        // disk folder entries get it here.
+        for (name, _) in entries.iter_mut().skip(voice.held.len()) {
             *name = canonical_inner_path(&format!("Dialog/{name}"));
         }
         let source_paks =
@@ -3029,6 +3711,12 @@ fn pack_voiceovers(
 /// Non-empty loose `.tbl` stays excluded so real binary tables
 /// never pack by accident.
 fn loose_data_included(data: &Path, rel: &str) -> bool {
+    loose_data_included_size(rel, std::fs::metadata(data.join(rel)).ok().map(|m| m.len()))
+}
+
+/// [`loose_data_included`] with the file size known (held
+/// bytes): the 0-byte patch-`.tbl` rule needs it.
+fn loose_data_included_size(rel: &str, size: Option<u64>) -> bool {
     let starts_ci = |prefix: &str| {
         rel.get(..prefix.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
@@ -3040,7 +3728,7 @@ fn loose_data_included(data: &Path, rel: &str) -> bool {
         return crate::util::ends_with_ignore_case(rel, ".xml")
             || (crate::util::ends_with_ignore_case(rel, ".tbl")
                 && is_patch_table_name(rel)
-                && std::fs::metadata(data.join(rel)).is_ok_and(|m| m.len() == 0));
+                && size == Some(0));
     }
     true
 }
@@ -3069,7 +3757,8 @@ fn pack_loose_data(
         .iter()
         .filter_map(|loose_file| {
             let rel = loose_file.rel();
-            loose_data_included(&loose_file.root, &rel)
+            loose_file
+                .included(&rel)
                 .then(|| renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems))
         })
         .collect();
@@ -3095,9 +3784,17 @@ fn pack_loose_data(
         if let Some(existing) = &existing {
             paks.push(existing.clone());
         }
-        for pak in source_paks_for(mod_data, game_dir, "Data", "data") {
-            if !paks.iter().any(|p| same_path(p, &pak)) {
-                paks.push(pak);
+        // Both loose-pak names: entries packed under the
+        // other name by an earlier export carry into the
+        // current one (option toggled since).
+        for stem in [
+            loose_pak_stem(&mod_data.id, !sources.loose_overrides_last),
+            loose_pak_stem(&mod_data.id, sources.loose_overrides_last),
+        ] {
+            for pak in source_paks_for(mod_data, game_dir, "Data", &stem) {
+                if !paks.iter().any(|p| same_path(p, &pak)) {
+                    paks.push(pak);
+                }
             }
         }
     }
@@ -3108,8 +3805,15 @@ fn pack_loose_data(
         &mod_data.id,
         &sources.renamed_stems,
     )?;
+    let held_entries: Vec<&CarriedEntry> = [
+        loose_pak_stem(&mod_data.id, !sources.loose_overrides_last),
+        loose_pak_stem(&mod_data.id, sources.loose_overrides_last),
+    ]
+    .iter()
+    .flat_map(|stem| memory_entries(mod_data, "Data", Some(stem)))
+    .collect();
     let held = memory_pak_entries(
-        &memory_entries(mod_data, "Data", Some("data")),
+        &held_entries,
         &loose_names,
         &|_| false,
         &mod_data.id,
@@ -3118,10 +3822,13 @@ fn pack_loose_data(
     let mut entries = merge_entries_later_wins(vec![held, disk]);
     for loose_file in files {
         let rel = loose_file.rel();
-        if loose_data_included(&loose_file.root, &rel) {
+        if loose_file.included(&rel) {
             entries.push((
                 renamed_entry_name(&rel, &mod_data.id, &sources.renamed_stems),
-                std::fs::read(&loose_file.file)?,
+                match &loose_file.held {
+                    Some(bytes) => bytes.to_vec(),
+                    None => std::fs::read(&loose_file.file)?,
+                },
             ));
         }
     }
@@ -3161,7 +3868,7 @@ fn pack_loose_data(
             continue;
         }
         let rel = loose_file.rel();
-        if loose_data_included(&loose_file.root, &rel) {
+        if loose_file.held.is_none() && loose_file.included(&rel) {
             let _ = std::fs::remove_file(&loose_file.file);
         }
     }

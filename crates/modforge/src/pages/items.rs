@@ -223,7 +223,12 @@ impl App {
                     if self.list_load_prompt(
                         ui,
                         source_loaded,
-                        self.busy.is_some(),
+                        &match self.item_source() {
+                            Some(index) => self
+                                .mod_content_load(index)
+                                .unwrap_or(crate::app::QueuedLoad::Mods),
+                            None => crate::app::QueuedLoad::GameData,
+                        },
                         &self.t("ui_load_items"),
                         &self.t("ui_items_not_loaded"),
                         items.is_empty(),
@@ -248,7 +253,7 @@ impl App {
                                 // whole ModItem (attributes, nested XML)
                                 // for every visible row on every frame
                                 // was the scroll lag.
-                                let (selected, label, icon_id) = {
+                                let (selected, label, hover, icon_id) = {
                                     let item = &self.source_items(self.item_source())[idx];
                                     // Identity compare, not deep
                                     // ModItem equality over every
@@ -264,7 +269,21 @@ impl App {
                                         item.display_label_ref()
                                     );
                                     let label = text;
-                                    (selected, label, item.icon_id_ref().map(str::to_owned))
+                                    // STORM rows label by path; the
+                                    // generated id stays secondary
+                                    // on hover (identity surfaces
+                                    // like copy-id keep it verbatim).
+                                    let hover = if item.is_storm() {
+                                        format!("{} · id {}", item.path, item.id)
+                                    } else {
+                                        label.clone()
+                                    };
+                                    (
+                                        selected,
+                                        label,
+                                        hover,
+                                        item.icon_id_ref().map(str::to_owned),
+                                    )
                                 };
                                 ui.horizontal(|ui| {
                                     let tex = icon_id
@@ -276,6 +295,7 @@ impl App {
                                         ui.add_space(24.0);
                                     }
                                     if list_selectable(ui, selected, &label, list_width - 28.0)
+                                        .on_hover_text(hover)
                                         .clicked()
                                     {
                                         clicked = Some(idx);
@@ -306,22 +326,17 @@ impl App {
         if load_clicked {
             match self.item_source() {
                 Some(index) => {
-                    self.ensure_mod_loaded_async(index, None);
+                    if let Some(load) = self.mod_content_load(index) {
+                        self.enqueue_load(load);
+                    }
                 }
-                None => self.load_base_items(),
+                None => {
+                    if self.game_dir_or_warn().is_some() {
+                        self.enqueue_load(crate::app::QueuedLoad::GameData);
+                    }
+                }
             }
         }
-    }
-
-    /// Items page Load button (base game selected, game data not
-    /// loaded yet): load game data only — mods keep whatever
-    /// state they had — on a worker, swapped into the live
-    /// forge; UI stays usable with only the sidebar spinner.
-    pub(super) fn load_base_items(&mut self) {
-        if self.busy.is_some() || self.game_dir_or_warn().is_none() {
-            return;
-        }
-        self.load_game_data_async();
     }
 
     pub(super) fn filter_key_matches(&self, key: &crate::app::FilterKey) -> bool {
@@ -367,7 +382,21 @@ impl App {
             })
             .map(|(idx, _)| idx)
             .collect();
-        indices.sort_by(|&a, &b| source[a].id.cmp(&source[b].id));
+        // STORM ids are generated hex: sorting by them is
+        // arbitrary, so storm rows sort by their path label;
+        // table rows keep id order.
+        fn sort_key(item: &ModItem) -> &str {
+            if item.is_storm() {
+                item.display_label_ref()
+            } else {
+                item.id.as_str()
+            }
+        }
+        indices.sort_by(|&a, &b| {
+            sort_key(&source[a])
+                .cmp(sort_key(&source[b]))
+                .then_with(|| source[a].id.cmp(&source[b].id))
+        });
         self.filter_cache = Some((key, indices.into()));
     }
 
@@ -660,6 +689,11 @@ impl App {
             }
         });
         muted_small(ui, format!("{} {}", self.tr("ui_path"), item.path));
+        if item.is_storm() {
+            // Heading is the path; the generated id is
+            // secondary, shown where identity matters.
+            muted_small(ui, format!("ID: {}", item.id));
+        }
         // Raw-edit guard in the typed section itself: while
         // unsaved raw edits exist for this row's containing
         // file, the fields below are the saved version (or
@@ -698,6 +732,21 @@ impl App {
                     }
                     if ui.button(self.tr("ui_edit_item")).clicked() {
                         self.open_item_editor(item.clone(), self.item_source());
+                    }
+                    // Scoped raw: this one row with its
+                    // wrapper context, no siblings (the
+                    // whole-file Raw section below stays).
+                    // STORM/file-handler rows are whole
+                    // documents already — no scoped form.
+                    if !item.is_storm()
+                        && !item.entry.is_file_handler()
+                        && ui.button(self.tr("ui_open_item_raw")).clicked()
+                    {
+                        let occurrence = crate::editors::single_raw_occurrence(
+                            self.source_items(self.item_source()),
+                            &item,
+                        );
+                        self.open_single_raw_item(item.clone(), self.item_source(), occurrence);
                     }
                     if ui
                         .button("Show in Files")
@@ -1020,6 +1069,9 @@ impl App {
         ctx: &egui::Context,
         icon_id: &str,
     ) -> Option<egui::TextureHandle> {
+        if !self.preview_icons() {
+            return None;
+        }
         // same icon id in different mods can be different art;
         // nested maps so a hit needs no key allocation
         if let Some(cached) = self
