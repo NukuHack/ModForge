@@ -9,6 +9,9 @@ fn editor_kind_classification() {
         ("a/b.dds.1", Some(BrowserKind::Textures)),
         ("Objects/rock_dif.tif", Some(BrowserKind::Textures)),
         ("Objects/rock_dif.TIFF", Some(BrowserKind::Textures)),
+        ("Quests/img_jeskyne-SQ15.jpg", Some(BrowserKind::Textures)),
+        ("Objects/tex.png", Some(BrowserKind::Textures)),
+        ("Objects/tex.webp", Some(BrowserKind::Textures)),
         ("Scripts/Mods/m.lua", Some(BrowserKind::Scripts)),
         (r"Libs\Tables\item\food.XML", Some(BrowserKind::Items)),
         (
@@ -96,10 +99,13 @@ fn typed_editor_files_are_specially_handled_in_census() {
             "{inner} in {source}"
         );
     }
-    // No typed editor jump, but raster images own the
-    // Files big preview, so the census calls them
-    // specially handled; flac/bank are not decoded.
-    assert_eq!(editor_kind_for("Objects/tex.png", "loose"), None);
+    // Raster images jump to Textures (big preview there
+    // and in Files), so the census calls them specially
+    // handled; flac/bank are not decoded.
+    assert_eq!(
+        editor_kind_for("Objects/tex.png", "loose"),
+        Some(BrowserKind::Textures)
+    );
     assert_eq!(
         handling_of("Objects/tex.png", "loose"),
         FileHandling::Special

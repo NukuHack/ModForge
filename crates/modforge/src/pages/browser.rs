@@ -408,10 +408,10 @@ impl App {
                 }
                 _ => list.search = basename(identity.label()),
             }
-            match kind {
-                BrowserKind::Textures => "dds,dds.*,tif,tiff".clone_into(&mut list.type_filter),
-                BrowserKind::Files => list.type_filter.clear(),
-                _ => {}
+            if kind == BrowserKind::Textures {
+                modforge_core::files::TEXTURES_TYPE_FILTER.clone_into(&mut list.type_filter);
+            } else if kind == BrowserKind::Files {
+                list.type_filter.clear();
             }
         }
         self.invalidate_filter_cache(kind);
@@ -877,7 +877,7 @@ impl App {
             state.list.type_filter.clear();
             state.list.clear_selection();
             if kind == BrowserKind::Textures {
-                "dds,dds.*,tif,tiff".clone_into(&mut state.list.type_filter);
+                modforge_core::files::TEXTURES_TYPE_FILTER.clone_into(&mut state.list.type_filter);
             }
             state.visited = kind == current;
             match &mut state.extra {
@@ -1073,7 +1073,7 @@ pub(super) fn editor_kind_for(inner: &str, source: &str) -> Option<BrowserKind> 
         Kind::Script | Kind::Entity => Some(BrowserKind::Scripts),
         Kind::Adb => Some(BrowserKind::Adb),
         Kind::Material => Some(BrowserKind::Materials),
-        Kind::Texture | Kind::Icon if modforge_core::files::is_texture_file(inner) => {
+        Kind::Texture | Kind::Icon if modforge_core::files::is_textures_kind_file(inner) => {
             Some(BrowserKind::Textures)
         }
         Kind::Audio

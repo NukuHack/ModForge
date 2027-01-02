@@ -2248,7 +2248,7 @@ mod smoke_tests {
         // Textures has its own state/index, independent of Files.
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*,tif,tiff"
+            modforge_core::files::TEXTURES_TYPE_FILTER
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "");
         app.browser.kinds[BrowserKind::Textures].list.search = "icon".to_owned();
@@ -2256,7 +2256,7 @@ mod smoke_tests {
         app.set_browser(BrowserKind::Textures);
         assert_eq!(
             app.browser.kinds[BrowserKind::Textures].list.type_filter,
-            "dds,dds.*,tif,tiff"
+            modforge_core::files::TEXTURES_TYPE_FILTER
         );
         assert_eq!(app.browser.kinds[BrowserKind::Textures].list.search, "icon");
         app.set_browser(BrowserKind::Files);

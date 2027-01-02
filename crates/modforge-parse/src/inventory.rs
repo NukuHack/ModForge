@@ -324,6 +324,7 @@ fn classify_impl(inner: &str, dest_is_localization: bool, prefixed: bool) -> Con
         || ext_is(".jpeg")
         || ext_is(".tga")
         || ext_is(".bmp")
+        || ext_is(".webp")
     {
         return if !prefixed && starts_with_path_ci(inner, "libs/ui/textures") {
             ContentKind::Icon

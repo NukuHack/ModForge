@@ -434,7 +434,7 @@ and the detail pane scroll independently:
   generated `storm_<hex>` id is secondary, on the row hover and the
   detail ID line, and stays verbatim where identity matters
   (copy-id, delete confirm, copy-all-details).
-  Textures is the Files body preset to `dds,dds.*,tif,tiff` plus a decoded
+  Textures is the Files body preset to `dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp` plus a decoded
   preview (below). Files is the general browser: its typed section is
   a preview (DDS image, audio player, material/ADB/XML summary) plus
   **Open in … editor** to jump to the kind's list for real typed
@@ -491,7 +491,7 @@ and the detail pane scroll independently:
 | Items | table rows, bundles, related | row fields, relations |
 | Storm | storm rows (Items body, Storm filter) | row fields, relations; STORM editor entry |
 | Localization | localisation keys per language | key/value, related rows |
-| Textures | DDS/TIF list (`dds,dds.*,tif,tiff` preset) | decoded preview + Save as PNG/TGA/TIFF, replace in place |
+| Textures | DDS/TIF + raster list (`dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp` preset) | decoded preview + Save as PNG/TGA/TIFF, replace in place |
 | Audio | `.ogg`/`.wav` tracks + `.bank` containers | player + waveform (banks listed, not playable) |
 | Materials | `.mtl` files | typed material editor |
 | ADB | `.adb` files | typed Mannequin editor |
@@ -773,7 +773,7 @@ of one silently shadowing the other. Authored file names on disk are
 not renamed; only what ModForge writes takes canonical casing.
 
 #### Textures (Browser kind)
-The Files body preset to `dds,dds.*,tif,tiff`, one list row per
+The Files body preset to `dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp`, one list row per
 split-DDS set (main `.dds` + `.1…N` larger mips + `.a` alpha
 companion + `.1a…`, total size and part count on the row; the same
 inner path in two paks stays two rows) plus raster `.tif`/`.tiff`
@@ -798,9 +798,10 @@ set problems (missing/extra/inert parts, wrong mip sizes, alpha
 dimension mismatch) — the same diagnosis `--validate` reports. An
 alpha companion is reported (the colour main is previewed; an
 alpha-only set previews the alpha). Raster images (`.png`/`.jpg`/
-`.jpeg`/`.tga`/`.bmp`/`.webp`) get the same big preview in Files
-detail — fit/zoom/pan/checkerboard/channel, one level, Save-as and
-compare included. **Channel** isolates
+`.jpeg`/`.tga`/`.bmp`/`.webp`) are Textures-kind files too and get
+the same big preview in Textures and Files detail —
+fit/zoom/pan/checkerboard/channel, one level, Save-as and
+compare included (Replace stays DDS/TIF-only). **Channel** isolates
 RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
 and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
 Fit fills the viewport at every mip level: large mips shrink to

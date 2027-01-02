@@ -208,7 +208,7 @@ impl App {
         }
         // Filtered indices cached by (search, type filter).
         // The type subset is cached separately: with the
-        // Textures preset ("dds,dds.*,tif,tiff") search keystrokes scan
+        // Textures preset (DDS/TIF + raster) search keystrokes scan
         // only textures, not the full ~1M-file index. Large
         // subsets filter in parallel chunks; typing that
         // extends the previous search rescans only the
@@ -1352,7 +1352,7 @@ impl App {
             }
         }
         let is_dds = modforge_core::files::is_split_dds_member(&entry.inner);
-        if textures && modforge_core::files::is_texture_file(&entry.inner) {
+        if textures && modforge_core::files::is_textures_kind_file(&entry.inner) {
             self.texture_preview_ui(ui, target, entry);
         } else if self.browser.kind == BrowserKind::Files
             && !self.delta_detail_ui(ui, target, entry)
@@ -1368,8 +1368,13 @@ impl App {
         }
         let action = self.file_actions_ui(ui, target, entry, RawActions::Full, false);
         self.handle_file_action(ui, target, entry, action.as_ref());
-        if textures && modforge_core::files::is_texture_file(&entry.inner) {
-            self.texture_replace_ui(ui, target, entry);
+        if textures && modforge_core::files::is_textures_kind_file(&entry.inner) {
+            // Replace encodes a DDS set over the destination;
+            // that supersede shape is proven for DDS/TIF
+            // only, raster destinations keep preview/used-by.
+            if modforge_core::files::is_texture_file(&entry.inner) {
+                self.texture_replace_ui(ui, target, entry);
+            }
             self.texture_used_by_ui(ui, entry);
         }
         let kind = self.browser.kind;
@@ -1629,7 +1634,7 @@ impl App {
             return;
         };
         match kind {
-            BrowserKind::Textures if modforge_core::files::is_texture_file(&entry.inner) => {
+            BrowserKind::Textures if modforge_core::files::is_textures_kind_file(&entry.inner) => {
                 self.texture_preview_ui(ui, target, entry);
             }
             BrowserKind::Audio if modforge_core::audio::is_playable_audio(&entry.inner) => {

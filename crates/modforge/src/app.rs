@@ -1234,7 +1234,8 @@ impl App {
             // filter (Textures DDS); afterwards the user's
             // own filter text is what stays.
             if kind == BrowserKind::Textures {
-                "dds,dds.*,tif,tiff".clone_into(&mut self.browser.kinds[kind].list.type_filter);
+                modforge_core::files::TEXTURES_TYPE_FILTER
+                    .clone_into(&mut self.browser.kinds[kind].list.type_filter);
             }
             if kind == BrowserKind::Storm {
                 self.set_item_type_filter(modforge_core::model::ItemEntry::by_class("Storm"));

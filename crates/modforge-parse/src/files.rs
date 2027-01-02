@@ -811,7 +811,7 @@ pub fn is_texture_file(inner: &str) -> bool {
         || crate::util::ends_with_ignore_case(inner, ".tiff")
 }
 
-/// Raster image the big Files preview decodes directly
+/// Raster image the big preview decodes directly
 /// (png/jpg/jpeg/tga/bmp/webp; `.tif`/`.tiff` ride the
 /// texture path in [`is_texture_file`]). Same format set
 /// the `image` decoder is built with — no extension here
@@ -823,6 +823,21 @@ pub fn is_raster_image_file(inner: &str) -> bool {
         .iter()
         .any(|known| ext.eq_ignore_ascii_case(known))
 }
+
+/// Textures-kind file: DDS/TIF texture or a raster image
+/// — both get the big preview (fit/zoom/checkerboard/
+/// channel) in the Textures detail, so the kind's preset
+/// filter lists both families.
+#[must_use]
+pub fn is_textures_kind_file(inner: &str) -> bool {
+    is_texture_file(inner) || is_raster_image_file(inner)
+}
+
+/// The Textures kind's preset type filter: every
+/// [`is_textures_kind_file`] extension. One home so the
+/// first-visit preset, goto preset and source-reset
+/// preset cannot drift apart.
+pub const TEXTURES_TYPE_FILTER: &str = "dds,dds.*,tif,tiff,png,jpg,jpeg,tga,bmp,webp";
 
 /// Files a clone/extract of `selected` must carry: a split
 /// DDS is one texture, so cloning any part clones the whole
@@ -962,7 +977,9 @@ fn texture_stem(inner: &str) -> &str {
     if let Some((base, _)) = crate::tex::set::part_kind(inner) {
         return &base[..base.len() - 4]; // ".dds", any casing
     }
-    for ext in [".tiff", ".tif"] {
+    for ext in [
+        ".tiff", ".tif", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".webp",
+    ] {
         if crate::util::ends_with_ignore_case(inner, ext) {
             return &inner[..inner.len() - ext.len()];
         }
@@ -993,7 +1010,7 @@ pub fn find_texture_set(entries: &[IndexedFile], base_inner: &str) -> Vec<Indexe
             Some((_, PartKind::Main)) => 1,
             Some((_, PartKind::AlphaMain)) => 2,
             Some(_) => 3,
-            None => 4, // raster .tif/.tiff
+            None => 4, // raster (.tif/.png/.jpg/…)
         };
         // Lower rank wins; within a rank the later entry
         // wins (pak load order).

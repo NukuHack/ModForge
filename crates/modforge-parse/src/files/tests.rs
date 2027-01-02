@@ -820,4 +820,20 @@ fn raster_image_files_are_the_decodable_set() {
     for name in ["a.dds", "a.tif", "a.gif", "a.png.bak", "png"] {
         assert!(!is_raster_image_file(name), "{name}");
     }
+    // Textures kind = DDS/TIF + raster, and its preset
+    // filter matches exactly that set (jpg/png big view
+    // in Textures, not only Files).
+    let filter = TypeFilter::parse(TEXTURES_TYPE_FILTER);
+    let file = |inner: &str| IndexedFile::new(None, "loose".into(), inner.to_owned(), 1, None);
+    for name in [
+        "a.dds", "a.dds.1", "a.dds.a", "a.tif", "a.tiff", "a.png", "a.jpg", "a.jpeg", "a.tga",
+        "a.bmp", "a.webp",
+    ] {
+        assert!(is_textures_kind_file(name), "{name}");
+        assert!(filter.matches(&file(name)), "{name}");
+    }
+    for name in ["a.gif", "a.xml", "a.dds.bak"] {
+        assert!(!is_textures_kind_file(name), "{name}");
+        assert!(!filter.matches(&file(name)), "{name}");
+    }
 }
