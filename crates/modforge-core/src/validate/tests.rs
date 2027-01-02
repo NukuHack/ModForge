@@ -1542,6 +1542,12 @@ fn validate_flags_invalid_chunk_tables_loose_and_pak() {
         b"CAXCACHE\x01\xf5\x0aD\xfe\xdeA\x16cache-bytes",
     );
     write(&dir.join("Data/Animations/bad.anm"), b"NOPE anm");
+    // CryTek-magic .anm is a recognized variant, never a
+    // broken chunk table (real chest-a_open.anm shape).
+    write(
+        &dir.join("Data/Animations/chest-a_open.anm"),
+        b"CryTek\0\0\0\0\xff\xffE\x07\0\0\xe8\x02\0\0W:\\WH\\chest_01.max\0Tue Mar 17 11:24:17 2015\0",
+    );
     write(&dir.join("Data/Animations/bad.img"), b"NOPE img");
     let mut caf = cgf.clone();
     caf[16 + 8..16 + 12].copy_from_slice(&i32::MAX.to_le_bytes());
@@ -1559,6 +1565,10 @@ fn validate_flags_invalid_chunk_tables_loose_and_pak() {
     assert_eq!(tables.len(), 4, "{:?}", report.findings);
     assert!(
         !tables.iter().any(|f| f.path.contains("flag.cax")),
+        "{tables:?}"
+    );
+    assert!(
+        !tables.iter().any(|f| f.path.contains("chest-a_open")),
         "{tables:?}"
     );
     assert!(

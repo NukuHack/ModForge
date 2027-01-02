@@ -107,12 +107,14 @@ fn metadata_names_corrupt_shapes() {
     };
     check(b"CrCh", 4, "truncated header");
     check(&[0u8; 64], 64, "not CrCh magic");
-    // Count past the cap / negative.
+    // Absurd count: the table it claims runs past EOF
+    // (no count cap — 295556 chunks is a real .img).
+    // Negative count is its own problem.
     let mut bytes = sample();
     bytes[8..12].copy_from_slice(&i32::MAX.to_le_bytes());
-    check(&bytes, bytes.len() as u64, "chunk count");
+    check(&bytes, bytes.len() as u64, "runs past");
     bytes[8..12].copy_from_slice(&(-1i32).to_le_bytes());
-    check(&bytes, bytes.len() as u64, "chunk count");
+    check(&bytes, bytes.len() as u64, "chunk count -1 is negative");
     // Empty table.
     bytes[8..12].copy_from_slice(&0i32.to_le_bytes());
     check(&bytes, bytes.len() as u64, "empty");
@@ -161,7 +163,13 @@ fn metadata_prefix_read_is_not_a_problem() {
     let meta = crch_metadata("a.cgf", &bytes[..16], bytes.len() as u64).unwrap();
     assert!(meta.problems.is_empty(), "{:?}", meta.problems);
     assert!(meta.chunks.is_empty());
-    assert!(meta.lines.iter().any(|l| l.contains("rows not shown")));
+    assert!(
+        meta.lines
+            .iter()
+            .any(|l| l.contains("first 0 of 3 chunk row(s) read")),
+        "{:?}",
+        meta.lines
+    );
     // Unknown version: reported, not a problem.
     let mut bytes = sample();
     bytes[4..8].copy_from_slice(&0x999i32.to_le_bytes());
@@ -207,4 +215,94 @@ fn truncated_and_mutated_headers_never_panic() {
             assert!(meta.problems.len() <= 21, "{:?}", meta.problems);
         }
     }
+}
+
+#[test]
+fn crytek_variant_recognized_by_magic_not_extension() {
+    // Real shape (chest-a_open.anm, 2027-01-02): CryTek
+    // magic, binary header, NUL-terminated source path /
+    // export date / author strings.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"CryTek\0\0\0\0\xff\xffE\x07\0\0\xe8\x02\0\0");
+    bytes.extend_from_slice(b"W:\\WH\\Data\\Objects\\props\\chest_01\\chest_01.max\0");
+    bytes.extend_from_slice(b"Tue Mar 17 11:24:17 2015\n\0");
+    bytes.extend_from_slice(b"pavla.ferstova@EXAMPLE-DT\0");
+    bytes.extend_from_slice(&[0xcc; 32]);
+    for name in ["chest-a_open.anm", "a.cgf", "a.img", "a.dba"] {
+        let meta = crch_metadata(name, &bytes, bytes.len() as u64).unwrap();
+        assert_eq!(meta.variant, CrchVariant::CryTek, "{name}");
+        assert!(meta.problems.is_empty(), "{name}: {:?}", meta.problems);
+        assert!(meta.chunks.is_empty());
+        let lines = meta.lines.join("\n");
+        assert!(lines.contains("source: W:"), "{name}: {lines}");
+        assert!(lines.contains("chest_01.max"), "{name}: {lines}");
+        assert!(lines.contains("exported: Tue Mar 17"), "{name}: {lines}");
+        assert!(
+            lines.contains("author: pavla.ferstova@EXAMPLE-DT"),
+            "{name}: {lines}"
+        );
+    }
+    // CrCh .anm sibling still gets the chunk table.
+    let bytes = sample();
+    let meta = crch_metadata("chest-fancy-b_close.anm", &bytes, bytes.len() as u64).unwrap();
+    assert_eq!(meta.variant, CrchVariant::ChunkTable);
+    assert_eq!(meta.chunks.len(), 3);
+    // Control bytes in stamped strings never reach lines.
+    let mut dirty = b"CryTek\0\0".to_vec();
+    dirty.extend_from_slice(b"ab\x01cd\x07efgh\0");
+    let meta = crch_metadata("a.anm", &dirty, dirty.len() as u64).unwrap();
+    assert!(
+        meta.lines.iter().all(|l| !l.chars().any(char::is_control)),
+        "{:?}",
+        meta.lines
+    );
+}
+
+#[test]
+fn huge_chunk_count_is_legitimate_when_table_fits() {
+    // FacialAnimations.img shape: 295556 chunks. Build the
+    // header + table only (payloads zero-size at table
+    // end) — bounds are judged against total_size.
+    let count = 295_556i32;
+    let table_end = CRCH_HEADER_BYTES as u64 + count as u64 * CRCH_ENTRY_BYTES as u64;
+    let mut bytes = Vec::with_capacity(table_end as usize);
+    bytes.extend_from_slice(CRCH_MAGIC);
+    bytes.extend_from_slice(&CRCH_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&16i32.to_le_bytes());
+    for id in 1..=count {
+        bytes.extend_from_slice(&0x3008i16.to_le_bytes());
+        bytes.extend_from_slice(&0x970i16.to_le_bytes());
+        bytes.extend_from_slice(&id.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes()); // size
+        bytes.extend_from_slice(&(table_end as i32).to_le_bytes());
+    }
+    let meta = crch_metadata("Animations/FacialAnimations.img", &bytes, table_end).unwrap();
+    assert!(meta.problems.is_empty(), "{:?}", meta.problems);
+    assert_eq!(meta.chunk_count, Some(count));
+    // Stored rows are capped for preview; count is exact.
+    assert_eq!(meta.chunks.len(), CRCH_STORED_ROWS);
+    assert!(
+        meta.lines[0].contains("295556 chunk(s)"),
+        "{}",
+        meta.lines[0]
+    );
+    // Prefix read of the same file: first rows previewed,
+    // unread tail noted, still no problem.
+    let prefix = &bytes[..CRCH_HEADER_BYTES + 100 * CRCH_ENTRY_BYTES];
+    let meta = crch_metadata("Animations/FacialAnimations.img", prefix, table_end).unwrap();
+    assert!(meta.problems.is_empty(), "{:?}", meta.problems);
+    assert_eq!(meta.chunks.len(), 100);
+    assert!(
+        meta.lines.iter().any(|l| l.contains("first 100 of 295556")),
+        "{:?}",
+        meta.lines
+    );
+    // Same count, file too small for the table: flagged.
+    let meta = crch_metadata("a.img", prefix, 1024).unwrap();
+    assert!(
+        meta.problems.iter().any(|p| p.contains("runs past")),
+        "{:?}",
+        meta.problems
+    );
 }

@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell>CrCh-Chunk-Datei — nur Chunk-Tabelle, nicht dekodiert</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek-Animation — erkannt, nicht dekodiert</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>Chunk-Tabellen-Probleme</Cell>

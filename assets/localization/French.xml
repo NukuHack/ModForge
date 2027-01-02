@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annuler / rétablir où proposé</
 		<Cell>Fichier CrCh — table des chunks uniquement, non décodé</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>Animation CryTek — reconnue, non décodée</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>Problèmes de la table des chunks</Cell>

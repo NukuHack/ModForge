@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell>CrCh 청크 파일 — 청크 테이블만, 디코딩 안 됨</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek 애니메이션 — 인식됨, 디코딩 안 됨</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>청크 테이블 문제</Cell>

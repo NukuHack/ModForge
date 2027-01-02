@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell>Файл CrCh — только таблица чанков, без декодирования</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>Анимация CryTek — распознана, не декодирована</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>Проблемы таблицы чанков</Cell>

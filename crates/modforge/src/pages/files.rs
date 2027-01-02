@@ -2281,8 +2281,12 @@ impl App {
         let Some(crch) = &detail.crch else {
             return true;
         };
+        let title_key = match crch.variant {
+            modforge_core::crch::CrchVariant::CryTek => "ui_crytek_title",
+            _ => "ui_crch_title",
+        };
         ui.label(
-            egui::RichText::new(self.t("ui_crch_title"))
+            egui::RichText::new(self.t(title_key))
                 .strong()
                 .color(ACCENT),
         );
@@ -2309,11 +2313,14 @@ impl App {
                 MUTED,
             );
         }
-        if crch.chunks.len() > MAX_ROWS {
-            muted_small(
-                ui,
-                format!("… and {} more chunk(s)", crch.chunks.len() - MAX_ROWS),
-            );
+        // Stored rows are capped in the parser; the exact
+        // total is the header count.
+        let total_rows = crch
+            .chunk_count
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(crch.chunks.len());
+        if total_rows > MAX_ROWS {
+            muted_small(ui, format!("… and {} more chunk(s)", total_rows - MAX_ROWS));
         }
         let problems_title = self.t("ui_crch_problems");
         warning_line(ui, &problems_title, &crch.problems);

@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell>CrCh chunk file — chunk table only, not decoded</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek animation — recognized, not decoded</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>Chunk table problems</Cell>

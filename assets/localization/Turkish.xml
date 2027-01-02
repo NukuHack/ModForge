@@ -2171,6 +2171,11 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — sunulan yerlerde geri al / yinele<
 		<Cell>CrCh chunk dosyası — yalnızca chunk tablosu, çözülmedi</Cell>
 	</Row>
 	<Row>
+		<Cell>ui_crytek_title</Cell>
+		<Cell/>
+		<Cell>CryTek animasyonu — tanındı, çözülmedi</Cell>
+	</Row>
+	<Row>
 		<Cell>ui_crch_problems</Cell>
 		<Cell/>
 		<Cell>Chunk tablosu sorunları</Cell>

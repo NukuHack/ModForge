@@ -39,13 +39,25 @@ pub const CRCH_VERSION: i32 = 0x746;
 pub const CRCH_HEADER_BYTES: usize = 16;
 /// One chunk-table entry.
 pub const CRCH_ENTRY_BYTES: usize = 16;
-/// Chunk-count cap: past this the count itself is the
-/// corruption (real models carry dozens of chunks).
-pub const CRCH_MAX_CHUNKS: i32 = 100_000;
 /// Prefix that covers the header plus a generous chunk
-/// table (8192 entries): preview/validate read at most
-/// this much of a large model, never the whole geometry.
-pub const CRCH_TABLE_BYTES: u64 = (CRCH_HEADER_BYTES + 8192 * CRCH_ENTRY_BYTES) as u64;
+/// table (524288 entries, 8 MiB): preview/validate read
+/// at most this much of a large model, never the whole
+/// geometry. Sized for real blend data — the base game's
+/// `FacialAnimations.img` carries 295556 chunks (a
+/// 4.7 MiB table, observed 2027-01-02), so a chunk-count
+/// cap would flag a legitimate file; sanity is judged by
+/// the table fitting the file, not by an arbitrary count.
+pub const CRCH_TABLE_BYTES: u64 = (CRCH_HEADER_BYTES + 524_288 * CRCH_ENTRY_BYTES) as u64;
+/// Chunk rows retained in [`CrchMeta`] for preview. Bounds
+/// are checked over every row read; only the first this
+/// many are kept, so a 295k-chunk table does not pin its
+/// whole row list in the detail state.
+pub const CRCH_STORED_ROWS: usize = 8192;
+/// CryTek animation-variant magic, bytes 0..8
+/// (`CryTek` + two NULs), observed on a real `.anm`
+/// whose siblings are `CrCh`: embedded NUL-terminated
+/// source path / export date / author strings follow.
+pub const CRYTEK_MAGIC: &[u8; 8] = b"CryTek\0\0";
 
 /// Extensions of the chunked model/animation family.
 const CRCH_EXTENSIONS: [&str; 12] = [
@@ -164,7 +176,10 @@ pub fn parse_crch_table(data: &[u8]) -> Option<CrchTable> {
     let version = i32le(data, 4)?;
     let count = i32le(data, 8)?;
     let table_offset = i32le(data, 12)?;
-    if !(0..=CRCH_MAX_CHUNKS).contains(&count) || table_offset < 0 {
+    // No count cap: the table fitting the data (checked
+    // below) is the sanity bound, and it also bounds the
+    // allocation to the input size.
+    if count < 0 || table_offset < 0 {
         return None;
     }
     let table_start = usize::try_from(table_offset).ok()?;
@@ -199,8 +214,24 @@ pub fn parse_crch_table(data: &[u8]) -> Option<CrchTable> {
 /// `total_size` is the real size, so bounds are judged
 /// against the file, and a table that merely runs past
 /// the prefix is noted, not flagged.
+/// Which family variant the magic proved. Extension
+/// only nominates the family; a `CryTek` file under a
+/// `.cgf` name would still be the CryTek variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrchVariant {
+    /// `CrCh` chunk table.
+    ChunkTable,
+    /// `CryTek\0\0` animation variant: recognized, not
+    /// decoded, embedded strings previewed in `lines`.
+    CryTek,
+    /// Neither magic (or too short to tell): problems say
+    /// what was found.
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrchMeta {
+    pub variant: CrchVariant,
     pub version: Option<i32>,
     pub chunk_count: Option<i32>,
     pub table_offset: Option<i32>,
@@ -219,6 +250,7 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
         return None;
     }
     let mut meta = CrchMeta {
+        variant: CrchVariant::Unknown,
         version: None,
         chunk_count: None,
         table_offset: None,
@@ -226,6 +258,16 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
         lines: Vec::new(),
         problems: Vec::new(),
     };
+    if bytes.starts_with(CRYTEK_MAGIC) {
+        meta.variant = CrchVariant::CryTek;
+        meta.lines.push(
+            "CryTek animation variant — recognized, not decoded; \
+             not a CrCh chunk table. Hex in the raw section."
+                .to_owned(),
+        );
+        meta.lines.extend(crytek_embedded_lines(bytes));
+        return Some(meta);
+    }
     if bytes.len() < CRCH_HEADER_BYTES {
         meta.problems.push(format!(
             "truncated header: {total_size} byte(s), a CrCh header is {CRCH_HEADER_BYTES}"
@@ -247,6 +289,7 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
             .push(format!("not CrCh magic (starts {signature:?})"));
         return Some(meta);
     }
+    meta.variant = CrchVariant::ChunkTable;
     let version = i32le(bytes, 4).unwrap_or(0);
     let count = i32le(bytes, 8).unwrap_or(0);
     let table_offset = i32le(bytes, 12).unwrap_or(0);
@@ -262,10 +305,9 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
         },
         crate::util::human_bytes(total_size),
     ));
-    if !(0..=CRCH_MAX_CHUNKS).contains(&count) {
-        meta.problems.push(format!(
-            "chunk count {count} is outside 0..={CRCH_MAX_CHUNKS}"
-        ));
+    if count < 0 {
+        meta.problems
+            .push(format!("chunk count {count} is negative"));
         return Some(meta);
     }
     if count == 0 {
@@ -291,20 +333,22 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
         ));
         return Some(meta);
     }
-    if table_end > bytes.len() as u64 {
-        // Prefix read: bounds against the real file are
-        // consistent, the rows just were not read. Not a
-        // problem — unknown is not proven broken.
-        meta.lines.push(format!(
-            "chunk table runs past the {} read; rows not shown",
-            crate::util::human_bytes(bytes.len() as u64)
-        ));
-        return Some(meta);
-    }
+    // Rows actually readable in the prefix: the whole
+    // table when it was read, else its first rows (a
+    // 295k-chunk table past the prefix still previews its
+    // head and bounds-checks what was read; the unread
+    // tail is noted, not flagged — unknown is not proven
+    // broken).
+    let readable = if table_end <= bytes.len() as u64 {
+        count as usize
+    } else {
+        (bytes.len() as u64).saturating_sub(table_start) as usize / CRCH_ENTRY_BYTES
+    };
     let start = table_start as usize;
-    for i in 0..count as usize {
+    let mut rows: Vec<CrchChunk> = Vec::with_capacity(readable.min(CRCH_STORED_ROWS * 2));
+    for i in 0..readable {
         let at = start + i * CRCH_ENTRY_BYTES;
-        // In bounds by the table_end check above; the
+        // In bounds by the readable computation above; the
         // fallible reads keep that proof local.
         let (Some(chunk_type), Some(chunk_version), Some(id), Some(size), Some(offset)) = (
             i16le(bytes, at),
@@ -315,9 +359,9 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
         ) else {
             meta.problems
                 .push(format!("chunk table row {i} is truncated"));
-            return Some(meta);
+            break;
         };
-        meta.chunks.push(CrchChunk {
+        rows.push(CrchChunk {
             chunk_type,
             version: chunk_version,
             id,
@@ -325,18 +369,88 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
             offset,
         });
     }
-    check_chunk_bounds(&mut meta, table_end, total_size);
-    let payload: u64 = meta
-        .chunks
+    check_chunk_bounds(&mut meta, &rows, table_end, total_size);
+    let payload: u64 = rows
         .iter()
         .filter_map(|chunk| u64::try_from(chunk.size).ok())
         .sum();
-    meta.lines.push(format!(
-        "{} chunk row(s) read, {} of payload",
-        meta.chunks.len(),
-        crate::util::human_bytes(payload)
-    ));
+    if readable < count as usize {
+        meta.lines.push(format!(
+            "first {} of {count} chunk row(s) read (table runs past the {} read), {} of payload in those rows",
+            rows.len(),
+            crate::util::human_bytes(bytes.len() as u64),
+            crate::util::human_bytes(payload)
+        ));
+    } else {
+        meta.lines.push(format!(
+            "{} chunk row(s) read, {} of payload",
+            rows.len(),
+            crate::util::human_bytes(payload)
+        ));
+    }
+    rows.truncate(CRCH_STORED_ROWS);
+    meta.chunks = rows;
     Some(meta)
+}
+
+/// Embedded strings of the CryTek variant, as labelled
+/// preview lines: the source `.max` path, export date
+/// and author the exporter stamped in (observed shape:
+/// NUL-terminated printable runs after a short binary
+/// header). Bounded and sanitized — at most the first
+/// 64 KiB scanned, runs of 4..=256 printable ASCII, at
+/// most 8 lines, control characters never reach the UI.
+/// Unlabelled runs are shown as embedded strings rather
+/// than guessed at.
+fn crytek_embedded_lines(bytes: &[u8]) -> Vec<String> {
+    const SCAN_BYTES: usize = 64 * 1024;
+    const MAX_LINES: usize = 8;
+    let scan = &bytes[..bytes.len().min(SCAN_BYTES)];
+    let mut lines = Vec::new();
+    let mut run: Vec<u8> = Vec::new();
+    let flush = |run: &mut Vec<u8>, lines: &mut Vec<String>| {
+        if (4..=256).contains(&run.len()) && lines.len() < MAX_LINES {
+            // Printable ASCII by construction of the scan.
+            let text = String::from_utf8_lossy(run).into_owned();
+            let label = if text.contains('@') {
+                "author"
+            } else if (text.contains('\\') || text.contains('/'))
+                && text.rsplit('.').next().is_some_and(|ext| {
+                    ["max", "ma", "mb", "fbx", "dae"]
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
+                })
+            {
+                "source"
+            } else if [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ]
+            .iter()
+            .any(|month| text.contains(month))
+                && text.chars().filter(char::is_ascii_digit).count() >= 4
+            {
+                "exported"
+            } else {
+                "embedded"
+            };
+            lines.push(format!("{label}: {text}"));
+        }
+        run.clear();
+    };
+    for &byte in scan.iter().skip(CRYTEK_MAGIC.len()) {
+        if (0x20..=0x7e).contains(&byte) {
+            run.push(byte);
+            if run.len() > 256 {
+                // Over-long run: not a stamped string, drop
+                // it whole instead of showing a slice.
+                run.clear();
+            }
+        } else {
+            flush(&mut run, &mut lines);
+        }
+    }
+    flush(&mut run, &mut lines);
+    lines
 }
 
 /// Per-chunk bounds: negative size/offset, payload past
@@ -344,7 +458,7 @@ pub fn crch_metadata(name: &str, bytes: &[u8], total_size: u64) -> Option<CrchMe
 /// ids, overlapping payloads. Problems are capped with a
 /// remainder count so a corrupt table cannot flood the
 /// preview/report.
-fn check_chunk_bounds(meta: &mut CrchMeta, table_end: u64, total_size: u64) {
+fn check_chunk_bounds(meta: &mut CrchMeta, chunks: &[CrchChunk], table_end: u64, total_size: u64) {
     const MAX_PROBLEMS: usize = 20;
     let mut extra = 0usize;
     let mut push = |meta: &mut CrchMeta, problem: String| {
@@ -355,10 +469,8 @@ fn check_chunk_bounds(meta: &mut CrchMeta, table_end: u64, total_size: u64) {
         }
     };
     let mut ids = crate::util::FastSet::default();
-    let mut ranges: Vec<(u64, u64, i32)> = Vec::with_capacity(meta.chunks.len());
-    // Copy rows out: problems push into `meta` while iterating.
-    let chunks = meta.chunks.clone();
-    for chunk in &chunks {
+    let mut ranges: Vec<(u64, u64, i32)> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
         if !ids.insert(chunk.id) {
             push(meta, format!("duplicate chunk id {}", chunk.id));
         }

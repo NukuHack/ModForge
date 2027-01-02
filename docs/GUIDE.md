@@ -1134,10 +1134,16 @@ bytes for the stage/rate fields, a `.bk2` over the preview cap reads a
 The CryEngine chunked model/animation family — `.cgf`/`.cga`/`.chr`/
 `.skin`, companions `.cgfm`/`.cgam`/`.skina`/`.skinm`, and
 `.caf`/`.dba`/`.anm` animation plus `.img` blend data — shows its `CrCh` chunk table the same
-read-only way: they all start `CrCh` + version `0x746` (whose
+read-only way. Magic decides the variant, not the extension: a family
+file starting `CryTek\0\0` instead (some `.anm`) is the CryTek
+animation variant — recognized-not-decoded, with its embedded source
+path / export date / author strings shown, and never flagged
+`invalid-chunk-table`. `CrCh` files start `CrCh` + version `0x746` (whose
 little-endian bytes read `46 07 00 00` — `F`, then 7) + chunk count +
 table offset `0x10`, then 16-byte entries (type, version, id, size,
-offset). The detail lists the version/count and up to 100 chunk rows
+offset). Chunk counts are judged by the table fitting the file, not a
+cap — real blend data carries 295556 chunks (`FacialAnimations.img`),
+whose table is read as an 8 MiB-bounded prefix. The detail lists the version/count and up to 100 chunk rows
 (known types named — mesh, material name, vertex colors — the rest
 hex), with table problems named (wrong magic, truncated header/table,
 payloads past EOF or overlapping the header/table/each other,
