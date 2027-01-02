@@ -2019,15 +2019,15 @@ impl App {
             });
             // Search matches select (and reveal in the
             // detail panel); the canvas highlight follows.
-            let query = view.search.trim().to_lowercase();
+            let query = view.search.trim();
             if !query.is_empty() {
                 let mut shown = 0;
                 for node in &graph.nodes {
                     if shown >= 20 {
                         break;
                     }
-                    if node.label.to_lowercase().contains(&query)
-                        || node.kind.to_lowercase().contains(&query)
+                    if modforge_core::util::contains_ignore_case(&node.label, query)
+                        || modforge_core::util::contains_ignore_case(&node.kind, query)
                     {
                         shown += 1;
                         let selected = view.selected.as_ref() == Some(&node.path);
@@ -2101,7 +2101,8 @@ impl App {
                     continue;
                 }
                 let selected = view.selected.as_ref() == Some(&node.path);
-                let matched = !query.is_empty() && node.label.to_lowercase().contains(&query);
+                let matched = !query.is_empty()
+                    && modforge_core::util::contains_ignore_case(&node.label, query);
                 let fill = if selected {
                     ACCENT
                 } else if node.layer == 0 {
