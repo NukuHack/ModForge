@@ -344,6 +344,12 @@ impl App {
                     ui.label("");
                     ui.end_row();
                     ui.label("");
+                    let preview_icons_label = self.t("ui_preview_icons");
+                    ui.checkbox(&mut self.settings.preview_icons, preview_icons_label)
+                        .on_hover_text(self.t("ui_preview_icons_note"));
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("");
                     let hotpak_label = self.t("ui_hotpak_feeding");
                     ui.checkbox(&mut self.settings.hotpak_feeding, hotpak_label)
                         .on_hover_text(self.t("ui_hotpak_feeding_note"));

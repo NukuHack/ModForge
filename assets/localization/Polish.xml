@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — cofnij / ponów, gdzie oferowane</
 		<Cell/>
 		<Cell>Odrzuć edycje XML</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Ikony podglądu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Pokaż miniatury i ikony przedmiotów na listach (tekstury, przedmioty). Wyłączone pomija dekodowanie i pokazuje zastępniki; duży podgląd działa. Domyślnie włączone.</Cell>
+	</Row>
 </Table>

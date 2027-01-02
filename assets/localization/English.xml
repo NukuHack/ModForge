@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — undo / redo where offered</Cell>
 		<Cell/>
 		<Cell>Discard XML edits</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Preview icons</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Show list thumbnails and item icons (Textures rows, item lists). Off skips their decode work and shows placeholders; the detail big preview still works. Default on.</Cell>
+	</Row>
 </Table>

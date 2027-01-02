@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — visszavonás / újra, ahol elérhe
 		<Cell/>
 		<Cell>XML-módosítások elvetése</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Előnézeti ikonok</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Listabélyegképek és tárgyikonok megjelenítése (Textúrák sorok, tárgylisták). Kikapcsolva nincs dekódolás, helyőrzők látszanak; a részletek nagy előnézete továbbra is működik. Alapból bekapcsolva.</Cell>
+	</Row>
 </Table>

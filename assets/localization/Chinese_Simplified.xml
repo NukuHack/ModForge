@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供处撤销/重做</Cell>
 		<Cell/>
 		<Cell>放弃 XML 编辑</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>预览图标</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>显示列表缩略图和物品图标（纹理行、物品列表）。关闭时跳过解码并显示占位符；详情大预览仍可用。默认开启。</Cell>
+	</Row>
 </Table>

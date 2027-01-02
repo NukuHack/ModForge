@@ -1069,6 +1069,9 @@ impl App {
         ctx: &egui::Context,
         icon_id: &str,
     ) -> Option<egui::TextureHandle> {
+        if !self.preview_icons() {
+            return None;
+        }
         // same icon id in different mods can be different art;
         // nested maps so a hit needs no key allocation
         if let Some(cached) = self

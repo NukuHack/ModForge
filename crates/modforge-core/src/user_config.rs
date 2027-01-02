@@ -78,6 +78,8 @@ macro_rules! for_each_bool_field {
                 "Copy modding_eula.txt from the game/tools install into a new mod on first save, when found (never fabricated).";
             loose_overrides_last, "looseOverridesLast", false,
                 "Export/merge default: loose Data files pack into zzz_<modid>_loose.pak so they load after the mod's other Data paks (lexicographic pak order inference, unproven in game). Off by default.";
+            preview_icons, "previewIcons", true,
+                "Show list preview icons/thumbnails (Textures rows, item icons). Off skips their decode work; placeholders keep row layout. The detail big preview is unaffected.";
             merge_loc_fallback, "mergeLocFallback", false,
                 "Merge default: fill localization keys missing in a shipped language from the fallback chain (merge page can override per merge). Off by default; whether the game falls back on its own is unproven."
 

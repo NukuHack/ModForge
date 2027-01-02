@@ -34,6 +34,7 @@ fn round_trip_and_legacy() {
     assert!(cfg.auto_load_game_data);
     assert!(cfg.load_all_icons);
     assert!(cfg.load_mods, "load mods defaults on");
+    assert!(cfg.preview_icons, "preview icons default on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

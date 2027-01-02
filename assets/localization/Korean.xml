@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 제공되는 곳에서 실행 취�
 		<Cell/>
 		<Cell>XML 편집 버리기</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>미리보기 아이콘</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>목록 썸네일과 아이템 아이콘 표시(텍스처 행, 아이템 목록). 끄면 디코딩을 건너뛰고 자리 표시자를 표시하며 큰 상세 미리보기는 유지됩니다. 기본 켜짐.</Cell>
+	</Row>
 </Table>

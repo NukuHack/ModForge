@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — отменить / повтори�
 		<Cell/>
 		<Cell>Отбросить правки XML</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Значки предпросмотра</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Показывать миниатюры и значки предметов в списках (текстуры, предметы). Выкл. пропускает декодирование и показывает заглушки; большой предпросмотр работает. По умолчанию вкл.</Cell>
+	</Row>
 </Table>

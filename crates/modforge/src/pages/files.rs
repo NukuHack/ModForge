@@ -453,10 +453,14 @@ impl App {
                                 let label_width = if texture_rows.is_some() {
                                     let location = entry.location();
                                     if let Some(handle) = self
-                                        .browser
-                                        .texture_thumbs
-                                        .peek(&location)
-                                        .and_then(|thumb| thumb.handle.as_ref())
+                                        .preview_icons()
+                                        .then(|| {
+                                            self.browser
+                                                .texture_thumbs
+                                                .peek(&location)
+                                                .and_then(|thumb| thumb.handle.as_ref())
+                                        })
+                                        .flatten()
                                     {
                                         ui.add(
                                             egui::Image::new(handle)
@@ -473,7 +477,9 @@ impl App {
                                             2.0,
                                             ui.visuals().extreme_bg_color,
                                         );
-                                        if !self.browser.texture_thumbs.contains(&location) {
+                                        if self.preview_icons()
+                                            && !self.browser.texture_thumbs.contains(&location)
+                                        {
                                             thumb_wanted.borrow_mut().push(entry.clone());
                                         }
                                     }
@@ -3959,6 +3965,9 @@ impl App {
     /// pending is capped so a fast scroll queues at most
     /// a screenful, and cached/pending rows never respawn.
     fn spawn_texture_thumbs(&mut self, wanted: Vec<IndexedFile>) {
+        if !self.preview_icons() {
+            return;
+        }
         let mut batch: Vec<IndexedFile> = Vec::new();
         for entry in wanted {
             let location = entry.location();

@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — 在提供處復原/重做</Cell>
 		<Cell/>
 		<Cell>放棄 XML 編輯</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>預覽圖示</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>顯示清單縮圖和物品圖示（紋理列、物品清單）。關閉時跳過解碼並顯示預留位置；詳細大預覽仍可用。預設開啟。</Cell>
+	</Row>
 </Table>

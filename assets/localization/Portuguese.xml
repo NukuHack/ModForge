@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — anular / refazer onde oferecido</C
 		<Cell/>
 		<Cell>Descartar edições XML</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Ícones de prévia</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Mostrar miniaturas e ícones de itens nas listas (texturas, itens). Desligado ignora a decodificação e mostra marcadores; a prévia grande continua. Ligado por padrão.</Cell>
+	</Row>
 </Table>

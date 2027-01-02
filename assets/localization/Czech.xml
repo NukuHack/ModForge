@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — zpět / znovu, kde je nabízeno</C
 		<Cell/>
 		<Cell>Zahodit úpravy XML</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Ikony náhledu</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Zobrazit miniatury a ikony předmětů v seznamech (textury, předměty). Vypnuto přeskočí dekódování a ukáže zástupce; velký náhled zůstává. Výchozí zapnuto.</Cell>
+	</Row>
 </Table>

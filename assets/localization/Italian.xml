@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — annulla / ripeti dove offerto</Cel
 		<Cell/>
 		<Cell>Scarta modifiche XML</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Icone di anteprima</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Mostra miniature e icone oggetto negli elenchi (texture, oggetti). Disattivato salta la decodifica e mostra segnaposto; l'anteprima grande resta. Attivo per impostazione predefinita.</Cell>
+	</Row>
 </Table>

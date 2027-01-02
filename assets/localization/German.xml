@@ -2265,4 +2265,14 @@ Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z / Ctrl/Cmd+Y — rückgängig / wiederholen, wo ang
 		<Cell/>
 		<Cell>XML-Änderungen verwerfen</Cell>
 	</Row>
+	<Row>
+		<Cell>ui_preview_icons</Cell>
+		<Cell/>
+		<Cell>Vorschausymbole</Cell>
+	</Row>
+	<Row>
+		<Cell>ui_preview_icons_note</Cell>
+		<Cell/>
+		<Cell>Miniaturansichten und Gegenstandssymbole in Listen zeigen (Texturzeilen, Gegenstandslisten). Aus überspringt die Dekodierung und zeigt Platzhalter; die große Detailvorschau bleibt. Standard: an.</Cell>
+	</Row>
 </Table>

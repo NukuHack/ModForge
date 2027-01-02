@@ -2040,7 +2040,11 @@ that one) then **Loading…**; the same kind+source clicked twice dedupes,
 Unload cancels a queued reload of that kind, and a load that cannot start
 warns without dropping the rest of the queue. Item icons load with
 game data (the old load-icons toggle is gone from Settings; the
-`loadAllIcons` config key is still honoured when set by hand). From a terminal,
+`loadAllIcons` config key is still honoured when set by hand).
+**Preview icons** in Settings (on by default, `previewIcons`)
+controls list thumbnails/item icons only: off skips their decode
+work and shows placeholders at the same row size; the detail big
+preview is unaffected. From a terminal,
 `ModForge --settings` shows current values and keys, and
 `ModForge --set KEY=VALUE` updates one setting at a time
 (e.g. `--set loadAllIcons=false`, `--set language=hu`). Author names the game

@@ -2575,6 +2575,14 @@ impl App {
             .is_some_and(|m| self.mod_content_loading.contains(&m.id))
     }
 
+    /// Settings "preview icons" (default on): list
+    /// thumbnails/item icons decode only when enabled.
+    pub fn preview_icons(&self) -> bool {
+        self.forge
+            .as_ref()
+            .is_none_or(|f| f.user_config.preview_icons)
+    }
+
     pub fn icon_loading(&self) -> modforge_core::services::IconLoading {
         modforge_core::services::IconLoading::from_bool(
             self.forge
