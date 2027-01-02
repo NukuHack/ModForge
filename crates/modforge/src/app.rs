@@ -4133,6 +4133,7 @@ impl App {
                 state.filter_cache = None;
                 state.texture_rows_cache = None;
                 state.texture_total_cache = None;
+                state.clone_set_cache = None;
                 state.source_label = label;
                 state.loaded_source = Some(source);
             };

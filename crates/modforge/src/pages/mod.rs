@@ -1470,6 +1470,13 @@ pub struct FilesState {
     /// cached by type text (the status total counts sets,
     /// not parts).
     pub texture_total_cache: Option<(String, usize)>,
+    /// Split-DDS clone set for one entry location, cached:
+    /// the raw-parts list and the texture-replace row ask
+    /// for it every frame, and `clone_set` scans the whole
+    /// ~1M-entry index. Invalidated where `entries` is
+    /// replaced (load landing) or cleared (Settings unload)
+    /// — the only two production mutations of `entries`.
+    pub clone_set_cache: Option<(String, std::sync::Arc<[modforge_core::files::IndexedFile]>)>,
     /// Clone destination mod (None = not chosen yet).
     pub clone_mod: Option<usize>,
     /// Textures replace: manual profile override
@@ -1488,6 +1495,28 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    /// Cached [`modforge_core::files::clone_set`] for
+    /// `entry`, keyed by its location (compared without
+    /// building the string on a hit).
+    pub fn cached_clone_set(
+        &mut self,
+        entry: &modforge_core::files::IndexedFile,
+    ) -> std::sync::Arc<[modforge_core::files::IndexedFile]> {
+        if self
+            .clone_set_cache
+            .as_ref()
+            .is_none_or(|(location, _)| !entry.location_eq(location))
+        {
+            let set: std::sync::Arc<[modforge_core::files::IndexedFile]> =
+                modforge_core::files::clone_set(&self.entries, entry).into();
+            self.clone_set_cache = Some((entry.location(), set));
+        }
+        let (_, set) = self
+            .clone_set_cache
+            .as_ref()
+            .expect("clone set cache just filled");
+        std::sync::Arc::clone(set)
+    }
     pub fn dirty(&self) -> bool {
         self.detail.as_ref().is_some_and(|d| d.dirty)
     }

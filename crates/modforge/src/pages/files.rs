@@ -1390,7 +1390,8 @@ impl App {
                 // hex of the selected part; clone/extract
                 // still carry the whole set.
                 let parts: Option<Vec<String>> = is_dds.then(|| {
-                    clone_set(&self.files_state(target).entries, entry)
+                    self.files_state_mut(target)
+                        .cached_clone_set(entry)
                         .iter()
                         .map(|part| {
                             format!(
@@ -3412,7 +3413,7 @@ impl App {
     fn texture_replace_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
         use modforge_core::tex::replace::SetShape;
         use modforge_core::tex::set::PartKind;
-        let set = clone_set(&self.files_state(target).entries, entry);
+        let set = self.files_state_mut(target).cached_clone_set(entry);
         let existing_split = set.iter().any(|member| {
             matches!(
                 modforge_core::tex::set::part_kind(&member.inner),
