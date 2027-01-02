@@ -901,6 +901,7 @@ fn const_enum_names_are_byte_identical() {
             "native-binary",
             "invalid-movie-header",
             "invalid-chunk-table",
+            "invalid-image-header",
             "schema-violation",
             "schema-unknown-attribute",
             "loose-overrides-pak",
@@ -1585,6 +1586,49 @@ fn validate_flags_invalid_chunk_tables_loose_and_pak() {
     );
     assert_eq!(FindingKind::InvalidChunkTable.severity(), Severity::Warning);
     assert_eq!(FindingKind::InvalidChunkTable.name(), "invalid-chunk-table");
+}
+
+#[test]
+fn validate_warns_bogus_dqt_jpeg_loose_and_pak() {
+    let dir = temp("validate-jpeg").join("mymod");
+    manifest(&dir, "mymod");
+    // Minimal JPEG header: SOI + DQT (bogus 0x1f header
+    // over 64 values) + EOI. Header check only.
+    let mut bogus = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x1f];
+    bogus.extend_from_slice(&[16u8; 64]);
+    bogus.extend_from_slice(&[0xff, 0xd9]);
+    let mut clean = bogus.clone();
+    clean[6] = 0x00;
+    write(&dir.join("Data/Quests/bogus.jpg"), &bogus);
+    write(&dir.join("Data/Quests/clean.jpg"), &clean);
+    write_pak(
+        &dir.join("Data/mymod.pak"),
+        &[("Quests/packed.jpeg".to_owned(), bogus)],
+    )
+    .unwrap();
+    let report = validate_mod_folder(&dir).unwrap();
+    let images: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::InvalidImageHeader)
+        .collect();
+    assert_eq!(images.len(), 2, "{:?}", report.findings);
+    assert!(
+        images.iter().all(|f| f.detail.contains("id 15")),
+        "{images:?}"
+    );
+    assert!(
+        !images.iter().any(|f| f.path.contains("clean")),
+        "{images:?}"
+    );
+    assert_eq!(
+        FindingKind::InvalidImageHeader.severity(),
+        Severity::Warning
+    );
+    assert_eq!(
+        FindingKind::InvalidImageHeader.name(),
+        "invalid-image-header"
+    );
 }
 
 #[test]

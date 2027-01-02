@@ -389,6 +389,13 @@ pub enum FindingKind {
     /// chunk table was read, no geometry decoded, and an
     /// unknown version word alone is not flagged.
     InvalidChunkTable,
+    /// `.jpg`/`.jpeg` whose DQT (quantization table)
+    /// segment is invalid: table id/precision out of
+    /// range or a component referencing one. Warning,
+    /// never error: the base game itself ships such a
+    /// file, and the preview repairs the header in
+    /// memory; strict decoders refuse it.
+    InvalidImageHeader,
     /// Table XML row violates the `.xsd` schema the mod
     /// ships (or the document declares): missing required
     /// attribute, bad typed value, undeclared child.
@@ -444,7 +451,8 @@ impl FindingKind {
             | Self::SchemaUnknownAttribute
             | Self::LooseOverridesPak
             | Self::InvalidMovieHeader
-            | Self::InvalidChunkTable => Severity::Warning,
+            | Self::InvalidChunkTable
+            | Self::InvalidImageHeader => Severity::Warning,
             Self::EmptyPatchTbl | Self::UnusedLangKey => Severity::Info,
         }
     }
@@ -563,6 +571,11 @@ impl FindingKind {
             Self::InvalidChunkTable => {
                 "CrCh chunk table is invalid; the game may not load this model/animation \
                  (chunk table only was read, no geometry decoded)"
+            }
+            Self::InvalidImageHeader => {
+                "JPEG DQT (quantization table) segment is invalid; strict decoders refuse \
+                 this file (the base game ships one like it; ModForge preview repairs the \
+                 header in memory, the file itself is unchanged)"
             }
             Self::SchemaViolation => {
                 "table XML violates the shipped .xsd schema; the game database loader may reject the row or table"
@@ -1570,6 +1583,9 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
                 Origin::Loose,
             );
         }
+        if is_jpeg_file(inner) {
+            check_jpeg_header(&mut collector, file, rel.clone(), Origin::Loose);
+        }
         if ends_with_ignore_case(inner, ".xsd")
             && let Ok(bytes) = std::fs::read(file)
             && bytes.len() <= 4 * 1024 * 1024
@@ -1848,6 +1864,40 @@ fn check_crch_table_bytes(
             origin,
             meta.problems.join("; "),
         );
+    }
+}
+
+/// JPEG names the DQT check applies to.
+fn is_jpeg_file(inner: &str) -> bool {
+    ends_with_ignore_case(inner, ".jpg") || ends_with_ignore_case(inner, ".jpeg")
+}
+
+/// Header prefix the JPEG DQT check reads: DQT/SOF live
+/// in the header segments, before SOS; 256 KiB covers
+/// large APP segments without slurping the image.
+const JPEG_HEADER_BYTES: u64 = 256 * 1024;
+
+/// DQT-check one loose JPEG from a header prefix.
+fn check_jpeg_header(collector: &mut Collector, file: &Path, path: String, origin: Origin) {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(file).and_then(|f| f.take(JPEG_HEADER_BYTES).read_to_end(&mut bytes));
+    match read {
+        Ok(_) => check_jpeg_header_bytes(collector, &bytes, path, origin),
+        Err(e) => collector.push(
+            FindingKind::InvalidImageHeader,
+            path,
+            origin,
+            format!("header unreadable: {e}"),
+        ),
+    }
+}
+
+/// Shared loose/pak JPEG DQT verdict (warning only).
+fn check_jpeg_header_bytes(collector: &mut Collector, bytes: &[u8], path: String, origin: Origin) {
+    if let Some(problem) = crate::tex::codec::jpeg_dqt_problem(bytes) {
+        collector.push(FindingKind::InvalidImageHeader, path, origin, problem);
     }
 }
 
@@ -2171,6 +2221,7 @@ fn check_pak(
                 || dds_sets::is_alpha_dds(name)
                 || crate::movie::is_movie_file(name)
                 || crate::crch::is_crch_file(name)
+                || is_jpeg_file(name)
                 || crate::framework_authoring::is_authored_path(name))
     };
     let limit = |name: &str| {
@@ -2182,6 +2233,8 @@ fn check_pak(
             Some(crate::movie::MOVIE_HEADER_BYTES)
         } else if crate::crch::is_crch_file(name) {
             Some(crate::crch::CRCH_TABLE_BYTES)
+        } else if is_jpeg_file(name) {
+            Some(JPEG_HEADER_BYTES)
         } else {
             None
         }
@@ -2227,6 +2280,13 @@ fn check_pak(
                         &entry.name.clone(),
                         &entry.data,
                         total,
+                        entry.name.clone(),
+                        Origin::Pak(pak_rel.to_owned()),
+                    );
+                } else if is_jpeg_file(&entry.name) {
+                    check_jpeg_header_bytes(
+                        collector,
+                        &entry.data,
                         entry.name.clone(),
                         Origin::Pak(pak_rel.to_owned()),
                     );
