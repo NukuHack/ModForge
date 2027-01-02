@@ -233,11 +233,12 @@ fn starts_with_path_ci(path: &str, prefix: &str) -> bool {
 /// over paths, merge over every emitted file.
 #[must_use]
 pub fn classify_content(dest: &str) -> ContentKind {
-    classify_impl(
-        inner_of(dest),
-        starts_with_path_ci(dest, "localization/"),
-        false,
-    )
+    let context = if starts_with_path_ci(dest, "localization/") {
+        ClassifyContext::LocalizationDest
+    } else {
+        ClassifyContext::Inner
+    };
+    classify_impl(inner_of(dest), context)
 }
 
 /// Classify a Browser index row by inner path + source
@@ -261,9 +262,10 @@ pub fn classify_content_source(inner: &str, source: &str) -> ContentKind {
         .is_some_and(|top| top.eq_ignore_ascii_case("Localization"))
         || crate::language::Language::from_any(stem).is_some();
     if in_localization_pak {
-        // `Localization/<inner>` without joining: prefixed
-        // blocks the libs/... rules, localization is given.
-        classify_impl(inner, true, true)
+        // `Localization/<inner>` without joining: the
+        // context blocks the libs/... rules, localization
+        // is given.
+        classify_impl(inner, ClassifyContext::LocalizationInner)
     } else {
         classify_content(inner)
     }
@@ -284,18 +286,35 @@ fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
 /// joined destination so semantics stay exact for all input.
 fn classify_parts(top: &str, rel: &str) -> ContentKind {
     if top.eq_ignore_ascii_case("data") {
-        classify_impl(rel, false, false)
+        classify_impl(rel, ClassifyContext::Inner)
     } else if top.eq_ignore_ascii_case("localization") {
         // Inner is `Localization/<rel>`: the `libs/...`
-        // prefix rules cannot fire (`prefixed`), and the
-        // destination is under `localization/` by construction.
-        classify_impl(rel, true, true)
+        // prefix rules cannot fire, and the destination
+        // is under `localization/` by construction.
+        classify_impl(rel, ClassifyContext::LocalizationInner)
     } else {
         classify_content(&format!("{top}/{rel}"))
     }
 }
 
-fn classify_impl(inner: &str, dest_is_localization: bool, prefixed: bool) -> ContentKind {
+/// Where the classified path sits, the three shapes the
+/// callers actually produce (the fourth bool combination,
+/// prefixed-but-not-localization, never occurs): a bare
+/// inner or `Data/` destination, a `Localization/`
+/// destination with its prefix still in the path, or an
+/// inner already under the `Localization/` top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassifyContext {
+    /// Bare inner / `Data/` dest: `libs/...` rules apply.
+    Inner,
+    /// Destination under `Localization/`, prefix present.
+    LocalizationDest,
+    /// Inner under `Localization/` (prefix stripped):
+    /// `libs/...` rules blocked, localization given.
+    LocalizationInner,
+}
+
+fn classify_impl(inner: &str, context: ClassifyContext) -> ContentKind {
     let ext_is = |ext: &str| ends_with_ignore_case(inner, ext);
     if ext_is(".ogg")
         || ext_is(".wav")
@@ -326,14 +345,18 @@ fn classify_impl(inner: &str, dest_is_localization: bool, prefixed: bool) -> Con
         || ext_is(".bmp")
         || ext_is(".webp")
     {
-        return if !prefixed && starts_with_path_ci(inner, "libs/ui/textures") {
+        return if context != ClassifyContext::LocalizationInner
+            && starts_with_path_ci(inner, "libs/ui/textures")
+        {
             ContentKind::Icon
         } else {
             ContentKind::Texture
         };
     }
     if ext_is(".xml") || ext_is(".tbl") {
-        if !prefixed && starts_with_path_ci(inner, "libs/tables/") {
+        if context != ClassifyContext::LocalizationInner
+            && starts_with_path_ci(inner, "libs/tables/")
+        {
             return ContentKind::TableXml;
         }
         // Folder context (any casing/separator), a leading
@@ -342,7 +365,7 @@ fn classify_impl(inner: &str, dest_is_localization: bool, prefixed: bool) -> Con
         // no folder to judge by, and the name is the
         // identity the game loads it by.
         let file = inner.rsplit(['/', '\\']).next().unwrap_or(inner);
-        if dest_is_localization
+        if context != ClassifyContext::Inner
             || contains_ignore_case(inner, "localization/")
             || contains_ignore_case(inner, "localization\\")
             || starts_with_path_ci(inner, "lang/")

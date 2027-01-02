@@ -158,7 +158,7 @@ pub fn check_authored(files: &[AuthoredFile], ctx: &AuthoringContext) -> Vec<Aut
         }
     }
     out.sort_by(|a, b| {
-        (a.path.to_ascii_lowercase(), &a.detail).cmp(&(b.path.to_ascii_lowercase(), &b.detail))
+        crate::util::cmp_ignore_ascii_case(&a.path, &b.path).then_with(|| a.detail.cmp(&b.detail))
     });
     out.dedup();
     out

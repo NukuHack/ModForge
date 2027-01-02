@@ -1647,10 +1647,15 @@ fn merge_icons<S: std::hash::BuildHasher>(
     for (mi, m) in ctx.mods.iter().enumerate() {
         for (ii, icon) in m.icons().iter().enumerate() {
             let key = icon.path.inner().replace('\\', "/").to_ascii_lowercase();
-            if !icons.contains_key(&key) {
-                icon_order.push(key.clone());
+            match icons.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    icon_order.push(entry.key().clone());
+                    entry.insert(vec![(mi, ii)]);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().push((mi, ii));
+                }
             }
-            icons.entry(key).or_default().push((mi, ii));
         }
     }
     for key in &icon_order {
@@ -1687,12 +1692,16 @@ fn merge_icons<S: std::hash::BuildHasher>(
         let same = refs
             .iter()
             .all(|(m, i)| ctx.mods[*m].icons()[*i].data == first.data);
+        // Dest casing is the group's first-seen casing
+        // (like file textures), canonicalised once: the
+        // conflict title is the shipped path whoever wins
+        // the pick, and the pool copy carries that same
+        // inner so export stages exactly the packed entry,
+        // not a case twin.
+        let inner = crate::paths::canonical_inner_path(first.path.inner());
         // Card title like other DDS conflicts: the shipped
         // dest, canonical casing, not a source pak path.
-        let title = format!(
-            "Data/{}",
-            crate::paths::canonical_inner_path(first.path.inner())
-        );
+        let title = format!("Data/{inner}");
         let (chosen, chosen_ref) = if same {
             if refs.len() > 1 {
                 r.stats.identical += 1;
@@ -1743,12 +1752,6 @@ fn merge_icons<S: std::hash::BuildHasher>(
                 }
             }
         };
-        // Dest casing is the group's first-seen casing
-        // (like file textures), so the conflict title is
-        // the shipped path whoever wins the pick; the pool
-        // copy carries that same inner so export stages
-        // exactly the packed entry, not a case twin.
-        let inner = crate::paths::canonical_inner_path(first.path.inner());
         let mut shipped = chosen.clone();
         shipped.path = chosen.path.with_inner(&inner);
         out.push_icon(shipped);
@@ -3563,12 +3566,12 @@ impl<S: std::hash::BuildHasher, E: std::hash::BuildHasher> LooseMerge<'_, S, E> 
         ));
             return false;
         };
-        let picked = self.choices
-        .keys()
-        .filter(|key| {
-            matches!(key, ConflictKey::Adb(k) if k.starts_with(&format!("{}|", unit.key)))
-        })
-        .count();
+        let adb_prefix = format!("{}|", unit.key);
+        let picked = self
+            .choices
+            .keys()
+            .filter(|key| matches!(key, ConflictKey::Adb(k) if k.starts_with(adb_prefix.as_str())))
+            .count();
         let vanilla = self
             .vanilla_cache
             .entry(unit.key.to_owned())

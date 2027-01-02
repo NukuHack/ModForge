@@ -276,7 +276,7 @@ fn memory_pak_names(base: &ModData) -> Vec<String> {
             push(name);
         }
     }
-    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     names
 }
 

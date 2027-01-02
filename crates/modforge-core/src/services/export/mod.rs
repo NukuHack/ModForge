@@ -249,13 +249,16 @@ fn all_data_paks(mod_data: &ModData, game_dir: &str) -> Vec<PathBuf> {
         }
     }
     paks.sort_by(|a, b| {
-        a.file_name()
-            .map(|n| n.to_string_lossy().to_ascii_lowercase())
-            .cmp(
-                &b.file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase()),
-            )
-            .then_with(|| a.cmp(b))
+        match (a.file_name(), b.file_name()) {
+            (Some(a_name), Some(b_name)) => crate::util::cmp_ignore_ascii_case(
+                &a_name.to_string_lossy(),
+                &b_name.to_string_lossy(),
+            ),
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+        }
+        .then_with(|| a.cmp(b))
     });
     paks
 }
@@ -2964,9 +2967,7 @@ pub(super) fn split_oversize_data_paks(
             .map(|e| (e.name, e.data))
             .collect();
         entries.sort_by(|a, b| {
-            a.0.to_ascii_lowercase()
-                .cmp(&b.0.to_ascii_lowercase())
-                .then_with(|| a.0.cmp(&b.0))
+            crate::util::cmp_ignore_ascii_case(&a.0, &b.0).then_with(|| a.0.cmp(&b.0))
         });
         // Greedy parts by estimated stored size.
         let mut parts: Vec<Vec<(String, Vec<u8>)>> = Vec::new();

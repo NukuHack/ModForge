@@ -461,7 +461,7 @@ pub fn resolve_material_named(
         .into_iter()
         .filter(|inner| crate::util::ends_with_ignore_case(inner, ".mtl"))
         .collect();
-    folder_mtls.sort_by_key(|inner| inner.to_ascii_lowercase());
+    folder_mtls.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     folder_mtls.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     match folder_mtls.len() {
         1 => {
@@ -1246,7 +1246,7 @@ fn convert_one(
         .into_iter()
         .filter(|inner| crate::util::ends_with_ignore_case(inner, ".mtl"))
         .collect();
-    folder_mtls.sort_by_key(|inner| inner.to_ascii_lowercase());
+    folder_mtls.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     folder_mtls.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     for inner in folder_mtls.into_iter().take(64) {
         if staged.iter().any(|s| s.eq_ignore_ascii_case(&inner)) {
@@ -1296,7 +1296,7 @@ fn convert_one(
     if glb.meshes == 0 {
         warnings.push("GLB contains no meshes (geometry-less output)".to_owned());
     }
-    staged.sort_by_key(|inner| inner.to_ascii_lowercase());
+    staged.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     staged.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     missing_textures.sort();
     missing_textures.dedup();

@@ -239,7 +239,7 @@ pub fn resolve_skeleton(
             cdf_models.join(", ")
         ));
     }
-    folder_chrs.sort_by_key(|inner| inner.to_ascii_lowercase());
+    folder_chrs.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     folder_chrs.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     match folder_chrs.len() {
         1 => {
@@ -914,7 +914,7 @@ pub(super) fn export_character(
             None
         }
     };
-    staged_all.sort_by_key(|inner| inner.to_ascii_lowercase());
+    staged_all.sort_by(|a, b| crate::util::cmp_ignore_ascii_case(a, b));
     staged_all.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     missing_all.sort();
     missing_all.dedup();
