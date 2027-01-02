@@ -16,6 +16,51 @@ fn mod_title(m: &ModData) -> String {
     m.title().to_owned()
 }
 
+/// The one build dispatch (pak / folder-mods / mods) for
+/// Merge and for the pre-export check: both callers build
+/// the same way and differ only in how they surface the
+/// result, which stays with them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the core build fns plus the dispatch kind"
+)]
+fn build_merge(
+    kind: MergePlanKind,
+    folder_mode: bool,
+    sel: &[ModData],
+    game_dir: &str,
+    choices: &std::collections::HashMap<mm::ConflictKey, Choice>,
+    options: &mm::MergeOptions,
+    meta: &MergeMeta,
+    sink: &mm::MergeProgressSink,
+) -> Result<mm::MergeOutput, mm::MergeBuildError> {
+    match kind {
+        MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
+            &sel[0],
+            game_dir,
+            choices,
+            options,
+            meta,
+            Some(sink),
+        ),
+        MergePlanKind::Mods if folder_mode => {
+            let refs: Vec<&ModData> = sel.iter().collect();
+            mm::build_folder_mods_with_options_progress(
+                &refs,
+                game_dir,
+                choices,
+                options,
+                meta,
+                Some(sink),
+            )
+        }
+        MergePlanKind::Mods => {
+            let refs: Vec<&ModData> = sel.iter().collect();
+            mm::build_with_options_progress(&refs, game_dir, choices, options, meta, Some(sink))
+        }
+    }
+}
+
 /// Readable fixed column width for a side that actually
 /// changed something. Columns never divide the available
 /// width (that squished 3+ mods into unreadable slivers);
@@ -1611,33 +1656,16 @@ impl App {
         };
         let sink = self.begin_merge_job(MergeJobKind::Build, sel.len());
         let spawned = self.spawn_job("ui_loading", move |tx| {
-            let refs: Vec<&ModData> = sel.iter().collect();
-            let result = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
-                    &sel[0],
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
-                    &refs,
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-                MergePlanKind::Mods => mm::build_with_options_progress(
-                    &refs,
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-            }
+            let result = build_merge(
+                kind,
+                folder_mode,
+                &sel,
+                &game_dir,
+                &choices,
+                &options,
+                &meta,
+                &sink,
+            )
             .map(Box::new);
             let _ = tx.send(JobMsg::MergeBuilt {
                 folder_mode,
@@ -1873,33 +1901,16 @@ impl App {
             .as_ref()
             .map(|job| std::sync::Arc::clone(&job.progress));
         let spawned = self.spawn_job("ui_loading", move |tx| {
-            let refs: Vec<&ModData> = sel.iter().collect();
-            let built = match kind {
-                MergePlanKind::Pak => mm::build_pak_merge_with_options_progress(
-                    &sel[0],
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-                MergePlanKind::Mods if folder_mode => mm::build_folder_mods_with_options_progress(
-                    &refs,
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-                MergePlanKind::Mods => mm::build_with_options_progress(
-                    &refs,
-                    &game_dir,
-                    &choices,
-                    &options,
-                    &meta,
-                    Some(&sink),
-                ),
-            };
+            let built = build_merge(
+                kind,
+                folder_mode,
+                &sel,
+                &game_dir,
+                &choices,
+                &options,
+                &meta,
+                &sink,
+            );
             let (cancelled, result) = match built {
                 Err(mm::MergeBuildError::Cancelled) => (
                     true,
