@@ -1611,6 +1611,14 @@ impl App {
     /// Summaries derive from the loaded detail each frame,
     /// so raw XML edits update them live.
     fn typed_preview_ui(&mut self, ui: &mut egui::Ui, target: FilesTarget, entry: &IndexedFile) {
+        // Raster images get the same big preview as DDS
+        // (fit/zoom/pan/checkerboard/channel, one level):
+        // they have no Textures-kind editor jump, so Files
+        // detail is their viewer.
+        if modforge_core::files::is_raster_image_file(&entry.inner) {
+            self.texture_preview_ui(ui, target, entry);
+            return;
+        }
         let Some(kind) = super::browser::editor_kind_for(&entry.inner, &entry.source) else {
             return;
         };

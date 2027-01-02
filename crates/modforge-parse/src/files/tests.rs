@@ -690,9 +690,9 @@ fn handling_groups_match_actual_editors_and_parsers() {
         ("Libs/UI/layout.xml", "loose", Parsed),
         ("Libs/UI/x.ui", "loose", Parsed),
         ("schema.xsd", "loose", Parsed),
-        ("Objects/tex.png", "loose", Parsed),
-        ("Objects/tex.jpg", "loose", Parsed),
-        ("Objects/tex.tga", "loose", Parsed),
+        ("Objects/tex.png", "loose", Special),
+        ("Objects/tex.jpg", "loose", Special),
+        ("Objects/tex.tga", "loose", Special),
         ("Libs/Tables/item/food.tbl", "loose", Parsed),
         ("odd.tbl", "loose", Parsed),
         // Not parsed: recognized at most, never decoded.
@@ -810,4 +810,14 @@ fn binary_note_names_cax_and_bai_only() {
     assert!(note.contains(".bai") && note.contains("12 B"), "{note}");
     assert!(binary_note("a.cgf", b"CrCh", 4).is_none());
     assert!(binary_note("a.xml", b"<x/>", 4).is_none());
+}
+
+#[test]
+fn raster_image_files_are_the_decodable_set() {
+    for name in ["a.png", "a.JPG", "a.jpeg", "a.tga", "a.bmp", "a.webp"] {
+        assert!(is_raster_image_file(name), "{name}");
+    }
+    for name in ["a.dds", "a.tif", "a.gif", "a.png.bak", "png"] {
+        assert!(!is_raster_image_file(name), "{name}");
+    }
 }

@@ -343,7 +343,7 @@ fn kind_of(inner: &str) -> FileKind {
         "json" => FileKind::Json,
         "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" | "dtd" | "sln" | "py"
         | "widsh" => FileKind::Text,
-        "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" | "tiff" => {
+        "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" | "tif" | "tiff" => {
             FileKind::TextureImage
         }
         "ogg" | "wav" | "mp3" | "fsb" | "bank" => FileKind::Audio,
@@ -454,11 +454,12 @@ pub fn handling_of(inner: &str, source: &str) -> FileHandling {
         | Kind::Adb
         | Kind::Material => FileHandling::Special,
         Kind::Texture | Kind::Icon => {
-            if is_texture_file(inner) {
+            if is_texture_file(inner) || is_raster_image_file(inner) {
+                // DDS/TIF set preview and the raster big
+                // image view (fit/zoom/checkerboard/channel)
+                // own these in Files detail.
                 FileHandling::Special
             } else {
-                // Raster image: decoded by the texture
-                // tools, no Files preview of its own.
                 FileHandling::Parsed
             }
         }
@@ -810,6 +811,19 @@ pub fn is_texture_file(inner: &str) -> bool {
         || crate::util::ends_with_ignore_case(inner, ".tiff")
 }
 
+/// Raster image the big Files preview decodes directly
+/// (png/jpg/jpeg/tga/bmp/webp; `.tif`/`.tiff` ride the
+/// texture path in [`is_texture_file`]). Same format set
+/// the `image` decoder is built with — no extension here
+/// that decode would refuse.
+#[must_use]
+pub fn is_raster_image_file(inner: &str) -> bool {
+    let ext = extension_of(inner);
+    ["png", "jpg", "jpeg", "tga", "bmp", "webp"]
+        .iter()
+        .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
 /// Files a clone/extract of `selected` must carry: a split
 /// DDS is one texture, so cloning any part clones the whole
 /// set from the same source (same pak, or same loose folder);
@@ -969,7 +983,8 @@ pub fn find_texture_set(entries: &[IndexedFile], base_inner: &str) -> Vec<Indexe
     let stem = texture_stem(base_inner);
     let mut best: Option<(u8, usize)> = None;
     for (index, entry) in entries.iter().enumerate() {
-        if !is_texture_file(&entry.inner) || !texture_stem(&entry.inner).eq_ignore_ascii_case(stem)
+        if !(is_texture_file(&entry.inner) || is_raster_image_file(&entry.inner))
+            || !texture_stem(&entry.inner).eq_ignore_ascii_case(stem)
         {
             continue;
         }

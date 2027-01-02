@@ -797,7 +797,10 @@ size, odd-but-legal header shapes (NPOT, short chain, cubemap) and
 set problems (missing/extra/inert parts, wrong mip sizes, alpha
 dimension mismatch) — the same diagnosis `--validate` reports. An
 alpha companion is reported (the colour main is previewed; an
-alpha-only set previews the alpha). **Channel** isolates
+alpha-only set previews the alpha). Raster images (`.png`/`.jpg`/
+`.jpeg`/`.tga`/`.bmp`/`.webp`) get the same big preview in Files
+detail — fit/zoom/pan/checkerboard/channel, one level, Save-as and
+compare included. **Channel** isolates
 RGBA/R/G/B/A (A as grey), **Mip** picks the mip level, drag pans
 and scroll zooms (Fit / 100% / percent; pixel-nearest past 200%).
 Fit fills the viewport at every mip level: large mips shrink to
@@ -995,7 +998,7 @@ itself handles the format — **Parsed + specially handled** (a dedicated
 editor/preview/player/page: DDS, playable audio, `.adb`, table/STORM/
 localization XML, `CrCh` chunk table, movie headers, archives…),
 **Parsed** (format read without a dedicated editor: generic XML, text/
-JSON, raster images, `.tbl` structure), **Not parsed** (listed and
+JSON, `.tbl` structure), **Not parsed** (listed and
 clone/extract only, hex preview; `.bank`/`.fsb` containers are
 recognized, not decoded). The popup states its scope: the whole
 loaded index, search/type filters ignored, counts per file — so `xml`
