@@ -82,6 +82,29 @@ fn refresh_xml_detail(detail: &mut FileDetail) {
     };
 }
 
+/// Upload decoded pixels as a GPU texture with the
+/// preview's channel view and filtering (preview and
+/// compare re-uploads share this; pixels stay in RAM).
+fn upload_texture(
+    ctx: &egui::Context,
+    name: String,
+    rgba: &modforge_core::tex::codec::Rgba,
+    channel: modforge_core::tex::codec::ChannelView,
+    nearest: bool,
+) -> egui::TextureHandle {
+    let pixels = channel.apply(&rgba.pixels);
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width as usize, rgba.height as usize],
+        &pixels,
+    );
+    let options = if nearest {
+        egui::TextureOptions::NEAREST
+    } else {
+        egui::TextureOptions::LINEAR
+    };
+    ctx.load_texture(name, image, options)
+}
+
 /// Filter index rows by predicate; large bases scan in
 /// parallel chunks, order preserved by joining in chunk
 /// order. One helper for path search and type filter — the
@@ -2846,21 +2869,14 @@ impl App {
             && preview.view_dirty
             && let Some(rgba) = preview.shown()
         {
-            let pixels = preview.channel.apply(&rgba.pixels);
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [rgba.width as usize, rgba.height as usize],
-                &pixels,
-            );
-            let options = if preview.nearest {
-                egui::TextureOptions::NEAREST
-            } else {
-                egui::TextureOptions::LINEAR
-            };
-            preview.handle = Some(ui.ctx().load_texture(
+            let handle = upload_texture(
+                ui.ctx(),
                 format!("browser-tex-{}", preview.location),
-                image,
-                options,
-            ));
+                rgba,
+                preview.channel,
+                preview.nearest,
+            );
+            preview.handle = Some(handle);
             preview.view_dirty = false;
         }
         // Compare texture re-uploads with the same
@@ -2871,21 +2887,14 @@ impl App {
             && let Some(preview) = &self.browser.texture_preview
             && let Some(rgba) = compare.shown(preview.mip)
         {
-            let pixels = preview.channel.apply(&rgba.pixels);
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [rgba.width as usize, rgba.height as usize],
-                &pixels,
-            );
-            let options = if preview.nearest {
-                egui::TextureOptions::NEAREST
-            } else {
-                egui::TextureOptions::LINEAR
-            };
-            compare.handle = Some(ui.ctx().load_texture(
+            let handle = upload_texture(
+                ui.ctx(),
                 format!("browser-tex-compare-{}", compare.location),
-                image,
-                options,
-            ));
+                rgba,
+                preview.channel,
+                preview.nearest,
+            );
+            compare.handle = Some(handle);
             compare.view_dirty = false;
         }
         let compare_active = self
