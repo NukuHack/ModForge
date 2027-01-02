@@ -1726,7 +1726,8 @@ pub fn validate_mod_folder(mod_dir: &Path) -> Result<ValidationReport> {
 }
 
 /// `Data/<inner>` (any casing) -> `<inner>`; `None` outside `Data/`.
-fn strip_data_prefix(rel: &str) -> Option<&str> {
+/// Shared with PTF conversion's loose-file scan.
+pub(crate) fn strip_data_prefix(rel: &str) -> Option<&str> {
     rel.get(..5)
         .filter(|p| p.eq_ignore_ascii_case("data/"))
         .map(|_| &rel[5..])

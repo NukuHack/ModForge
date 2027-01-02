@@ -47,9 +47,10 @@
 //! a full override with a named warning).
 
 use crate::error::{Error, Result};
+use crate::mod_merge::detail::identity_attr;
 use crate::paths::existing_child_ci;
 use crate::util::Fingerprint;
-use crate::validate::{is_patch_table_name, is_table_xml};
+use crate::validate::{is_patch_table_name, is_table_xml, strip_data_prefix};
 use crate::xml::XmlNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -406,31 +407,6 @@ fn node_fingerprint(node: &XmlNode) -> String {
     out
 }
 
-/// Generic identity attribute ranking, same as detailed
-/// merge (`mod_merge::detail::identity_attr`): guid beats
-/// id beats name. Registered tables use the registry
-/// identity instead (composite keys included).
-fn identity_attr(node: &XmlNode) -> Option<(&str, &str)> {
-    let rank = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        if lower == "guid" || lower.ends_with("_guid") {
-            Some(0)
-        } else if lower == "id" || lower.ends_with("_id") {
-            Some(1)
-        } else if lower == "name" || lower == "stringname" {
-            Some(2)
-        } else {
-            None
-        }
-    };
-    node.attrs
-        .iter()
-        .filter(|(_, value)| !value.trim().is_empty())
-        .filter_map(|(name, value)| rank(name).map(|r| (r, name.as_str(), value.as_str())))
-        .min_by_key(|(r, _, _)| *r)
-        .map(|(_, name, value)| (name, value))
-}
-
 fn registered_entry(tag: &str) -> Option<&'static crate::model::ItemEntry> {
     crate::model::ItemEntry::by_xml_obj_name(tag).or_else(|| {
         crate::model::ItemEntry::all()
@@ -737,12 +713,6 @@ fn sibling_tbl_inner(inner: &str) -> String {
         Some(i) => format!("{}.tbl", &normalized[..i]),
         None => format!("{normalized}.tbl"),
     }
-}
-
-fn strip_data_prefix(rel: &str) -> Option<&str> {
-    rel.get(..5)
-        .filter(|p| p.eq_ignore_ascii_case("data/"))
-        .map(|_| &rel[5..])
 }
 
 /// Plan a conversion. `vanilla` is the game folder, its

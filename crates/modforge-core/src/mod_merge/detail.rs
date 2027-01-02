@@ -171,7 +171,10 @@ fn truncate(text: &str, max: usize) -> String {
 
 // ── XML ──────────────────────────────────────────────────────
 
-fn identity_attr(node: &XmlNode) -> Option<(&str, &str)> {
+/// Generic identity attribute ranking, shared with PTF
+/// conversion: guid beats id beats name (empty values do
+/// not identify a row).
+pub fn identity_attr(node: &XmlNode) -> Option<(&str, &str)> {
     let rank = |name: &str| {
         let lower = name.to_ascii_lowercase();
         if lower == "guid" || lower.ends_with("_guid") {

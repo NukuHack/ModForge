@@ -4000,7 +4000,7 @@ fn unique_keep_all_base(
 
 mod adb;
 mod bundle;
-mod detail;
+pub(crate) mod detail;
 mod folder_source;
 mod lua_path;
 mod pak_merge;
