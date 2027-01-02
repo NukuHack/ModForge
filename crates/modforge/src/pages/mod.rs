@@ -1465,7 +1465,10 @@ pub struct FilesState {
     /// per split set, cached by the same (search, type)
     /// key as `filter_cache` — collapsing per frame over
     /// the texture subset would tax every keystroke frame.
-    pub texture_rows_cache: Option<((String, String), TextureRows)>,
+    /// Representative indices ride beside the rows: the
+    /// list renders representatives, and rebuilding that
+    /// Vec from the rows every frame was pure churn.
+    pub texture_rows_cache: Option<((String, String), (TextureRows, IndexRows))>,
     /// Textures kind only: set count of the type subset,
     /// cached by type text (the status total counts sets,
     /// not parts).

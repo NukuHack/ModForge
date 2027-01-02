@@ -214,16 +214,24 @@ impl App {
         // extends the previous search rescans only the
         // previous result. Caches live on the index state,
         // keyed by this list's search/type text.
-        let search = self.browser.kinds[kind].list.search.clone();
-        let type_filter = self.browser.kinds[kind].list.type_filter.clone();
+        // Borrowed keys, cloned only on a cache miss that
+        // stores them: this compare runs every frame. The
+        // state is matched out directly (not via
+        // `files_state_mut`) so the borrow stays disjoint
+        // from `self.browser`.
+        let search = &self.browser.kinds[kind].list.search;
+        let type_filter = &self.browser.kinds[kind].list.type_filter;
         {
-            let state = self.files_state_mut(target);
+            let state = match target {
+                FilesTarget::Shared => &mut self.files,
+                FilesTarget::Textures => &mut self.textures,
+            };
             if state
                 .type_cache
                 .as_ref()
-                .is_none_or(|(key, _)| *key != type_filter)
+                .is_none_or(|(key, _)| key != type_filter)
             {
-                let filter = TypeFilter::parse(&type_filter);
+                let filter = TypeFilter::parse(type_filter);
                 let all: Vec<usize> = (0..state.entries.len()).collect();
                 let subset: std::sync::Arc<[usize]> = if filter.is_empty() {
                     all.into()
@@ -238,7 +246,7 @@ impl App {
             if state
                 .filter_cache
                 .as_ref()
-                .is_none_or(|(key, _)| key.0 != search || key.1 != type_filter)
+                .is_none_or(|(key, _)| &key.0 != search || &key.1 != type_filter)
             {
                 let filter_key = (search.clone(), type_filter.clone());
                 let needle = search.trim().to_owned();
@@ -247,7 +255,7 @@ impl App {
                         .filter_cache
                         .as_ref()
                         .and_then(|((old_search, old_type), indices)| {
-                            (old_type == &type_filter
+                            (old_type == type_filter
                                 && !old_search.is_empty()
                                 && search.starts_with(old_search.as_str()))
                             .then(|| std::sync::Arc::clone(indices))
@@ -274,7 +282,7 @@ impl App {
                 if state
                     .texture_total_cache
                     .as_ref()
-                    .is_none_or(|(key, _)| *key != type_filter)
+                    .is_none_or(|(key, _)| key != type_filter)
                 {
                     let subset: Vec<usize> = state
                         .type_cache
@@ -286,7 +294,7 @@ impl App {
                 if state
                     .texture_rows_cache
                     .as_ref()
-                    .is_none_or(|(key, _)| key.0 != search || key.1 != type_filter)
+                    .is_none_or(|(key, _)| &key.0 != search || &key.1 != type_filter)
                 {
                     let filtered: Vec<usize> = state
                         .filter_cache
@@ -294,7 +302,15 @@ impl App {
                         .map_or_else(Vec::new, |(_, indices)| indices.to_vec());
                     let rows: std::sync::Arc<[TextureSetRow]> =
                         texture_set_rows(&state.entries, &filtered).into();
-                    state.texture_rows_cache = Some(((search, type_filter), rows));
+                    let representatives: super::IndexRows = rows
+                        .iter()
+                        .map(|row| row.representative)
+                        .collect::<Vec<_>>()
+                        .into();
+                    state.texture_rows_cache = Some((
+                        (search.clone(), type_filter.clone()),
+                        (rows, representatives),
+                    ));
                 }
             }
         }
@@ -305,7 +321,8 @@ impl App {
         let noun = if textures { "textures" } else { "files" };
         // Display rows: filtered indices (Files), or one
         // representative per split set (Textures).
-        let texture_rows: Option<std::sync::Arc<[TextureSetRow]>> = if textures {
+        let texture_rows: Option<(std::sync::Arc<[TextureSetRow]>, super::IndexRows)> = if textures
+        {
             self.files_state(target)
                 .texture_rows_cache
                 .as_ref()
@@ -314,11 +331,7 @@ impl App {
             None
         };
         let indices: super::IndexRows = match &texture_rows {
-            Some(rows) => rows
-                .iter()
-                .map(|row| row.representative)
-                .collect::<Vec<_>>()
-                .into(),
+            Some((_, representatives)) => representatives.clone(),
             None => self
                 .files_state(target)
                 .filter_cache
@@ -355,7 +368,7 @@ impl App {
                 if !is_part {
                     return Some(selected);
                 }
-                texture_rows.as_ref()?.iter().find_map(|row| {
+                texture_rows.as_ref()?.0.iter().find_map(|row| {
                     entries
                         .get(row.representative)
                         .is_some_and(|rep| same_texture_set(rep, entry))
@@ -406,7 +419,7 @@ impl App {
                 let entries = &state.entries;
                 let selected = selected_rep;
                 let indices: &[usize] = &indices;
-                let texture_rows = texture_rows.as_deref();
+                let texture_rows = texture_rows.as_ref().map(|(rows, _)| &**rows);
                 if self.list_load_prompt(
                     ui,
                     loaded,
