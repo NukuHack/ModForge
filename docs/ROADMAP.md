@@ -728,6 +728,35 @@ risk review, not a rider on an alloc-trimming change.
 | `CommentOverride` enum for cfg comment-marker handling | Churn/risk: cfg byte-exact save depends on the current marker rewriting; enum is cosmetic until a third override mode exists — revisit if one appears; re-affirmed 2026-12-30 |
 | merge effective-choices map clone (bundle defaults + explicit picks cloned into one map per run) | Rejected 2026-12-30 with numbers: cloning 10k conflict choices measured 62 ms per 100 clones (~0.6 ms per 10k-conflict merge run, `perf_overflow` example) — negligible against merge planning; avoiding it needs a two-map lookup threaded through every merge phase around bundle-override semantics. Revisit only with a merge profile showing it |
 
+### Architecture survey (2027-01-02, playbooks rework)
+
+Surveyed hot spots by churn+size (files.rs, mod_merge.rs, merge.rs,
+app.rs; 160k Rust lines). Safe subset landed same day (dedupe
+identity_attr/trivia/pak_files_in/texture_set_key, dead wrappers
+deleted, alloc-free sorts, GUI per-frame clone_set/XSD/texture-row
+caches, build_merge/refresh_xml_detail/upload_texture one home;
+net -76 lines, behavior identical, 816 tests). Proposals awaiting
+nukuhack's pick, not started:
+
+| Candidate | Cost / benefit |
+|---|---|
+| Shared staging numbering plan vs export (`export_sources` vs `write_mod_items`, comments say "mirroring") | Medium risk, high value: drift = plan disagreeing with export, silent-loss-adjacent. Strongest candidate |
+| Typed merge collapse keys (`HashSet<ConflictKey>` vs `format!("{:?}")` strings per row/frame) | ~60 lines, session-only state, kills Debug-format coupling |
+| `match_current` quadratic tail (xml trivia, bulk edit of 10k-row table O(mid²)) | Contained fn + characterization tests; index by (tag,key) |
+| `check_schemas` re-read/reparse (O(xml × pak entries) when .xsd ships) | Medium diff, identical findings, group by pak |
+| Cache Skald graph/delta summary in FileDetail | Needs edit-generation counter; stale-preview risk |
+| Pure-move splits: files.rs texture cluster, merge.rs clusters, pages/mod.rs state structs | Navigation only, large churn; opportunistic |
+| MergeLanding context struct (3 JobMsg variants, removes too_many_arguments allows) | Medium, cross-file |
+| FileDetail::new constructor (11 literals) + editor constructors | Small, rider on next touch |
+
+Rejected with reasons: App god-struct deepening (seams already deep,
+borrow fights, unverifiable GUI), ConflictKey typed variants (opaque
+keys, 70 sites churn), long-function splits as batch (locality only),
+bool-cluster enums (independent flags), wholesale t()->tr(),
+hash_entry by_name fast path (changes duplicate-name semantics),
+test-only pub demotion (churn vs deliberate API), shallow-module
+deletion (none found; facades concentrate, deletion test fails).
+
 A note on total size, so nobody re-litigates it: 75,370 lines of
 Rust at `a383c78` (92 files; core 42,530, GUI 27,428, standalone
 test files 5,412, plus inline tests counted inside core/GUI).
