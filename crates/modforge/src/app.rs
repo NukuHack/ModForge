@@ -556,14 +556,14 @@ impl App {
         self.tf(key, &[])
     }
 
-    /// Borrowed `t` for per-frame labels (sidebar): no String
-    /// allocation when the translation needs no substitution.
     pub(crate) fn ui_language(&self) -> Language {
         self.forge
             .as_ref()
             .map_or(Language::ENGLISH, |f| f.user_config.language)
     }
 
+    /// Borrowed `t` for per-frame labels (sidebar): no String
+    /// allocation when the translation needs no substitution.
     pub fn tr<'a>(&'a self, key: &'a str) -> std::borrow::Cow<'a, str> {
         tr_of(self.ui.as_ref(), self.ui_language(), key)
     }

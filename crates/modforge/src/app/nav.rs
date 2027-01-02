@@ -3,6 +3,7 @@
 use super::{
     App, Page, ToastKind, ACCENT, BG, DANGER, MUTED, SUCCESS, SURFACE, TEXT, TITLEBAR, WARNING,
 };
+use crate::pages::truncate_ellipsis;
 
 pub(super) fn splash(ui: &mut egui::Ui) {
     egui::CentralPanel::default()
@@ -30,21 +31,15 @@ impl App {
         // Sidebar labels cap at 22 chars, single line: a long
         // localized title truncates with the full text on hover
         // instead of wrapping the tab onto two lines.
-        let full = self.tr(page.name()).into_owned();
-        let label: String = if full.chars().count() > 22 {
-            let mut short: String = full.chars().take(21).collect();
-            short.push('…');
-            short
-        } else {
-            full.clone()
-        };
+        let full = self.tr(page.name());
+        let label = truncate_ellipsis(std::borrow::Cow::Borrowed(&full), 22, 21);
         ui.add(
-            egui::Button::new(egui::RichText::new(label).size(15.0))
+            egui::Button::new(egui::RichText::new(&*label).size(15.0))
                 .fill(if selected { TITLEBAR } else { SURFACE })
                 .stroke(egui::Stroke::NONE)
                 .min_size(egui::vec2(ui.available_width(), 40.0)),
         )
-        .on_hover_text(full)
+        .on_hover_text(&*full)
         .clicked()
     }
 
