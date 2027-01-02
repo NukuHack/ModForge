@@ -3347,7 +3347,7 @@ impl App {
                         match result {
                             Ok((name, schema)) => {
                                 state.schema_name = name;
-                                state.schema = Some(schema);
+                                state.schema = Some(std::sync::Arc::new(schema));
                                 state.error = None;
                             }
                             Err(error) => state.error = Some(error),

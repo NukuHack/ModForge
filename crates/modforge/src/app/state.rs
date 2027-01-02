@@ -834,7 +834,10 @@ pub struct XsdFormState {
     pub location: String,
     /// Display path of the discovered schema used.
     pub schema_name: String,
-    pub schema: Option<modforge_core::xsd::XsdSchema>,
+    /// Shared by refcount: the form clones it out every
+    /// frame to render beside the detail borrow, and a
+    /// deep schema clone per frame was pure churn.
+    pub schema: Option<std::sync::Arc<modforge_core::xsd::XsdSchema>>,
     /// Named failure (no schema discovered / unreadable).
     pub error: Option<String>,
     pub pending: bool,
