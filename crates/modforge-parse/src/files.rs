@@ -886,6 +886,42 @@ pub struct TextureSetRow {
     pub parts: u32,
 }
 
+/// Grouping key for one entry's texture set, with the
+/// member rank [`texture_set_rows`] picks representatives
+/// by (non-set rows rank last and key on themselves):
+/// same source (same pak, or same loose folder) plus the
+/// set base, case-insensitively, so the same inner path
+/// in two paks stays two sets. The one home for
+/// [`texture_set_rows`] and [`texture_sets`].
+fn texture_set_key(entry: &IndexedFile) -> (String, (u8, u32)) {
+    match crate::tex::set::part_kind(&entry.inner) {
+        Some((base, kind)) => {
+            let origin = match (&entry.pak, &entry.loose) {
+                (Some(pak), _) => format!("pak:{}", pak.display()),
+                (None, Some(loose)) => format!(
+                    "loose:{}",
+                    loose
+                        .parent()
+                        .map_or_else(String::new, |p| p.display().to_string())
+                ),
+                (None, None) => format!("source:{}", entry.source),
+            };
+            (
+                format!("{origin}\0{}", base.to_ascii_lowercase()),
+                kind.rank(),
+            )
+        }
+        None => (
+            format!(
+                "file:{}\0{}",
+                entry.source,
+                entry.inner.to_ascii_lowercase()
+            ),
+            (5, 0),
+        ),
+    }
+}
+
 /// Collapse filtered index rows to one row per split-DDS
 /// set, preserving first-occurrence order. Grouping matches
 /// [`clone_set`]'s same-source rule (same pak, or same
@@ -923,32 +959,7 @@ pub fn texture_set_rows(entries: &[IndexedFile], indices: &[usize]) -> Vec<Textu
             prev = Some((idx, row));
             continue;
         }
-        let (key, rank) = match crate::tex::set::part_kind(&entry.inner) {
-            Some((base, kind)) => {
-                let origin = match (&entry.pak, &entry.loose) {
-                    (Some(pak), _) => format!("pak:{}", pak.display()),
-                    (None, Some(loose)) => format!(
-                        "loose:{}",
-                        loose
-                            .parent()
-                            .map_or_else(String::new, |p| p.display().to_string())
-                    ),
-                    (None, None) => format!("source:{}", entry.source),
-                };
-                (
-                    format!("{origin}\0{}", base.to_ascii_lowercase()),
-                    kind.rank(),
-                )
-            }
-            None => (
-                format!(
-                    "file:{}\0{}",
-                    entry.source,
-                    entry.inner.to_ascii_lowercase()
-                ),
-                (5, 0),
-            ),
-        };
+        let (key, rank) = texture_set_key(entry);
         if let Some(&row) = by_key.get(&key) {
             rows[row].total_size += entry.size;
             rows[row].parts += 1;
@@ -1039,26 +1050,7 @@ pub fn texture_sets(entries: &[IndexedFile], indices: &[usize]) -> Vec<Vec<Index
     let mut by_key: HashMap<String, usize> = HashMap::new();
     for &idx in indices {
         let entry = &entries[idx];
-        let key = match crate::tex::set::part_kind(&entry.inner) {
-            Some((base, _)) => {
-                let origin = match (&entry.pak, &entry.loose) {
-                    (Some(pak), _) => format!("pak:{}", pak.display()),
-                    (None, Some(loose)) => format!(
-                        "loose:{}",
-                        loose
-                            .parent()
-                            .map_or_else(String::new, |p| p.display().to_string())
-                    ),
-                    (None, None) => format!("source:{}", entry.source),
-                };
-                format!("{origin}\0{}", base.to_ascii_lowercase())
-            }
-            None => format!(
-                "file:{}\0{}",
-                entry.source,
-                entry.inner.to_ascii_lowercase()
-            ),
-        };
+        let (key, _) = texture_set_key(entry);
         if let Some(&row) = by_key.get(&key) {
             sets[row].push(entry.clone());
         } else {
