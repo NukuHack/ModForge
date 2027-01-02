@@ -96,12 +96,13 @@ fn typed_editor_files_are_specially_handled_in_census() {
             "{inner} in {source}"
         );
     }
-    // No typed editor, and the census agrees on why:
-    // raster image is parsed, flac/bank are not decoded.
+    // No typed editor jump, but raster images own the
+    // Files big preview, so the census calls them
+    // specially handled; flac/bank are not decoded.
     assert_eq!(editor_kind_for("Objects/tex.png", "loose"), None);
     assert_eq!(
         handling_of("Objects/tex.png", "loose"),
-        FileHandling::Parsed
+        FileHandling::Special
     );
     assert_eq!(editor_kind_for("Music/x.flac", "loose"), None);
     assert_eq!(
