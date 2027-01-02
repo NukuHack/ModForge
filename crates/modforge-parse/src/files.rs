@@ -294,8 +294,7 @@ impl TypeFilter {
         self.alts.is_empty()
             || self.alts.iter().any(|(kind, alt)| {
                 *kind == Some(file.kind)
-                    || ((alt == "(none)" || alt == "(no extension)")
-                        && file.extension().is_empty())
+                    || ((alt == "(none)" || alt == "(no extension)") && file.extension().is_empty())
                     || file.extension().eq_ignore_ascii_case(alt)
             })
     }
@@ -339,10 +338,11 @@ fn kind_of(inner: &str) -> FileKind {
     }
     match std::str::from_utf8(&buf[..ext.len()]).unwrap_or("") {
         "xml" | "ent" | "mtl" | "adb" | "manifest" | "ui" | "bspace" | "comb" | "chrparams"
-        | "cdf" | "animevents" | "xsd" => FileKind::Xml,
+        | "cdf" | "animevents" | "xsd" | "node" => FileKind::Xml,
         "lua" => FileKind::Lua,
         "json" => FileKind::Json,
-        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" => FileKind::Text,
+        "txt" | "cfg" | "md" | "properties" | "csv" | "ini" | "log" | "dtd" | "sln" | "py"
+        | "widsh" => FileKind::Text,
         "dds" | "dds.*" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "tif" | "tiff" => {
             FileKind::TextureImage
         }
@@ -477,6 +477,48 @@ pub fn handling_of(inner: &str, source: &str) -> FileHandling {
             _ => FileHandling::NotParsed,
         },
     }
+}
+
+/// Bounded text sniff for preview: decode (UTF-8/BOM/
+/// UTF-16) and require the head to be printable — no NUL,
+/// and control characters (tab/newline/CR/form-feed aside)
+/// at most 1% of the first 8 KiB. Unknown extensions with
+/// text content (a `.node`-style one-line XML under a
+/// novel name, a licence file) preview as text; binary
+/// stays hex. `None` = not provably text.
+#[must_use]
+pub fn sniff_text(bytes: &[u8]) -> Option<String> {
+    let text = crate::xml::decode_bytes(bytes)?;
+    if text.contains('\0') {
+        return None;
+    }
+    let head: Vec<char> = text.chars().take(8192).collect();
+    if head.is_empty() {
+        return Some(text);
+    }
+    let controls = head
+        .iter()
+        .filter(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}'))
+        .count();
+    (controls * 100 <= head.len()).then_some(text)
+}
+
+/// Honest recognized-but-not-decoded binary note for the
+/// Files detail (`.cax` geometry cache, `.bai` AI binary):
+/// named, sized, never a fake parse. `None` otherwise.
+#[must_use]
+pub fn binary_note(inner: &str, bytes: &[u8], total_size: u64) -> Option<String> {
+    if let Some(note) = crate::crch::geom_cache_note(inner, bytes) {
+        return Some(note);
+    }
+    let ext = extension_of(inner);
+    if ext.eq_ignore_ascii_case("bai") {
+        return Some(format!(
+            "AI binary (.bai) — {}, not decoded. Hex in the raw section.",
+            crate::util::human_bytes(total_size)
+        ));
+    }
+    None
 }
 
 /// Extension census of an indexed set, grouped by

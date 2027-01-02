@@ -1010,8 +1010,13 @@ Selecting a file shows metadata plus a typed preview (DDS image,
 audio player, XML/material/ADB summary, Lua note) with
 **Open in … editor** where a typed kind owns the file; the
 collapsible **Raw file** section under it reads the file itself
-(8 MiB text/XML preview cap; bigger files still clone/extract):
-text for XML/JSON/Lua/text, a hex dump for binary — **Load next
+(8 MiB text/XML preview cap; bigger text still previews truncated
+from a bounded head sniff, bigger binary pages in as hex, and
+clone/extract always work): text for XML/JSON/Lua/text — including
+`.node` (one-line XML), `.dtd`, `.sln`, `.py`, `.widsh`, `.md`, and
+any unknown extension whose head sniffs as printable text — a hex
+dump for binary (`.bai` gets an honest not-decoded note with its
+size) — **Load next
 [N] KB** pages more binary bytes into the dump (the KB amount is
 remembered; the button disappears at EOF). XML files — the generic game-XML registry roots and
 any other well-formed XML — get a **Form | Text** toggle: Form is the

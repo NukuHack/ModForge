@@ -274,6 +274,13 @@ fn file_kind_labels_round_trip_and_cover_every_extension() {
         ("a.dba", FileKind::Animation),
         ("a.img", FileKind::Animation),
         ("a.tbl", FileKind::BinaryTable),
+        ("SpawnParticleEffect.node", FileKind::Xml),
+        ("storm.dtd", FileKind::Text),
+        ("FeatureTests.sln", FileKind::Text),
+        ("update_items.py", FileKind::Text),
+        ("main_layer.widsh", FileKind::Text),
+        ("README.md", FileKind::Text),
+        ("areasmission0.bai", FileKind::Binary),
         ("a.pak", FileKind::Archive),
         ("a.zip", FileKind::Archive),
         ("a.rar", FileKind::Archive),
@@ -673,6 +680,11 @@ fn handling_groups_match_actual_editors_and_parsers() {
         ("readme.txt", "loose", Parsed),
         ("data.json", "loose", Parsed),
         ("notes.md", "loose", Parsed),
+        ("Libs/FlowNodes/SpawnParticleEffect.node", "loose", Parsed),
+        ("Libs/Storm/storm.dtd", "loose", Parsed),
+        ("Scripts/FeatureTests/FeatureTests.sln", "loose", Parsed),
+        ("Libs/Tables/item/update_items.py", "loose", Parsed),
+        ("Music/kcd/main_layer.widsh", "loose", Parsed),
         ("a.csv", "loose", Parsed),
         ("a.ini", "loose", Parsed),
         ("Libs/UI/layout.xml", "loose", Parsed),
@@ -692,7 +704,7 @@ fn handling_groups_match_actual_editors_and_parsers() {
         ("Video/x.mp4", "loose", NotParsed),
         ("Video/x.webm", "loose", NotParsed),
         ("Objects/x.mesh", "loose", NotParsed),
-        ("Animations/x.anm", "loose", NotParsed),
+        ("Animations/x.bai", "loose", NotParsed),
         ("a.bin", "loose", NotParsed),
         ("noext", "loose", NotParsed),
     ];
@@ -771,4 +783,31 @@ fn file_type_census_groups_counts_and_scope() {
         .sum();
     assert_eq!(summed, census.total);
     assert_eq!(file_type_census(&[]).total, 0);
+}
+
+#[test]
+fn sniff_text_accepts_text_rejects_binary() {
+    // Real shapes from the game data (2027-01-02).
+    assert!(sniff_text(b"<SimpleScript name=\"Effects:SpawnParticleEffect\"/>").is_some());
+    assert!(sniff_text(b"SQC MUSIC ENGINE WIDSH FILE VERSION 1.22\nSETUP\n").is_some());
+    assert!(sniff_text("héllo\twörld\n".as_bytes()).is_some());
+    assert!(sniff_text(b"").is_some());
+    // .bai air and CrCh/CAXCACHE heads stay binary.
+    assert!(sniff_text(&[0x18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_none());
+    assert!(sniff_text(b"CAXCACHE\x01\xf5\x0aD\xfe\xdeA\x16").is_none());
+    assert!(sniff_text(&[0x01; 64]).is_none());
+    // A stray control in long text is tolerated (<=1%).
+    let mut text = vec![b'a'; 1000];
+    text[500] = 0x07;
+    assert!(sniff_text(&text).is_some());
+}
+
+#[test]
+fn binary_note_names_cax_and_bai_only() {
+    let note = binary_note("Objects/flag.cax", b"CAXCACHE....", 344_000).unwrap();
+    assert!(note.contains("CAXCACHE"), "{note}");
+    let note = binary_note("areasmission0.bai", &[0x18; 12], 12).unwrap();
+    assert!(note.contains(".bai") && note.contains("12 B"), "{note}");
+    assert!(binary_note("a.cgf", b"CrCh", 4).is_none());
+    assert!(binary_note("a.xml", b"<x/>", 4).is_none());
 }

@@ -98,7 +98,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
         // Binary files still page in as hex; text/XML over
         // the cap stays a note (clone/extract work either way).
         let prefix = read_indexed_prefix(entry, 512).unwrap_or_default();
-        let binary_note = modforge_core::crch::geom_cache_note(&entry.inner, &prefix);
+        let binary_note = modforge_core::files::binary_note(&entry.inner, &prefix, entry.size);
         let preview = if modforge_core::xml::decode_bytes(&prefix).is_none_or(|t| t.contains('\0'))
             && !prefix.is_empty()
         {
@@ -133,9 +133,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                     Some(text),
                     doc.novel_shapes(),
                 )
-            } else if let Some(text) =
-                modforge_core::xml::decode_bytes(&bytes).filter(|t| !t.contains('\0'))
-            {
+            } else if let Some(text) = modforge_core::files::sniff_text(&bytes) {
                 (
                     FilePreview::Text {
                         truncated: text.chars().count() > TEXT_PREVIEW_CHARS,
@@ -165,7 +163,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                 hex_only,
                 movie: modforge_core::movie::movie_metadata(&entry.inner, &bytes, entry.size),
                 crch: modforge_core::crch::crch_metadata(&entry.inner, &bytes, entry.size),
-                binary_note: modforge_core::crch::geom_cache_note(&entry.inner, &bytes),
+                binary_note: modforge_core::files::binary_note(&entry.inner, &bytes, entry.size),
             }
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
