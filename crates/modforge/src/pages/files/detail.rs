@@ -23,6 +23,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
         hex_only,
         movie: None,
         crch: None,
+        binary_note: None,
     };
     if hex_only {
         // Lua raw section: hex of the saved file, paged
@@ -60,6 +61,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                         hex_only,
                         movie,
                         crch: None,
+                        binary_note: None,
                     }
                 }
                 Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
@@ -87,6 +89,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                         hex_only,
                         movie: None,
                         crch,
+                        binary_note: None,
                     }
                 }
                 Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),
@@ -94,21 +97,24 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
         }
         // Binary files still page in as hex; text/XML over
         // the cap stays a note (clone/extract work either way).
-        let preview = match read_indexed_prefix(entry, 512) {
-            Ok(bytes)
-                if modforge_core::xml::decode_bytes(&bytes).is_none_or(|t| t.contains('\0')) =>
-            {
-                FilePreview::Hex {
-                    loaded: bytes.len(),
-                    text: hex_dump(&bytes),
-                }
+        let prefix = read_indexed_prefix(entry, 512).unwrap_or_default();
+        let binary_note = modforge_core::crch::geom_cache_note(&entry.inner, &prefix);
+        let preview = if modforge_core::xml::decode_bytes(&prefix).is_none_or(|t| t.contains('\0'))
+            && !prefix.is_empty()
+        {
+            FilePreview::Hex {
+                loaded: prefix.len(),
+                text: hex_dump(&prefix),
             }
-            _ => FilePreview::Note(format!(
+        } else {
+            FilePreview::Note(format!(
                 "Too large to preview ({}); clone/extract still work.",
                 modforge_core::util::human_bytes(entry.size)
-            )),
+            ))
         };
-        return note(preview);
+        let mut detail = note(preview);
+        detail.binary_note = binary_note;
+        return detail;
     }
     match read_indexed(entry) {
         Ok(bytes) => {
@@ -159,6 +165,7 @@ pub(super) fn build_file_detail(entry: &IndexedFile, hex_only: bool) -> FileDeta
                 hex_only,
                 movie: modforge_core::movie::movie_metadata(&entry.inner, &bytes, entry.size),
                 crch: modforge_core::crch::crch_metadata(&entry.inner, &bytes, entry.size),
+                binary_note: modforge_core::crch::geom_cache_note(&entry.inner, &bytes),
             }
         }
         Err(e) => note(FilePreview::Note(format!("Cannot read: {e}"))),

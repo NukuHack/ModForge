@@ -1,9 +1,13 @@
 //! CryEngine chunked files (`CrCh`): the shared chunk-table
 //! parser for the model/animation family — `.cgf`, `.cga`,
-//! `.chr`, `.skin`, `.cax` and their companions
-//! (`.cgfm`/`.cgam`/`.skina`/`.skinm`), plus `.caf`/`.dba`
-//! animation. All of them start the same way (observed on
-//! real files, 2027-01-01): `CrCh` magic, a version word
+//! `.chr`, `.skin` and their companions
+//! (`.cgfm`/`.cgam`/`.skina`/`.skinm`), plus `.caf`/`.dba`/
+//! `.anm` animation and `.img` blend data (both observed
+//! `CrChF` v7 on real files, 2027-01-02). `.cax` is NOT in
+//! this family: real `GeomCaches.pak` files start
+//! `CAXCACHE`, a geometry cache — see [`geom_cache_note`].
+//! The family all starts the same way (observed on real
+//! files, 2027-01-01): `CrCh` magic, a version word
 //! whose little-endian bytes read `46 07 00 00` — `F` then
 //! 7, i.e. version `0x746` — a chunk count, and the chunk
 //! table offset (`0x10`, right after the 16-byte header).
@@ -44,9 +48,38 @@ pub const CRCH_MAX_CHUNKS: i32 = 100_000;
 pub const CRCH_TABLE_BYTES: u64 = (CRCH_HEADER_BYTES + 8192 * CRCH_ENTRY_BYTES) as u64;
 
 /// Extensions of the chunked model/animation family.
-const CRCH_EXTENSIONS: [&str; 11] = [
-    "cgf", "cga", "chr", "skin", "cax", "cgfm", "cgam", "skina", "skinm", "caf", "dba",
+const CRCH_EXTENSIONS: [&str; 12] = [
+    "cgf", "cga", "chr", "skin", "cgfm", "cgam", "skina", "skinm", "caf", "dba", "anm", "img",
 ];
+
+/// Geometry-cache magic (`.cax`, `GeomCaches.pak`).
+pub const CAXCACHE_MAGIC: &[u8; 8] = b"CAXCACHE";
+
+/// Honest preview note for a `.cax` geometry cache:
+/// recognized by magic, not decoded, and explicitly not
+/// a `CrCh` chunk file (so validate never flags it
+/// `invalid-chunk-table`). `None` for non-`.cax` names.
+#[must_use]
+pub fn geom_cache_note(name: &str, bytes: &[u8]) -> Option<String> {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if !file
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cax"))
+    {
+        return None;
+    }
+    if bytes.starts_with(CAXCACHE_MAGIC) {
+        Some(
+            "Geometry cache (CAXCACHE) — recognized, not decoded;              not a CrCh chunk file. Hex in the raw section."
+                .to_owned(),
+        )
+    } else {
+        Some(
+            "Geometry cache (.cax) — not decoded, and not a CrCh              chunk file (no CAXCACHE magic in the bytes read).              Hex in the raw section."
+                .to_owned(),
+        )
+    }
+}
 
 /// Is this inner path one of the `CrCh` families (by
 /// extension, case-insensitive)?

@@ -1535,6 +1535,14 @@ fn validate_flags_invalid_chunk_tables_loose_and_pak() {
         &dir.join("Data/Animations/bad.dba"),
         b"NOPE not a chunk file",
     );
+    // .cax is a CAXCACHE geometry cache, never a chunk
+    // table; .anm/.img are CrCh and do get checked.
+    write(
+        &dir.join("Data/Objects/flag.cax"),
+        b"CAXCACHE\x01\xf5\x0aD\xfe\xdeA\x16cache-bytes",
+    );
+    write(&dir.join("Data/Animations/bad.anm"), b"NOPE anm");
+    write(&dir.join("Data/Animations/bad.img"), b"NOPE img");
     let mut caf = cgf.clone();
     caf[16 + 8..16 + 12].copy_from_slice(&i32::MAX.to_le_bytes());
     write_pak(
@@ -1548,7 +1556,11 @@ fn validate_flags_invalid_chunk_tables_loose_and_pak() {
         .iter()
         .filter(|f| f.kind == FindingKind::InvalidChunkTable)
         .collect();
-    assert_eq!(tables.len(), 2, "{:?}", report.findings);
+    assert_eq!(tables.len(), 4, "{:?}", report.findings);
+    assert!(
+        !tables.iter().any(|f| f.path.contains("flag.cax")),
+        "{tables:?}"
+    );
     assert!(
         tables
             .iter()

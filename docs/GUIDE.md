@@ -1121,8 +1121,8 @@ blank. Nothing is decoded: a compressed `.gfx` inflates only its first
 bytes for the stage/rate fields, a `.bk2` over the preview cap reads a
 4 KiB header prefix, and the hex dump stays in the raw section.
 The CryEngine chunked model/animation family — `.cgf`/`.cga`/`.chr`/
-`.skin`/`.cax`, companions `.cgfm`/`.cgam`/`.skina`/`.skinm`, and
-`.caf`/`.dba` animation — shows its `CrCh` chunk table the same
+`.skin`, companions `.cgfm`/`.cgam`/`.skina`/`.skinm`, and
+`.caf`/`.dba`/`.anm` animation plus `.img` blend data — shows its `CrCh` chunk table the same
 read-only way: they all start `CrCh` + version `0x746` (whose
 little-endian bytes read `46 07 00 00` — `F`, then 7) + chunk count +
 table offset `0x10`, then 16-byte entries (type, version, id, size,
@@ -1135,6 +1135,10 @@ Only a table-sized prefix of a large model is read and no geometry
 or animation payload is decoded — that stays with Export GLB / the
 external converter below. `--validate` runs the same table-bounds
 check on loose and packed files (`invalid-chunk-table` warning).
+`.cax` is not in that family: real `GeomCaches.pak` files start
+`CAXCACHE`, so they classify as a geometry-cache binary with a
+recognized-not-decoded note (hex in the raw section) and are never
+flagged `invalid-chunk-table`.
 Loose files save in place (Ctrl+S); pak entries **Save as…** or **Clone
 into mod**, which copies to `<mod>/Data/<inner path>` (edited XML clones
 the edited text — only for the file the edits belong to; cloning a

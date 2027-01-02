@@ -73,6 +73,8 @@ fn metadata_clean_file_has_lines_and_no_problems() {
         "a.cgfm",
         "a.CGF",
         "a.skinm",
+        "a.anm",
+        "Animations/DirectionalBlends.img",
     ] {
         assert!(is_crch_file(name), "{name}");
         let bytes = sample();
@@ -81,6 +83,13 @@ fn metadata_clean_file_has_lines_and_no_problems() {
         assert_eq!(meta.chunks.len(), 3);
         assert!(meta.lines[0].contains("0x746 (known)"), "{}", meta.lines[0]);
     }
+    // .cax is a CAXCACHE geometry cache, not CrCh
+    // (real GeomCaches.pak sample, 2027-01-02).
+    assert!(!is_crch_file("Objects/flag.cax"));
+    assert!(crch_metadata("Objects/flag.cax", b"CAXCACHE....", 12).is_none());
+    let note = geom_cache_note("Objects/flag.cax", b"CAXCACHE\x01\x00").unwrap();
+    assert!(note.contains("CAXCACHE"), "{note}");
+    assert!(geom_cache_note("a.cgf", b"CrCh").is_none());
     assert!(!is_crch_file("a.xml"));
     assert!(!is_crch_file("a.cgf.bak"));
     assert!(crch_metadata("a.xml", &sample(), 10).is_none());

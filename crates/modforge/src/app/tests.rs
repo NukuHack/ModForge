@@ -642,6 +642,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         });
         let (_, bytes_a) = app
             .entry_bytes(FilesTarget::Shared, &entry_a)
@@ -1018,6 +1019,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         };
         app.files.detail = Some(dirty_detail());
         let fingerprint = app.files.dirty_fingerprint();
@@ -1128,6 +1130,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         };
         type MakeDirty = Box<dyn Fn(&mut App)>;
         let cases: Vec<(DirtySource, &str, &str, MakeDirty)> = vec![
@@ -1727,6 +1730,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         });
         if let Some(state) = &mut app.browser.row_raw {
             state.check = Some(modforge_core::row_anchor::RowCheck::Present);
@@ -1801,6 +1805,7 @@ mod smoke_tests {
                 hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
             });
             app.save_file_xml(FilesTarget::Shared);
             assert!(!app.files.dirty(), "raw section clean after save");
@@ -1881,6 +1886,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         });
         app.save_file_xml(FilesTarget::Shared);
         assert!(!app.files.dirty());
@@ -2562,6 +2568,7 @@ mod smoke_tests {
             hex_only: false,
             movie: None,
             crch: None,
+            binary_note: None,
         };
         app.files.detail = Some(dirty_detail());
         app.files.loaded_source = Some(PageSource::BaseGame);

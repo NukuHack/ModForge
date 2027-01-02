@@ -1171,6 +1171,10 @@ pub struct FileDetail {
     /// `CrCh` chunk-table metadata for the model/animation
     /// family (read-only; payloads are not decoded).
     pub crch: Option<modforge_core::crch::CrchMeta>,
+    /// Honest recognized-but-not-decoded binary note
+    /// (`.cax` geometry cache, `.bai`): shown above the
+    /// raw hex, never a fake parse.
+    pub binary_note: Option<String>,
 }
 
 /// A clone/extract write parked behind the overwrite

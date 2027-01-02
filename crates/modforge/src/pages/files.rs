@@ -1353,6 +1353,7 @@ impl App {
             && !self.skald_detail_ui(ui, target, entry)
             && !self.movie_detail_ui(ui, target, entry)
             && !self.crch_detail_ui(ui, target, entry)
+            && !self.binary_note_detail_ui(ui, target, entry)
         {
             self.typed_preview_ui(ui, target, entry);
         }
@@ -2302,6 +2303,26 @@ impl App {
         }
         let problems_title = self.t("ui_crch_problems");
         warning_line(ui, &problems_title, &crch.problems);
+        true
+    }
+
+    /// Recognized-but-not-decoded binary note (`.cax`
+    /// geometry cache): honest label above the raw hex,
+    /// no fake parse. Returns false when there is no note.
+    fn binary_note_detail_ui(
+        &self,
+        ui: &mut egui::Ui,
+        target: FilesTarget,
+        entry: &IndexedFile,
+    ) -> bool {
+        let Some(detail) = &self.files_state(target).detail else {
+            return false;
+        };
+        let Some(note) = &detail.binary_note else {
+            return false;
+        };
+        let _ = entry;
+        ui.label(egui::RichText::new(note.clone()).strong().color(ACCENT));
         true
     }
 

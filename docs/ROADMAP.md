@@ -305,11 +305,11 @@ should detect/launch it, recommend it, or ignore it in favour of
 GLB + `rc.exe`.
 
 Current ModForge state: the Browser Files kind can extract/clone raw binary
-models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`, `.cax`) from paks,
+models (`.cgf`, `.cgfm`, `.cga`, `.chr`, `.skin`) from paks,
 `.mtl` materials are editable, split DDS textures can be assembled and
 converted, and `.skin` parsing covers the chunk table plus
 vertex-color hiding groups. The whole `CrCh` family (models,
-companions, `.caf`/`.dba` animation — all `CrCh` + version `0x746`,
+companions, `.caf`/`.dba`/`.anm` animation and `.img` blends — all `CrCh` + version `0x746`,
 bytes `46 07 00 00`, chunk count, table at `0x10`) now shares one
 chunk-table parser (parse crate `crch`, also under `.skin`, model
 export and compile grafting): Files detail shows the chunk table
@@ -440,7 +440,7 @@ Open questions / validation owed before calling any stage done:
   embedded textures, LOD/proxy handling).
 - Which formats actually convert cleanly: `.cgf`, `.cga`, `.chr`,
   `.skin` are the plausible set; `.cgfm`/`.skina` are companions, not
-  standalone exports; `.cax` is unproven. Animation export
+  standalone exports; `.cax` turned out to be a `CAXCACHE` geometry cache, not CrCh (2027-01-02), so it is recognized-not-decoded, never a converter input. Animation export
   (`.caf`/`.dba`) is out of scope until model export is solid.
 - Material/texture fidelity: embedded material name vs. heuristics,
   missing textures, detail/displacement maps, alpha/gloss handling,
