@@ -1107,16 +1107,7 @@ fn mod_paks(mod_path: &Path) -> Vec<(PathBuf, String, String)> {
             }
         }
     }
-    let mut root_paks: Vec<PathBuf> = std::fs::read_dir(mod_path)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    root_paks.sort();
+    let root_paks = crate::pak::pak_files_in(mod_path);
     for pak in root_paks {
         let name = pak
             .file_name()

@@ -970,6 +970,27 @@ pub fn safe_join(base: &Path, entry: &str) -> Option<PathBuf> {
     any.then_some(out)
 }
 
+/// Top-level `.pak` files in `dir` (any extension casing),
+/// sorted; empty when `dir` cannot be read. The one home
+/// for export's, manifest's and PTF conversion's copies.
+/// Unlike [`collect_files`] this follows symlinks
+/// (`Path::is_file`), as all three callers always did: a
+/// linked pak in a mod/game folder is a pak they load.
+#[must_use]
+pub fn pak_files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    paks.sort();
+    paks
+}
+
 /// Every regular file under `dir`, recursively, sorted per
 /// directory. Unreadable directories are skipped, never an error.
 ///

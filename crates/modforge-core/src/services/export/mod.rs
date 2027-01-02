@@ -9,7 +9,9 @@ use crate::mods::{
     bump_version, export_backup, pak_fingerprint, starting_inventory_read,
     starting_inventory_write_table,
 };
-use crate::pak::{delete_recursively, is_plain_dir, read_entries, safe_join, write_pak};
+use crate::pak::{
+    delete_recursively, is_plain_dir, pak_files_in, read_entries, safe_join, write_pak,
+};
 use crate::paths::{
     canonical_inner_path, child_dirs_ci, existing_child_ci, is_stage_inner, is_stage_rel,
 };
@@ -201,21 +203,6 @@ fn source_folder(mod_data: &ModData, game_dir: &str) -> PathBuf {
         Some(folder) if folder.is_dir() => folder.clone(),
         _ => mod_data.folder_in(game_dir),
     }
-}
-
-/// Top-level `.pak` files in `dir`, sorted.
-fn pak_files_in(dir: &Path) -> Vec<PathBuf> {
-    let mut paks: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    paks.sort();
-    paks
 }
 
 /// The one Data pak of a single-Data-pak export.

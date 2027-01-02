@@ -310,17 +310,8 @@ fn resolve_vanilla(path: &Path) -> Result<VanillaSource> {
     }
     // Game dir first, then the dir itself as Data/.
     for candidate in [existing_child_ci(path, "Data"), path.to_path_buf()] {
-        let mut paks: Vec<PathBuf> = std::fs::read_dir(&candidate)
-            .map(|rd| {
-                rd.filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let paks = crate::pak::pak_files_in(&candidate);
         if !paks.is_empty() {
-            paks.sort();
             let mut indexed = Vec::with_capacity(paks.len());
             for pak in paks {
                 // An unreadable vanilla pak is named, not
